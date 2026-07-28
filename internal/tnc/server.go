@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/internal/link"
+	"sterna/internal/arq"
 )
 
 // Config configures the host interface.
@@ -60,8 +60,8 @@ type Session interface {
 	Disconnect() error
 	Send(data []byte) error
 	Outbound() int
-	State() link.State
-	Events() <-chan link.Event
+	State() arq.State
+	Events() <-chan arq.Event
 }
 
 // Server exposes a Session over the TNC dialect.
@@ -122,7 +122,7 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 // tuneKeepAlive asks the kernel to notice a peer that vanished without closing
-// the connection — a crashed client, a pulled cable, a dropped Wi-Fi link.
+// the connection — a crashed client, a pulled cable, a dropped Wi-Fi arq.
 //
 // This matters more than it looks. Without it, such a connection stays open
 // forever from our side, and on the modem this dialect was modelled on that is
@@ -334,7 +334,7 @@ func (s *Server) hostGone() {
 		dataConn.Close()
 	}
 
-	if s.sess.State() == link.StateConnected {
+	if s.sess.State() == arq.StateConnected {
 		s.log.Warn("host disconnected mid-session; tearing down the radio link")
 		go func() {
 			if err := s.sess.Disconnect(); err != nil {
@@ -429,7 +429,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				return
 			}
 			switch ev.Kind {
-			case link.EventConnected:
+			case arq.EventConnected:
 				s.mu.Lock()
 				me, bw := s.mycall, s.bandwidth
 				s.mu.Unlock()
@@ -443,17 +443,17 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				} else {
 					s.reply(fmt.Sprintf("CONNECTED %s %s %d", me, ev.Peer, bw))
 				}
-			case link.EventDisconnected:
+			case arq.EventDisconnected:
 				s.reply("DISCONNECTED")
-			case link.EventData:
+			case arq.EventData:
 				s.writeData(ev.Data)
-			case link.EventBusy:
+			case arq.EventBusy:
 				if ev.Busy {
 					s.reply("BUSY ON")
 				} else {
 					s.reply("BUSY OFF")
 				}
-			case link.EventStatus:
+			case arq.EventStatus:
 				s.reply(ev.Text)
 			}
 		}

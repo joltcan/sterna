@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"sterna/internal/audio"
-	"sterna/internal/phy"
 	"sterna/internal/ptt"
+	"sterna/phy"
 )
 
 // Config describes the local station's radio interface.

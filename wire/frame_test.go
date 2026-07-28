@@ -1,0 +1,264 @@
+package wire
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func mustEncode(t *testing.T, f *Frame) []byte {
+	t.Helper()
+	b, err := f.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	return b
+}
+
+func TestRoundTripAddressedFrame(t *testing.T) {
+	in := &Frame{
+		Type: TypeConnect, Session: 0xDEADBEEF,
+		Src: "N0CALL-7", Dst: "W1AW",
+		Extensions: []TLV{{Type: ExtNonce, Value: []byte("12345678")}},
+	}
+	got, err := Decode(mustEncode(t, in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != TypeConnect || got.Session != 0xDEADBEEF || got.Src != "N0CALL-7" || got.Dst != "W1AW" {
+		t.Fatalf("round trip changed the frame: %+v", got)
+	}
+	if v, ok := got.Extension(ExtNonce); !ok || string(v) != "12345678" {
+		t.Fatalf("extension lost: %q %v", v, ok)
+	}
+	if got.Flags&FlagExt == 0 {
+		t.Error("the extension flag should have been set automatically")
+	}
+}
+
+func TestRoundTripSessionFrame(t *testing.T) {
+	in := &Frame{
+		Type: TypeData, Session: 7, Seq: 0x1234, Ack: 0x5678,
+		Flags:   FlagHasData,
+		Payload: []byte("traffic"),
+		// Callsigns on a session frame are dropped: the session names the link.
+		Src: "IGNORED", Dst: "IGNORED",
+	}
+	raw := mustEncode(t, in)
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Seq != 0x1234 || got.Ack != 0x5678 {
+		t.Fatalf("sequence numbers lost: seq=%d ack=%d", got.Seq, got.Ack)
+	}
+	if got.Src != "" || got.Dst != "" {
+		t.Fatalf("session frames must not carry callsigns, got %q/%q", got.Src, got.Dst)
+	}
+	if string(got.Payload) != "traffic" {
+		t.Fatalf("payload = %q", got.Payload)
+	}
+	if got.Flags&FlagHasData == 0 {
+		t.Error("the has-data flag was lost")
+	}
+}
+
+// The length field must describe the whole PDU, and must be readable without
+// understanding anything else about the frame.
+func TestLengthIsAuthoritativeAndPeekable(t *testing.T) {
+	raw := mustEncode(t, &Frame{Type: TypeData, Session: 1, Payload: bytes.Repeat([]byte("x"), 200)})
+	n, ok := PeekLength(raw)
+	if !ok || n != len(raw) {
+		t.Fatalf("PeekLength = %d, %v; want %d", n, ok, len(raw))
+	}
+
+	short := append([]byte(nil), raw...)
+	short[3]-- // claim one octet fewer than we actually have
+	if _, err := Decode(short); !errors.Is(err, ErrLength) {
+		t.Fatalf("a disagreeing length must be rejected, got %v", err)
+	}
+}
+
+// A station must be able to skip a frame from a version it cannot interpret —
+// that is what keeps a shared channel usable while versions are mixed.
+func TestFutureVersionIsSkippableButNotActedOn(t *testing.T) {
+	raw := mustEncode(t, &Frame{Type: TypeID, Src: "N0CALL"})
+	raw[1] = 99
+	if v, ok := PeekVersion(raw); !ok || v != 99 {
+		t.Fatalf("PeekVersion = %d, %v", v, ok)
+	}
+	if n, ok := PeekLength(raw); !ok || n != len(raw) {
+		t.Fatal("the length must still be readable at an unknown version")
+	}
+	if _, err := Decode(raw); !errors.Is(err, ErrVersion) {
+		t.Fatalf("an unknown version must not be acted on, got %v", err)
+	}
+}
+
+// The type ranges are a contract: where a number falls tells a receiver what to
+// do when it does not recognise it.
+func TestUnknownTypesAreClassifiedByRange(t *testing.T) {
+	cases := []struct {
+		typ  Type
+		want error
+	}{
+		{0x2F, ErrUnknownCritical}, // unassigned core
+		{TypeCriticalBase + 1, ErrUnknownCritical},
+		{TypeOptionalBase + 1, ErrUnknownOptional},
+		{TypeExperimentalBase + 1, ErrUnknownOptional},
+	}
+	for _, c := range cases {
+		raw := mustEncode(t, &Frame{Type: TypeID, Src: "N0CALL"})
+		raw[0] = uint8(c.typ)
+		_, err := Decode(raw)
+		if !errors.Is(err, c.want) {
+			t.Errorf("type 0x%02x: err = %v; want %v", uint8(c.typ), err, c.want)
+		}
+		if got := c.typ.Handling(); (got == HandlingIgnore) != errors.Is(err, ErrUnknownOptional) {
+			t.Errorf("type 0x%02x: Handling disagrees with Decode", uint8(c.typ))
+		}
+	}
+}
+
+// Reserved critical flags must stop a receiver, or they could never be used.
+func TestReservedCriticalFlagIsRefused(t *testing.T) {
+	raw := mustEncode(t, &Frame{Type: TypeID, Src: "N0CALL"})
+	raw[4] |= FlagReserved
+	if _, err := Decode(raw); !errors.Is(err, ErrCriticalFlag) {
+		t.Fatalf("a reserved critical flag must be refused, got %v", err)
+	}
+}
+
+// Advisory flags must not stop a receiver that does not know them.
+func TestUnknownAdvisoryFlagIsTolerated(t *testing.T) {
+	raw := mustEncode(t, &Frame{Type: TypeData, Session: 1})
+	raw[4] |= 0x01 // an unassigned low-nibble bit
+	if _, err := Decode(raw); err != nil {
+		t.Fatalf("an unknown advisory flag must be ignored, got %v", err)
+	}
+}
+
+func TestReasonCodesRoundTrip(t *testing.T) {
+	for _, typ := range []Type{TypeConnAck, TypeDisc, TypeDiscAck} {
+		got, err := Decode(mustEncode(t, &Frame{Type: typ, Src: "A", Dst: "B", Reason: ReasonBusy}))
+		if err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		if got.Reason != ReasonBusy {
+			t.Errorf("%s: reason = %v; want busy", typ, got.Reason)
+		}
+	}
+	// NAK is a session frame and carries one too.
+	got, err := Decode(mustEncode(t, &Frame{Type: TypeNak, Session: 3, Seq: 9, Reason: ReasonProtocolError}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Reason != ReasonProtocolError || got.Seq != 9 {
+		t.Fatalf("NAK lost its fields: %+v", got)
+	}
+}
+
+// Unknown critical extensions must be refusable, and unknown optional ones must
+// survive decoding so a future authentication trailer can cover them — an
+// attacker stripping one has to be detectable.
+func TestCriticalExtensionsAreIdentifiable(t *testing.T) {
+	in := &Frame{Type: TypeConnect, Src: "A", Dst: "B", Extensions: []TLV{
+		{Type: ExtNonce, Value: []byte("nonce123")},
+		{Type: ExtAuthSuiteSelect, Value: []byte{0x01}},
+		{Type: 0x40, Value: []byte("unknown but optional")}, // high bit clear = optional
+	}}
+	got, err := Decode(mustEncode(t, in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Extensions) != 3 {
+		t.Fatalf("extensions lost: %d of 3 survived", len(got.Extensions))
+	}
+	implemented := map[uint8]bool{ExtNonce: true}
+	unknown := got.UnknownCriticalExtensions(implemented)
+	if len(unknown) != 1 || unknown[0] != ExtAuthSuiteSelect {
+		t.Fatalf("unknown critical extensions = %v; want just the auth suite", unknown)
+	}
+}
+
+func TestCallsignsAreNotRestrictedToAX25Shapes(t *testing.T) {
+	for _, call := range []string{
+		"N0CALL", "SM0ABC-10", "DL/N0CALL/P", "LONGTACTICALADDRESS",
+		"12345/ABC12DE", "net-control-1", strings.Repeat("X", MaxCallsign),
+	} {
+		got, err := Decode(mustEncode(t, &Frame{Type: TypeConnect, Src: call, Dst: call}))
+		if err != nil {
+			t.Errorf("callsign %q: %v", call, err)
+			continue
+		}
+		if got.Src != call {
+			t.Errorf("callsign %q became %q", call, got.Src)
+		}
+	}
+}
+
+func TestCallsignCaseIsPreservedButComparedInsensitively(t *testing.T) {
+	got, err := Decode(mustEncode(t, &Frame{Type: TypeConnect, Src: "MixedCase-1", Dst: "n0call"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Src != "MixedCase-1" || got.Dst != "n0call" {
+		t.Fatalf("case was rewritten: %q/%q", got.Src, got.Dst)
+	}
+	if !SameCall("N0CALL", "n0call") || SameCall("N0CALL", "N0CALL-1") {
+		t.Error("SameCall should ignore case but not SSIDs")
+	}
+}
+
+// A remote station must not be able to smuggle host-protocol syntax through a
+// callsign: the host interface is line- and space-delimited.
+func TestHostProtocolInjectionIsRejected(t *testing.T) {
+	for _, hostile := range []string{"N0CALL\rCONNECTED EVIL", "N0CALL DISCONNECTED", "N0CALL\nOK", "N0\x00CALL"} {
+		raw := mustEncode(t, &Frame{Type: TypeConnect, Src: "AAAAAAAA", Dst: "B"})
+		copy(raw[HeaderLen+2:], hostile) // same length as the placeholder
+		if _, err := Decode(raw); err == nil {
+			t.Errorf("accepted a callsign carrying %q", hostile)
+		}
+	}
+}
+
+func TestTruncationIsAlwaysRejected(t *testing.T) {
+	full := mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "N0CALL", Dst: "W1AW",
+		Extensions: []TLV{{Type: ExtNonce, Value: []byte("12345678")}},
+	})
+	for n := 0; n < len(full); n++ {
+		if _, err := Decode(full[:n]); err == nil {
+			t.Fatalf("accepted a frame truncated to %d octets", n)
+		}
+	}
+}
+
+func TestEncodeRejectsUndefinedFlagsAndTypes(t *testing.T) {
+	if _, err := (&Frame{Type: 0x7F, Src: "A", Dst: "B"}).Encode(); err == nil {
+		t.Error("encoding an unassigned type should fail")
+	}
+	if _, err := (&Frame{Type: TypeData, Flags: 0x02}).Encode(); err == nil {
+		t.Error("encoding an undefined flag bit should fail")
+	}
+}
+
+func TestOversizedFrameRefused(t *testing.T) {
+	if _, err := (&Frame{Type: TypeData, Payload: make([]byte, MaxPDU)}).Encode(); err == nil {
+		t.Error("a frame beyond the maximum should be refused")
+	}
+}
+
+// Long identifiers must cost airtime only when a session is set up.
+func TestSessionFramesStayCompact(t *testing.T) {
+	long := strings.Repeat("L", 40)
+	data := mustEncode(t, &Frame{Type: TypeData, Session: 1, Src: long, Dst: long, Payload: []byte("hi")})
+	if want := HeaderLen + 4 + 2; len(data) != want {
+		t.Fatalf("data frame is %d octets, want %d — callsigns must not be carried", len(data), want)
+	}
+	conn := mustEncode(t, &Frame{Type: TypeConnect, Src: long, Dst: long})
+	if len(conn) <= len(data) {
+		t.Fatal("connect frames are expected to carry the callsigns")
+	}
+}

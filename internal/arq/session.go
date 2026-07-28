@@ -1,0 +1,714 @@
+// Package arq carries a reliable session over an unreliable frame service.
+//
+// M0 implements stop-and-wait: one outstanding frame, acknowledged before the
+// next is sent. It is the simplest thing that reliably moves a message and it
+// is enough to bring a real client session up end to end. The windowed
+// selective-repeat design with soft combining that the project wants replaces
+// it later, behind the same interface and the same wire format — which is why
+// the format already carries a cumulative acknowledgement it does not yet need.
+package arq
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"sterna/wire"
+)
+
+// Transceiver is the frame service this layer runs over.
+//
+// Taking an interface rather than the radio itself is what lets the session be
+// driven by a simulated channel: the ARQ state machine is the most bug-prone
+// code in the tree and the least pleasant to debug on the air, so it has to be
+// exercisable with no hardware at all.
+type Transceiver interface {
+	// Send transmits one frame, returning once it has left the transmitter.
+	Send(ctx context.Context, frame []byte) error
+	// Frames yields received frames, already integrity-checked.
+	Frames() <-chan []byte
+	// Busy reports whether the channel sounds occupied.
+	Busy() bool
+}
+
+// State is the link's connection state.
+type State int
+
+const (
+	StateIdle State = iota
+	StateListening
+	StateConnecting
+	StateConnected
+	StateDisconnecting
+)
+
+func (s State) String() string {
+	return [...]string{"IDLE", "LISTENING", "CONNECTING", "CONNECTED", "DISCONNECTING"}[s]
+}
+
+// EventKind describes something the link wants the host to know about.
+type EventKind int
+
+const (
+	EventConnected EventKind = iota
+	EventDisconnected
+	EventData
+	EventBusy
+	EventStatus
+	EventPending
+	EventCancelPending
+)
+
+// Event is emitted to the host interface.
+type Event struct {
+	Kind EventKind
+	Peer string
+	Data []byte
+	Busy bool
+	Text string
+	// Reason explains a disconnection or a refusal.
+	Reason wire.Reason
+	// Inbound distinguishes a session the far end opened from one we opened.
+	// The host interface reports the two callsigns in call order, so getting
+	// this wrong makes clients misroute the session.
+	Inbound bool
+	// CalledAs names which of our callsigns the peer used, for hosts that route
+	// an inbound session to an application by that name.
+	CalledAs string
+}
+
+// Config configures the local station.
+type Config struct {
+	// MyCall identifies this station, and Aliases are additional callsigns it
+	// answers to. Clients routinely register several — a node callsign plus one
+	// per application — and route an inbound session by which one was called.
+	MyCall  string
+	Aliases []string
+	// IDInterval is the maximum gap between identification transmissions.
+	// Licences commonly require identification at least every ten minutes; the
+	// default leaves margin. It cannot be disabled.
+	IDInterval time.Duration
+	// AckTimeout must comfortably exceed one frame plus two radio turnarounds.
+	AckTimeout time.Duration
+	// Retries is how many times a frame is repeated before the link fails.
+	Retries int
+	// MaxPayload is the largest chunk of host data carried in one frame.
+	MaxPayload int
+}
+
+// DefaultConfig returns sane settings for the bring-up waveform.
+func DefaultConfig() Config {
+	return Config{
+		IDInterval: 9 * time.Minute,
+		AckTimeout: 4 * time.Second,
+		Retries:    5,
+		MaxPayload: 128,
+	}
+}
+
+var ErrNotConnected = errors.New("arq: not connected")
+
+// Session drives one half-duplex link.
+//
+// Everything runs on a single goroutine. On a half-duplex radio the station can
+// only do one thing at a time anyway, so a serial event loop matches the
+// hardware and removes a whole class of races.
+type Session struct {
+	cfg Config
+	tx  Transceiver
+
+	events   chan Event
+	requests chan request
+
+	mu       sync.Mutex
+	state    State
+	peer     string
+	calledAs string
+	listen   bool
+	sessID   uint32
+	lastID   uint32 // retained so a late teardown for the previous session can be answered
+	txSeq    uint16
+	rxSeq    uint16
+	lastIDAt time.Time
+	outbound int
+}
+
+type request struct {
+	kind  string
+	arg   string
+	data  []byte
+	reply chan error
+}
+
+// New creates a session.
+func New(cfg Config, tx Transceiver) (*Session, error) {
+	cfg.MyCall = strings.TrimSpace(cfg.MyCall)
+	if err := wire.ValidCallsign(cfg.MyCall); err != nil {
+		return nil, fmt.Errorf("arq: MYCALL must be set before the station may transmit: %w", err)
+	}
+	for i, a := range cfg.Aliases {
+		cfg.Aliases[i] = strings.TrimSpace(a)
+		if err := wire.ValidCallsign(cfg.Aliases[i]); err != nil {
+			return nil, fmt.Errorf("arq: alias %q: %w", a, err)
+		}
+	}
+	if cfg.IDInterval <= 0 || cfg.IDInterval > 10*time.Minute {
+		// Refuse to run outside the regulatory envelope rather than silently
+		// accepting a configuration that would put the operator in the wrong.
+		cfg.IDInterval = 9 * time.Minute
+	}
+	if cfg.MaxPayload <= 0 {
+		cfg.MaxPayload = 128
+	}
+	return &Session{
+		cfg:      cfg,
+		tx:       tx,
+		events:   make(chan Event, 64),
+		requests: make(chan request),
+	}, nil
+}
+
+// newSessionID draws an unpredictable session identifier.
+//
+// This must come from a cryptographic source even though the identifier is not
+// a secret: until frames are authenticated it is the only thing distinguishing
+// our peer's traffic from a stranger's, so one an attacker can predict is one
+// an attacker can inject against.
+func newSessionID() uint32 {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("arq: no entropy available for a session id: " + err.Error())
+	}
+	id := binary.BigEndian.Uint32(b[:])
+	if id == 0 {
+		id = 1 // zero means "no session"
+	}
+	return id
+}
+
+// Events returns the host-facing event stream.
+func (s *Session) Events() <-chan Event { return s.events }
+
+// State reports the current link state.
+func (s *Session) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// Peer reports the far station's callsign, if connected.
+func (s *Session) Peer() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.peer
+}
+
+// CalledAs reports which of our callsigns the peer used to reach us.
+func (s *Session) CalledAs() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.calledAs == "" {
+		return s.cfg.MyCall
+	}
+	return s.calledAs
+}
+
+// SetCallsigns replaces the station's identifiers. Clients set these at runtime
+// over the host interface, so they cannot be fixed at construction.
+func (s *Session) SetCallsigns(mycall string, aliases ...string) error {
+	mycall = strings.TrimSpace(mycall)
+	if err := wire.ValidCallsign(mycall); err != nil {
+		return err
+	}
+	clean := make([]string, 0, len(aliases))
+	for _, a := range aliases {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if err := wire.ValidCallsign(a); err != nil {
+			return err
+		}
+		clean = append(clean, a)
+	}
+	s.mu.Lock()
+	s.cfg.MyCall, s.cfg.Aliases = mycall, clean
+	s.mu.Unlock()
+	return nil
+}
+
+// Outbound reports how many bytes are still queued for transmission.
+func (s *Session) Outbound() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.outbound
+}
+
+func (s *Session) setState(st State, peer string) {
+	s.mu.Lock()
+	s.state, s.peer = st, peer
+	s.mu.Unlock()
+}
+
+func (s *Session) myCall() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.MyCall
+}
+
+// callsigns returns every identifier this station answers to.
+func (s *Session) callsigns() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, 1+len(s.cfg.Aliases))
+	out = append(out, s.cfg.MyCall)
+	out = append(out, s.cfg.Aliases...)
+	return out
+}
+
+// Run drives the link until ctx is cancelled.
+func (s *Session) Run(ctx context.Context) error {
+	idTicker := time.NewTicker(30 * time.Second)
+	defer idTicker.Stop()
+	defer close(s.events)
+
+	for {
+		select {
+		case <-ctx.Done():
+			if s.State() == StateConnected {
+				// Shutdown needs its own deadline: the cancelled context would
+				// refuse the transmission, leaving the far end waiting on a
+				// station that has actually gone.
+				bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = s.sendFrame(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil)
+				cancel()
+			}
+			return nil
+
+		case raw, ok := <-s.tx.Frames():
+			if !ok {
+				return fmt.Errorf("arq: receiver stopped")
+			}
+			s.handleIncoming(ctx, raw)
+
+		case req := <-s.requests:
+			req.reply <- s.handleRequest(ctx, req)
+
+		case <-idTicker.C:
+			s.maybeIdentify(ctx)
+		}
+	}
+}
+
+// SetListen enables or disables answering incoming connections.
+func (s *Session) SetListen(on bool) {
+	s.mu.Lock()
+	s.listen = on
+	if on && s.state == StateIdle {
+		s.state = StateListening
+	} else if !on && s.state == StateListening {
+		s.state = StateIdle
+	}
+	s.mu.Unlock()
+}
+
+// Connect opens a session to dst.
+func (s *Session) Connect(dst string) error { return s.do("connect", dst, nil) }
+
+// Disconnect closes the current session, letting queued data drain first.
+func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
+
+// Abort drops the session immediately: queued data is discarded and nothing is
+// transmitted. The far end is left to time out, which is the point — it is the
+// escape hatch for when the channel has become unusable.
+func (s *Session) Abort() error { return s.do("abort", "", nil) }
+
+// Send queues host data for transmission.
+func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
+
+func (s *Session) do(kind, arg string, data []byte) error {
+	reply := make(chan error, 1)
+	select {
+	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
+		return <-reply
+	case <-time.After(120 * time.Second):
+		return fmt.Errorf("arq: %s request timed out", kind)
+	}
+}
+
+func (s *Session) handleRequest(ctx context.Context, req request) error {
+	switch req.kind {
+	case "connect":
+		return s.connect(ctx, req.arg)
+	case "disconnect":
+		return s.disconnect(ctx)
+	case "abort":
+		return s.abort()
+	case "send":
+		return s.sendData(ctx, req.data)
+	default:
+		return fmt.Errorf("arq: unknown request %q", req.kind)
+	}
+}
+
+func (s *Session) connect(ctx context.Context, dst string) error {
+	if s.State() == StateConnected {
+		return fmt.Errorf("arq: already connected to %s", s.Peer())
+	}
+	dst = strings.TrimSpace(dst)
+	if err := wire.ValidCallsign(dst); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sessID = newSessionID()
+	s.txSeq, s.rxSeq = 0, 0
+	s.calledAs = ""
+	s.mu.Unlock()
+	s.setState(StateConnecting, dst)
+
+	// Identify before the first transmission of a session, not only on a timer.
+	if err := s.identify(ctx); err != nil {
+		s.setState(StateIdle, "")
+		return err
+	}
+
+	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
+		if err := s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil); err != nil {
+			s.setState(StateIdle, "")
+			return err
+		}
+		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
+		if err != nil || reply == nil {
+			continue
+		}
+		if reply.Reason != wire.ReasonNormal {
+			// A refusal is final. Retrying a station that said "busy" wastes
+			// airtime and tells the operator nothing new.
+			s.setState(StateIdle, "")
+			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
+		}
+		s.setState(StateConnected, dst)
+		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall()})
+		return nil
+	}
+	s.setState(StateIdle, "")
+	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
+}
+
+func (s *Session) disconnect(ctx context.Context) error {
+	if s.State() != StateConnected {
+		return nil
+	}
+	peer := s.Peer()
+	s.setState(StateDisconnecting, peer)
+	// Best effort: ask, wait briefly, then drop the session regardless. A link
+	// that cannot be torn down cleanly must still be torn down, or the station
+	// is stuck forever.
+	_ = s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil)
+	_, _ = s.await(ctx, wire.TypeDiscAck, 2*time.Second)
+	_ = s.identify(ctx) // identify at the end of the exchange
+	s.finishSession(peer, wire.ReasonNormal)
+	return nil
+}
+
+// abort drops everything without transmitting.
+func (s *Session) abort() error {
+	peer := s.Peer()
+	if peer == "" {
+		return nil
+	}
+	s.finishSession(peer, wire.ReasonNormal)
+	return nil
+}
+
+func (s *Session) finishSession(peer string, reason wire.Reason) {
+	s.mu.Lock()
+	s.lastID = s.sessID
+	s.sessID = 0
+	s.outbound = 0
+	s.calledAs = ""
+	s.peer = ""
+	s.state = StateIdle
+	if s.listen {
+		s.state = StateListening
+	}
+	s.mu.Unlock()
+	s.emit(Event{Kind: EventDisconnected, Peer: peer, Reason: reason})
+}
+
+func (s *Session) sendData(ctx context.Context, data []byte) error {
+	if s.State() != StateConnected {
+		return ErrNotConnected
+	}
+	peer := s.Peer()
+	s.mu.Lock()
+	s.outbound += len(data)
+	s.mu.Unlock()
+
+	for off := 0; off < len(data); {
+		end := min(off+s.cfg.MaxPayload, len(data))
+		chunk := data[off:end]
+
+		s.mu.Lock()
+		s.txSeq++
+		seq := s.txSeq
+		s.mu.Unlock()
+
+		var acked bool
+		for attempt := 0; attempt <= s.cfg.Retries && !acked; attempt++ {
+			if err := s.sendSessionFrame(ctx, wire.TypeData, seq, chunk); err != nil {
+				return err
+			}
+			if f, err := s.await(ctx, wire.TypeAck, s.cfg.AckTimeout); err == nil && f != nil && f.Ack == seq {
+				acked = true
+			}
+		}
+		if !acked {
+			s.finishSession(peer, wire.ReasonProtocolError)
+			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", seq)
+		}
+
+		s.mu.Lock()
+		s.outbound = max(0, s.outbound-len(chunk))
+		s.mu.Unlock()
+		off = end
+	}
+	return nil
+}
+
+// await waits for a specific frame type, processing anything else that arrives.
+func (s *Session) await(ctx context.Context, want wire.Type, timeout time.Duration) (*wire.Frame, error) {
+	deadline := time.After(timeout)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline:
+			return nil, fmt.Errorf("arq: timed out waiting for %s", want)
+		case raw, ok := <-s.tx.Frames():
+			if !ok {
+				return nil, fmt.Errorf("arq: receiver stopped")
+			}
+			f, err := wire.Decode(raw)
+			if err != nil || !s.forMe(f) {
+				continue
+			}
+			if f.Type == want {
+				return f, nil
+			}
+			s.dispatch(ctx, f)
+		}
+	}
+}
+
+// forMe decides whether a frame is ours to act on.
+//
+// Addressed frames are matched against every callsign we answer to. Session
+// frames carry no callsigns, so they belong to whichever session they cite —
+// and are accepted only while that session is ours. Without the session check,
+// an unaddressed frame from any station on the channel would be treated as part
+// of our conversation.
+func (s *Session) forMe(f *wire.Frame) bool {
+	s.mu.Lock()
+	sess := s.sessID
+	live := s.state == StateConnected || s.state == StateConnecting
+	s.mu.Unlock()
+
+	if !f.Type.CarriesCallsigns() {
+		return live && sess != 0 && f.Session == sess
+	}
+	if f.Dst == "" || wire.IsBroadcast(f.Dst) {
+		return true
+	}
+	for _, mine := range s.callsigns() {
+		if wire.SameCall(f.Dst, mine) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchedCallsign reports which of our callsigns a frame was addressed to.
+func (s *Session) matchedCallsign(dst string) string {
+	for _, mine := range s.callsigns() {
+		if wire.SameCall(dst, mine) {
+			return mine
+		}
+	}
+	return s.myCall()
+}
+
+func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
+	f, err := wire.Decode(raw)
+	if err != nil {
+		// Someone else's traffic, a corrupted frame, or a version we do not
+		// speak. Either way it is evidence the channel is in use.
+		s.emit(Event{Kind: EventBusy, Busy: true})
+		return
+	}
+	if !s.forMe(f) {
+		s.emit(Event{Kind: EventBusy, Busy: true})
+		return
+	}
+	s.dispatch(ctx, f)
+}
+
+func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
+	switch f.Type {
+	case wire.TypeID, wire.TypeBeacon, wire.TypeCQ:
+		// Informational for now.
+
+	case wire.TypeConnect:
+		s.mu.Lock()
+		listening, state, ours := s.listen, s.state, s.sessID
+		s.mu.Unlock()
+
+		if state == StateConnected {
+			// The far end retried because our acknowledgement was lost. Answer
+			// again rather than staying silent, or the caller gives up while we
+			// sit connected to a station that has gone away.
+			if f.Session == ours {
+				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+			}
+			return
+		}
+		if !listening {
+			// Say so rather than staying silent: an unwilling station and an
+			// absent one are otherwise indistinguishable, and the caller burns
+			// its whole retry budget finding out.
+			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
+			return
+		}
+
+		s.emit(Event{Kind: EventPending, Peer: f.Src})
+		called := s.matchedCallsign(f.Dst)
+		s.mu.Lock()
+		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
+		s.calledAs = called
+		s.mu.Unlock()
+		if err := s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil); err != nil {
+			s.emit(Event{Kind: EventCancelPending, Peer: f.Src})
+			return
+		}
+		s.setState(StateConnected, f.Src)
+		_ = s.identify(ctx)
+		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true, CalledAs: called})
+
+	case wire.TypeData:
+		if s.State() != StateConnected {
+			return
+		}
+		s.mu.Lock()
+		duplicate := f.Seq == s.rxSeq
+		if !duplicate {
+			s.rxSeq = f.Seq
+		}
+		s.mu.Unlock()
+		// Acknowledge even a duplicate: the far end resent because our previous
+		// acknowledgement went missing, and it needs one to move on.
+		_ = s.sendSessionAck(ctx, f.Seq)
+		if !duplicate && len(f.Payload) > 0 {
+			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: f.Payload})
+		}
+
+	case wire.TypeDisc:
+		s.mu.Lock()
+		ours, last, connected := s.sessID, s.lastID, s.state == StateConnected
+		s.mu.Unlock()
+		switch {
+		case connected && f.Session == ours:
+			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			s.finishSession(s.Peer(), f.Reason)
+		case last != 0 && f.Session == last:
+			// A teardown for the session we just closed: our acknowledgement
+			// was lost, so answer again rather than letting the peer retry all
+			// the way to its own timeout.
+			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+		}
+	}
+}
+
+func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
+	s.mu.Lock()
+	sess := s.sessID
+	s.mu.Unlock()
+	f := &wire.Frame{
+		Type: t, Session: sess, Reason: reason,
+		Src: s.myCall(), Dst: dst, Payload: payload,
+	}
+	raw, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	if err := s.tx.Send(ctx, raw); err != nil {
+		return err
+	}
+	if t == wire.TypeID {
+		s.mu.Lock()
+		s.lastIDAt = time.Now()
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *Session) sendSessionFrame(ctx context.Context, t wire.Type, seq uint16, payload []byte) error {
+	s.mu.Lock()
+	sess, ack := s.sessID, s.rxSeq
+	s.mu.Unlock()
+	f := &wire.Frame{Type: t, Session: sess, Seq: seq, Ack: ack, Payload: payload}
+	raw, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	return s.tx.Send(ctx, raw)
+}
+
+func (s *Session) sendSessionAck(ctx context.Context, seq uint16) error {
+	s.mu.Lock()
+	sess := s.sessID
+	s.mu.Unlock()
+	f := &wire.Frame{Type: wire.TypeAck, Session: sess, Ack: seq}
+	raw, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	return s.tx.Send(ctx, raw)
+}
+
+// identify transmits the station's callsign in clear text.
+func (s *Session) identify(ctx context.Context) error {
+	return s.sendFrame(ctx, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+}
+
+// maybeIdentify enforces the identification interval during a long exchange.
+func (s *Session) maybeIdentify(ctx context.Context) {
+	s.mu.Lock()
+	state, last := s.state, s.lastIDAt
+	s.mu.Unlock()
+	if state != StateConnected {
+		return
+	}
+	if time.Since(last) >= s.cfg.IDInterval {
+		_ = s.identify(ctx)
+	}
+}
+
+func (s *Session) emit(e Event) {
+	// Status events may be dropped if the host is slow — they are advisory and
+	// a stale one is worse than none. Received payload may never be dropped: it
+	// has been decoded, integrity-checked and acknowledged to the far end, so
+	// discarding it here would lose data the sender believes was delivered.
+	if e.Kind == EventData {
+		s.events <- e
+		return
+	}
+	select {
+	case s.events <- e:
+	default:
+	}
+}

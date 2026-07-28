@@ -22,7 +22,7 @@ import (
 	"sort"
 	"time"
 
-	"sterna/internal/phy"
+	"sterna/phy"
 )
 
 // MinRealTimeFactor is the demodulation headroom below which a mode is treated

@@ -29,7 +29,7 @@ import (
 	"math"
 	"time"
 
-	"sterna/internal/phy"
+	"sterna/phy"
 )
 
 const (

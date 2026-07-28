@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/link"
+	"sterna/internal/arq"
 )
 
 // fakeSession records what the host interface asks of the link layer. The point
@@ -23,12 +23,12 @@ type fakeSession struct {
 	connects    []string
 	disconnects int
 	sent        [][]byte
-	state       link.State
-	events      chan link.Event
+	state       arq.State
+	events      chan arq.Event
 }
 
 func newFakeSession() *fakeSession {
-	return &fakeSession{events: make(chan link.Event, 16)}
+	return &fakeSession{events: make(chan arq.Event, 16)}
 }
 
 func (f *fakeSession) SetListen(on bool) {
@@ -55,14 +55,14 @@ func (f *fakeSession) Send(b []byte) error {
 	return nil
 }
 func (f *fakeSession) Outbound() int { return 0 }
-func (f *fakeSession) State() link.State {
+func (f *fakeSession) State() arq.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.state
 }
-func (f *fakeSession) Events() <-chan link.Event { return f.events }
+func (f *fakeSession) Events() <-chan arq.Event { return f.events }
 
-func (f *fakeSession) setState(st link.State) {
+func (f *fakeSession) setState(st arq.State) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state = st
@@ -164,7 +164,7 @@ func TestHostLossTearsDownTheSession(t *testing.T) {
 
 	send(t, c, "LISTEN ON")
 	expect(t, r, "OK")
-	sess.setState(link.StateConnected)
+	sess.setState(arq.StateConnected)
 
 	c.Close() // the client vanishes
 
@@ -215,7 +215,7 @@ func TestDisplacedClientDoesNotDisturbTheNewSession(t *testing.T) {
 	defer second.Close()
 	send(t, second, "LISTEN ON")
 	expect(t, r2, "OK")
-	sess.setState(link.StateConnected)
+	sess.setState(arq.StateConnected)
 
 	first.Close() // the displaced connection finally notices
 	time.Sleep(300 * time.Millisecond)
@@ -275,4 +275,4 @@ func TestDataPortForwardsToTheSession(t *testing.T) {
 	t.Fatal("data written to the data port never reached the session")
 }
 
-var _ Session = (*link.Session)(nil)
+var _ Session = (*arq.Session)(nil)

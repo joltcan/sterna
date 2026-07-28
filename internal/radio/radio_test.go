@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"sterna/internal/phy"
-	"sterna/internal/phy/fsk"
+	"sterna/phy"
+	"sterna/phy/fsk"
 )
 
 // recordingDevice and recordingKeyer let a test assert what the radio did to the
