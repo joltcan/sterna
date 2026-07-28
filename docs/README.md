@@ -1,0 +1,29 @@
+# Documentation
+
+## What lives here
+
+Documents that ship with the code and describe what it does:
+
+- [TNC.md](TNC.md) — the host interface: every command, every notification, and
+  an honest account of what is accepted but not yet acted on.
+- `SPEC.md` — the on-air protocol. Not written yet; the frame layer's normative
+  reference implementation is the [`wire`](../wire) package, whose tests are the
+  conformance suite.
+- `HARDWARE.md` — interface wiring and per-radio notes. Not written yet; the
+  verified essentials are in the [README](../README.md) for now.
+- `TESTING.md` — bench and on-air procedures. Not written yet.
+
+## What deliberately does not live here
+
+The research report and the public proposal (RFC) are kept **outside this
+repository**, alongside the project's other working documents. They are the
+project's knowledge base rather than artifacts of the code, they are still being
+revised, and the research report contains material that needs a review pass
+before anything is published.
+
+Copies were briefly kept here and have been removed: two copies of a document
+that is still changing is a guarantee that one of them becomes wrong, and the
+one inside a repository is the copy people trust by default.
+
+When the project is published, the RFC — or the specification that supersedes
+it — moves in here and this note goes away.
