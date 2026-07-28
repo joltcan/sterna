@@ -1,0 +1,310 @@
+// Package rig controls a transceiver through hamlib's rigctld daemon.
+//
+// Talking to rigctld over TCP rather than linking hamlib directly is a
+// deliberate choice with two payoffs. First, it keeps the build free of cgo, so
+// a single `go build` still cross-compiles to a Raspberry Pi. Second, and more
+// importantly, a radio's CAT serial port can only be held by one process at a
+// time — and the clients that drive this modem (Pat, Winlink Express) often do
+// their own rig control. rigctld exists precisely to multiplex one radio across
+// several clients, so going through it means the modem and the client can share
+// a rig instead of fighting over the port.
+//
+// A Controller satisfies the PTT keyer interface, so a station that already
+// runs rigctld needs no separate PTT wiring at all.
+package rig
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DefaultAddr is rigctld's conventional listening address.
+const DefaultAddr = "127.0.0.1:4532"
+
+// Mode is a radio operating mode as hamlib names it.
+type Mode string
+
+const (
+	ModeFM  Mode = "FM"
+	ModeUSB Mode = "USB"
+	ModeLSB Mode = "LSB"
+	ModePKT Mode = "PKTFM" // FM via the data port on many radios
+)
+
+// Controller is a connection to rigctld.
+type Controller struct {
+	mu   sync.Mutex
+	addr string
+	conn net.Conn
+	br   *bufio.Reader
+
+	timeout time.Duration
+}
+
+// Dial connects to rigctld. An empty address means DefaultAddr; a bare host or
+// port is completed sensibly, so "localhost", ":4532" and a full host:port all
+// work.
+func Dial(addr string) (*Controller, error) {
+	addr = strings.TrimSpace(addr)
+	switch {
+	case addr == "":
+		addr = DefaultAddr
+	case strings.HasPrefix(addr, ":"):
+		addr = "127.0.0.1" + addr
+	case !strings.Contains(addr, ":"):
+		addr += ":4532"
+	}
+	c := &Controller{addr: addr, timeout: 3 * time.Second}
+	if err := c.connect(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Controller) connect() error {
+	conn, err := net.DialTimeout("tcp", c.addr, c.timeout)
+	if err != nil {
+		return fmt.Errorf("rig: connecting to rigctld at %s: %w (is rigctld running? try: rigctld -m <model> -r <device>)", c.addr, err)
+	}
+	c.conn = conn
+	c.br = bufio.NewReader(conn)
+	return nil
+}
+
+func (c *Controller) reset() {
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+		c.br = nil
+	}
+}
+
+// exchange sends one command and reads the reply lines it produces.
+//
+// rigctld answers a command that returns no data with "RPRT <code>", where 0
+// means success and anything else is a hamlib error. Commands that return data
+// emit that data as bare lines instead, with no RPRT at all — so the number of
+// lines expected has to come from the caller.
+func (c *Controller) exchange(cmd string, wantLines int) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exchangeLocked(cmd, wantLines)
+}
+
+func (c *Controller) exchangeLocked(cmd string, wantLines int) ([]string, error) {
+	if c.conn == nil {
+		if err := c.connect(); err != nil {
+			return nil, err
+		}
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(c.timeout))
+	if _, err := fmt.Fprintf(c.conn, "%s\n", cmd); err != nil {
+		c.reset()
+		return nil, fmt.Errorf("rig: writing %q: %w", cmd, err)
+	}
+
+	lines := make([]string, 0, wantLines)
+	for i := 0; i < max(wantLines, 1); i++ {
+		line, err := c.br.ReadString('\n')
+		if err != nil {
+			c.reset()
+			return nil, fmt.Errorf("rig: reading reply to %q: %w", cmd, err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		// An error can arrive in place of the data we asked for.
+		if strings.HasPrefix(line, "RPRT ") {
+			code := strings.TrimPrefix(line, "RPRT ")
+			if code == "0" {
+				if wantLines == 0 {
+					return nil, nil
+				}
+				// Success where data was expected: nothing more is coming.
+				return lines, nil
+			}
+			return nil, fmt.Errorf("rig: %q failed: hamlib error %s", cmd, code)
+		}
+		lines = append(lines, line)
+	}
+	return lines, nil
+}
+
+// Frequency reports the current VFO frequency in Hz.
+func (c *Controller) Frequency() (int64, error) {
+	lines, err := c.exchange("f", 1)
+	if err != nil {
+		return 0, err
+	}
+	if len(lines) == 0 {
+		return 0, fmt.Errorf("rig: no frequency in reply")
+	}
+	hz, err := strconv.ParseInt(strings.TrimSpace(lines[0]), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("rig: unparsable frequency %q: %w", lines[0], err)
+	}
+	return hz, nil
+}
+
+// SetFrequency tunes the radio.
+func (c *Controller) SetFrequency(hz int64) error {
+	_, err := c.exchange(fmt.Sprintf("F %d", hz), 0)
+	return err
+}
+
+// Mode reports the operating mode and its passband in Hz. A passband of zero
+// means the radio did not report one.
+func (c *Controller) Mode() (Mode, int, error) {
+	lines, err := c.exchange("m", 2)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(lines) == 0 {
+		return "", 0, fmt.Errorf("rig: no mode in reply")
+	}
+	mode := Mode(strings.TrimSpace(lines[0]))
+	passband := 0
+	if len(lines) > 1 {
+		if n, err := strconv.Atoi(strings.TrimSpace(lines[1])); err == nil {
+			passband = n
+		}
+	}
+	return mode, passband, nil
+}
+
+// SetMode changes the operating mode. A passband of zero asks the radio for its
+// default for that mode, which is nearly always what you want.
+func (c *Controller) SetMode(m Mode, passbandHz int) error {
+	_, err := c.exchange(fmt.Sprintf("M %s %d", m, passbandHz), 0)
+	return err
+}
+
+// StrengthDB reports the S-meter reading in dB relative to S9, which is how
+// hamlib expresses it: 0 is S9, negative is weaker.
+func (c *Controller) StrengthDB() (int, error) {
+	lines, err := c.exchange("l STRENGTH", 1)
+	if err != nil {
+		return 0, err
+	}
+	if len(lines) == 0 {
+		return 0, fmt.Errorf("rig: no signal strength in reply")
+	}
+	// Some backends answer with a float.
+	f, err := strconv.ParseFloat(strings.TrimSpace(lines[0]), 64)
+	if err != nil {
+		return 0, fmt.Errorf("rig: unparsable signal strength %q: %w", lines[0], err)
+	}
+	return int(f), nil
+}
+
+// Keyed reports whether the transmitter is currently keyed.
+func (c *Controller) Keyed() (bool, error) {
+	lines, err := c.exchange("t", 1)
+	if err != nil {
+		return false, err
+	}
+	if len(lines) == 0 {
+		return false, fmt.Errorf("rig: no PTT state in reply")
+	}
+	return strings.TrimSpace(lines[0]) != "0", nil
+}
+
+// Key asserts PTT, satisfying the modem's keyer interface.
+func (c *Controller) Key() error {
+	_, err := c.exchange("T 1", 0)
+	return err
+}
+
+// Unkey releases PTT. Releasing the transmitter is the one operation worth
+// retrying on a fresh connection, because failing silently leaves the station
+// transmitting.
+func (c *Controller) Unkey() error {
+	_, err := c.exchange("T 0", 0)
+	if err == nil {
+		return nil
+	}
+	c.mu.Lock()
+	c.reset()
+	_, retryErr := c.exchangeLocked("T 0", 0)
+	c.mu.Unlock()
+	if retryErr == nil {
+		return nil
+	}
+	return err
+}
+
+// Close unkeys and disconnects.
+func (c *Controller) Close() error {
+	_ = c.Unkey()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reset()
+	return nil
+}
+
+// String describes the connection for logs and status output.
+func (c *Controller) String() string { return "rigctld " + c.addr }
+
+// Addr reports the rigctld address in use.
+func (c *Controller) Addr() string { return c.addr }
+
+// Readiness is the result of a pre-flight check against the radio.
+type Readiness struct {
+	Frequency int64
+	Mode      Mode
+	Passband  int
+	// Problems lists things that will stop the modem working, in plain language.
+	Problems []string
+}
+
+// Check reads back the radio's state and reports anything that will prevent the
+// modem from working.
+//
+// This exists because the most common cause of "it does not decode" is a radio
+// in the wrong mode: an FM waveform through an SSB filter produces nothing at
+// all, and the operator has no way to see that from the modem's output. Reading
+// the radio's own state turns a mystifying silence into one clear sentence.
+func (c *Controller) Check(want Mode) Readiness {
+	var r Readiness
+	if hz, err := c.Frequency(); err != nil {
+		r.Problems = append(r.Problems, "cannot read the frequency: "+err.Error())
+	} else {
+		r.Frequency = hz
+	}
+
+	mode, passband, err := c.Mode()
+	if err != nil {
+		r.Problems = append(r.Problems, "cannot read the mode: "+err.Error())
+		return r
+	}
+	r.Mode, r.Passband = mode, passband
+
+	if want != "" && !modeCompatible(mode, want) {
+		r.Problems = append(r.Problems, fmt.Sprintf(
+			"the radio is in %s but this waveform needs %s — an FM signal through an SSB filter will not decode at all",
+			mode, want))
+	}
+	return r
+}
+
+// modeCompatible accepts the several names radios use for the same thing. FM
+// and its packet variant are interchangeable for our purposes; which one a
+// radio reports depends on whether audio is routed to the data port.
+func modeCompatible(got, want Mode) bool {
+	norm := func(m Mode) string {
+		s := strings.ToUpper(strings.TrimSpace(string(m)))
+		s = strings.TrimPrefix(s, "PKT")
+		return strings.TrimSuffix(s, "-D")
+	}
+	return norm(got) == norm(want)
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

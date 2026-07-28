@@ -61,12 +61,36 @@ PTT is configured with one flag. The right value depends on the interface:
 | AIOC | `-ptt serial:/dev/ttyACM0:dtr-rts` or `-ptt cm108:auto` |
 | Digirig Mobile | `-ptt serial:/dev/ttyUSB0:rts` |
 | CM108-style USB sound fob | `-ptt cm108:auto` |
-| Anything hamlib supports | `-ptt rigctld:127.0.0.1:4532` |
+| Anything hamlib supports | `-ptt rig` (or `-ptt rig:host:port`) |
 | VOX, or receive only | `-ptt none` |
 
 The AIOC needs `dtr-rts` rather than plain RTS: its stock firmware keys on DTR
 asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
 HID GPIO pin are physically unconnected, so nothing else will work there.
+
+### Rig control
+
+If you run hamlib's `rigctld`, sterna can read and set the radio's frequency and
+mode as well as key it:
+
+```bash
+./sterna rig
+```
+
+That prints the frequency, mode, passband and signal level, and tells you if the
+radio is not ready — a rig left in SSB will not decode an FM waveform at all,
+and from the modem's own output that looks exactly like a dead band. `run` does
+the same check at startup and warns; `-rig-strict` makes it refuse to start
+instead.
+
+```bash
+./sterna run -mycall N0CALL -rig 127.0.0.1:4532 -ptt rig
+```
+
+sterna talks to `rigctld` over the network rather than linking hamlib, for a
+practical reason: a radio's CAT port can only be held by one process, and Pat
+and Winlink Express do their own rig control. Going through `rigctld` lets the
+modem and the client share one radio instead of fighting over the port.
 
 On Linux, HID PTT needs a udev rule; see [contrib/udev/99-sterna.rules](contrib/udev/99-sterna.rules).
 Serial PTT needs membership of the `dialout` group.

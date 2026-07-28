@@ -15,6 +15,7 @@
 //	                              Lite, and the AIOC (which emulates CM108)
 //	cm108:/dev/hidraw3            the same, naming the device explicitly
 //	rigctld:127.0.0.1:4532        hand off to hamlib rigctld (any CAT-controlled rig)
+//	rig                           the same, at rigctld's default address
 //
 // Note that Digirig Mobile has no HID PTT path at all — its CM108 GPIO3 pin
 // goes only to an unpopulated test pad — so use serial RTS there. The AIOC
@@ -26,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"sterna/internal/rig"
 )
 
 // Keyer keys and unkeys a transmitter.
@@ -63,8 +66,11 @@ func Open(spec string) (Keyer, error) {
 		return openSerial(dev, strings.ToLower(mode))
 	case "cm108":
 		return openCM108(rest)
-	case "rigctld":
-		return openRigctld(rest)
+	case "rigctld", "rig":
+		// Full rig control lives in its own package; a controller doubles as a
+		// keyer, so a station already running rigctld needs no separate PTT
+		// wiring. Frequency and mode handling is available there too.
+		return rig.Dial(rest)
 	default:
 		return nil, fmt.Errorf("ptt: unknown backend %q in spec %q", kind, spec)
 	}
