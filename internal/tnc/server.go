@@ -40,6 +40,10 @@ type Config struct {
 	// Version is reported to clients. It deliberately identifies this software
 	// by name so that no operator or directory can mistake it for another mode.
 	Version string
+	// Monitor mirrors the radio's monitor-only interlock. Commands that would
+	// require transmitting are refused outright, so a client is told plainly
+	// rather than watching a session fail to establish.
+	Monitor bool
 }
 
 // DefaultConfig returns the conventional ports, bound to loopback.
@@ -181,6 +185,12 @@ func (s *Server) handleCommand(ctx context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		if s.cfg.Monitor && !strings.EqualFold(args[0], "OFF") {
+			// Answering a call means transmitting an acknowledgement.
+			s.log.Warn("refused LISTEN ON: this station is monitor-only")
+			s.reply("WRONG")
+			return
+		}
 		on := !strings.EqualFold(args[0], "OFF")
 		s.mu.Lock()
 		s.listen = on
@@ -191,6 +201,11 @@ func (s *Server) handleCommand(ctx context.Context, line string) {
 	case "CONNECT":
 		// "CONNECT <mycall> <target>" is the form the clients send.
 		if len(args) < 2 {
+			s.reply("WRONG")
+			return
+		}
+		if s.cfg.Monitor {
+			s.log.Warn("refused CONNECT: this station is monitor-only")
 			s.reply("WRONG")
 			return
 		}

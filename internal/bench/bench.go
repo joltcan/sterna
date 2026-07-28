@@ -1,0 +1,231 @@
+// Package bench measures what a waveform costs on the machine it runs on.
+//
+// It exists because "fast enough for a Raspberry Pi" is an assumption until
+// someone measures it, and because the protocol's receive-capability field needs
+// a number rather than a guess. A station that cannot demodulate a mode in real
+// time must not advertise it — otherwise it accepts traffic it will drop, which
+// looks to the far end like a bad channel rather than a slow computer.
+//
+// The figure that matters is the real-time factor: how much faster than the
+// audio's own duration the work completes. A factor of 1 means the CPU is
+// exactly keeping up and any hiccup loses data; comfortable operation wants
+// several times that, because a modem shares its machine with a client, a rig
+// control daemon, and whatever else the operator is running.
+package bench
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"time"
+
+	"sterna/internal/phy"
+)
+
+// MinRealTimeFactor is the demodulation headroom below which a mode is treated
+// as unusable on this hardware. Three times real time leaves room for the rest
+// of the system and for the sample-by-sample cost of hunting for a frame that
+// may not be there — the receiver runs continuously, not just when a frame
+// happens to arrive.
+const MinRealTimeFactor = 3.0
+
+// Result is one measurement.
+type Result struct {
+	Waveform     string        `json:"waveform"`
+	PayloadBytes int           `json:"payload_bytes"`
+	Airtime      time.Duration `json:"airtime_ns"`
+	Modulate     time.Duration `json:"modulate_ns"`
+	Demodulate   time.Duration `json:"demodulate_ns"`
+	// RealTimeFactor is Airtime divided by Demodulate: how many times faster
+	// than real time the receiver decoded this frame.
+	RealTimeFactor float64 `json:"real_time_factor"`
+	// Decoded records whether the frame actually came back. A measurement of a
+	// failed decode is meaningless, so this must be checked before trusting the
+	// numbers.
+	Decoded bool `json:"decoded"`
+}
+
+// Sustainable reports whether this measurement leaves enough headroom.
+func (r Result) Sustainable() bool {
+	return r.Decoded && r.RealTimeFactor >= MinRealTimeFactor
+}
+
+// Capability is the cached conclusion for this machine.
+type Capability struct {
+	MeasuredAt time.Time `json:"measured_at"`
+	Host       string    `json:"host"`
+	GOARCH     string    `json:"goarch"`
+	GOOS       string    `json:"goos"`
+	CPUs       int       `json:"cpus"`
+	// Waveforms maps a waveform name to its worst measured real-time factor,
+	// which is the one that governs whether it can be sustained.
+	Waveforms map[string]float64 `json:"waveforms"`
+	// Sustainable lists the waveforms this machine can receive with headroom.
+	Sustainable []string `json:"sustainable"`
+}
+
+// Measure benchmarks one waveform across a range of payload sizes.
+//
+// Each size is run repeatedly and the fastest run is kept. The fastest is the
+// honest figure for a capability bound: it is the machine's actual capacity,
+// with scheduler noise and competing work excluded. The operator's headroom
+// margin, not an averaged-in accident, is what covers real-world contention.
+func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
+	if repeats < 1 {
+		repeats = 3
+	}
+	var out []Result
+	for _, n := range payloadSizes {
+		if n > m.MaxPayload() {
+			continue
+		}
+		payload := make([]byte, n)
+		for i := range payload {
+			// Pseudorandom rather than zeros: a run of identical bytes is
+			// unrepresentatively cheap for some decoders and unrepresentatively
+			// easy to synchronise on.
+			payload[i] = byte(i*167 + 13)
+		}
+
+		best := Result{Waveform: m.Name(), PayloadBytes: n, Airtime: m.FrameDuration(n)}
+		for attempt := 0; attempt < repeats; attempt++ {
+			t0 := time.Now()
+			samples, err := m.Modulate(payload)
+			modDur := time.Since(t0)
+			if err != nil {
+				break
+			}
+
+			rx := m.NewReceiver()
+			t1 := time.Now()
+			frames := rx.Process(samples)
+			demodDur := time.Since(t1)
+
+			decoded := false
+			for _, f := range frames {
+				if len(f) == len(payload) {
+					decoded = true
+					break
+				}
+			}
+			// True audio duration from the sample count, not the waveform's own
+			// estimate: the estimate is what we would be checking against.
+			airtime := time.Duration(float64(len(samples)) / float64(m.SampleRate()) * float64(time.Second))
+			if best.Demodulate == 0 || demodDur < best.Demodulate {
+				best.Modulate, best.Demodulate = modDur, demodDur
+				best.Airtime, best.Decoded = airtime, decoded
+			}
+		}
+		if best.Demodulate > 0 {
+			best.RealTimeFactor = float64(best.Airtime) / float64(best.Demodulate)
+		}
+		out = append(out, best)
+	}
+	return out
+}
+
+// Summarise turns measurements into a cacheable capability record.
+func Summarise(results []Result) Capability {
+	host, _ := os.Hostname()
+	c := Capability{
+		MeasuredAt: time.Now(),
+		Host:       host,
+		GOARCH:     runtime.GOARCH,
+		GOOS:       runtime.GOOS,
+		CPUs:       runtime.NumCPU(),
+		Waveforms:  map[string]float64{},
+	}
+	for _, r := range results {
+		// The worst case governs: a waveform is only sustainable if its largest
+		// frames decode in time, not just its smallest.
+		if cur, seen := c.Waveforms[r.Waveform]; !seen || r.RealTimeFactor < cur {
+			c.Waveforms[r.Waveform] = r.RealTimeFactor
+		}
+		if !r.Sustainable() {
+			c.Waveforms[r.Waveform] = min(c.Waveforms[r.Waveform], r.RealTimeFactor)
+		}
+	}
+	for name, rtf := range c.Waveforms {
+		if rtf >= MinRealTimeFactor {
+			c.Sustainable = append(c.Sustainable, name)
+		}
+	}
+	sort.Strings(c.Sustainable)
+	return c
+}
+
+// Path returns where the capability record is cached.
+func Path() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "sterna", "capability.json"), nil
+}
+
+// Save writes the capability record to the cache.
+func Save(c Capability) (string, error) {
+	path, err := Path()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	blob, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, append(blob, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// Load reads a previously measured capability record. A missing file is not an
+// error — it simply means this machine has not been benchmarked yet.
+func Load() (Capability, bool) {
+	path, err := Path()
+	if err != nil {
+		return Capability{}, false
+	}
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		return Capability{}, false
+	}
+	var c Capability
+	if err := json.Unmarshal(blob, &c); err != nil {
+		return Capability{}, false
+	}
+	return c, true
+}
+
+// Describe renders a measurement as an aligned table row.
+func Describe(r Result) string {
+	status := "ok"
+	switch {
+	case !r.Decoded:
+		status = "DECODE FAILED"
+	case !r.Sustainable():
+		status = "TOO SLOW"
+	}
+	return fmt.Sprintf("%-10s %6dB %8s %9s %11s %11.1fx  %s",
+		r.Waveform, r.PayloadBytes,
+		r.Airtime.Round(time.Millisecond),
+		r.Modulate.Round(100*time.Microsecond),
+		r.Demodulate.Round(100*time.Microsecond),
+		r.RealTimeFactor, status)
+}
+
+// Header matches Describe's columns.
+const Header = "waveform    payload  airtime  modulate  demodulate   real-time  status"
+
+func min(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}

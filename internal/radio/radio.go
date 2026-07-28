@@ -10,6 +10,7 @@ package radio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -41,6 +42,15 @@ type Config struct {
 	// MaxTransmit caps a single transmission, protecting the radio's PA and
 	// honouring transmit-time limits.
 	MaxTransmit time.Duration
+	// Monitor makes this station receive-only, permanently, for as long as the
+	// process runs. It is an interlock rather than a configuration: transmission
+	// is refused at the one point every frame must pass through, so no caller,
+	// stray flag or later code path can key the radio by accident.
+	//
+	// The case it exists for: sharing one antenna with another modem that owns
+	// the PTT line. Leaving PTT merely unconfigured relies on convention, and a
+	// station carrying live traffic deserves a guarantee.
+	Monitor bool
 }
 
 // DefaultConfig returns settings that are safe on typical VHF hardware.
@@ -54,6 +64,10 @@ func DefaultConfig() Config {
 		MaxTransmit:   10 * time.Second,
 	}
 }
+
+// ErrMonitorOnly is returned by every transmit attempt on a monitor-only
+// station. Callers should treat it as final rather than retrying.
+var ErrMonitorOnly = errors.New("radio: station is monitor-only, transmission is disabled")
 
 // Radio is a half-duplex transceiver.
 type Radio struct {
@@ -155,8 +169,17 @@ func (r *Radio) SetBusyHandler(f func(bool)) { r.onBusy = f }
 // Level exposes the most recent receive level for status reporting.
 func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
 
+// MonitorOnly reports whether this station is permanently receive-only.
+func (r *Radio) MonitorOnly() bool { return r.cfg.Monitor }
+
 // Send transmits one frame, waiting for a clear channel first.
 func (r *Radio) Send(ctx context.Context, payload []byte) error {
+	// Checked before anything else, and before the keyer or the audio device is
+	// touched at all: this is the interlock, so it has to be the first thing
+	// that happens on the transmit path.
+	if r.cfg.Monitor {
+		return ErrMonitorOnly
+	}
 	if d := r.modem.FrameDuration(len(payload)); r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
 		return fmt.Errorf("radio: frame of %d bytes would transmit for %s, over the %s limit",
 			len(payload), d.Round(time.Millisecond), r.cfg.MaxTransmit)

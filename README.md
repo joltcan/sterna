@@ -68,6 +68,37 @@ The AIOC needs `dtr-rts` rather than plain RTS: its stock firmware keys on DTR
 asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
 HID GPIO pin are physically unconnected, so nothing else will work there.
 
+### Sharing a radio with another modem
+
+If another program owns this radio's PTT line — running alongside an existing
+VARA FM installation, say — start sterna receive-only:
+
+```bash
+./sterna run -mycall N0CALL -monitor
+```
+
+`-monitor` is an interlock, not a setting: transmission is refused at the single
+point every frame passes through, and the PTT device is never opened at all.
+Commands that would require transmitting are refused to the client too, so it is
+told plainly rather than watching a session fail. This is the safe way to
+evaluate sterna on a station that is carrying live traffic.
+
+Note that only one program can hold a serial PTT port, and two modems on one
+channel have no way to agree on who answers — so sharing one radio works for
+listening, not for transmitting.
+
+### Performance on your hardware
+
+```bash
+./sterna bench
+```
+
+measures how much faster than real time this machine demodulates, per payload
+size, and caches the result as the station's receive capability. A receiver that
+cannot keep up must not advertise a mode it will drop frames on — that looks like
+a bad channel to the far end rather than a slow computer. `run` reads the cached
+figure and warns if the machine is marginal.
+
 ### Rig control
 
 If you run hamlib's `rigctld`, sterna can read and set the radio's frequency and
