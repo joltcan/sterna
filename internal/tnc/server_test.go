@@ -1,0 +1,278 @@
+package tnc
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"sterna/internal/link"
+)
+
+// fakeSession records what the host interface asks of the link layer. The point
+// of taking an interface here is exactly this: the dialect can be exercised
+// without a radio, an audio device or a waveform.
+type fakeSession struct {
+	mu          sync.Mutex
+	listenCalls []bool
+	connects    []string
+	disconnects int
+	sent        [][]byte
+	state       link.State
+	events      chan link.Event
+}
+
+func newFakeSession() *fakeSession {
+	return &fakeSession{events: make(chan link.Event, 16)}
+}
+
+func (f *fakeSession) SetListen(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listenCalls = append(f.listenCalls, on)
+}
+func (f *fakeSession) Connect(dst string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connects = append(f.connects, dst)
+	return nil
+}
+func (f *fakeSession) Disconnect() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.disconnects++
+	return nil
+}
+func (f *fakeSession) Send(b []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, append([]byte(nil), b...))
+	return nil
+}
+func (f *fakeSession) Outbound() int { return 0 }
+func (f *fakeSession) State() link.State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state
+}
+func (f *fakeSession) Events() <-chan link.Event { return f.events }
+
+func (f *fakeSession) setState(st link.State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state = st
+}
+func (f *fakeSession) snapshot() ([]bool, []string, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]bool(nil), f.listenCalls...), append([]string(nil), f.connects...), f.disconnects
+}
+
+// start brings up a server on ephemeral ports and returns its command port.
+func start(t *testing.T, sess Session, monitor bool) int {
+	t.Helper()
+	// Find a free port pair by binding and releasing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+
+	cfg := DefaultConfig()
+	cfg.CommandPort, cfg.DataPort = port, port+1
+	cfg.Monitor = monitor
+	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = srv.Run(ctx) }()
+
+	// Wait for the listener to come up.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			c.Close()
+			return port
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("server did not start")
+	return 0
+}
+
+func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, bufio.NewReader(c)
+}
+
+func send(t *testing.T, c net.Conn, cmd string) {
+	t.Helper()
+	if _, err := io.WriteString(c, cmd+"\r"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expect(t *testing.T, r *bufio.Reader, want string) {
+	t.Helper()
+	line, err := r.ReadString('\r')
+	if err != nil {
+		t.Fatalf("reading reply (wanted %q): %v", want, err)
+	}
+	if got := line[:len(line)-1]; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+}
+
+// Commands are carriage-return terminated, never CRLF: clients split on \r and
+// a stray newline becomes the first byte of the next token.
+func TestBasicCommandsUseCarriageReturns(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "MYCALL N0CALL")
+	expect(t, r, "OK")
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+	send(t, c, "VERSION")
+	line, _ := r.ReadString('\r')
+	if len(line) < 8 || line[:8] != "VERSION " {
+		t.Fatalf("VERSION reply must start with %q, got %q", "VERSION ", line)
+	}
+	send(t, c, "NONSENSE")
+	expect(t, r, "WRONG")
+}
+
+// The bug this fixes: a client that dies mid-session used to leave the radio
+// link established, so the far end waited on a station with nobody behind it.
+func TestHostLossTearsDownTheSession(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+	sess.setState(link.StateConnected)
+
+	c.Close() // the client vanishes
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		listens, _, disconnects := sess.snapshot()
+		if disconnects > 0 && len(listens) > 0 && !listens[len(listens)-1] {
+			return // torn down, and listening switched off
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	listens, _, disconnects := sess.snapshot()
+	t.Fatalf("after host loss: disconnects=%d listenCalls=%v; want a disconnect and listen off",
+		disconnects, listens)
+}
+
+// A crashed client must never be able to lock the modem out permanently, which
+// is the stale-connection failure this dialect is prone to.
+func TestNewClientDisplacesTheOldOne(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+
+	first, _ := dialCmd(t, port)
+	defer first.Close()
+	second, r2 := dialCmd(t, port)
+	defer second.Close()
+
+	// The new client must be served.
+	send(t, second, "MYCALL N0CALL")
+	expect(t, r2, "OK")
+
+	// And the old connection must have been closed from our side.
+	_ = first.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1)
+	if _, err := first.Read(buf); err == nil {
+		t.Fatal("the displaced connection should have been closed")
+	}
+}
+
+// A displaced client's departure must not clean up state that now belongs to the
+// client which replaced it.
+func TestDisplacedClientDoesNotDisturbTheNewSession(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+
+	first, _ := dialCmd(t, port)
+	second, r2 := dialCmd(t, port)
+	defer second.Close()
+	send(t, second, "LISTEN ON")
+	expect(t, r2, "OK")
+	sess.setState(link.StateConnected)
+
+	first.Close() // the displaced connection finally notices
+	time.Sleep(300 * time.Millisecond)
+
+	if _, _, disconnects := sess.snapshot(); disconnects != 0 {
+		t.Fatalf("a displaced client's cleanup tore down the active session (%d disconnects)", disconnects)
+	}
+}
+
+// Monitor mode is an interlock at every layer, including this one: a client must
+// be told plainly rather than watching a session fail to establish.
+func TestMonitorModeRefusesTransmittingCommands(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, true)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "LISTEN ON")
+	expect(t, r, "WRONG")
+	send(t, c, "CONNECT N0CALL W1AW")
+	expect(t, r, "WRONG")
+
+	// Switching listening off is always allowed.
+	send(t, c, "LISTEN OFF")
+	expect(t, r, "OK")
+
+	if _, connects, _ := sess.snapshot(); len(connects) != 0 {
+		t.Fatalf("monitor mode attempted %d connections", len(connects))
+	}
+}
+
+func TestDataPortForwardsToTheSession(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, _ := dialCmd(t, port)
+	defer c.Close()
+
+	data, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer data.Close()
+	if _, err := data.Write([]byte("hello over the air")); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		n := len(sess.sent)
+		sess.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("data written to the data port never reached the session")
+}
+
+var _ Session = (*link.Session)(nil)

@@ -51,10 +51,23 @@ func DefaultConfig() Config {
 	return Config{Bind: "127.0.0.1", CommandPort: 8300, DataPort: 8301, Version: "sterna 0.1.0"}
 }
 
-// Server exposes a link.Session over the TNC dialect.
+// Session is the part of the link layer this server drives. Taking an interface
+// rather than the concrete type keeps the host protocol testable without a
+// radio, which is most of what makes this layer reviewable.
+type Session interface {
+	SetListen(on bool)
+	Connect(dst string) error
+	Disconnect() error
+	Send(data []byte) error
+	Outbound() int
+	State() link.State
+	Events() <-chan link.Event
+}
+
+// Server exposes a Session over the TNC dialect.
 type Server struct {
 	cfg  Config
-	sess *link.Session
+	sess Session
 	log  *slog.Logger
 
 	mu        sync.Mutex
@@ -67,7 +80,7 @@ type Server struct {
 }
 
 // New creates a server bound to a session.
-func New(cfg Config, sess *link.Session, logger *slog.Logger) *Server {
+func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	if cfg.Bind == "" {
 		cfg.Bind = "127.0.0.1"
 	}
@@ -108,6 +121,29 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
+// tuneKeepAlive asks the kernel to notice a peer that vanished without closing
+// the connection — a crashed client, a pulled cable, a dropped Wi-Fi link.
+//
+// This matters more than it looks. Without it, such a connection stays open
+// forever from our side, and on the modem this dialect was modelled on that is
+// exactly the failure that leaves the host interface occupied so no other
+// client can connect. An application-level idle timeout would be the wrong fix:
+// a gateway sitting in LISTEN sends nothing for hours and is perfectly healthy.
+func tuneKeepAlive(conn net.Conn, log *slog.Logger) {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	if err := tcp.SetKeepAliveConfig(net.KeepAliveConfig{
+		Enable:   true,
+		Idle:     30 * time.Second,
+		Interval: 10 * time.Second,
+		Count:    3,
+	}); err != nil {
+		log.Debug("could not configure TCP keepalive", "err", err)
+	}
+}
+
 func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(context.Context, net.Conn)) {
 	go func() { <-ctx.Done(); ln.Close() }()
 	for {
@@ -122,26 +158,38 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(co
 // serveCommand handles the control socket. One client at a time, matching how
 // the clients themselves behave.
 func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
+	tuneKeepAlive(conn, s.log)
 	s.mu.Lock()
-	if s.cmdConn != nil {
-		s.cmdConn.Close()
-	}
+	prev := s.cmdConn
 	s.cmdConn = conn
 	// Reset the BUFFER de-duplication latch: a reconnecting client has never
 	// seen a BUFFER value, and clients block waiting for one before they will
 	// send or finish sending data.
 	s.lastBuf = -1
 	s.mu.Unlock()
+
+	if prev != nil {
+		// Last connection wins. A client that died without closing its socket
+		// must never be able to lock the modem out permanently, which is the
+		// stale-connection failure this dialect is prone to.
+		s.log.Warn("displacing the previous command client", "previous", prev.RemoteAddr(), "new", conn.RemoteAddr())
+		prev.Close()
+	}
 	s.log.Info("client connected to command port", "peer", conn.RemoteAddr())
 
 	defer func() {
 		s.mu.Lock()
-		if s.cmdConn == conn {
+		ours := s.cmdConn == conn
+		if ours {
 			s.cmdConn = nil
 		}
 		s.mu.Unlock()
 		conn.Close()
-		s.log.Info("client disconnected from command port")
+		if ours {
+			// Only clean up if we were still the active client; otherwise a
+			// newer connection has already taken over and owns the state.
+			s.hostGone()
+		}
 	}()
 
 	// Commands are carriage-return terminated. Tolerate LF too: some clients
@@ -265,14 +313,62 @@ func (s *Server) handleCommand(ctx context.Context, line string) {
 	}
 }
 
+// hostGone releases everything the departed client was holding.
+//
+// The bug this fixes: a client that crashes mid-session leaves the radio link
+// established, so the far end waits on a station that is no longer listening to
+// anyone and the channel stays occupied. Tearing the link down is the honest
+// response — the conversation genuinely has no other end any more.
+func (s *Server) hostGone() {
+	s.log.Info("command client disconnected; releasing what it held")
+
+	// Stop answering calls: the client that asked us to is gone.
+	s.mu.Lock()
+	s.listen = false
+	dataConn := s.dataConn
+	s.dataConn = nil
+	s.mu.Unlock()
+	s.sess.SetListen(false)
+
+	if dataConn != nil {
+		dataConn.Close()
+	}
+
+	if s.sess.State() == link.StateConnected {
+		s.log.Warn("host disconnected mid-session; tearing down the radio link")
+		go func() {
+			if err := s.sess.Disconnect(); err != nil {
+				s.log.Info("teardown after host loss failed", "err", err)
+			}
+		}()
+	}
+}
+
 // serveData carries session payload in both directions as a raw byte stream.
 func (s *Server) serveData(ctx context.Context, conn net.Conn) {
+	tuneKeepAlive(conn, s.log)
 	s.mu.Lock()
-	if s.dataConn != nil {
-		s.dataConn.Close()
-	}
+	prev := s.dataConn
 	s.dataConn = conn
+	cmdConn := s.cmdConn
 	s.mu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+	// The data stream carries a session's traffic, so it ought to come from
+	// whichever host is issuing the commands. A mismatch is not refused —
+	// clients open the two sockets in their own order and some sit behind
+	// address translation — but it is worth saying out loud, because on a
+	// station bound to anything other than loopback it means someone else is
+	// feeding traffic into this session.
+	if cmdConn != nil {
+		cmdHost, _, _ := net.SplitHostPort(cmdConn.RemoteAddr().String())
+		dataHost, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+		if cmdHost != dataHost {
+			s.log.Warn("data and command connections come from different hosts",
+				"command", cmdHost, "data", dataHost)
+		}
+	}
 
 	defer func() {
 		s.mu.Lock()

@@ -4,4 +4,4 @@
 //     grep -rl '"sterna/' --include='*.go' . | xargs sed -i '' 's|"sterna/|"github.com/<owner>/sterna/|g'
 module sterna
 
-go 1.22
+go 1.23
