@@ -283,3 +283,41 @@ func TestMyCallIsRequired(t *testing.T) {
 		t.Fatal("a session without a callsign must be refused")
 	}
 }
+
+// Sub-nodes are addressed by SSID: a station registers its base callsign plus
+// one per service, and each is a separate destination. The suffix must never be
+// stripped or folded away — that is what keeps the services distinct.
+func TestSSIDsAddressSeparateSubNodes(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller := newStation(t, "N0CALL", ea, false)
+	// The full AX.25-style range, plus the letter suffixes some software uses.
+	answerer := newStation(t, "W1AW", eb, true,
+		"W1AW-1", "W1AW-2", "W1AW-7", "W1AW-15", "W1AW-T", "W1AW-R")
+
+	for _, target := range []string{"W1AW", "W1AW-1", "W1AW-7", "W1AW-15", "W1AW-T"} {
+		if err := caller.sess.Connect(target); err != nil {
+			t.Fatalf("connecting to %s: %v", target, err)
+		}
+		ev := answerer.await(t, EventConnected, 2*time.Second)
+		if ev.CalledAs != target {
+			t.Fatalf("called %s but the station answered as %q — the SSID must be preserved exactly",
+				target, ev.CalledAs)
+		}
+		if err := caller.sess.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		answerer.await(t, EventDisconnected, 2*time.Second)
+	}
+}
+
+// A call to an SSID this station does not carry must go unanswered, or every
+// sub-node would answer for every other one.
+func TestUnregisteredSSIDIsNotAnswered(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller := newStation(t, "N0CALL", ea, false)
+	_ = newStation(t, "W1AW", eb, true, "W1AW-1")
+
+	if err := caller.sess.Connect("W1AW-9"); err == nil {
+		t.Fatal("a station answered for an SSID it does not carry")
+	}
+}
