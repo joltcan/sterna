@@ -5,8 +5,13 @@
 #   .\tnc-terminal.ps1              # data port 8301
 #   .\tnc-terminal.ps1 -Port 8300   # command port
 #
-# Type a line and press Enter to send it (CRLF). Received bytes print as they
-# arrive. Ctrl-C quits.
+# Type a line and press Enter to send it. Backspace edits. Received bytes print
+# as they arrive. Ctrl-C quits.
+#
+# Lines are terminated with a bare CR, which is what the dialect specifies —
+# never CRLF. Clients split their read buffer on CR, so a trailing LF becomes
+# the first byte of the next command. sterna tolerates LF inbound, but other
+# modems do not, so this sends what the protocol actually asks for.
 param(
     [int]$Port = 8301,
     [string]$Address = '127.0.0.1'
@@ -28,10 +33,15 @@ while ($client.Connected) {
     while ([console]::KeyAvailable) {
         $k = [console]::ReadKey($true)
         if ($k.Key -eq 'Enter') {
-            $data = $enc.GetBytes($line + "`r`n")
+            $data = $enc.GetBytes($line + "`r")
             $stream.Write($data, 0, $data.Length)
             Write-Host ''
             $line = ''
+        } elseif ($k.Key -eq 'Backspace') {
+            if ($line.Length -gt 0) {
+                $line = $line.Substring(0, $line.Length - 1)
+                Write-Host -NoNewline "`b `b"
+            }
         } else {
             $line += $k.KeyChar
             Write-Host -NoNewline $k.KeyChar
