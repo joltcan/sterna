@@ -22,6 +22,8 @@ type fakeSession struct {
 	listenCalls []bool
 	connects    []string
 	disconnects int
+	aborts      int
+	callsigns   []string
 	sent        [][]byte
 	state       arq.State
 	events      chan arq.Event
@@ -31,6 +33,18 @@ func newFakeSession() *fakeSession {
 	return &fakeSession{events: make(chan arq.Event, 16)}
 }
 
+func (f *fakeSession) SetCallsigns(mycall string, aliases ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callsigns = append([]string{mycall}, aliases...)
+	return nil
+}
+func (f *fakeSession) Abort() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.aborts++
+	return nil
+}
 func (f *fakeSession) SetListen(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -93,27 +107,25 @@ func start(t *testing.T, sess Session, monitor bool) int {
 	t.Cleanup(cancel)
 	go func() { _ = srv.Run(ctx) }()
 
-	// Wait for the listener to come up.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	return port
+}
+
+// dialCmd connects, retrying until the listener is up. It deliberately does not
+// probe with a throwaway connection: a throwaway is indistinguishable from a
+// real client and would race with one for ownership of the command port.
+func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
 		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
-			c.Close()
-			return port
+			return c, bufio.NewReader(c)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not start: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("server did not start")
-	return 0
-}
-
-func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
-	t.Helper()
-	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c, bufio.NewReader(c)
 }
 
 func send(t *testing.T, c net.Conn, cmd string) {
@@ -187,8 +199,16 @@ func TestNewClientDisplacesTheOldOne(t *testing.T) {
 	sess := newFakeSession()
 	port := start(t, sess, false)
 
-	first, _ := dialCmd(t, port)
+	first, r1 := dialCmd(t, port)
 	defer first.Close()
+	// Wait until the first client is actually registered before dialling the
+	// second: connections are accepted concurrently, so dial order alone does
+	// not determine registration order.
+	send(t, first, "VERSION")
+	if _, err := r1.ReadString('\r'); err != nil {
+		t.Fatal(err)
+	}
+
 	second, r2 := dialCmd(t, port)
 	defer second.Close()
 
@@ -210,7 +230,12 @@ func TestDisplacedClientDoesNotDisturbTheNewSession(t *testing.T) {
 	sess := newFakeSession()
 	port := start(t, sess, false)
 
-	first, _ := dialCmd(t, port)
+	first, r1 := dialCmd(t, port)
+	send(t, first, "VERSION")
+	if _, err := r1.ReadString('\r'); err != nil {
+		t.Fatal(err)
+	}
+
 	second, r2 := dialCmd(t, port)
 	defer second.Close()
 	send(t, second, "LISTEN ON")
@@ -276,3 +301,46 @@ func TestDataPortForwardsToTheSession(t *testing.T) {
 }
 
 var _ Session = (*arq.Session)(nil)
+
+// Clients register a node callsign plus one per application and route an
+// inbound session by which one was called; accepting only the first would make
+// a node answer on its own call and silently drop every application.
+func TestMycallRegistersEveryCallsign(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "MYCALL W1AW W1AW-RMS W1AW-CHAT")
+	expect(t, r, "OK")
+
+	sess.mu.Lock()
+	got := append([]string(nil), sess.callsigns...)
+	sess.mu.Unlock()
+	if len(got) != 3 || got[0] != "W1AW" || got[2] != "W1AW-CHAT" {
+		t.Fatalf("callsigns = %v; want all three registered", got)
+	}
+}
+
+// ABORT is a dirty disconnect and must not be a graceful one.
+func TestAbortIsDistinctFromDisconnect(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "ABORT")
+	expect(t, r, "OK")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		aborts, disconnects := sess.aborts, sess.disconnects
+		sess.mu.Unlock()
+		if aborts == 1 && disconnects == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("ABORT should have aborted, not disconnected")
+}

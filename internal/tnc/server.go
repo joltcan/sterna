@@ -55,9 +55,11 @@ func DefaultConfig() Config {
 // rather than the concrete type keeps the host protocol testable without a
 // radio, which is most of what makes this layer reviewable.
 type Session interface {
+	SetCallsigns(mycall string, aliases ...string) error
 	SetListen(on bool)
 	Connect(dst string) error
 	Disconnect() error
+	Abort() error
 	Send(data []byte) error
 	Outbound() int
 	State() arq.State
@@ -219,13 +221,23 @@ func (s *Server) handleCommand(ctx context.Context, line string) {
 
 	switch verb {
 	case "MYCALL":
+		// Clients register several callsigns — a node callsign plus one per
+		// application — and route an inbound session by which one was called.
+		// Accepting only the first would make a node answer on its own call and
+		// silently drop every application.
 		if len(args) == 0 {
 			s.reply("WRONG")
 			return
 		}
+		if err := s.sess.SetCallsigns(args[0], args[1:]...); err != nil {
+			s.log.Warn("refused MYCALL", "err", err)
+			s.reply("WRONG")
+			return
+		}
 		s.mu.Lock()
-		s.mycall = strings.ToUpper(args[0])
+		s.mycall = args[0]
 		s.mu.Unlock()
+		s.log.Info("station callsigns set", "mycall", args[0], "aliases", args[1:])
 		s.reply("OK")
 
 	case "LISTEN":
@@ -271,8 +283,10 @@ func (s *Server) handleCommand(ctx context.Context, line string) {
 		go func() { _ = s.sess.Disconnect() }()
 
 	case "ABORT":
+		// A dirty disconnect: drop the queue, transmit nothing, let the far end
+		// time out. That is the documented difference from DISCONNECT.
 		s.reply("OK")
-		go func() { _ = s.sess.Disconnect() }()
+		go func() { _ = s.sess.Abort() }()
 
 	case "VERSION":
 		// The reply must begin with the word VERSION, because clients strip
@@ -438,8 +452,11 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				// session is theirs by matching their own callsign against a
 				// specific position, so this order is load-bearing.
 				if ev.Inbound {
-					s.reply("PENDING")
-					s.reply(fmt.Sprintf("CONNECTED %s %s %d", ev.Peer, me, bw))
+					called := ev.CalledAs
+					if called == "" {
+						called = me
+					}
+					s.reply(fmt.Sprintf("CONNECTED %s %s %d", ev.Peer, called, bw))
 				} else {
 					s.reply(fmt.Sprintf("CONNECTED %s %s %d", me, ev.Peer, bw))
 				}
@@ -447,6 +464,13 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply("DISCONNECTED")
 			case arq.EventData:
 				s.writeData(ev.Data)
+			case arq.EventPending:
+				// Tells the host to pause scanning while a call is answered.
+				s.reply("PENDING")
+			case arq.EventCancelPending:
+				// The release half of that lock: without it a scanning node
+				// stays parked for several intervals after every failed call.
+				s.reply(fmt.Sprintf("CANCELPENDING %s", ev.Peer))
 			case arq.EventBusy:
 				if ev.Busy {
 					s.reply("BUSY ON")
