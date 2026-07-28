@@ -1,0 +1,109 @@
+# AI assistance policy
+
+This project uses AI assistance and says so plainly. This document states what
+was assisted, what that means for provenance and licensing, how AI-assisted
+contributions from others are handled, and how to contribute without touching
+AI-assisted code at all.
+
+Short version: **the protocol specification is the normative artifact, and this
+code is a reference implementation of it.** Anyone may implement the protocol
+independently, under any licence, without reading a line of this repository.
+
+## What was AI-assisted
+
+The initial scaffold of this codebase — package layout, the bring-up FSK
+waveform, the PTT and audio backends, the link layer and the host-protocol
+server — was written with substantial assistance from a large language model
+(Claude), directed, reviewed, corrected and tested by a human maintainer.
+
+The research behind the design was likewise AI-assisted: surveying the
+proprietary modem this project replaces, reviewing comparable open
+implementations, and checking regulatory requirements across jurisdictions.
+Sources are cited in the design documents so that every factual claim can be
+checked against its primary source rather than taken on trust.
+
+We do not publish a percentage. Any number we gave would be unfalsifiable and
+would invite an argument about the number rather than about the code.
+
+## What the maintainer warrants
+
+- Every line in this repository has been read, understood and tested by a human
+  who takes responsibility for it.
+- Sign-off under the Developer Certificate of Origin is made by humans only. An
+  AI agent never signs off, because only a person can make the DCO's
+  certification.
+- Where code was AI-assisted, commits carry an `Assisted-by:` trailer. The
+  responsibility stays with the human author; the trailer records the tool.
+
+There is one limitation we state rather than paper over: a model's output is
+derived from training data the maintainer cannot inspect, so no one can
+certify by inspection alone that generated code is free of material under an
+incompatible licence. We mitigate this rather than ignore it — see below — but
+we do not claim certainty we do not have.
+
+## Licence hygiene
+
+This project is Apache-2.0 and links against permissively licensed code. The
+specific hazard in this domain is that the public corpus of amateur-radio DSP
+is small and dominated by GPL implementations, so accidental absorption of
+GPL-licensed code would be a serious problem, not a cosmetic one.
+
+Accordingly:
+
+- Similarity scanning against the major open amateur-radio DSP projects is part
+  of the release process, and its results are recorded here.
+- The waveform is designed from published literature and documented in the
+  specification before it is implemented, so the implementation follows a
+  written design rather than reproducing someone else's code.
+- Any report of resemblance to existing licensed code will be investigated and,
+  if substantiated, the affected code will be removed and rewritten.
+
+We do not describe this project or its specification as "clean-room". It is not
+one, and the term has a specific legal meaning this process does not meet.
+
+## Contributions from others
+
+AI-assisted contributions are welcome, under four rules:
+
+1. **Disclose substantial assistance.** Add an `Assisted-by:` trailer to the
+   commit. Do not use `Co-authored-by:` for a tool — configure your editor or
+   agent accordingly, since several emit it by default.
+2. **Understand your own code.** You must be able to answer review questions
+   about your change without going back to the agent. Using a model to reach
+   that understanding is fine; submitting code you do not understand is not.
+3. **No unattended agents.** No automated pull requests, and no AI-generated
+   issue reports or review comments presented as your own words. Review time is
+   the scarcest resource this project has.
+4. **Worth more than the review it costs.** This applies to every contribution,
+   AI-assisted or not.
+
+Banning AI assistance from contributors while using it ourselves would be both
+dishonest and unenforceable, so we do not.
+
+## Contributing without touching AI-assisted code
+
+Several people object to AI-generated code on grounds that careful review does
+not address. That position is respected here, and it is not a reason to be shut
+out. These contributions are first-class and need no contact with the codebase:
+
+- **Specification review.** The protocol is the contract; errors there matter
+  more than errors in any implementation.
+- **Test vectors and conformance tests.** Byte-exact vectors define correct
+  behaviour independently of any implementation.
+- **An independent implementation.** Build one from the specification, in any
+  language, under any licence. Interoperability between independent
+  implementations is the strongest possible evidence that the specification is
+  correct and complete — and it is the project's best insurance against its own
+  code.
+- **On-air testing and measurement.** Reports of what actually happens on real
+  radios, over real paths.
+- **Documentation, hardware notes, and packaging.**
+
+If you would like the specification to be sufficient for a truly independent
+implementation and find it is not, that is a bug in the specification. Report
+it and it will be fixed.
+
+## Changes to this policy
+
+This policy will change as norms and law develop. Material changes will be
+recorded in the repository history rather than silently edited.

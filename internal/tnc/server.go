@@ -1,0 +1,387 @@
+// Package tnc speaks the de-facto TNC-over-TCP dialect that Winlink Express,
+// Pat, BPQ32 and VarAC already use to drive a soundcard modem.
+//
+// Those clients contain no modem code at all: they open a command socket and a
+// data socket, exchange short plain-text commands, and stream session data.
+// Implementing the same dialect is what lets an entirely different waveform
+// inherit the existing client ecosystem without asking anyone to patch
+// anything. The dialect is a compatibility interface, not a disguise — see the
+// VERSION handling below and docs/TNC.md.
+//
+// Security note: the command socket can key a transmitter and set the station
+// callsign, so it binds to the loopback interface unless explicitly told
+// otherwise. Exposing it to a network without authentication would let anyone
+// transmit under the operator's licence.
+package tnc
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tern/internal/link"
+)
+
+// Config configures the host interface.
+type Config struct {
+	// Bind is the address the listeners bind to. Defaults to 127.0.0.1.
+	Bind string
+	// CommandPort is the control socket; DataPort carries session data and is
+	// conventionally CommandPort+1.
+	CommandPort int
+	DataPort    int
+	// Version is reported to clients. It deliberately identifies this software
+	// by name so that no operator or directory can mistake it for another mode.
+	Version string
+}
+
+// DefaultConfig returns the conventional ports, bound to loopback.
+func DefaultConfig() Config {
+	return Config{Bind: "127.0.0.1", CommandPort: 8300, DataPort: 8301, Version: "tern 0.1.0"}
+}
+
+// Server exposes a link.Session over the TNC dialect.
+type Server struct {
+	cfg  Config
+	sess *link.Session
+	log  *slog.Logger
+
+	mu        sync.Mutex
+	cmdConn   net.Conn
+	dataConn  net.Conn
+	mycall    string
+	listen    bool
+	lastBuf   int
+	bandwidth int
+}
+
+// New creates a server bound to a session.
+func New(cfg Config, sess *link.Session, logger *slog.Logger) *Server {
+	if cfg.Bind == "" {
+		cfg.Bind = "127.0.0.1"
+	}
+	if cfg.CommandPort == 0 {
+		cfg.CommandPort = 8300
+	}
+	if cfg.DataPort == 0 {
+		cfg.DataPort = cfg.CommandPort + 1
+	}
+	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: 2300, lastBuf: -1}
+}
+
+// Run serves until ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	cmdLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.CommandPort))
+	if err != nil {
+		return fmt.Errorf("tnc: command port: %w", err)
+	}
+	defer cmdLn.Close()
+	dataLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.DataPort))
+	if err != nil {
+		return fmt.Errorf("tnc: data port: %w", err)
+	}
+	defer dataLn.Close()
+
+	s.log.Info("host interface ready",
+		"command", cmdLn.Addr().String(), "data", dataLn.Addr().String())
+	if s.cfg.Bind != "127.0.0.1" && s.cfg.Bind != "localhost" && s.cfg.Bind != "::1" {
+		s.log.Warn("command port is reachable beyond this machine; anyone who can "+
+			"reach it can transmit under your callsign", "bind", s.cfg.Bind)
+	}
+
+	go s.acceptLoop(ctx, cmdLn, s.serveCommand)
+	go s.acceptLoop(ctx, dataLn, s.serveData)
+	go s.pumpEvents(ctx)
+
+	<-ctx.Done()
+	return nil
+}
+
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(context.Context, net.Conn)) {
+	go func() { <-ctx.Done(); ln.Close() }()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go handle(ctx, conn)
+	}
+}
+
+// serveCommand handles the control socket. One client at a time, matching how
+// the clients themselves behave.
+func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
+	s.mu.Lock()
+	if s.cmdConn != nil {
+		s.cmdConn.Close()
+	}
+	s.cmdConn = conn
+	// Reset the BUFFER de-duplication latch: a reconnecting client has never
+	// seen a BUFFER value, and clients block waiting for one before they will
+	// send or finish sending data.
+	s.lastBuf = -1
+	s.mu.Unlock()
+	s.log.Info("client connected to command port", "peer", conn.RemoteAddr())
+
+	defer func() {
+		s.mu.Lock()
+		if s.cmdConn == conn {
+			s.cmdConn = nil
+		}
+		s.mu.Unlock()
+		conn.Close()
+		s.log.Info("client disconnected from command port")
+	}()
+
+	// Commands are carriage-return terminated. Tolerate LF too: some clients
+	// and every human with a telnet session send it.
+	r := bufio.NewReader(conn)
+	for {
+		line, err := r.ReadString('\r')
+		if err != nil {
+			return
+		}
+		cmd := strings.TrimSpace(strings.Trim(line, "\r\n"))
+		if cmd == "" {
+			continue
+		}
+		s.log.Debug("command", "line", cmd)
+		s.handleCommand(ctx, cmd)
+	}
+}
+
+func (s *Server) handleCommand(ctx context.Context, line string) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return
+	}
+	verb := strings.ToUpper(fields[0])
+	args := fields[1:]
+
+	switch verb {
+	case "MYCALL":
+		if len(args) == 0 {
+			s.reply("WRONG")
+			return
+		}
+		s.mu.Lock()
+		s.mycall = strings.ToUpper(args[0])
+		s.mu.Unlock()
+		s.reply("OK")
+
+	case "LISTEN":
+		if len(args) == 0 {
+			s.reply("WRONG")
+			return
+		}
+		on := !strings.EqualFold(args[0], "OFF")
+		s.mu.Lock()
+		s.listen = on
+		s.mu.Unlock()
+		s.sess.SetListen(on)
+		s.reply("OK")
+
+	case "CONNECT":
+		// "CONNECT <mycall> <target>" is the form the clients send.
+		if len(args) < 2 {
+			s.reply("WRONG")
+			return
+		}
+		target := strings.ToUpper(args[1])
+		s.reply("OK")
+		go func() {
+			if err := s.sess.Connect(target); err != nil {
+				s.log.Info("connect failed", "target", target, "err", err)
+				s.reply("DISCONNECTED")
+			}
+		}()
+
+	case "DISCONNECT":
+		s.reply("OK")
+		go func() { _ = s.sess.Disconnect() }()
+
+	case "ABORT":
+		s.reply("OK")
+		go func() { _ = s.sess.Disconnect() }()
+
+	case "VERSION":
+		// The reply must begin with the word VERSION, because clients strip
+		// that prefix to read the rest. Everything after it names this software
+		// honestly: an operator reading the string, or a directory listing a
+		// node, must be able to tell what is really on the air.
+		s.reply("VERSION " + s.cfg.Version)
+
+	case "CLEANTXBUFFER":
+		// Sent by BPQ32 immediately before DISCONNECT to drop queued traffic.
+		s.reply("OK")
+
+	case "PUBLIC", "CHAT", "CWID", "CQFRAME", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
+		// Accepted for client compatibility. Compression and bandwidth are
+		// properties of a waveform this modem does not have yet; accepting the
+		// command without acting on it keeps clients happy and is recorded
+		// honestly in docs/TNC.md rather than pretended otherwise.
+		s.reply("OK")
+
+	case "BUFFER":
+		s.reply(fmt.Sprintf("BUFFER %d", s.sess.Outbound()))
+
+	default:
+		// Bandwidth commands are spelled BW2300, BW500 and so on, with no
+		// space. We record the value and report it back in CONNECTED, even
+		// though this waveform does not yet offer a choice of bandwidths.
+		if strings.HasPrefix(verb, "BW") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(verb, "BW")); err == nil {
+				s.mu.Lock()
+				s.bandwidth = n
+				s.mu.Unlock()
+				s.reply("OK")
+				return
+			}
+		}
+		s.log.Debug("unsupported command", "verb", verb)
+		s.reply("WRONG")
+	}
+}
+
+// serveData carries session payload in both directions as a raw byte stream.
+func (s *Server) serveData(ctx context.Context, conn net.Conn) {
+	s.mu.Lock()
+	if s.dataConn != nil {
+		s.dataConn.Close()
+	}
+	s.dataConn = conn
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if s.dataConn == conn {
+			s.dataConn = nil
+		}
+		s.mu.Unlock()
+		conn.Close()
+	}()
+
+	buf := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			if err := s.sess.Send(chunk); err != nil {
+				s.log.Info("send failed", "err", err)
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				s.log.Debug("data connection closed", "err", err)
+			}
+			return
+		}
+	}
+}
+
+// pumpEvents turns link events into the dialect's asynchronous notifications.
+func (s *Server) pumpEvents(ctx context.Context) {
+	bufTicker := time.NewTicker(500 * time.Millisecond)
+	defer bufTicker.Stop()
+	// Clients expect a periodic sign of life on an otherwise idle socket.
+	aliveTicker := time.NewTicker(60 * time.Second)
+	defer aliveTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+
+		case <-aliveTicker.C:
+			s.reply("IAMALIVE")
+
+		case <-bufTicker.C:
+			// Clients poll progress through BUFFER; report it when it changes.
+			n := s.sess.Outbound()
+			s.mu.Lock()
+			changed := n != s.lastBuf
+			s.lastBuf = n
+			s.mu.Unlock()
+			if changed {
+				s.reply(fmt.Sprintf("BUFFER %d", n))
+			}
+
+		case ev, ok := <-s.sess.Events():
+			if !ok {
+				return
+			}
+			switch ev.Kind {
+			case link.EventConnected:
+				s.mu.Lock()
+				me, bw := s.mycall, s.bandwidth
+				s.mu.Unlock()
+				// Callsigns are reported in call order: the calling station
+				// first, the called station second. Clients decide whether a
+				// session is theirs by matching their own callsign against a
+				// specific position, so this order is load-bearing.
+				if ev.Inbound {
+					s.reply("PENDING")
+					s.reply(fmt.Sprintf("CONNECTED %s %s %d", ev.Peer, me, bw))
+				} else {
+					s.reply(fmt.Sprintf("CONNECTED %s %s %d", me, ev.Peer, bw))
+				}
+			case link.EventDisconnected:
+				s.reply("DISCONNECTED")
+			case link.EventData:
+				s.writeData(ev.Data)
+			case link.EventBusy:
+				if ev.Busy {
+					s.reply("BUSY ON")
+				} else {
+					s.reply("BUSY OFF")
+				}
+			case link.EventStatus:
+				s.reply(ev.Text)
+			}
+		}
+	}
+}
+
+// SetPTT reports transmitter state to the host, which some clients forward to
+// their own rig control.
+func (s *Server) SetPTT(on bool) {
+	if on {
+		s.reply("PTT ON")
+	} else {
+		s.reply("PTT OFF")
+	}
+}
+
+func (s *Server) reply(msg string) {
+	s.mu.Lock()
+	conn := s.cmdConn
+	s.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, msg+"\r"); err != nil {
+		s.log.Debug("command write failed", "err", err)
+	}
+}
+
+func (s *Server) writeData(b []byte) {
+	s.mu.Lock()
+	conn := s.dataConn
+	s.mu.Unlock()
+	if conn == nil {
+		s.log.Warn("received data but no client is attached to the data port", "bytes", len(b))
+		return
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if _, err := conn.Write(b); err != nil {
+		s.log.Info("data write failed", "err", err)
+	}
+}

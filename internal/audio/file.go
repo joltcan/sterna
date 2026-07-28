@@ -1,0 +1,153 @@
+package audio
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"sync"
+)
+
+// The wav and null backends exist so the modem can run with no sound hardware
+// at all: unit tests, CI, and the offline channel simulator all drive the same
+// code paths the radio does. Being able to reproduce a decode failure from a
+// recorded file is worth a lot when the alternative is debugging on a hilltop.
+
+type wavDevice struct {
+	cfg Config
+	mu  sync.Mutex
+	out *os.File
+}
+
+func openWAV(cfg Config) (Device, error) {
+	if cfg.Capture == "" && cfg.Playback == "" {
+		return nil, fmt.Errorf("audio: wav backend needs a capture and/or playback file path")
+	}
+	return &wavDevice{cfg: cfg}, nil
+}
+
+func (d *wavDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	samples, err := ReadWAV(d.cfg.Capture)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan []int16, 4)
+	go func() {
+		defer close(out)
+		for off := 0; off < len(samples); off += d.cfg.ChunkSamples {
+			end := off + d.cfg.ChunkSamples
+			if end > len(samples) {
+				end = len(samples)
+			}
+			select {
+			case out <- samples[off:end]:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (d *wavDevice) Play(samples []int16) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cfg.Playback == "" {
+		return nil
+	}
+	return WriteWAV(d.cfg.Playback, samples)
+}
+
+func (d *wavDevice) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.out != nil {
+		return d.out.Close()
+	}
+	return nil
+}
+
+func (d *wavDevice) String() string {
+	return fmt.Sprintf("wav in=%s out=%s", d.cfg.Capture, d.cfg.Playback)
+}
+
+type nullDevice struct{ cfg Config }
+
+func openNull(cfg Config) Device { return &nullDevice{cfg: cfg} }
+
+func (d *nullDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	out := make(chan []int16)
+	go func() {
+		<-ctx.Done()
+		close(out)
+	}()
+	return out, nil
+}
+func (d *nullDevice) Play([]int16) error { return nil }
+func (d *nullDevice) Close() error       { return nil }
+func (d *nullDevice) String() string     { return "null" }
+
+// WriteWAV writes mono 16-bit PCM at SampleRate.
+func WriteWAV(path string, samples []int16) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	dataLen := uint32(len(samples) * 2)
+	hdr := []any{
+		[4]byte{'R', 'I', 'F', 'F'}, uint32(36 + dataLen),
+		[4]byte{'W', 'A', 'V', 'E'},
+		[4]byte{'f', 'm', 't', ' '}, uint32(16),
+		uint16(1), uint16(1), uint32(SampleRate), uint32(SampleRate * 2), uint16(2), uint16(16),
+		[4]byte{'d', 'a', 't', 'a'}, dataLen,
+	}
+	for _, v := range hdr {
+		if err := binary.Write(f, binary.LittleEndian, v); err != nil {
+			return err
+		}
+	}
+	return binary.Write(f, binary.LittleEndian, samples)
+}
+
+// ReadWAV reads a mono 16-bit PCM file. It is intentionally strict: anything
+// other than the format we write is a configuration mistake worth reporting
+// rather than silently misinterpreting as audio.
+func ReadWAV(path string) ([]int16, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 44 || string(raw[0:4]) != "RIFF" || string(raw[8:12]) != "WAVE" {
+		return nil, fmt.Errorf("audio: %s is not a RIFF/WAVE file", path)
+	}
+	// Walk the chunk list rather than assuming a 44-byte header.
+	pos := 12
+	var channels, bits uint16
+	for pos+8 <= len(raw) {
+		id := string(raw[pos : pos+4])
+		size := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
+		body := pos + 8
+		if body+size > len(raw) {
+			size = len(raw) - body
+		}
+		switch id {
+		case "fmt ":
+			if size >= 16 {
+				channels = binary.LittleEndian.Uint16(raw[body+2 : body+4])
+				bits = binary.LittleEndian.Uint16(raw[body+14 : body+16])
+			}
+		case "data":
+			if channels != 1 || bits != 16 {
+				return nil, fmt.Errorf("audio: %s must be mono 16-bit (got %d channels, %d bits)", path, channels, bits)
+			}
+			return bytesToSamples(raw[body : body+size]), nil
+		}
+		pos = body + size
+		if size%2 == 1 {
+			pos++ // chunks are word-aligned
+		}
+	}
+	return nil, fmt.Errorf("audio: %s has no data chunk", path)
+}

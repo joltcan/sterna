@@ -1,0 +1,33 @@
+# Access rules for radio interfaces used by tern.
+#
+# Install:
+#   sudo cp 99-tern.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   then unplug and replug the interface
+#
+# HID devices are root-only by default, which is why CM108-style PTT fails with
+# "permission denied" until these rules exist. Serial PTT needs group access to
+# the tty instead: on Debian and Raspberry Pi OS that is the "dialout" group
+# (sudo usermod -aG dialout $USER), on Arch it is "uucp".
+
+# C-Media CM108/CM119 family and the many USB sound fobs built on them.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d8c", GROUP="audio", MODE="0660"
+
+# SSS/JMTek clones of the same design.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0c76", GROUP="audio", MODE="0660"
+
+# AIOC (All-In-One-Cable). It emulates a CM108 on its HID interface and also
+# offers serial PTT on its CDC interface, so both subsystems are covered.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", GROUP="audio", MODE="0660"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", GROUP="audio", MODE="0660"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", GROUP="dialout", MODE="0660"
+
+# Digirig Mobile: a CP2102N serial bridge (PTT via RTS) alongside a CM108 audio
+# codec. Its HID pin is not wired to anything, so serial is the only PTT path.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", GROUP="dialout", MODE="0660"
+
+# ModemManager probes new serial devices by writing to them, which keys the
+# transmitter and, on the AIOC, drops PTT mid-transmission. Keep it away from
+# radio interfaces.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ENV{ID_MM_DEVICE_IGNORE}="1"

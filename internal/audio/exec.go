@@ -1,0 +1,187 @@
+package audio
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
+)
+
+// commandSet builds the capture and playback command lines for one host audio
+// system. Keeping this as data rather than code makes it easy to add backends
+// (pipewire's pw-cat, ffmpeg, a Windows tool) without touching the plumbing.
+type commandSet struct {
+	name string
+	// capture returns a command that writes raw S16LE mono to stdout forever.
+	capture func(device string) *exec.Cmd
+	// play returns a command that reads raw S16LE mono from stdin and exits
+	// once it has been played.
+	play func(device string) *exec.Cmd
+	// hint is shown when the tool is missing.
+	hint string
+}
+
+var alsaCommands = commandSet{
+	name: "alsa",
+	capture: func(device string) *exec.Cmd {
+		args := []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
+		if device != "" {
+			args = append(args, "-D", device)
+		}
+		return exec.Command("arecord", args...)
+	},
+	play: func(device string) *exec.Cmd {
+		args := []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
+		if device != "" {
+			args = append(args, "-D", device)
+		}
+		return exec.Command("aplay", args...)
+	},
+	hint: "install alsa-utils (Debian/Raspberry Pi OS: apt install alsa-utils)",
+}
+
+var soxCommands = commandSet{
+	name: "sox",
+	capture: func(device string) *exec.Cmd {
+		args := []string{"-q", "-d", "-t", "raw", "-b", "16", "-e", "signed-integer",
+			"-r", fmt.Sprint(SampleRate), "-c", "1", "-"}
+		cmd := exec.Command("rec", args...)
+		if device != "" {
+			cmd.Env = append(cmd.Environ(), "AUDIODEV="+device)
+		}
+		return cmd
+	},
+	play: func(device string) *exec.Cmd {
+		args := []string{"-q", "-t", "raw", "-b", "16", "-e", "signed-integer",
+			"-r", fmt.Sprint(SampleRate), "-c", "1", "-"}
+		cmd := exec.Command("play", args...)
+		if device != "" {
+			cmd.Env = append(cmd.Environ(), "AUDIODEV="+device)
+		}
+		return cmd
+	},
+	hint: "install sox (macOS: brew install sox, Debian: apt install sox)",
+}
+
+type execDevice struct {
+	cfg  Config
+	cmds commandSet
+
+	mu       sync.Mutex
+	captured *exec.Cmd
+	closed   bool
+}
+
+func openExec(cfg Config, cmds commandSet) (Device, error) {
+	// Fail at startup rather than at the first transmission.
+	probe := cmds.play("").Path
+	if probe == "" {
+		return nil, fmt.Errorf("audio: %s backend unavailable: %s", cmds.name, cmds.hint)
+	}
+	if _, err := exec.LookPath(cmds.play("").Args[0]); err != nil {
+		return nil, fmt.Errorf("audio: %s backend needs %q: %s", cmds.name, cmds.play("").Args[0], cmds.hint)
+	}
+	return &execDevice{cfg: cfg, cmds: cmds}, nil
+}
+
+func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	cmd := d.cmds.capture(d.cfg.Capture)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("audio: starting capture: %w", err)
+	}
+	d.mu.Lock()
+	d.captured = cmd
+	d.mu.Unlock()
+
+	out := make(chan []int16, 8)
+	go func() {
+		defer close(out)
+		defer func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+		buf := make([]byte, d.cfg.ChunkSamples*2)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			n, err := io.ReadFull(stdout, buf)
+			if n > 0 {
+				chunk := bytesToSamples(buf[:n&^1])
+				select {
+				case out <- chunk:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (d *execDevice) Play(samples []int16) error {
+	d.mu.Lock()
+	closed := d.closed
+	d.mu.Unlock()
+	if closed {
+		return fmt.Errorf("audio: device closed")
+	}
+	cmd := d.cmds.play(d.cfg.Playback)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("audio: starting playback: %w", err)
+	}
+	if _, err := stdin.Write(samplesToBytes(samples)); err != nil {
+		stdin.Close()
+		_ = cmd.Wait()
+		return fmt.Errorf("audio: writing playback samples: %w", err)
+	}
+	// Closing stdin lets the player drain and exit; Wait then gives us an
+	// honest "the audio has been played" signal, which is what PTT timing
+	// depends on.
+	if err := stdin.Close(); err != nil {
+		_ = cmd.Wait()
+		return err
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("audio: playback failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func (d *execDevice) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	if d.captured != nil && d.captured.Process != nil {
+		_ = d.captured.Process.Kill()
+	}
+	return nil
+}
+
+func (d *execDevice) String() string {
+	cap, play := d.cfg.Capture, d.cfg.Playback
+	if cap == "" {
+		cap = "default"
+	}
+	if play == "" {
+		play = "default"
+	}
+	return fmt.Sprintf("%s in=%s out=%s @%d Hz", d.cmds.name, cap, play, SampleRate)
+}

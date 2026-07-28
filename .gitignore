@@ -1,0 +1,5 @@
+tern
+/tern
+*.wav
+*.dat
+.DS_Store

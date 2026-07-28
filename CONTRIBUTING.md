@@ -1,0 +1,73 @@
+# Contributing
+
+Thanks for looking. This project is early: the protocol is not frozen, the Go
+API is not stable, and the waveform in the tree today is a placeholder for
+bringing hardware up rather than the one the project is aiming at. That means
+your input can still change the design, which is the best time to offer it.
+
+## What is most useful right now
+
+1. **Design and specification review.** The protocol is the contract; a mistake
+   there outlives every implementation.
+2. **Hardware reports.** What interface and radio do you have, what worked, and
+   what did not? Transmit/receive turnaround, audio levels and deviation vary
+   enormously between radios and we are building a public matrix.
+3. **On-air and bench testing**, especially against other modes on identical
+   hardware. Honest numbers, including unflattering ones.
+4. **Code**, once the structural work below settles.
+
+You do not need a radio to contribute. The waveform can be exercised entirely
+in software (`tern selftest`), and the test suite runs with no hardware at all.
+
+## Developer Certificate of Origin
+
+All commits require a `Signed-off-by` line certifying the
+[DCO 1.1](https://developercertificate.org/):
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+`git commit -s` adds it. There is no CLA: we ask for no rights beyond the
+project's licence, and we ask for no paperwork.
+
+Your sign-off means you take responsibility for the entire contents of the
+patch, including any part that was generated or assisted by an AI tool. **AI
+agents must not add `Signed-off-by` lines** — only a human can make that
+certification. If a tool assisted, add an `Assisted-by:` trailer as well. See
+[AI_POLICY.md](AI_POLICY.md), which also describes several ways to contribute
+that involve no AI-assisted code at all.
+
+## Before you send a change
+
+```bash
+gofmt -l .              # must print nothing
+go vet ./...
+go test -race ./...
+```
+
+There are no external dependencies and it should stay that way: the project
+must build with plain `go build` on a fresh Raspberry Pi with no system
+libraries installed. If a change needs a dependency, raise it first.
+
+## Things worth knowing about this codebase
+
+- **Transmitting is a licensed activity.** Code that keys a transmitter is held
+  to a higher standard than the rest. Failure paths must end with the
+  transmitter unkeyed, station identification is not optional or configurable
+  away, and carrier sense before transmitting is not a feature to be disabled.
+- **The host interface is a compatibility shim, not a disguise.** This modem
+  speaks an existing TNC dialect so existing clients work unchanged, but it
+  must never claim to be another mode. Anything a human or a directory can see
+  identifies this software honestly.
+- **A bad decode must be silent, never wrong.** Everything above the waveform
+  trusts that a delivered frame is one that was actually sent.
+- **Comments explain constraints, not mechanics.** Prefer recording why a value
+  is what it is — a regulatory limit, a hardware quirk, a measured figure —
+  over restating what the code does.
+
+## Reporting security issues
+
+Please report anything that could cause unintended transmission, allow a remote
+station to influence the host, or expose the operator to liability, privately
+first. See [SECURITY.md](SECURITY.md).

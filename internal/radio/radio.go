@@ -1,0 +1,215 @@
+// Package radio couples an audio device, a PTT keyer and a waveform into one
+// half-duplex transceiver.
+//
+// It owns the transmit timing rules that protect both the channel and the
+// hardware: wait for a clear channel, key, wait out the radio's transmit ramp,
+// send, then unkey promptly. Those rules live here rather than in the link
+// layer so that every frame type — data, acknowledgements, identification —
+// gets them for free.
+package radio
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"math/rand"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"tern/internal/audio"
+	"tern/internal/phy"
+	"tern/internal/ptt"
+)
+
+// Config describes the local station's radio interface.
+type Config struct {
+	// TXDelay is how long to hold PTT before sending audio, covering the
+	// radio's PLL lock and PA ramp. 100 ms is the usual gateway setting;
+	// handhelds and VOX interfaces often need more.
+	TXDelay time.Duration
+	// TXTail is a short delay after the audio ends, before unkeying.
+	TXTail time.Duration
+	// BusyThreshold is the receive level (0..1) above which the channel counts
+	// as occupied.
+	BusyThreshold float64
+	// SlotTime and Persistence implement p-persistent CSMA: on a busy channel,
+	// wait a slot, then transmit with probability Persistence. This is what
+	// keeps several stations from colliding repeatedly on a shared frequency.
+	SlotTime    time.Duration
+	Persistence float64
+	// MaxTransmit caps a single transmission, protecting the radio's PA and
+	// honouring transmit-time limits.
+	MaxTransmit time.Duration
+}
+
+// DefaultConfig returns settings that are safe on typical VHF hardware.
+func DefaultConfig() Config {
+	return Config{
+		TXDelay:       150 * time.Millisecond,
+		TXTail:        30 * time.Millisecond,
+		BusyThreshold: 0.02,
+		SlotTime:      100 * time.Millisecond,
+		Persistence:   0.5,
+		MaxTransmit:   10 * time.Second,
+	}
+}
+
+// Radio is a half-duplex transceiver.
+type Radio struct {
+	cfg   Config
+	dev   audio.Device
+	key   ptt.Keyer
+	modem phy.Modem
+	rx    phy.Receiver
+
+	mu           sync.Mutex
+	transmitting bool
+
+	// The demodulator is owned exclusively by the capture goroutine. Other
+	// goroutines never touch it: the level is published here as an atomic
+	// snapshot, and a reset is requested by flag rather than called directly.
+	level     atomic.Uint64 // float64 bits
+	resetWant atomic.Bool
+
+	frames chan []byte
+	rng    *rand.Rand
+	onPTT  func(bool)
+}
+
+// New builds a Radio. onPTT, if set, is called whenever the transmitter is
+// keyed or unkeyed — the TNC dialect forwards this to the client so hosts that
+// do their own rig control can follow along.
+func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT func(bool)) *Radio {
+	return &Radio{
+		cfg:    cfg,
+		dev:    dev,
+		key:    key,
+		modem:  modem,
+		rx:     modem.NewReceiver(),
+		frames: make(chan []byte, 32),
+		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
+		onPTT:  onPTT,
+	}
+}
+
+// Start begins receiving. Frames appear on Frames() until ctx is cancelled.
+func (r *Radio) Start(ctx context.Context) error {
+	stream, err := r.dev.Capture(ctx)
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer close(r.frames)
+		for chunk := range stream {
+			// Ignore audio captured while we are transmitting: on many
+			// interfaces our own signal leaks back into the capture side, and
+			// decoding our own frames would confuse the link layer.
+			r.mu.Lock()
+			tx := r.transmitting
+			r.mu.Unlock()
+			if tx {
+				continue
+			}
+			if r.resetWant.Swap(false) {
+				r.rx.Reset()
+			}
+			frames := r.rx.Process(chunk)
+			r.level.Store(math.Float64bits(r.rx.Level()))
+			for _, f := range frames {
+				select {
+				case r.frames <- f:
+				case <-ctx.Done():
+					return
+				default:
+					// A full queue means the link layer is not keeping up.
+					// Dropping is better than blocking the receiver.
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+// Frames returns received frames.
+func (r *Radio) Frames() <-chan []byte { return r.frames }
+
+// Busy reports whether the channel currently sounds occupied.
+func (r *Radio) Busy() bool { return r.Level() > r.cfg.BusyThreshold }
+
+// Level exposes the most recent receive level for status reporting.
+func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
+
+// Send transmits one frame, waiting for a clear channel first.
+func (r *Radio) Send(ctx context.Context, payload []byte) error {
+	if d := r.modem.FrameDuration(len(payload)); r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
+		return fmt.Errorf("radio: frame of %d bytes would transmit for %s, over the %s limit",
+			len(payload), d.Round(time.Millisecond), r.cfg.MaxTransmit)
+	}
+	samples, err := r.modem.Modulate(payload)
+	if err != nil {
+		return err
+	}
+	if err := r.waitForClearChannel(ctx); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	r.transmitting = true
+	r.mu.Unlock()
+	if r.onPTT != nil {
+		r.onPTT(true)
+	}
+
+	defer func() {
+		time.Sleep(r.cfg.TXTail)
+		_ = r.key.Unkey()
+		r.mu.Lock()
+		r.transmitting = false
+		r.mu.Unlock()
+		// Our own transmission has polluted the demodulator's state. Ask the
+		// capture goroutine to clear it rather than reaching into the receiver
+		// from here, so the demodulator keeps a single owner.
+		r.resetWant.Store(true)
+		if r.onPTT != nil {
+			r.onPTT(false)
+		}
+	}()
+
+	if err := r.key.Key(); err != nil {
+		return fmt.Errorf("radio: keying transmitter: %w", err)
+	}
+	time.Sleep(r.cfg.TXDelay)
+	return r.dev.Play(samples)
+}
+
+// waitForClearChannel implements p-persistent carrier sense. Transmitting on
+// top of someone else is the fastest way to make a new mode unwelcome on a
+// shared channel, so this is deliberately not optional.
+func (r *Radio) waitForClearChannel(ctx context.Context) error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if !r.Busy() {
+			if r.rng.Float64() <= r.cfg.Persistence {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("radio: channel busy for 30s, giving up on this transmission")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(r.cfg.SlotTime):
+		}
+	}
+}
+
+// Modem exposes the waveform in use, for status reporting.
+func (r *Radio) Modem() phy.Modem { return r.modem }
+
+// Close releases the audio device and unkeys the transmitter.
+func (r *Radio) Close() error {
+	_ = r.key.Close()
+	return r.dev.Close()
+}

@@ -1,0 +1,95 @@
+# tern
+
+An open, permissively licensed soundcard modem for amateur radio data over FM.
+
+> **Status: pre-alpha, and honest about it.** The waveform in this repository is
+> a deliberately simple 1200 baud FSK modem used to bring hardware up — not the
+> high-rate waveform this project exists to build. The protocol is not frozen,
+> the Go API is not stable, and nothing here has been on the air at scale yet.
+> The name is a working title.
+
+## Why
+
+Fast data over ordinary FM radios is a solved problem in amateur radio, but
+only by one closed program. It is unpublished, Windows-only, pay-to-unlock, and
+a great deal of emergency and everyday traffic now depends on it. The open
+alternatives on FM run an order of magnitude slower.
+
+This project aims at a modem that is at least as capable, free for everyone, and
+whose protocol is fully published — so that it can be implemented again by
+anyone, and so that no single program is a single point of failure for the
+traffic that depends on it.
+
+It talks to the clients people already use. The host interface is the same
+TNC-over-TCP dialect existing soundcard modems speak, so Winlink Express, Pat,
+BPQ32 and VarAC drive it unchanged. That is a compatibility interface, not a
+disguise: this modem never claims to be another mode.
+
+## Try it without a radio
+
+```bash
+go build ./cmd/tern
+./tern selftest
+```
+
+That modulates a frame, demodulates it, and reports the result. No sound card,
+no radio, no dependencies — the whole project builds with plain `go build` on a
+fresh Raspberry Pi.
+
+## Try it with two sound cards and a cable
+
+Connect the output of one USB sound card to the input of another, then:
+
+```bash
+./tern rx -audio alsa -in plughw:CARD=Device,DEV=0
+```
+
+```bash
+./tern tx -audio alsa -out plughw:CARD=Device_1,DEV=0 -text "hello"
+```
+
+`tx` and `rx` are bring-up diagnostics for checking cabling and levels one
+direction at a time. Normal operation is `tern run`, which listens continuously
+and transmits when there is something to send.
+
+## Hardware
+
+PTT is configured with one flag. The right value depends on the interface:
+
+| Interface | PTT setting |
+|---|---|
+| AIOC | `-ptt serial:/dev/ttyACM0:dtr-rts` or `-ptt cm108:auto` |
+| Digirig Mobile | `-ptt serial:/dev/ttyUSB0:rts` |
+| CM108-style USB sound fob | `-ptt cm108:auto` |
+| Anything hamlib supports | `-ptt rigctld:127.0.0.1:4532` |
+| VOX, or receive only | `-ptt none` |
+
+The AIOC needs `dtr-rts` rather than plain RTS: its stock firmware keys on DTR
+asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
+HID GPIO pin are physically unconnected, so nothing else will work there.
+
+On Linux, HID PTT needs a udev rule; see [contrib/udev/99-tern.rules](contrib/udev/99-tern.rules).
+Serial PTT needs membership of the `dialout` group.
+
+Check your wiring before going on the air, into a dummy load:
+
+```bash
+./tern ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
+```
+
+## Licence and provenance
+
+Code is Apache-2.0. The protocol specification will be published under
+CC-BY-4.0 as the normative artifact — the specification is the contract, and
+this program is a reference implementation of it. Anyone may implement the
+protocol independently, in any language, under any licence.
+
+**Provenance:** this codebase was written with substantial AI assistance
+(Claude). Every line has been reviewed, tested, and is maintained by a human who
+takes responsibility for it under the DCO. The full policy, including how to
+contribute without touching AI-assisted code, is in [AI_POLICY.md](AI_POLICY.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Design and specification review, hardware
+reports, and on-air measurements are worth more right now than code.
