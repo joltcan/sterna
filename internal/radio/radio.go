@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"tern/internal/audio"
-	"tern/internal/phy"
-	"tern/internal/ptt"
+	"sterna/internal/audio"
+	"sterna/internal/phy"
+	"sterna/internal/ptt"
 )
 
 // Config describes the local station's radio interface.

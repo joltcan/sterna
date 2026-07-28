@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"tern/internal/link"
+	"sterna/internal/link"
 )
 
 // Config configures the host interface.
@@ -44,7 +44,7 @@ type Config struct {
 
 // DefaultConfig returns the conventional ports, bound to loopback.
 func DefaultConfig() Config {
-	return Config{Bind: "127.0.0.1", CommandPort: 8300, DataPort: 8301, Version: "tern 0.1.0"}
+	return Config{Bind: "127.0.0.1", CommandPort: 8300, DataPort: 8301, Version: "sterna 0.1.0"}
 }
 
 // Server exposes a link.Session over the TNC dialect.

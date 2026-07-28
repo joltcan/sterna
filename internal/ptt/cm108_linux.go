@@ -62,7 +62,7 @@ func openCM108(rest string) (Keyer, error) {
 			// rather than making the operator search for it.
 			return nil, fmt.Errorf("ptt: cannot open %s: permission denied.\n"+
 				"HID devices are root-only by default. Install the udev rule:\n"+
-				"  sudo cp contrib/udev/99-tern.rules /etc/udev/rules.d/\n"+
+				"  sudo cp contrib/udev/99-sterna.rules /etc/udev/rules.d/\n"+
 				"  sudo udevadm control --reload-rules\n"+
 				"then unplug and replug the interface, and check you are in the 'audio' group", dev)
 		}

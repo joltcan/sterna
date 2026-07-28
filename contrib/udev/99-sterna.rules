@@ -1,7 +1,7 @@
-# Access rules for radio interfaces used by tern.
+# Access rules for radio interfaces used by sterna.
 #
 # Install:
-#   sudo cp 99-tern.rules /etc/udev/rules.d/
+#   sudo cp 99-sterna.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules
 #   then unplug and replug the interface
 #

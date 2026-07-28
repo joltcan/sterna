@@ -1,4 +1,4 @@
-# tern
+# sterna
 
 An open, permissively licensed soundcard modem for amateur radio data over FM.
 
@@ -28,8 +28,8 @@ disguise: this modem never claims to be another mode.
 ## Try it without a radio
 
 ```bash
-go build ./cmd/tern
-./tern selftest
+go build ./cmd/sterna
+./sterna selftest
 ```
 
 That modulates a frame, demodulates it, and reports the result. No sound card,
@@ -41,15 +41,15 @@ fresh Raspberry Pi.
 Connect the output of one USB sound card to the input of another, then:
 
 ```bash
-./tern rx -audio alsa -in plughw:CARD=Device,DEV=0
+./sterna rx -audio alsa -in plughw:CARD=Device,DEV=0
 ```
 
 ```bash
-./tern tx -audio alsa -out plughw:CARD=Device_1,DEV=0 -text "hello"
+./sterna tx -audio alsa -out plughw:CARD=Device_1,DEV=0 -text "hello"
 ```
 
 `tx` and `rx` are bring-up diagnostics for checking cabling and levels one
-direction at a time. Normal operation is `tern run`, which listens continuously
+direction at a time. Normal operation is `sterna run`, which listens continuously
 and transmits when there is something to send.
 
 ## Hardware
@@ -68,13 +68,13 @@ The AIOC needs `dtr-rts` rather than plain RTS: its stock firmware keys on DTR
 asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
 HID GPIO pin are physically unconnected, so nothing else will work there.
 
-On Linux, HID PTT needs a udev rule; see [contrib/udev/99-tern.rules](contrib/udev/99-tern.rules).
+On Linux, HID PTT needs a udev rule; see [contrib/udev/99-sterna.rules](contrib/udev/99-sterna.rules).
 Serial PTT needs membership of the `dialout` group.
 
 Check your wiring before going on the air, into a dummy load:
 
 ```bash
-./tern ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
+./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
 ```
 
 ## Licence and provenance

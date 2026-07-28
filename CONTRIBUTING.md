@@ -17,7 +17,7 @@ your input can still change the design, which is the best time to offer it.
 4. **Code**, once the structural work below settles.
 
 You do not need a radio to contribute. The waveform can be exercised entirely
-in software (`tern selftest`), and the test suite runs with no hardware at all.
+in software (`sterna selftest`), and the test suite runs with no hardware at all.
 
 ## Developer Certificate of Origin
 
@@ -47,8 +47,9 @@ go test -race ./...
 ```
 
 There are no external dependencies and it should stay that way: the project
-must build with plain `go build` on a fresh Raspberry Pi with no system
-libraries installed. If a change needs a dependency, raise it first.
+must build with plain `go build` on a fresh Raspberry Pi 3 (or equivalent) 
+with no additional system libraries installed. If a change needs a dependency, 
+raise it first.
 
 ## Things worth knowing about this codebase
 

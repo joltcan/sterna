@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"tern/internal/radio"
+	"sterna/internal/radio"
 )
 
 // State is the link's connection state.
