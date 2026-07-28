@@ -2,9 +2,10 @@ package link
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/rand"
 	"strings"
 	"sync"
 	"time"
@@ -101,8 +102,26 @@ type Session struct {
 	rxSeq    uint16
 	lastID   time.Time
 	outbound int
+}
 
-	rng *rand.Rand
+// newSessionID draws an unpredictable session identifier.
+//
+// This must come from a cryptographic source even though the session id is not
+// itself a secret: it is currently the only thing distinguishing our peer's
+// frames from a stranger's, so an identifier an attacker can predict is an
+// identifier an attacker can inject against. A wall-clock-seeded PRNG would
+// also collide outright between two stations booting from the same image at
+// the same moment.
+func newSessionID() uint16 {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("link: no entropy available for session id: " + err.Error())
+	}
+	id := binary.BigEndian.Uint16(b[:])
+	if id == 0 {
+		id = 1 // zero is reserved for "no session"
+	}
+	return id
 }
 
 type request struct {
@@ -128,7 +147,6 @@ func New(cfg Config, r *radio.Radio) (*Session, error) {
 		radio:    r,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
-		rng:      rand.New(rand.NewSource(time.Now().UnixNano())),
 	}, nil
 }
 
@@ -245,7 +263,7 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 		return err
 	}
 	s.mu.Lock()
-	s.sessID = uint16(s.rng.Intn(0xFFFE) + 1)
+	s.sessID = newSessionID()
 	s.txSeq, s.rxSeq = 0, 0
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
@@ -388,7 +406,19 @@ func (s *Session) dispatch(ctx context.Context, f *Frame) {
 		listening := s.listen
 		state := s.state
 		s.mu.Unlock()
-		if state == StateConnected || !listening {
+		if state == StateConnected {
+			// The far end retried because our acknowledgement was lost. Answer
+			// again rather than staying silent: otherwise the caller gives up
+			// while we sit connected to a station that has gone away.
+			s.mu.Lock()
+			same := f.Session == s.sessID
+			s.mu.Unlock()
+			if same {
+				_ = s.sendFrame(ctx, TypeConnAck, f.Src, 0, nil)
+			}
+			return
+		}
+		if !listening {
 			return
 		}
 		s.mu.Lock()
@@ -419,6 +449,16 @@ func (s *Session) dispatch(ctx context.Context, f *Frame) {
 		}
 
 	case TypeDisc:
+		// Require the session id to match. Without this check any station on
+		// the channel can drop an established link with a single frame, since
+		// callsign-bearing frames are otherwise accepted on destination alone.
+		s.mu.Lock()
+		ours := s.sessID
+		connected := s.state == StateConnected
+		s.mu.Unlock()
+		if connected && f.Session != ours {
+			return
+		}
 		peer := s.Peer()
 		_ = s.sendFrame(ctx, TypeDiscAck, f.Src, 0, nil)
 		if s.State() == StateConnected {

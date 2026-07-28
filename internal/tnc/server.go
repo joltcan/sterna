@@ -349,6 +349,17 @@ func (s *Server) pumpEvents(ctx context.Context) {
 	}
 }
 
+// SetBusy reports a channel-occupancy transition to the host. Clients block
+// before transmitting while the channel is busy and resume on the clear edge,
+// so both edges must be reported.
+func (s *Server) SetBusy(busy bool) {
+	if busy {
+		s.reply("BUSY ON")
+	} else {
+		s.reply("BUSY OFF")
+	}
+}
+
 // SetPTT reports transmitter state to the host, which some clients forward to
 // their own rig control.
 func (s *Server) SetPTT(on bool) {

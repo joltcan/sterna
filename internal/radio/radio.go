@@ -72,9 +72,11 @@ type Radio struct {
 	level     atomic.Uint64 // float64 bits
 	resetWant atomic.Bool
 
+	busy   atomic.Bool
 	frames chan []byte
 	rng    *rand.Rand
 	onPTT  func(bool)
+	onBusy func(bool)
 }
 
 // New builds a Radio. onPTT, if set, is called whenever the transmitter is
@@ -115,7 +117,17 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.rx.Reset()
 			}
 			frames := r.rx.Process(chunk)
-			r.level.Store(math.Float64bits(r.rx.Level()))
+			lvl := r.rx.Level()
+			r.level.Store(math.Float64bits(lvl))
+			// Report channel occupancy on transitions only. Clients latch on
+			// the "busy" edge and wait for the matching "clear" edge before
+			// transmitting, so a missing clear leaves them blocked forever.
+			if was, now := r.busy.Load(), lvl > r.cfg.BusyThreshold; was != now {
+				r.busy.Store(now)
+				if r.onBusy != nil {
+					r.onBusy(now)
+				}
+			}
 			for _, f := range frames {
 				select {
 				case r.frames <- f:
@@ -135,7 +147,10 @@ func (r *Radio) Start(ctx context.Context) error {
 func (r *Radio) Frames() <-chan []byte { return r.frames }
 
 // Busy reports whether the channel currently sounds occupied.
-func (r *Radio) Busy() bool { return r.Level() > r.cfg.BusyThreshold }
+func (r *Radio) Busy() bool { return r.busy.Load() }
+
+// SetBusyHandler registers a callback invoked when channel occupancy changes.
+func (r *Radio) SetBusyHandler(f func(bool)) { r.onBusy = f }
 
 // Level exposes the most recent receive level for status reporting.
 func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
