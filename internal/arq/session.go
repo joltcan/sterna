@@ -14,6 +14,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -124,6 +126,7 @@ type Session struct {
 
 	events   chan Event
 	requests chan request
+	log      *slog.Logger
 
 	mu       sync.Mutex
 	state    State
@@ -170,7 +173,19 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		tx:       tx,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, nil
+}
+
+// SetLogger routes the session's diagnostics to l. Frame-level activity is
+// logged at debug level: when a link will not come up, the operator's first
+// question is "did anything arrive at all, and if so, why was it ignored" —
+// and without these lines a mistyped callsign is indistinguishable from a
+// broken audio path.
+func (s *Session) SetLogger(l *slog.Logger) {
+	if l != nil {
+		s.log = l
+	}
 }
 
 // newSessionID draws an unpredictable session identifier.
@@ -548,13 +563,19 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	if err != nil {
 		// Someone else's traffic, a corrupted frame, or a version we do not
 		// speak. Either way it is evidence the channel is in use.
+		s.log.Debug("heard an undecodable frame", "bytes", len(raw), "err", err)
 		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
 	if !s.forMe(f) {
+		// The most common way to see this is a callsign mismatch between the
+		// two stations' configurations, so name names.
+		s.log.Debug("heard a frame addressed to another station",
+			"src", f.Src, "dst", f.Dst, "type", f.Type, "we_answer_to", strings.Join(s.callsigns(), ","))
 		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
+	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
 	s.dispatch(ctx, f)
 }
 
@@ -581,6 +602,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// Say so rather than staying silent: an unwilling station and an
 			// absent one are otherwise indistinguishable, and the caller burns
 			// its whole retry budget finding out.
+			s.log.Info("refused connect: not listening (start with -listen or send LISTEN ON)", "from", f.Src)
 			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
 			return
 		}

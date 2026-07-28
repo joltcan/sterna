@@ -49,6 +49,14 @@ const (
 	// rampSamples softens the start and end of a transmission. Without it the
 	// abrupt onset produces clicks, which on FM means splatter.
 	rampSamples = 96 // 2 ms
+	// postambleSymbols of throwaway tone carry the closing ramp. The fade must
+	// never land on the frame's own final symbols: a ramped-to-nothing CRC bit
+	// is decided by whatever the receive chain does at carrier drop — filter
+	// memory of the previous symbol, squelch noise — not by the transmitter,
+	// and in the field that killed every frame whose CRC ended in the bit pair
+	// 0,1 while all others survived. The leading ramp needs no such guard; it
+	// lands on preamble, which exists to be expendable.
+	postambleSymbols = 3
 )
 
 // Modem implements phy.Modem.
@@ -62,7 +70,7 @@ func (m *Modem) SampleRate() int { return SampleRate }
 func (m *Modem) MaxPayload() int { return maxPayload }
 
 func (m *Modem) FrameDuration(n int) time.Duration {
-	bits := (preambleBytes + 2 + 2 + n + 2) * 8
+	bits := (preambleBytes+2+2+n+2)*8 + postambleSymbols
 	secs := float64(bits) / float64(Baud)
 	return time.Duration(secs * float64(time.Second))
 }
@@ -100,6 +108,16 @@ func (m *Modem) Modulate(payload []byte) ([]int16, error) {
 					phase -= 2 * math.Pi
 				}
 			}
+		}
+	}
+	// Postamble: phase-continuous throwaway tone for the closing ramp to land
+	// on, so every symbol of the frame proper leaves at full amplitude.
+	inc := 2 * math.Pi * ToneZero / SampleRate
+	for i := 0; i < postambleSymbols*SamplesPerSymbol; i++ {
+		out = append(out, int16(amplitude*math.Sin(phase)))
+		phase += inc
+		if phase > 2*math.Pi {
+			phase -= 2 * math.Pi
 		}
 	}
 	applyRamp(out)

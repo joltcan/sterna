@@ -6,16 +6,19 @@
 // Play must not return early, because the caller drops PTT immediately
 // afterwards and any buffered audio would be truncated mid-transmission.
 //
-// M0 deliberately shells out to the system's audio tools instead of binding a
-// C audio library. That keeps the build dependency-free (`go build` on a fresh
-// Raspberry Pi, no cgo, trivial cross-compilation) and is easy to reason about
-// while the protocol is the interesting part. A native backend replaces this
-// later without touching callers; see docs/TESTING.md for the trade-off.
+// On Linux and macOS, M0 deliberately shells out to the system's audio tools
+// instead of binding a C audio library. That keeps the build dependency-free
+// (`go build` on a fresh Raspberry Pi, no cgo, trivial cross-compilation) and
+// is easy to reason about while the protocol is the interesting part. Windows
+// preinstalls no such tools, so it gets the one native backend (winmm, still
+// cgo-free) rather than an installation ritual. Native backends for the other
+// platforms can replace the exec ones later without touching callers.
 package audio
 
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -37,14 +40,25 @@ type Device interface {
 	String() string
 }
 
+// DefaultBackend is the backend used when none is named: the one an
+// operator's machine can run without installing anything.
+func DefaultBackend() string {
+	if runtime.GOOS == "windows" {
+		return "winmm"
+	}
+	return "alsa"
+}
+
 // Config selects and configures a backend.
 type Config struct {
-	// Backend is "alsa" (Linux), "sox" (portable, dev machines), "wav"
-	// (offline files, used by tests and the channel simulator) or "null".
+	// Backend is "alsa" (Linux), "winmm" (Windows, native), "sox" (portable,
+	// dev machines), "wav" (offline files, used by tests and the channel
+	// simulator) or "null". Empty means DefaultBackend().
 	Backend string
 	// Capture and Playback name the device in whatever form the backend
 	// understands: an ALSA device string such as "plughw:CARD=Device,DEV=0",
-	// a sox device name, or a file path for the wav backend.
+	// a sox device name, a winmm device index or name substring, or a file
+	// path for the wav backend.
 	Capture  string
 	Playback string
 	// ChunkSamples is the capture granularity. 4800 samples is 100 ms, which
@@ -57,9 +71,15 @@ func Open(cfg Config) (Device, error) {
 	if cfg.ChunkSamples <= 0 {
 		cfg.ChunkSamples = SampleRate / 10
 	}
-	switch strings.ToLower(cfg.Backend) {
-	case "", "alsa":
+	backend := strings.ToLower(cfg.Backend)
+	if backend == "" {
+		backend = DefaultBackend()
+	}
+	switch backend {
+	case "alsa":
 		return openExec(cfg, alsaCommands)
+	case "winmm":
+		return openWinMM(cfg)
 	case "sox":
 		return openExec(cfg, soxCommands)
 	case "wav":
@@ -67,7 +87,7 @@ func Open(cfg Config) (Device, error) {
 	case "null":
 		return openNull(cfg), nil
 	default:
-		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, sox, wav or null)", cfg.Backend)
+		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, winmm, sox, wav or null)", cfg.Backend)
 	}
 }
 

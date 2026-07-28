@@ -1,0 +1,622 @@
+// Command sterna is an open soundcard modem for amateur radio data.
+//
+// It presents the TNC-over-TCP interface that existing clients already speak,
+// so Winlink Express, Pat, BPQ32 and VarAC can drive it without modification.
+//
+// The subcommands are ordered by how you will actually bring a station up:
+// check the audio path, check PTT, prove the link between two sound cards on a
+// cable, then run the daemon for real.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"encoding/json"
+
+	"sterna/internal/arq"
+	"sterna/internal/audio"
+	"sterna/internal/bench"
+	"sterna/internal/ptt"
+	"sterna/internal/radio"
+	"sterna/internal/rig"
+	"sterna/internal/tnc"
+	"sterna/phy"
+	"sterna/phy/fsk"
+)
+
+const usage = `sterna — an open soundcard modem for amateur radio data
+
+usage: sterna <command> [flags]
+
+commands:
+  run        run the modem and serve the TNC interface to a client
+  devices    list the sound devices -in and -out accept
+  tx         transmit test frames (bring-up: pair with 'rx' at the other end)
+  rx         receive and print frames (bring-up: pair with 'tx')
+  ptt-test   key the transmitter briefly to verify PTT wiring
+  rig        read frequency, mode and signal level from rigctld
+  bench      measure decode performance on this machine, no hardware needed
+  selftest   modulate and demodulate in software, no hardware needed
+  version    print the version
+
+Run 'sterna <command> -h' for the flags of each command.
+`
+
+var version = "0.1.0-dev"
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "run":
+		err = cmdRun(args)
+	case "devices":
+		err = cmdDevices(args)
+	case "tx":
+		err = cmdTX(args)
+	case "rx":
+		err = cmdRX(args)
+	case "ptt-test":
+		err = cmdPTTTest(args)
+	case "rig":
+		err = cmdRig(args)
+	case "bench":
+		err = cmdBench(args)
+	case "selftest":
+		err = cmdSelftest(args)
+	case "version":
+		fmt.Printf("sterna %s%s\n", version, buildStamp())
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprintf(os.Stderr, "sterna: unknown command %q\n\n%s", cmd, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sterna: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// radioFlags collects the hardware options every on-air subcommand needs.
+type radioFlags struct {
+	backend   string
+	capture   string
+	playback  string
+	pttSpec   string
+	monitor   bool
+	rigAddr   string
+	rigStrict bool
+	txDelay   time.Duration
+	record    string
+	verbose   bool
+}
+
+func (r *radioFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&r.backend, "audio", audio.DefaultBackend(),
+		"audio backend: alsa (Linux), winmm (Windows), sox, wav, null")
+	fs.StringVar(&r.capture, "in", "", "capture device (ALSA name, e.g. plughw:CARD=Device,DEV=0)")
+	fs.StringVar(&r.playback, "out", "", "playback device")
+	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: none | serial:/dev/ttyACM0:rts | cm108:auto | rig[:host:port]")
+	fs.StringVar(&r.rigAddr, "rig", "", "rigctld address for frequency/mode control, e.g. 127.0.0.1:4532 (also usable for PTT via -ptt rig)")
+	fs.BoolVar(&r.monitor, "monitor", false,
+		"receive only: transmission is disabled outright and the PTT device is never opened. "+
+			"Use when another program owns this radio's PTT line")
+	fs.BoolVar(&r.rigStrict, "rig-strict", false, "refuse to start if the radio is not ready (wrong mode, unreadable)")
+	fs.DurationVar(&r.txDelay, "txdelay", 150*time.Millisecond, "delay between keying and sending audio")
+	fs.StringVar(&r.record, "record", "",
+		"save all captured audio to this WAV file on exit, for offline analysis of test runs")
+	fs.BoolVar(&r.verbose, "v", false, "verbose logging")
+}
+
+func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
+	dev, err := audio.Open(audio.Config{
+		Backend:  r.backend,
+		Capture:  r.capture,
+		Playback: r.playback,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if r.record != "" {
+		dev = audio.NewRecorder(dev, r.record)
+	}
+	pttSpec := r.pttSpec
+	if r.monitor {
+		// Opening the device would take the very port we are trying to leave
+		// alone, so a monitor-only station never touches it.
+		pttSpec = "none"
+	}
+	key, err := ptt.Open(pttSpec)
+	if err != nil {
+		dev.Close()
+		return nil, err
+	}
+	// Never let a wedged modem hold the transmitter down.
+	guarded := ptt.NewGuarded(key, 30*time.Second, func() {
+		logger.Error("PTT guard tripped: transmitter was keyed too long and has been released")
+	})
+
+	// Ask the radio what it is actually set to before we rely on it. A rig left
+	// in SSB will not decode an FM waveform at all, and from the modem's own
+	// output that is indistinguishable from a dead band — so it is worth one
+	// round trip at startup to turn a mystery into a sentence.
+	if r.rigAddr != "" {
+		ctl, rerr := rig.Dial(r.rigAddr)
+		if rerr != nil {
+			dev.Close()
+			_ = key.Close()
+			return nil, rerr
+		}
+		defer ctl.Close()
+		st := ctl.Check(rig.ModeFM)
+		if st.Frequency > 0 {
+			logger.Info("radio", "control", ctl.String(),
+				"frequency", fmt.Sprintf("%.4f MHz", float64(st.Frequency)/1e6),
+				"mode", string(st.Mode))
+		}
+		for _, p := range st.Problems {
+			if r.rigStrict {
+				dev.Close()
+				_ = key.Close()
+				return nil, fmt.Errorf("radio not ready: %s (pass -rig-strict=false to continue anyway)", p)
+			}
+			logger.Warn("radio may not be ready", "problem", p)
+		}
+	}
+
+	cfg := radio.DefaultConfig()
+	cfg.TXDelay = r.txDelay
+	cfg.Monitor = r.monitor
+	if r.monitor {
+		logger.Warn("MONITOR ONLY: this station will not transmit under any circumstances, " +
+			"and has not opened a PTT device")
+	}
+	logger.Info("radio ready", "audio", dev.String(), "ptt", guarded.String(), "waveform", fsk.New().Name())
+	rad := radio.New(cfg, dev, guarded, fsk.New(), onPTT)
+	rad.SetLogger(logger)
+	return rad, nil
+}
+
+func (r *radioFlags) logger() *slog.Logger {
+	level := slog.LevelInfo
+	if r.verbose {
+		level = slog.LevelDebug
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+}
+
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ch
+		cancel()
+	}()
+	return ctx, cancel
+}
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	var rf radioFlags
+	rf.register(fs)
+	mycall := fs.String("mycall", "", "your callsign (required)")
+	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
+	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
+	listen := fs.Bool("listen", false, "answer incoming connections at startup")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*mycall) == "" {
+		return fmt.Errorf("-mycall is required: the station must identify itself")
+	}
+
+	logger := rf.logger()
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	var server *tnc.Server
+	r, err := rf.open(logger, func(on bool) {
+		if server != nil {
+			server.SetPTT(on)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	// Channel-occupancy transitions are forwarded to the client, which uses
+	// them to decide when it may ask us to transmit.
+	r.SetBusyHandler(func(busy bool) {
+		if server != nil {
+			server.SetBusy(busy)
+		}
+	})
+	if err := r.Start(ctx); err != nil {
+		return err
+	}
+
+	lcfg := arq.DefaultConfig()
+	lcfg.MyCall = *mycall
+	// Frames are kept short on purpose. Two USB sound cards run from separate
+	// oscillators and can differ by a couple of hundred parts per million, and
+	// the bring-up waveform holds its symbol phase for a whole frame rather
+	// than tracking drift. At 1200 baud that budget runs out after roughly a
+	// second of continuous transmission, so cap the payload well inside it.
+	lcfg.MaxPayload = 128
+	sess, err := arq.New(lcfg, r)
+	if err != nil {
+		return err
+	}
+	sess.SetLogger(logger)
+	sess.SetListen(*listen)
+
+	tcfg := tnc.DefaultConfig()
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
+	// Clients parse this reply positionally: a mode token is expected before
+	// the version number. It still names this software honestly — nothing here
+	// claims to be another mode.
+	tcfg.Version = "sterna FM " + version
+	tcfg.Monitor = rf.monitor
+	server = tnc.New(tcfg, sess, logger)
+
+	go func() {
+		if err := server.Run(ctx); err != nil {
+			logger.Error("host interface stopped", "err", err)
+			cancel()
+		}
+	}()
+
+	if capability, ok := bench.Load(); ok {
+		if rtf, seen := capability.Waveforms[fsk.New().Name()]; seen && rtf < bench.MinRealTimeFactor {
+			logger.Warn("this machine measured below the decode headroom this waveform needs; "+
+				"expect missed frames under load",
+				"real_time_factor", fmt.Sprintf("%.1fx", rtf),
+				"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
+		}
+	} else {
+		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
+	}
+
+	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen)
+	return sess.Run(ctx)
+}
+
+// cmdDevices answers "what do I type after -in and -out" without making the
+// operator provoke a startup error to find out.
+func cmdDevices(args []string) error {
+	fs := flag.NewFlagSet("devices", flag.ExitOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if capture, playback, ok := audio.ListDevices(); ok {
+		printDevices := func(kind, flag string, names []string) {
+			fmt.Printf("%s devices (%s):\n", kind, flag)
+			if len(names) == 0 {
+				fmt.Println("  none found")
+				return
+			}
+			for i, n := range names {
+				fmt.Printf("  %d  %s\n", i, n)
+			}
+		}
+		printDevices("capture", "-in", capture)
+		fmt.Println()
+		printDevices("playback", "-out", playback)
+		fmt.Println("\nSelect by number or by any part of the name: -in pnp, -out 1.")
+		fmt.Println("A number is exact; a name picks the first device containing it.")
+		return nil
+	}
+	// The ALSA tools already list devices better than we could second-hand,
+	// so make this command work here too by running them.
+	ran := false
+	for _, c := range [][]string{{"arecord", "-l"}, {"aplay", "-l"}} {
+		out, err := exec.Command(c[0], c[1]).CombinedOutput()
+		if err == nil {
+			ran = true
+			fmt.Printf("%s -l:\n%s\n", c[0], out)
+		}
+	}
+	if !ran {
+		return fmt.Errorf("no device listing on this platform; try arecord -l and aplay -l (alsa) or your audio tool's own listing")
+	}
+	fmt.Println(`Use with the alsa backend as -in/-out plughw:CARD=<name>,DEV=<n>.`)
+	return nil
+}
+
+func cmdTX(args []string) error {
+	fs := flag.NewFlagSet("tx", flag.ExitOnError)
+	var rf radioFlags
+	rf.register(fs)
+	text := fs.String("text", "sterna test frame", "text to send in each frame")
+	count := fs.Int("count", 5, "number of frames to send")
+	interval := fs.Duration("interval", 2*time.Second, "gap between frames")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	logger := rf.logger()
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	r, err := rf.open(logger, nil)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Start(ctx); err != nil {
+		return err
+	}
+
+	for i := 1; i <= *count && ctx.Err() == nil; i++ {
+		payload := fmt.Sprintf("%s #%d", *text, i)
+		start := time.Now()
+		if err := r.Send(ctx, []byte(payload)); err != nil {
+			logger.Error("send failed", "frame", i, "err", err)
+			continue
+		}
+		logger.Info("sent", "frame", i, "bytes", len(payload), "airtime", time.Since(start).Round(time.Millisecond))
+		if i < *count {
+			select {
+			case <-ctx.Done():
+			case <-time.After(*interval):
+			}
+		}
+	}
+	return nil
+}
+
+func cmdRX(args []string) error {
+	fs := flag.NewFlagSet("rx", flag.ExitOnError)
+	var rf radioFlags
+	rf.register(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	logger := rf.logger()
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	r, err := rf.open(logger, nil)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.Start(ctx); err != nil {
+		return err
+	}
+
+	logger.Info("listening; press Ctrl-C to stop")
+	// A periodic level report makes setting the receive gain possible without
+	// guessing, which is most of what goes wrong when bringing a station up.
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	n := 0
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Info("stopped", "frames", n)
+			return nil
+		case <-ticker.C:
+			logger.Info("receive level", "level", fmt.Sprintf("%.4f", r.Level()), "busy", r.Busy())
+		case f, ok := <-r.Frames():
+			if !ok {
+				return nil
+			}
+			n++
+			logger.Info("frame", "n", n, "bytes", len(f), "text", printable(f))
+		}
+	}
+}
+
+func cmdPTTTest(args []string) error {
+	fs := flag.NewFlagSet("ptt-test", flag.ExitOnError)
+	spec := fs.String("ptt", "", "PTT spec, e.g. serial:/dev/ttyACM0:rts or cm108:auto")
+	hold := fs.Duration("hold", 2*time.Second, "how long to keep the transmitter keyed")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *spec == "" {
+		return fmt.Errorf("-ptt is required")
+	}
+	key, err := ptt.Open(*spec)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+
+	fmt.Printf("Using %s\n", key)
+	fmt.Println("Make sure the radio is on a dummy load or a clear simplex frequency.")
+	fmt.Printf("Keying for %s...\n", *hold)
+	if err := key.Key(); err != nil {
+		return fmt.Errorf("keying: %w", err)
+	}
+	time.Sleep(*hold)
+	if err := key.Unkey(); err != nil {
+		return fmt.Errorf("unkeying (CHECK YOUR RADIO — it may still be transmitting): %w", err)
+	}
+	fmt.Println("Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
+	return nil
+}
+
+func cmdRig(args []string) error {
+	fs := flag.NewFlagSet("rig", flag.ExitOnError)
+	addr := fs.String("rig", rig.DefaultAddr, "rigctld address")
+	setMode := fs.String("set-mode", "", "switch the radio to this mode first, e.g. FM")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctl, err := rig.Dial(*addr)
+	if err != nil {
+		return err
+	}
+	defer ctl.Close()
+
+	if *setMode != "" {
+		if err := ctl.SetMode(rig.Mode(*setMode), 0); err != nil {
+			return err
+		}
+		fmt.Printf("set mode:   %s\n", *setMode)
+	}
+
+	st := ctl.Check(rig.ModeFM)
+	fmt.Printf("control:    %s\n", ctl)
+	fmt.Printf("frequency:  %.4f MHz\n", float64(st.Frequency)/1e6)
+	fmt.Printf("mode:       %s", st.Mode)
+	if st.Passband > 0 {
+		fmt.Printf(" (%d Hz passband)", st.Passband)
+	}
+	fmt.Println()
+	if db, err := ctl.StrengthDB(); err == nil {
+		fmt.Printf("signal:     %+d dB relative to S9\n", db)
+	}
+	if keyed, err := ctl.Keyed(); err == nil {
+		fmt.Printf("keyed:      %v\n", keyed)
+	}
+	for _, p := range st.Problems {
+		fmt.Printf("\nPROBLEM: %s\n", p)
+	}
+	if len(st.Problems) == 0 {
+		fmt.Println("\nRadio looks ready for FM data.")
+	}
+	return nil
+}
+
+// cmdBench measures what the waveform costs here, so the receive-capability
+// figure the protocol advertises is measured rather than guessed.
+func cmdBench(args []string) error {
+	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	repeats := fs.Int("repeats", 5, "runs per payload size; the fastest is kept")
+	save := fs.Bool("save", true, "cache the result as this machine's receive capability")
+	asJSON := fs.Bool("json", false, "print the capability record as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	m := fsk.New()
+	// A spread of sizes: the largest frames govern whether a mode is
+	// sustainable, and small ones show the fixed per-frame cost.
+	sizes := []int{32, 128, 256, 512, 1024}
+	results := bench.Measure(m, sizes, *repeats)
+	cap := bench.Summarise(results)
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(cap); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("sterna bench — %s/%s, %d CPUs\n\n", cap.GOOS, cap.GOARCH, cap.CPUs)
+		fmt.Println(bench.Header)
+		for _, r := range results {
+			fmt.Println(bench.Describe(r))
+		}
+		fmt.Println()
+		for name, rtf := range cap.Waveforms {
+			verdict := "sustainable"
+			if rtf < bench.MinRealTimeFactor {
+				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
+			}
+			fmt.Printf("%s: %.1fx real time in the worst case — %s\n", name, rtf, verdict)
+		}
+		fmt.Println("\nThe real-time factor is how much faster than the audio's own duration")
+		fmt.Println("the receiver decoded it. The receiver runs continuously, and shares this")
+		fmt.Printf("machine with a client and rig control, so %.0fx is the minimum worth trusting.\n",
+			bench.MinRealTimeFactor)
+	}
+
+	if *save {
+		path, err := bench.Save(cap)
+		if err != nil {
+			return err
+		}
+		if !*asJSON {
+			fmt.Printf("\nCached to %s\n", path)
+		}
+	}
+	return nil
+}
+
+// cmdSelftest exercises the waveform with no hardware at all, which is how
+// contributors without a radio can still work on the modem.
+func cmdSelftest(args []string) error {
+	fs := flag.NewFlagSet("selftest", flag.ExitOnError)
+	out := fs.String("wav", "", "also write the modulated audio to this WAV file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m := fsk.New()
+	payload := []byte("sterna selftest: if you can read this, the waveform round-trips")
+
+	samples, err := m.Modulate(payload)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("waveform:  %s at %d Hz\n", m.Name(), m.SampleRate())
+	fmt.Printf("payload:   %d bytes\n", len(payload))
+	fmt.Printf("airtime:   %s (%d samples)\n", m.FrameDuration(len(payload)).Round(time.Millisecond), len(samples))
+
+	rx := m.NewReceiver()
+	frames := rx.Process(samples)
+	if len(frames) != 1 || string(frames[0]) != string(payload) {
+		return fmt.Errorf("selftest FAILED: decoded %d frames", len(frames))
+	}
+	fmt.Printf("decode:    ok, %d frame recovered\n", len(frames))
+
+	if *out != "" {
+		if err := audio.WriteWAV(*out, samples); err != nil {
+			return err
+		}
+		fmt.Printf("wrote:     %s\n", *out)
+	}
+	var _ phy.Modem = m // the waveform satisfies the interface the link layer uses
+	return nil
+}
+
+// buildStamp reports when this binary was written, taken from the
+// executable's own modification time. For a locally built binary that is the
+// compile time, and file sync tools preserve it — which answers the question
+// actually being asked during bring-up across machines: "is this the newest
+// build?" It is best-effort and labelled as what it is; a copy tool that
+// rewrites mtimes will make it lie.
+func buildStamp() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf(" (binary written %s)", fi.ModTime().Local().Format("2006-01-02 15:04:05"))
+}
+
+// printable renders a frame for logging without letting control characters
+// scramble the operator's terminal.
+func printable(b []byte) string {
+	var sb strings.Builder
+	for _, c := range b {
+		if c >= 0x20 && c < 0x7f {
+			sb.WriteByte(c)
+		} else {
+			sb.WriteByte('.')
+		}
+	}
+	return sb.String()
+}

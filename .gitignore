@@ -1,5 +1,7 @@
-sterna
 /sterna
+/sterna.exe
 *.wav
 *.dat
 .DS_Store
+/dist/
+/debug/

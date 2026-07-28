@@ -52,6 +52,28 @@ Connect the output of one USB sound card to the input of another, then:
 direction at a time. Normal operation is `sterna run`, which listens continuously
 and transmits when there is something to send.
 
+On Windows nothing needs installing: the default backend talks to the sound
+card directly (winmm). `sterna devices` lists what is available, and `-in` and
+`-out` accept an index or any part of a name:
+
+```
+sterna.exe devices
+sterna.exe rx -in pnp
+sterna.exe tx -in pnp -out pnp -text "hello"
+```
+
+(`pnp` matches the "USB PnP Sound Device" that Digirig-style interfaces
+present.) A typo in a device name fails at startup with the same list in the
+error. Leaving `-in`/`-out` unset uses the Windows default devices — fine on a
+bare test machine, wrong with a radio interface attached: point the modem at
+the interface explicitly, and leave the Windows defaults on the built-in
+speakers so notification sounds never go out over the air.
+
+Two Windows caveats, both in the classic sound control panel: disable "audio
+enhancements" on the modem's devices (those DSP stages are tuned for speech
+and will quietly mangle data tones), and set levels around 20–50% rather than
+maximum.
+
 ## Hardware
 
 PTT is configured with one flag. The right value depends on the interface:
@@ -67,6 +89,10 @@ PTT is configured with one flag. The right value depends on the interface:
 The AIOC needs `dtr-rts` rather than plain RTS: its stock firmware keys on DTR
 asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
 HID GPIO pin are physically unconnected, so nothing else will work there.
+
+On Windows the serial device is the COM port name — `-ptt serial:COM3:rts` —
+with the number from Device Manager. The `cm108` backend is Linux-only; on
+Windows use the serial path (both the AIOC and Digirig present one).
 
 ### Sharing a radio with another modem
 

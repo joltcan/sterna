@@ -198,16 +198,37 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// and every human with a telnet session send it.
 	r := bufio.NewReader(conn)
 	for {
-		line, err := r.ReadString('\r')
+		line, err := readCommandLine(r)
 		if err != nil {
 			return
 		}
-		cmd := strings.TrimSpace(strings.Trim(line, "\r\n"))
+		cmd := strings.TrimSpace(line)
 		if cmd == "" {
 			continue
 		}
 		s.log.Debug("command", "line", cmd)
 		s.handleCommand(ctx, cmd)
+	}
+}
+
+// readCommandLine reads one command, ended by <CR> or <LF>. The dialect
+// terminates with <CR>, so reading to '\r' alone would be faithful — and
+// would hang forever on the LF-only lines nc and raw telnet produce,
+// silently swallowing every command, which to the operator looks like a
+// dead modem rather than a framing mismatch. Accepting either terminator is
+// unambiguous: commands never contain either byte. The empty-line skip in
+// the caller absorbs the second half of a CRLF pair.
+func readCommandLine(r *bufio.Reader) (string, error) {
+	var sb strings.Builder
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		if b == '\r' || b == '\n' {
+			return sb.String(), nil
+		}
+		sb.WriteByte(b)
 	}
 }
 

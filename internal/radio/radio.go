@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"math/rand"
 	"sync"
@@ -91,6 +93,17 @@ type Radio struct {
 	rng    *rand.Rand
 	onPTT  func(bool)
 	onBusy func(bool)
+	log    *slog.Logger
+}
+
+// SetLogger routes the radio's diagnostics to l. Debug level records every
+// frame that crosses the air interface in either direction — the layer where
+// "is anything being transmitted or heard at all" is answered when a link
+// will not come up.
+func (r *Radio) SetLogger(l *slog.Logger) {
+	if l != nil {
+		r.log = l
+	}
 }
 
 // New builds a Radio. onPTT, if set, is called whenever the transmitter is
@@ -106,6 +119,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		frames: make(chan []byte, 32),
 		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
 		onPTT:  onPTT,
+		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
 
@@ -143,6 +157,7 @@ func (r *Radio) Start(ctx context.Context) error {
 				}
 			}
 			for _, f := range frames {
+				r.log.Debug("frame demodulated", "bytes", len(f), "level", fmt.Sprintf("%.4f", lvl))
 				select {
 				case r.frames <- f:
 				case <-ctx.Done():
@@ -150,6 +165,7 @@ func (r *Radio) Start(ctx context.Context) error {
 				default:
 					// A full queue means the link layer is not keeping up.
 					// Dropping is better than blocking the receiver.
+					r.log.Warn("frame dropped: link layer not consuming", "bytes", len(f))
 				}
 			}
 		}
@@ -218,6 +234,8 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 		return fmt.Errorf("radio: keying transmitter: %w", err)
 	}
 	time.Sleep(r.cfg.TXDelay)
+	r.log.Debug("transmitting", "bytes", len(payload),
+		"airtime", r.modem.FrameDuration(len(payload)).Round(time.Millisecond))
 	return r.dev.Play(samples)
 }
 

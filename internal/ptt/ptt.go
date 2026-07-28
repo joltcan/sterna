@@ -11,6 +11,7 @@
 //	serial:/dev/ttyUSB0:rts       assert RTS — Digirig Mobile, most CAT cables
 //	serial:/dev/ttyACM0:dtr-rts   assert DTR and hold RTS low — the AIOC's default
 //	serial:/dev/ttyUSB0:dtr       assert DTR only
+//	serial:COM3:rts               the same on Windows, naming the COM port
 //	cm108:auto                    CMedia-style HID GPIO: USB sound fobs, Digirig
 //	                              Lite, and the AIOC (which emulates CM108)
 //	cm108:/dev/hidraw3            the same, naming the device explicitly
