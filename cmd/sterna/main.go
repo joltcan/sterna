@@ -528,6 +528,21 @@ func cmdBench(args []string) error {
 		return err
 	}
 
+	// A measurement taken on a capped machine is cached as this station's
+	// receive capability and quietly limits it thereafter, so refuse to save
+	// one rather than record a number that is wrong in the pessimistic
+	// direction.
+	health := bench.Health()
+	for _, h := range health {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", h)
+	}
+	if len(health) > 0 {
+		fmt.Fprintln(os.Stderr, "The result below understates this machine and will NOT be cached.")
+		fmt.Fprintln(os.Stderr, "Fix the cause and re-run; on a Pi, check `vcgencmd get_throttled` reads 0x0.")
+		fmt.Fprintln(os.Stderr)
+		*save = false
+	}
+
 	m := fsk.New()
 	// A spread of sizes: the largest frames govern whether a mode is
 	// sustainable, and small ones show the fixed per-frame cost.
