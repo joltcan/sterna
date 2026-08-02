@@ -1,0 +1,89 @@
+# Hardware: what you need, and what limits your speed
+
+## The short version
+
+A sound interface, a cable to your radio, and a way to key the transmitter.
+How *fast* the link can run is decided almost entirely by one thing: **which
+socket on the radio the audio goes through.**
+
+## Narrow and wide
+
+Two audio paths exist on most FM radios, and they are not equivalent.
+
+**The microphone and speaker path** is what a handheld gives you, and what a
+mobile gives you if you use its mic socket. It passes roughly **300–3000 Hz**,
+and it is not flat: transmit audio is pre-emphasised (treble boosted) and
+receive audio is de-emphasised to match, because that is how FM voice has worked
+since long before anyone sent data over it. Everything fits in about 3 kHz.
+
+**The data port** — the 9600 pin on the usual six-pin mini-DIN — is a tap taken
+directly off the modulator and the discriminator. It bypasses the emphasis
+curves and the voice filter entirely, and passes roughly **6 kHz, flat**.
+
+Twice the bandwidth is worth roughly twice the speed. For comparison, the
+proprietary modem this project replaces reaches about 12,700 bps through the
+microphone path and about 25,200 bps through the data port.
+
+So a radio without a usable data port is not slow because of software or
+licensing. It is slow because there is physically less room to work in.
+
+## Three things that catch people out
+
+**Having the port is not the same as having the bandwidth.** Some radios' data
+ports have a worse or less even response than their own microphone path, and
+perform worse than the specification suggests. It varies by model and can only
+be settled by measuring.
+
+**Your band plan may decide before your radio does.** A wide signal occupies
+about 20 kHz. IARU Region 1 — Europe — builds 2 m on 12.5 kHz channels, so wide
+does not fit there at all; 70 cm has room. In the United States the constraint
+is regulatory rather than planned: data emissions on 2 m are capped at 20 kHz,
+which a wide signal only just meets. This is why sterna's **narrow profile is
+the default everywhere**: it is not a compromise, it is the only profile that is
+both legal and plannable worldwide.
+
+**Licensed non-amateur services follow their own authorisation.** If you operate
+outside the amateur allocations, channel width is a term of your licence rather
+than a band plan, and the answer may differ from either case above.
+
+## Working out what you have
+
+Short of measuring, the questions in order:
+
+1. Does the radio have a **six-pin mini-DIN data port**? No port, no wide.
+2. Does its manual mention **9600 baud packet**? That is the same pin, and the
+   manual saying so is a good sign the response is genuinely flat.
+3. Is your cable wired to that port rather than the microphone socket? A
+   Digirig or AIOC can be wired either way depending on the adapter cable.
+
+sterna will eventually answer this by measurement rather than by asking you: the
+difference between the two paths *is* a frequency response, so a swept tone
+through the radio reveals which one you are on — along with the right drive
+level and the distortion floor. That is planned, not built.
+
+## Interfaces
+
+| Interface | PTT setting | Notes |
+|---|---|---|
+| AIOC | `-ptt serial:/dev/ttyACM0:dtr-rts` or `-ptt cm108:auto` | Keys on DTR **with RTS held low**; plain RTS will not key it. Both paths work on stock firmware, no configuration tool needed. |
+| Digirig Mobile | `-ptt serial:/dev/ttyUSB0:rts` | RTS only. Its DTR pin and its HID GPIO pin are physically unconnected, so nothing else will work. Transmit audio must be on the **left** channel. |
+| CM108-style USB sound fob | `-ptt cm108:auto` | The common cheap interface. |
+| Anything hamlib supports | `-ptt rig` or `-ptt rig:host:port` | Goes through `rigctld`, so the modem and your client can share one radio instead of fighting over the serial port. |
+| VOX, or receive only | `-ptt none` | |
+
+On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/);
+serial PTT needs membership of the `dialout` group. Check your wiring into a
+dummy load before going on the air:
+
+```bash
+sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
+```
+
+## Two sound cards on one bench
+
+Testing with two USB sound cards and a cable between them works, with one
+caveat worth knowing: they run from independent oscillators and can differ by a
+couple of hundred parts per million. The current bring-up waveform holds its
+symbol timing for a whole frame rather than tracking that drift, which is why
+its frames are kept short. A real waveform tracks it; this one does not pretend
+to.

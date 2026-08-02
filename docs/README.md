@@ -9,8 +9,8 @@ Documents that ship with the code and describe what it does:
 - `SPEC.md` — the on-air protocol. Not written yet; the frame layer's normative
   reference implementation is the [`wire`](../wire) package, whose tests are the
   conformance suite.
-- `HARDWARE.md` — interface wiring and per-radio notes. Not written yet; the
-  verified essentials are in the [README](../README.md) for now.
+- [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
+  speed, and the PTT setting for each common interface.
 - `TESTING.md` — bench and on-air procedures. Not written yet.
 
 ## What deliberately does not live here
