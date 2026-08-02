@@ -28,7 +28,7 @@ All commits require a `Signed-off-by` line certifying the
 Signed-off-by: Your Name <you@example.com>
 ```
 
-`git commit -s` adds it. There is no CLA: we ask for no rights beyond the
+`git commit -s` adds it, and the pre-push hook will stop you if you forget. There is no CLA: we ask for no rights beyond the
 project's licence, and we ask for no paperwork.
 
 Your sign-off means you take responsibility for the entire contents of the
@@ -37,6 +37,25 @@ agents must not add `Signed-off-by` lines** — only a human can make that
 certification. If a tool assisted, add an `Assisted-by:` trailer as well. See
 [AI_POLICY.md](AI_POLICY.md), which also describes several ways to contribute
 that involve no AI-assisted code at all.
+
+## Set up the hooks, once per clone
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Git does not activate hooks from a checkout automatically — a repository that
+could run scripts on clone would be a security problem — so this line is needed
+once in every fresh clone.
+
+It installs a pre-push hook that runs `gofmt`, `go vet` and the tests, and
+refuses any commit lacking a `Signed-off-by` trailer. Both checks exist because
+the process failed without them: an unsigned commit reached the remote and
+needed a history rewrite to repair. A rule the tooling enforces does not depend
+on anyone remembering it.
+
+Skip it for one push with `git push --no-verify` if you genuinely need to. The
+same checks run in CI regardless, so skipping only moves where you find out.
 
 ## Before you send a change
 
