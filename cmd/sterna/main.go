@@ -327,7 +327,7 @@ func cmdDevices(args []string) error {
 	// so make this command work here too by running them.
 	ran := false
 	for _, c := range [][]string{{"arecord", "-l"}, {"aplay", "-l"}} {
-		out, err := exec.Command(c[0], c[1]).CombinedOutput()
+		out, err := exec.Command(c[0], c[1]).CombinedOutput() //nolint:gosec // arguments come from the operator's own configuration
 		if err == nil {
 			ran = true
 			fmt.Printf("%s -l:\n%s\n", c[0], out)

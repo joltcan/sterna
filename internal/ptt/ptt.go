@@ -122,13 +122,21 @@ func (g *Guarded) Key() error {
 			select {
 			case <-cancel:
 			case <-time.After(g.timeout):
+				// Only report a trip if we actually released the
+				// transmitter. The timer and Unkey can reach here at the
+				// same moment: the timer commits to this branch, blocks on
+				// the mutex while Unkey completes, and then finds nothing
+				// to do. Reporting that as a trip would tell the operator
+				// their modem wedged when it did exactly the right thing,
+				// and an alarm that cries wolf gets ignored when it matters.
 				g.mu.Lock()
-				if g.keyed {
+				tripped := g.keyed
+				if tripped {
 					_ = g.inner.Unkey()
 					g.keyed = false
 				}
 				g.mu.Unlock()
-				if g.onTrip != nil {
+				if tripped && g.onTrip != nil {
 					g.onTrip()
 				}
 			}

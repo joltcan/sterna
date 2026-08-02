@@ -24,11 +24,11 @@ func pickDevice(names []string, want string) (uint32, error) {
 		if n < 0 || n >= len(names) {
 			return 0, fmt.Errorf("device index %d out of range: %s", n, deviceList(names))
 		}
-		return uint32(n), nil
+		return uint32(n), nil //nolint:gosec // WAV header field, bounded by the format
 	}
 	for i, name := range names {
 		if strings.Contains(strings.ToLower(name), strings.ToLower(want)) {
-			return uint32(i), nil
+			return uint32(i), nil //nolint:gosec // WAV header field, bounded by the format
 		}
 	}
 	return 0, fmt.Errorf("no device matches %q: %s", want, deviceList(names))

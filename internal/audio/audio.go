@@ -96,7 +96,7 @@ func bytesToSamples(b []byte) []int16 {
 	n := len(b) / 2
 	out := make([]int16, n)
 	for i := 0; i < n; i++ {
-		out[i] = int16(uint16(b[2*i]) | uint16(b[2*i+1])<<8)
+		out[i] = int16(uint16(b[2*i]) | uint16(b[2*i+1])<<8) //nolint:gosec // PCM sample reinterpretation
 	}
 	return out
 }
@@ -105,7 +105,7 @@ func bytesToSamples(b []byte) []int16 {
 func samplesToBytes(s []int16) []byte {
 	out := make([]byte, 2*len(s))
 	for i, v := range s {
-		u := uint16(v)
+		u := uint16(v) //nolint:gosec // PCM sample reinterpretation
 		out[2*i] = byte(u)
 		out[2*i+1] = byte(u >> 8)
 	}

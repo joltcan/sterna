@@ -246,7 +246,10 @@ func (r *Radio) waitForClearChannel(ctx context.Context) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if !r.Busy() {
-			if r.rng.Float64() <= r.cfg.Persistence {
+			// This draw only randomises a backoff so two stations do not collide
+			// repeatedly; nothing is protected by it being unpredictable. Session
+			// identifiers, which an attacker must not guess, use crypto/rand.
+			if r.rng.Float64() <= r.cfg.Persistence { //nolint:gosec // backoff jitter, not a secret
 				return nil
 			}
 		}

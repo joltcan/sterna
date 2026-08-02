@@ -95,12 +95,12 @@ func WriteWAV(path string, samples []int16) error {
 	}
 	defer f.Close()
 
-	dataLen := uint32(len(samples) * 2)
+	dataLen := uint32(len(samples) * 2) //nolint:gosec // WAV header field, bounded by the format
 	hdr := []any{
-		[4]byte{'R', 'I', 'F', 'F'}, uint32(36 + dataLen),
+		[4]byte{'R', 'I', 'F', 'F'}, uint32(36 + dataLen), //nolint:gosec // WAV header field, bounded by the format
 		[4]byte{'W', 'A', 'V', 'E'},
-		[4]byte{'f', 'm', 't', ' '}, uint32(16),
-		uint16(1), uint16(1), uint32(SampleRate), uint32(SampleRate * 2), uint16(2), uint16(16),
+		[4]byte{'f', 'm', 't', ' '}, uint32(16), //nolint:gosec // WAV header field, bounded by the format
+		uint16(1), uint16(1), uint32(SampleRate), uint32(SampleRate * 2), uint16(2), uint16(16), //nolint:gosec // WAV header field, bounded by the format
 		[4]byte{'d', 'a', 't', 'a'}, dataLen,
 	}
 	for _, v := range hdr {

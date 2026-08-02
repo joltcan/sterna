@@ -232,7 +232,7 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-func (s *Server) handleCommand(ctx context.Context, line string) {
+func (s *Server) handleCommand(_ context.Context, line string) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return
@@ -380,7 +380,7 @@ func (s *Server) hostGone() {
 }
 
 // serveData carries session payload in both directions as a raw byte stream.
-func (s *Server) serveData(ctx context.Context, conn net.Conn) {
+func (s *Server) serveData(_ context.Context, conn net.Conn) {
 	tuneKeepAlive(conn, s.log)
 	s.mu.Lock()
 	prev := s.dataConn

@@ -90,7 +90,6 @@ func TestAutopsy(t *testing.T) {
 func autopsy(t *testing.T, seg []int16, want []bool) {
 	r := newReceiver()
 	// soft decision per sample, exactly as Process computes it
-	type sample struct{ bit bool }
 	var bits [SamplesPerSymbol][]bool // per phase, in arrival order
 	for _, s := range seg {
 		v := float64(s)

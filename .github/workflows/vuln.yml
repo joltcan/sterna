@@ -22,6 +22,11 @@ jobs:
       # With no external dependencies this is a standard-library CVE watch:
       # the weekly cron is what catches a stdlib advisory landing between
       # commits, and the push runs catch a Go version bump that reintroduces one.
+      - uses: actions/setup-go@v5
+        with:
+          # govulncheck itself needs a current toolchain; this is not the
+          # minimum Go the project supports (that lives in go.mod).
+          go-version: stable
       - uses: golang/govulncheck-action@v1
         with:
           go-version-input: '1.23'
