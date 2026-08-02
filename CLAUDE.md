@@ -50,6 +50,69 @@ All of this was learned by getting it wrong: a commit was authored as the
 maintainer, left unsigned, and pushed — breaking a DCO chain that had just been
 established. Do not repeat it.
 
+## Maintainer's checklist — committing and pushing
+
+Your identity is already configured: `Fredrik Lundhag <f@mekk.com>`. Everything
+below assumes that; check with `git config user.email` if a commit ever comes
+out wrong.
+
+**Normal flow, every time:**
+
+```bash
+cd ~/src/ham/sterna
+make check                      # gofmt, vet, tests — same as the hook
+git status                      # confirm only what you expect is staged
+git commit -s -m "message"      # -s adds your Signed-off-by. Never omit it.
+git push                        # the hook re-runs the checks and blocks unsigned commits
+```
+
+`-s` is the whole trick. Add it every time and none of the repair work below is
+ever needed again. The pre-push hook now refuses unsigned commits, so a slip is
+caught before anything leaves the machine.
+
+**If you have already made commits without `-s`** — repair only those, never the
+whole history:
+
+```bash
+git log --format='%h %(trailers:key=Signed-off-by,valueonly)' | head -20   # find the unsigned ones
+git rebase <last-good-commit> --exec 'git commit --amend --no-edit -s'
+```
+
+Use the hash of the last *correct* commit as `<last-good-commit>`. Avoid
+`--root`: it rewrites all 26 commits when usually two or three are wrong, and
+re-stamps every author date for no reason.
+
+**If an author is wrong as well as the sign-off**, add `--reset-author`, which
+stamps your configured identity:
+
+```bash
+git rebase <last-good-commit> --exec 'git commit --amend --no-edit --reset-author -s'
+```
+
+**After any rebase, verify before pushing.** A rewrite changes every commit ID
+from that point on, which looks alarming in a UI — that is normal. What matters
+is that no file content moved:
+
+```bash
+git diff --quiet ORIG_HEAD HEAD && echo "files identical — only metadata changed"
+git log --format='%an <%ae>' | sort | uniq -c        # expect one identity
+git log --format='%(trailers:key=Signed-off-by)' | grep -c .   # expect the commit count
+git push --force-with-lease
+```
+
+`--force-with-lease` refuses if the remote moved unexpectedly; plain `--force`
+does not. Use the lease version.
+
+**If a rebase goes wrong**, nothing is lost — `git reset --hard ORIG_HEAD`
+returns you to exactly where you started, and `git reflog` shows every previous
+position. There are also bundles in `~/sterna-backups/` and a copy on GitHub.
+
+**Fresh clone on another machine** needs the hook activated once:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ## Before you hand anything back
 
 ```bash
