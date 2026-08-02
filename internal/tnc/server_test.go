@@ -344,3 +344,44 @@ func TestAbortIsDistinctFromDisconnect(t *testing.T) {
 	}
 	t.Fatal("ABORT should have aborted, not disconnected")
 }
+
+// Chat clients issue CHAT ON and no separate LISTEN, so treating CHAT as a
+// no-op leaves them permanently unable to receive a call — which the operator
+// experiences as a deaf modem rather than as a missing feature.
+func TestChatOnImpliesListenOn(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "CHAT ON")
+	expect(t, r, "OK")
+	listens, _, _ := sess.snapshot()
+	if len(listens) == 0 || !listens[len(listens)-1] {
+		t.Fatalf("CHAT ON did not enable listening; SetListen calls = %v", listens)
+	}
+
+	send(t, c, "CHAT OFF")
+	expect(t, r, "OK")
+	listens, _, _ = sess.snapshot()
+	if listens[len(listens)-1] {
+		t.Fatal("CHAT OFF should have disabled listening")
+	}
+}
+
+// The monitor interlock has to hold here too: answering a chat call means
+// transmitting.
+func TestChatOnRefusedInMonitorMode(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, true)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "CHAT ON")
+	expect(t, r, "WRONG")
+	if listens, _, _ := sess.snapshot(); len(listens) != 0 {
+		t.Fatalf("monitor mode enabled listening anyway: %v", listens)
+	}
+	send(t, c, "CHAT OFF")
+	expect(t, r, "OK")
+}

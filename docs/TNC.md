@@ -26,6 +26,7 @@ advertised as one.
 | Command | Effect |
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and up to any number of aliases. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. |
+| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`. Chat clients send this instead of `LISTEN`. |
 | `LISTEN ON` / `OFF` | Answer, or stop answering, incoming connections. An argument is required. |
 | `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. |
 | `DISCONNECT` | Close the session, letting queued data drain first. |
@@ -43,10 +44,13 @@ rather than quietly pretended:
 `PUBLIC`, `CHAT`, `CWID`, `CQFRAME`, `COMPRESSION`, `P2P`, `WINLINK`,
 `RETRIES`, `CALLINT`, `IGNOREKISSDCD`.
 
-Two are genuine functional gaps rather than cosmetic ones: **`CHAT ON` should
-imply `LISTEN ON`** (clients that use it issue no separate `LISTEN`, so they
-will never receive a call), and **`CQFRAME`** is the discovery mechanism chat
-applications are built around. Both are planned.
+**`CQFRAME`** remains a genuine functional gap rather than a cosmetic one: it is
+the discovery mechanism chat applications are built around, and is still
+accepted-and-ignored.
+
+`CHAT ON` / `CHAT OFF` is now implemented and **implies `LISTEN ON` / `OFF`** —
+a hard dependency, since clients that use it issue no separate `LISTEN` and
+would otherwise never receive a call.
 
 `CONNECT … VIA …` — digipeated paths — is **not** supported. It is currently
 treated as a direct connect, which is worse than refusing; that will change.

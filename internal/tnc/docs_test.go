@@ -78,6 +78,7 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"MYCALL":  " N0CALL",
 		"LISTEN":  " OFF",
 		"CONNECT": " N0CALL W1AW",
+		"CHAT":    " OFF", // CHAT now takes an argument: it implies LISTEN
 	}
 	for _, cmd := range SupportedCommands {
 		send(t, conn, cmd+args[cmd])

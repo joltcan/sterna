@@ -320,7 +320,28 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		// Sent by BPQ32 immediately before DISCONNECT to drop queued traffic.
 		s.reply("OK")
 
-	case "PUBLIC", "CHAT", "CWID", "CQFRAME", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
+	case "CHAT":
+		// CHAT ON implies LISTEN ON. This is a hard dependency, not a
+		// convenience: chat clients issue no separate LISTEN, so treating CHAT
+		// as a no-op leaves them permanently unable to receive a call, which
+		// looks to the operator like the modem is deaf.
+		if len(args) == 0 {
+			s.reply("WRONG")
+			return
+		}
+		on := !strings.EqualFold(args[0], "OFF")
+		if on && s.cfg.Monitor {
+			s.log.Warn("refused CHAT ON: this station is monitor-only")
+			s.reply("WRONG")
+			return
+		}
+		s.mu.Lock()
+		s.listen = on
+		s.mu.Unlock()
+		s.sess.SetListen(on)
+		s.reply("OK")
+
+	case "PUBLIC", "CWID", "CQFRAME", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
 		// Accepted for client compatibility. Compression and bandwidth are
 		// properties of a waveform this modem does not have yet; accepting the
 		// command without acting on it keeps clients happy and is recorded
