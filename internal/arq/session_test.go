@@ -37,7 +37,7 @@ func newPair() (*endpoint, *endpoint, *channel) {
 	return a, b, ch
 }
 
-func (e *endpoint) Send(ctx context.Context, frame []byte) error {
+func (e *endpoint) Send(_ context.Context, frame []byte) error {
 	e.ch.mu.Lock()
 	e.ch.sent++
 	drop := e.ch.dropNext > 0

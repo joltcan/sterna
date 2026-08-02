@@ -117,7 +117,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		modem:  modem,
 		rx:     modem.NewReceiver(),
 		frames: make(chan []byte, 32),
-		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
+		rng:    rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // backoff jitter only; session ids use crypto/rand
 		onPTT:  onPTT,
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

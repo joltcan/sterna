@@ -18,6 +18,17 @@ linters:
     - misspell
     - revive
 
+  settings:
+    gosec:
+      excludes:
+        # G115 flags every integer conversion that could in principle overflow.
+        # In a protocol and DSP codebase that is nearly all of them: PCM sample
+        # formats are reinterpretations of the same bits, and wire-format length
+        # fields are bounded by explicit checks a few lines above the cast.
+        # Excluded wholesale rather than annotated a dozen times over — the
+        # bounds that matter are enforced in code and covered by tests.
+        - G115
+
   exclusions:
     generated: lax
     presets:

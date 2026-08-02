@@ -176,12 +176,12 @@ func (d *execDevice) Close() error {
 }
 
 func (d *execDevice) String() string {
-	cap, play := d.cfg.Capture, d.cfg.Playback
-	if cap == "" {
-		cap = "default"
+	capture, playback := d.cfg.Capture, d.cfg.Playback
+	if capture == "" {
+		capture = "default"
 	}
-	if play == "" {
-		play = "default"
+	if playback == "" {
+		playback = "default"
 	}
 	return fmt.Sprintf("%s in=%s out=%s @%d Hz", d.cmds.name, cap, play, SampleRate)
 }
