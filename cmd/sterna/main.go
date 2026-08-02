@@ -513,22 +513,22 @@ func cmdBench(args []string) error {
 	// sustainable, and small ones show the fixed per-frame cost.
 	sizes := []int{32, 128, 256, 512, 1024}
 	results := bench.Measure(m, sizes, *repeats)
-	cap := bench.Summarise(results)
+	capability := bench.Summarise(results)
 
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(cap); err != nil {
+		if err := enc.Encode(capability); err != nil {
 			return err
 		}
 	} else {
-		fmt.Printf("sterna bench — %s/%s, %d CPUs\n\n", cap.GOOS, cap.GOARCH, cap.CPUs)
+		fmt.Printf("sterna bench — %s/%s, %d CPUs\n\n", capability.GOOS, capability.GOARCH, capability.CPUs)
 		fmt.Println(bench.Header)
 		for _, r := range results {
 			fmt.Println(bench.Describe(r))
 		}
 		fmt.Println()
-		for name, rtf := range cap.Waveforms {
+		for name, rtf := range capability.Waveforms {
 			verdict := "sustainable"
 			if rtf < bench.MinRealTimeFactor {
 				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
@@ -542,7 +542,7 @@ func cmdBench(args []string) error {
 	}
 
 	if *save {
-		path, err := bench.Save(cap)
+		path, err := bench.Save(capability)
 		if err != nil {
 			return err
 		}
