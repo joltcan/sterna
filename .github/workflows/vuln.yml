@@ -1,0 +1,29 @@
+name: Vulnerabilities
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays 05:17 UTC. Off the hour so we are not in the crowd.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # With no external dependencies this is a standard-library CVE watch:
+      # the weekly cron is what catches a stdlib advisory landing between
+      # commits, and the push runs catch a Go version bump that reintroduces one.
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-input: '1.23'
+          check-latest: true
+          go-package: ./...

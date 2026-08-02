@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Zero external dependencies is a project rule, so this should stay quiet.
+  # If it ever opens a PR, that is the signal — not the routine.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '05:00'
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'deps'
+
+  # This one will have work to do: the actions pinned in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '05:00'
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'ci'

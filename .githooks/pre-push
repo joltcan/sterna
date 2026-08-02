@@ -1,0 +1,25 @@
+#!/bin/sh
+# Fast checks before anything leaves this machine. Deliberately only the quick
+# ones — the cross-build matrix and the race detector belong in CI, where
+# waiting a minute costs nothing and does not train you to skip the hook.
+#
+# Install once:  git config core.hooksPath .githooks
+# Skip once:     git push --no-verify
+
+set -e
+echo "pre-push: gofmt"
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+    echo "  these files need gofmt:" >&2
+    echo "$unformatted" | sed 's/^/    /' >&2
+    echo "  run: gofmt -w ." >&2
+    exit 1
+fi
+
+echo "pre-push: go vet"
+go vet ./...
+
+echo "pre-push: go test"
+go test ./...
+
+echo "pre-push: ok"

@@ -1,0 +1,33 @@
+# golangci-lint v2 configuration. Deliberately close to the defaults: the
+# standard set (errcheck, govet, ineffassign, staticcheck, unused) plus three
+# additions. Run locally with `golangci-lint run`.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - errcheck      # in standard; listed so the intent is visible
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - gosec         # this code keys a transmitter and parses off-air bytes
+    - misspell
+    - revive
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      # Tests may ignore errors and use weak randomness for fixtures.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec

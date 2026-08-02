@@ -1,0 +1,123 @@
+name: Release
+
+# Fires only on a version tag, so it costs nothing until there is something
+# worth releasing. Tag with:
+#
+#   git tag -s v0.1.0 -m "first release that moves data over the air"
+#   git push origin v0.1.0
+#
+# Note that while the repository is private, its releases are private too — the
+# binaries are downloadable by you, not by anyone you send the link to.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # required to create the release
+
+jobs:
+  verify:
+    name: Verify before releasing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go vet ./...
+      # A tag that fails its own tests should never become a release.
+      - run: go test -race -count=1 ./...
+
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm }}
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: linux, goarch: arm, goarm: '7' }
+          - { goos: windows, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe needs the tags
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: '0'
+        run: |
+          name="sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM}"
+          bin=sterna
+          [ "$GOOS" = windows ] && bin=sterna.exe
+          mkdir -p "build/$name"
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+            -o "build/$name/$bin" ./cmd/sterna
+          # Ship the things an operator needs alongside the binary: what it is,
+          # how it is licensed, how to wire an interface, and the udev rule
+          # without which HID PTT fails with a bare permission error.
+          cp README.md LICENSE "build/$name/"
+          cp -r docs "build/$name/docs"
+          cp -r contrib "build/$name/contrib"
+          mkdir -p dist
+          if [ "$GOOS" = windows ]; then
+            (cd build && zip -qr "../dist/$name.zip" "$name")
+          else
+            tar -C build -czf "dist/$name.tar.gz" "$name"
+          fi
+          ls -l dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm }}
+          path: dist/
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: staging
+          merge-multiple: true
+
+      # One checksum file for everything, so a recipient can verify a binary
+      # that reached them on a USB stick rather than over the network.
+      - name: Checksums
+        run: |
+          cd staging
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: staging/*
+          generate_release_notes: true
+          draft: true # review before it is visible, even privately
+          body: |
+            Verify a download against `SHA256SUMS`:
+
+                sha256sum -c SHA256SUMS --ignore-missing
+
+            The binaries are static and dependency-free. On Linux, HID PTT needs
+            the udev rule in `contrib/udev/`; serial PTT needs membership of the
+            `dialout` group. `sterna version` prints what you are running.
