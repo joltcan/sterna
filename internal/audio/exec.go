@@ -183,5 +183,5 @@ func (d *execDevice) String() string {
 	if playback == "" {
 		playback = "default"
 	}
-	return fmt.Sprintf("%s in=%s out=%s @%d Hz", d.cmds.name, cap, play, SampleRate)
+	return fmt.Sprintf("%s in=%s out=%s @%d Hz", d.cmds.name, capture, playback, SampleRate)
 }
