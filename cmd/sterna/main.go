@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -433,7 +434,18 @@ func cmdRX(args []string) error {
 			logger.Info("stopped", "frames", n)
 			return nil
 		case <-ticker.C:
-			logger.Info("receive level", "level", fmt.Sprintf("%.4f", r.Level()), "busy", r.Busy())
+			floor, threshold, ready := r.Squelch()
+			if ready {
+				logger.Info("receive level",
+					"level", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+					"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
+					"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
+					"busy", r.Busy())
+			} else {
+				logger.Info("receive level",
+					"level", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+					"note", "still learning the noise floor; treating the channel as busy")
+			}
 		case f, ok := <-r.Frames():
 			if !ok {
 				return nil
@@ -640,6 +652,17 @@ func buildStamp() string {
 		return ""
 	}
 	return fmt.Sprintf(" (binary written %s)", fi.ModTime().Local().Format("2006-01-02 15:04:05"))
+}
+
+// dbfs renders a linear level in decibels relative to full scale, which is how
+// operators and every other piece of audio software talk about levels. A raw
+// 0.0074 means nothing to anyone; -42.6 dBFS is immediately comparable to what
+// a mixer shows.
+func dbfs(level float64) float64 {
+	if level <= 0 {
+		return math.Inf(-1)
+	}
+	return 20 * math.Log10(level)
 }
 
 // printable renders a frame for logging without letting control characters

@@ -1,0 +1,156 @@
+package radio
+
+import (
+	"math"
+	"sort"
+	"sync"
+	"time"
+)
+
+// A fixed busy threshold cannot be correct across hardware, and the evidence is
+// unambiguous: on the bench, the same signal read 0.32 on a Pi's USB sound card
+// and 0.0074 on a laptop's — a factor of forty-four. Both failure modes were
+// observed live. A laptop's internal microphone jack read permanently busy from
+// its own noise floor, so a connect attempt failed with "channel busy" having
+// never transmitted. A USB card read permanently clear even mid-reception, so
+// carrier sense was blind and the station would have transmitted over a peer.
+//
+// The second is the one that matters. Transmitting on top of someone because
+// the squelch is deaf is how a new mode becomes unwelcome on a shared channel.
+//
+// So the threshold is measured rather than configured: learn what silence sounds
+// like on this particular card, and call the channel busy when it is meaningfully
+// louder than that.
+
+// squelch derives a busy threshold from the observed noise floor.
+//
+// It keeps a reservoir of recent level samples and takes a low percentile as the
+// floor. A percentile rather than a mean, because a mean is dragged upward by any
+// signal that arrives during the measurement — and the one thing guaranteed to
+// happen while calibrating on a live channel is that somebody transmits.
+type squelch struct {
+	mu sync.Mutex
+
+	samples []float64 // recent levels, oldest first
+	cap     int
+
+	floor     float64 // measured noise floor
+	threshold float64 // floor * marginDB, in linear terms
+	ready     bool
+	learnedAt time.Time
+
+	marginDB float64
+	minFloor float64
+}
+
+const (
+	// squelchMarginDB is how far above the noise floor a signal must sit before
+	// the channel counts as occupied. 6 dB is a factor of two in amplitude:
+	// comfortably above the floor's own variation, comfortably below a real
+	// signal, which on a quiet channel arrives tens of dB up.
+	squelchMarginDB = 6.0
+
+	// squelchMinSamples is how many level readings are needed before the
+	// estimate is trusted. At one reading per capture chunk (100 ms) this is a
+	// couple of seconds of listening.
+	squelchMinSamples = 20
+
+	// squelchWindow bounds the reservoir so the floor tracks conditions
+	// changing through the day rather than averaging over all of history.
+	squelchWindow = 600 // 100 ms chunks -> about a minute
+
+	// squelchFloorPercentile picks the quiet end of the distribution. The
+	// tenth percentile is low enough to ignore intermittent traffic and high
+	// enough not to latch onto a single anomalously quiet reading.
+	squelchFloorPercentile = 0.10
+
+	// squelchAbsoluteMin keeps a digitally silent input — a disconnected card,
+	// or a backend that returns zeros — from producing a threshold of zero,
+	// which would read as permanently busy.
+	squelchAbsoluteMin = 1e-5
+)
+
+func newSquelch() *squelch {
+	return &squelch{
+		cap:      squelchWindow,
+		marginDB: squelchMarginDB,
+		minFloor: squelchAbsoluteMin,
+	}
+}
+
+// observe records one level reading, taken while not transmitting.
+func (s *squelch) observe(level float64) {
+	if math.IsNaN(level) || level < 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.samples = append(s.samples, level)
+	if len(s.samples) > s.cap {
+		s.samples = s.samples[len(s.samples)-s.cap:]
+	}
+	if len(s.samples) < squelchMinSamples {
+		return
+	}
+	s.recomputeLocked()
+}
+
+func (s *squelch) recomputeLocked() {
+	sorted := make([]float64, len(s.samples))
+	copy(sorted, s.samples)
+	sort.Float64s(sorted)
+
+	idx := int(float64(len(sorted)) * squelchFloorPercentile)
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	floor := math.Max(sorted[idx], s.minFloor)
+
+	s.floor = floor
+	s.threshold = floor * math.Pow(10, s.marginDB/20) // amplitude ratio, not power
+	s.ready = true
+	s.learnedAt = time.Now()
+}
+
+// busy reports whether a level counts as an occupied channel.
+//
+// Before the floor has been learned the answer is always yes. Assuming the
+// channel is busy while we do not yet know what quiet sounds like is the safe
+// direction to be wrong in: it delays our first transmission by a second or two,
+// where the opposite would transmit over whoever is already there.
+func (s *squelch) busy(level float64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ready {
+		return true
+	}
+	return level > s.threshold
+}
+
+// state reports the current estimate for logging and status.
+func (s *squelch) state() (floor, threshold float64, ready bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.floor, s.threshold, s.ready
+}
+
+// override fixes the threshold explicitly, disabling measurement. An operator
+// who knows their station may want this; it is not the default because a
+// hardcoded number cannot be right across hardware.
+func (s *squelch) override(threshold float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.threshold = threshold
+	s.floor = threshold / math.Pow(10, s.marginDB/20)
+	s.ready = true
+}
+
+// dB renders a linear level as decibels relative to full scale, which is how
+// operators and every other piece of audio software talk about levels.
+func dBFS(level float64) float64 {
+	if level <= 0 {
+		return math.Inf(-1)
+	}
+	return 20 * math.Log10(level)
+}

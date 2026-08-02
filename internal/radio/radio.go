@@ -33,8 +33,11 @@ type Config struct {
 	TXDelay time.Duration
 	// TXTail is a short delay after the audio ends, before unkeying.
 	TXTail time.Duration
-	// BusyThreshold is the receive level (0..1) above which the channel counts
-	// as occupied.
+	// BusyThreshold fixes the level above which the channel counts as occupied.
+	// Leave it zero — the default — and the threshold is measured from this
+	// card's own noise floor instead, which is the only way it can be right:
+	// the same signal reads 0.32 on one sound card and 0.0074 on another.
+	// Set it only to override that measurement deliberately.
 	BusyThreshold float64
 	// SlotTime and Persistence implement p-persistent CSMA: on a busy channel,
 	// wait a slot, then transmit with probability Persistence. This is what
@@ -58,12 +61,12 @@ type Config struct {
 // DefaultConfig returns settings that are safe on typical VHF hardware.
 func DefaultConfig() Config {
 	return Config{
-		TXDelay:       150 * time.Millisecond,
-		TXTail:        30 * time.Millisecond,
-		BusyThreshold: 0.02,
-		SlotTime:      100 * time.Millisecond,
-		Persistence:   0.5,
-		MaxTransmit:   10 * time.Second,
+		TXDelay: 150 * time.Millisecond,
+		TXTail:  30 * time.Millisecond,
+		// BusyThreshold deliberately left zero: measured, not configured.
+		SlotTime:    100 * time.Millisecond,
+		Persistence: 0.5,
+		MaxTransmit: 10 * time.Second,
 	}
 }
 
@@ -89,6 +92,7 @@ type Radio struct {
 	resetWant atomic.Bool
 
 	busy   atomic.Bool
+	sq     *squelch
 	frames chan []byte
 	rng    *rand.Rand
 	onPTT  func(bool)
@@ -110,17 +114,22 @@ func (r *Radio) SetLogger(l *slog.Logger) {
 // keyed or unkeyed — the TNC dialect forwards this to the client so hosts that
 // do their own rig control can follow along.
 func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT func(bool)) *Radio {
-	return &Radio{
+	r := &Radio{
 		cfg:    cfg,
 		dev:    dev,
 		key:    key,
 		modem:  modem,
 		rx:     modem.NewReceiver(),
+		sq:     newSquelch(),
 		frames: make(chan []byte, 32),
 		rng:    rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // backoff jitter only; session ids use crypto/rand
 		onPTT:  onPTT,
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	if cfg.BusyThreshold > 0 {
+		r.sq.override(cfg.BusyThreshold)
+	}
+	return r
 }
 
 // Start begins receiving. Frames appear on Frames() until ctx is cancelled.
@@ -147,10 +156,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			frames := r.rx.Process(chunk)
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
+			// Only sampled while not transmitting, so our own signal never
+			// raises the floor the squelch is trying to learn.
+			r.sq.observe(lvl)
 			// Report channel occupancy on transitions only. Clients latch on
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
-			if was, now := r.busy.Load(), lvl > r.cfg.BusyThreshold; was != now {
+			if was, now := r.busy.Load(), r.sq.busy(lvl); was != now {
 				r.busy.Store(now)
 				if r.onBusy != nil {
 					r.onBusy(now)
@@ -178,6 +190,12 @@ func (r *Radio) Frames() <-chan []byte { return r.frames }
 
 // Busy reports whether the channel currently sounds occupied.
 func (r *Radio) Busy() bool { return r.busy.Load() }
+
+// Squelch reports the measured noise floor, the threshold derived from it, and
+// whether enough has been heard to trust them. Worth logging at startup: a
+// station whose floor is far from what the operator expects has an audio
+// problem, and this is where it shows.
+func (r *Radio) Squelch() (floor, threshold float64, ready bool) { return r.sq.state() }
 
 // SetBusyHandler registers a callback invoked when channel occupancy changes.
 func (r *Radio) SetBusyHandler(f func(bool)) { r.onBusy = f }
