@@ -17,7 +17,7 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # With no external dependencies this is a standard-library CVE watch:
       # the weekly cron is what catches a stdlib advisory landing between
