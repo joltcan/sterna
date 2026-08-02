@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.23'
           check-latest: true
@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
 
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         with:
           # Pinned to a minor line rather than `latest` so a linter release
           # cannot turn a green branch red without a commit here. Bump
