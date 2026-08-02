@@ -22,7 +22,7 @@ func (d *recordingDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	go func() { <-ctx.Done(); close(ch) }()
 	return ch, nil
 }
-func (d *recordingDevice) Play(s []int16) error { d.plays.Add(1); return nil }
+func (d *recordingDevice) Play(_ []int16) error { d.plays.Add(1); return nil }
 func (d *recordingDevice) Close() error         { return nil }
 func (d *recordingDevice) String() string       { return "recording" }
 

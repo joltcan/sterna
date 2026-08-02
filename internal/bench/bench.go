@@ -222,10 +222,3 @@ func Describe(r Result) string {
 
 // Header matches Describe's columns.
 const Header = "waveform    payload  airtime  modulate  demodulate   real-time  status"
-
-func min(a, b float64) float64 {
-	if a < b {
-		return a
-	}
-	return b
-}
