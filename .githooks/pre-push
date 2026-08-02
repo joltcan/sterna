@@ -22,4 +22,43 @@ go vet ./...
 echo "pre-push: go test"
 go test ./...
 
+# Every commit needs a Developer Certificate of Origin sign-off. This is here
+# because the process failed once without it: a commit was authored under the
+# maintainer's name, left unsigned, and pushed, breaking a DCO chain that had
+# just been established. A rule an agent has to remember is a rule that gets
+# forgotten; a rule the tooling enforces does not.
+#
+# git supplies "<local-ref> <local-sha> <remote-ref> <remote-sha>" on stdin.
+echo "pre-push: sign-offs"
+unsigned=""
+while read -r _ local_sha _ remote_sha; do
+    # A deletion has an all-zero local sha; nothing to check.
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+
+    case "$remote_sha" in
+        *[!0]*) range="$remote_sha..$local_sha" ;;
+        # New branch: check against whatever the remote already has, so an
+        # unrelated old commit is not blamed on this push.
+        *)      range=$(git rev-list --max-count=1 --not --remotes -- 2>/dev/null >/dev/null; echo "$local_sha --not --remotes") ;;
+    esac
+
+    for c in $(git rev-list $range 2>/dev/null); do
+        if ! git show -s --format='%(trailers:key=Signed-off-by)' "$c" | grep -q .; then
+            unsigned="$unsigned  $(git show -s --format='%h %s' "$c")
+"
+        fi
+    done
+done
+
+if [ -n "$unsigned" ]; then
+    echo "  these commits carry no Signed-off-by trailer:" >&2
+    printf '%s' "$unsigned" >&2
+    echo "  the sign-off is the Developer Certificate of Origin — only a human can" >&2
+    echo "  add it. Fix with:" >&2
+    echo "    git rebase <base> --exec 'git commit --amend --no-edit -s'" >&2
+    echo "  or, for everything:" >&2
+    echo "    git rebase --root --exec 'git commit --amend --no-edit -s'" >&2
+    exit 1
+fi
+
 echo "pre-push: ok"
