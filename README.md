@@ -74,6 +74,13 @@ enhancements" on the modem's devices (those DSP stages are tuned for speech
 and will quietly mangle data tones), and set levels around 20–50% rather than
 maximum.
 
+Check what you are running — the release binaries stamp their version, so this
+is how you confirm a build that arrived on a USB stick is the one you meant:
+
+```bash
+./sterna version
+```
+
 ## Hardware
 
 PTT is configured with one flag. The right value depends on the interface:

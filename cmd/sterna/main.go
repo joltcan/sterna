@@ -33,60 +33,80 @@ import (
 	"sterna/phy/fsk"
 )
 
-const usage = `sterna — an open soundcard modem for amateur radio data
+// command is one subcommand. The table is the single source of truth: the
+// usage text is generated from it and dispatch reads it, so a command cannot
+// be documented without being reachable or reachable without being documented.
+type command struct {
+	name    string
+	summary string
+	run     func(args []string) error
+}
 
-usage: sterna <command> [flags]
+var commands = []command{
+	{"run", "run the modem and serve the TNC interface to a client", cmdRun},
+	{"devices", "list the sound devices -in and -out accept", cmdDevices},
+	{"tx", "transmit test frames (bring-up: pair with 'rx' at the other end)", cmdTX},
+	{"rx", "receive and print frames (bring-up: pair with 'tx')", cmdRX},
+	{"ptt-test", "key the transmitter briefly to verify PTT wiring", cmdPTTTest},
+	{"rig", "read frequency, mode and signal level from rigctld", cmdRig},
+	{"bench", "measure decode performance on this machine, no hardware needed", cmdBench},
+	{"selftest", "modulate and demodulate in software, no hardware needed", cmdSelftest},
+	{"version", "print the version", cmdVersion},
+}
 
-commands:
-  run        run the modem and serve the TNC interface to a client
-  devices    list the sound devices -in and -out accept
-  tx         transmit test frames (bring-up: pair with 'rx' at the other end)
-  rx         receive and print frames (bring-up: pair with 'tx')
-  ptt-test   key the transmitter briefly to verify PTT wiring
-  rig        read frequency, mode and signal level from rigctld
-  bench      measure decode performance on this machine, no hardware needed
-  selftest   modulate and demodulate in software, no hardware needed
-  version    print the version
+// lookup finds a subcommand by name.
+func lookup(name string) (command, bool) {
+	for _, c := range commands {
+		if c.name == name {
+			return c, true
+		}
+	}
+	return command{}, false
+}
 
-Run 'sterna <command> -h' for the flags of each command.
-`
+// usage renders the help text from the command table.
+func usage() string {
+	var b strings.Builder
+	b.WriteString("sterna — an open soundcard modem for amateur radio data\n\n")
+	b.WriteString("usage: sterna <command> [flags]\n\ncommands:\n")
+	width := 0
+	for _, c := range commands {
+		if len(c.name) > width {
+			width = len(c.name)
+		}
+	}
+	for _, c := range commands {
+		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.name, c.summary)
+	}
+	b.WriteString("\nRun 'sterna <command> -h' for the flags of each command.\n")
+	return b.String()
+}
+
+func cmdVersion(args []string) error {
+	fmt.Printf("sterna %s\n", version)
+	return nil
+}
 
 var version = "0.1.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(os.Stderr, usage())
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
 	args := os.Args[2:]
 
-	var err error
-	switch cmd {
-	case "run":
-		err = cmdRun(args)
-	case "devices":
-		err = cmdDevices(args)
-	case "tx":
-		err = cmdTX(args)
-	case "rx":
-		err = cmdRX(args)
-	case "ptt-test":
-		err = cmdPTTTest(args)
-	case "rig":
-		err = cmdRig(args)
-	case "bench":
-		err = cmdBench(args)
-	case "selftest":
-		err = cmdSelftest(args)
-	case "version":
-		fmt.Printf("sterna %s%s\n", version, buildStamp())
-	case "-h", "--help", "help":
-		fmt.Print(usage)
-	default:
-		fmt.Fprintf(os.Stderr, "sterna: unknown command %q\n\n%s", cmd, usage)
+	if cmd == "-h" || cmd == "--help" || cmd == "help" {
+		fmt.Print(usage())
+		return
+	}
+	c, ok := lookup(cmd)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "sterna: unknown command %q\n\n%s", cmd, usage())
 		os.Exit(2)
 	}
+	err := c.run(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sterna: %v\n", err)
 		os.Exit(1)
