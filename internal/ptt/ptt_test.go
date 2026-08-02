@@ -110,24 +110,23 @@ func TestGuardedPassesThroughAndIsIdempotent(t *testing.T) {
 // themselves on a long key-down.
 func TestGuardedReleasesAfterTimeout(t *testing.T) {
 	f := &fakeKeyer{}
-	var trips atomic.Int32
-	g := NewGuarded(f, 50*time.Millisecond, func() { trips.Add(1) })
+	// Wait on the callback itself. Polling the unkey count and then reading the
+	// trip counter is a race: onTrip is invoked after the guard releases its
+	// lock, so the transmitter can already be unkeyed while the callback has
+	// not run yet. That passes on an idle laptop and fails on a loaded runner.
+	tripped := make(chan struct{}, 1)
+	g := NewGuarded(f, 50*time.Millisecond, func() { tripped <- struct{}{} })
 
 	if err := g.Key(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, unkeys := f.counts(); unkeys > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-tripped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the guard never fired")
 	}
 	if _, unkeys := f.counts(); unkeys != 1 {
-		t.Fatalf("the guard did not release the transmitter (unkeys=%d)", unkeys)
-	}
-	if trips.Load() != 1 {
-		t.Errorf("onTrip fired %d times, want 1", trips.Load())
+		t.Fatalf("the guard fired but released the transmitter %d times, want 1", unkeys)
 	}
 }
 
