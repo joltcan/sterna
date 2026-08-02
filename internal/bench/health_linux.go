@@ -87,17 +87,17 @@ func checkFirmwareThrottle() []string {
 // the portable half of the check: any Linux machine with cpufreq reports these,
 // so a capped ARM board or a laptop on a power-saving profile both show up.
 func checkClockHeadroom() []string {
-	cur, ok1 := readKHz("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
-	max, ok2 := readKHz("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")
-	if !ok1 || !ok2 || max == 0 {
+	curKHz, ok1 := readKHz("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+	maxKHz, ok2 := readKHz("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")
+	if !ok1 || !ok2 || maxKHz == 0 {
 		return nil
 	}
 	// A generous bar: an idle governor legitimately sits low, and the caller
 	// samples this before the CPU is loaded. Only flag a hard cap.
-	if cur*2 <= max {
+	if curKHz*2 <= maxKHz {
 		return []string{fmt.Sprintf(
 			"the CPU is at %d MHz against a %d MHz maximum — if it does not rise under load, the measurement will understate this machine",
-			cur/1000, max/1000)}
+			curKHz/1000, maxKHz/1000)}
 	}
 	return nil
 }
