@@ -82,8 +82,8 @@ func usage() string {
 	return b.String()
 }
 
-func cmdVersion(args []string) error {
-	fmt.Printf("sterna %s\n", version)
+func cmdVersion(_ []string) error {
+	fmt.Printf("sterna %s%s\n", version, buildStamp())
 	return nil
 }
 
