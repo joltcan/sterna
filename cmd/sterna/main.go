@@ -481,11 +481,16 @@ func cmdPTTTest(args []string) error {
 	fs := flag.NewFlagSet("ptt-test", flag.ExitOnError)
 	spec := fs.String("ptt", "", "PTT spec, e.g. serial:/dev/ttyACM0:rts or cm108:auto")
 	hold := fs.Duration("hold", 2*time.Second, "how long to keep the transmitter keyed")
+	cycles := fs.Int("cycles", 1, "repeat this many times; the way to reproduce an interface that wedges after a while")
+	gap := fs.Duration("gap", 2*time.Second, "idle time between cycles when -cycles is more than one")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *spec == "" {
 		return fmt.Errorf("-ptt is required")
+	}
+	if *cycles < 1 {
+		return fmt.Errorf("-cycles must be at least 1")
 	}
 	key, err := ptt.Open(*spec)
 	if err != nil {
@@ -495,13 +500,45 @@ func cmdPTTTest(args []string) error {
 
 	fmt.Printf("Using %s\n", key)
 	fmt.Println("Make sure the radio is on a dummy load or a clear simplex frequency.")
-	fmt.Printf("Keying for %s...\n", *hold)
-	if err := key.Key(); err != nil {
-		return fmt.Errorf("keying: %w", err)
+	if *cycles > 1 {
+		// Repeated cycling is the discriminator for an interface that hangs
+		// after working for a while. Run it with the radio off or on a dummy
+		// load and no audio: if it still wedges with nothing being
+		// transmitted, the cause is the USB device or its driver, not RF
+		// getting back into the cable. Each cycle is timed and numbered so
+		// "it froze" becomes "it froze on cycle 47, after four minutes".
+		fmt.Printf("%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
 	}
-	time.Sleep(*hold)
-	if err := key.Unkey(); err != nil {
-		return fmt.Errorf("unkeying (CHECK YOUR RADIO — it may still be transmitting): %w", err)
+
+	started := time.Now()
+	for i := 1; i <= *cycles; i++ {
+		keyedAt := time.Now()
+		if err := key.Key(); err != nil {
+			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
+				i, *cycles, time.Since(started).Round(time.Second), err)
+		}
+		time.Sleep(*hold)
+		if err := key.Unkey(); err != nil {
+			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
+				"(CHECK YOUR RADIO — it may still be transmitting): %w",
+				i, *cycles, time.Since(started).Round(time.Second), err)
+		}
+		if *cycles > 1 {
+			// Printed every cycle rather than at the end, because the failure
+			// being hunted is a freeze: the last line to appear is the
+			// evidence, and it has to have already been flushed.
+			fmt.Printf("  cycle %d/%d ok  (keyed %s, %s into the run)\n",
+				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
+				time.Since(started).Round(time.Second))
+			if i < *cycles {
+				time.Sleep(*gap)
+			}
+		}
+	}
+	if *cycles > 1 {
+		fmt.Printf("All %d cycles completed in %s with no hang.\n",
+			*cycles, time.Since(started).Round(time.Second))
+		return nil
 	}
 	fmt.Println("Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
 	return nil
