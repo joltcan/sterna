@@ -15,6 +15,12 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 # goos/goarch/goarm, matching the release workflow so a local build and a
 # released one differ only in where they were produced.
+#
+# The ARM pair is named `arm64` and `armv7`, not `arm64` and `arm7`. One
+# character used to separate a 64-bit build from a 32-bit one, and a Raspberry
+# Pi running 64-bit Raspberry Pi OS will happily execute the 32-bit binary — so
+# picking the wrong file costs a third of the machine's speed and reports no
+# error at all. The `v` makes them read as different things at a glance.
 TARGETS := \
 	linux/amd64/ \
 	linux/arm64/ \
@@ -34,7 +40,7 @@ dist:
 	@mkdir -p $(DIST)
 	@for t in $(TARGETS); do \
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=$${rest#*/}; \
-		out="$(DIST)/$(BIN)-$$os-$$arch$$arm"; \
+		out="$(DIST)/$(BIN)-$$os-$$arch$${arm:+v$$arm}"; \
 		[ "$$os" = windows ] && out="$$out.exe"; \
 		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=0 \
 			go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" $(PKG) || exit 1; \

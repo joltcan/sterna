@@ -61,7 +61,10 @@ jobs:
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: '0'
         run: |
-          name="sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM}"
+          # armv7, not arm7: one character should not be all that separates a
+          # 32-bit download from a 64-bit one, because a 64-bit ARM machine
+          # runs both happily and only tells you in the performance.
+          name="sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM:+v$GOARM}"
           bin=sterna
           [ "$GOOS" = windows ] && bin=sterna.exe
           mkdir -p "build/$name"

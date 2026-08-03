@@ -88,7 +88,14 @@ type Radio struct {
 	// The demodulator is owned exclusively by the capture goroutine. Other
 	// goroutines never touch it: the level is published here as an atomic
 	// snapshot, and a reset is requested by flag rather than called directly.
-	level     atomic.Uint64 // float64 bits
+	level atomic.Uint64 // float64 bits
+	// peak is the loudest level seen since it was last read. Setting receive
+	// gain from the instantaneous level does not work: it is a smoothed RMS
+	// sampled every few seconds, and on a channel that is idle most of the
+	// time nearly every sample lands between frames and reports the noise
+	// floor. Reading that as "the signal" understates it by tens of dB. A
+	// peak hold is what every level meter does, and for the same reason.
+	peak      atomic.Uint64 // float64 bits
 	resetWant atomic.Bool
 
 	busy   atomic.Bool
@@ -156,6 +163,7 @@ func (r *Radio) Start(ctx context.Context) error {
 			frames := r.rx.Process(chunk)
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
+			r.observePeak(lvl)
 			// Only sampled while not transmitting, so our own signal never
 			// raises the floor the squelch is trying to learn.
 			r.sq.observe(lvl)
@@ -202,6 +210,26 @@ func (r *Radio) SetBusyHandler(f func(bool)) { r.onBusy = f }
 
 // Level exposes the most recent receive level for status reporting.
 func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
+
+// PeakLevel returns the loudest level heard since the last call and starts a
+// fresh measurement. This is the number to set receive gain by: it is the one
+// that saw the signal rather than the gaps between transmissions.
+func (r *Radio) PeakLevel() float64 { return math.Float64frombits(r.peak.Swap(0)) }
+
+// observePeak raises the peak hold. Only the capture goroutine calls this, but
+// PeakLevel resets it from another, so the update is a compare-and-swap loop
+// rather than a load and a store.
+func (r *Radio) observePeak(lvl float64) {
+	for {
+		old := r.peak.Load()
+		if lvl <= math.Float64frombits(old) {
+			return
+		}
+		if r.peak.CompareAndSwap(old, math.Float64bits(lvl)) {
+			return
+		}
+	}
+}
 
 // MonitorOnly reports whether this station is permanently receive-only.
 func (r *Radio) MonitorOnly() bool { return r.cfg.Monitor }

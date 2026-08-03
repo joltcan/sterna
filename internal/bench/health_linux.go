@@ -76,7 +76,12 @@ func checkFirmwareThrottle() []string {
 		}
 		for _, c := range past {
 			if value&c.bit != 0 {
-				problems = append(problems, c.what+" — the machine is marginal and may throttle mid-run")
+				// Say that it latches. These bits stay set until the next
+				// boot, so an operator who has replaced the power supply and
+				// re-run would otherwise meet the same refusal with nothing
+				// left to fix, and conclude the check is broken.
+				problems = append(problems, c.what+
+					" — the machine is marginal and may throttle mid-run (this flag stays set until reboot)")
 			}
 		}
 	}

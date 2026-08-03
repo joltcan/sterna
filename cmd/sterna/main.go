@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -83,8 +84,15 @@ func usage() string {
 	return b.String()
 }
 
+// cmdVersion names the build as well as the version. The architecture is here
+// because a 64-bit ARM machine runs a 32-bit binary without complaint — it is
+// simply a third slower — so "which build is this?" has to be answerable
+// without deducing it from a benchmark.
 func cmdVersion(_ []string) error {
-	fmt.Printf("sterna %s%s\n", version, buildStamp())
+	fmt.Printf("sterna %s %s/%s%s\n", version, runtime.GOOS, runtime.GOARCH, buildStamp())
+	for _, note := range bench.BuildNotes() {
+		fmt.Printf("note: %s\n", note)
+	}
 	return nil
 }
 
@@ -439,16 +447,24 @@ func cmdRX(args []string) error {
 			logger.Info("stopped", "frames", n)
 			return nil
 		case <-ticker.C:
+			// Peak first, and deliberately: it is the number to set gain by.
+			// The instantaneous level is a smoothed RMS caught at whatever
+			// moment the tick landed, which on a quiet channel is almost
+			// always between frames — reading that as the signal understates
+			// it by tens of dB and sends you adjusting the wrong end.
+			peak := r.PeakLevel()
 			floor, threshold, ready := r.Squelch()
 			if ready {
 				logger.Info("receive level",
-					"level", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
 					"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
 					"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
 					"busy", r.Busy())
 			} else {
 				logger.Info("receive level",
-					"level", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
 					"note", "still learning the noise floor; treating the channel as busy")
 			}
 		case f, ok := <-r.Frames():
@@ -549,6 +565,13 @@ func cmdBench(args []string) error {
 	// receive capability and quietly limits it thereafter, so refuse to save
 	// one rather than record a number that is wrong in the pessimistic
 	// direction.
+	// Advice about the binary, kept separate from the health warnings below:
+	// this measurement is accurate, it is the build that is leaving speed on
+	// the table, so it must not stop the figure being cached.
+	for _, n := range bench.BuildNotes() {
+		fmt.Fprintf(os.Stderr, "NOTE: %s\n", n)
+	}
+
 	health := bench.Health()
 	for _, h := range health {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", h)

@@ -103,3 +103,27 @@ func TestOverlongFrameRefusedBeforeKeying(t *testing.T) {
 }
 
 var _ phy.Modem = fsk.New()
+
+// The instantaneous level is a smoothed RMS sampled whenever a status tick
+// happens to fire, so on a channel that is idle between transmissions it
+// reports the noise floor far more often than the signal. Gain was being set
+// from it, which understated the signal by tens of dB. The peak hold is the
+// number that answers "how loud was the transmission".
+func TestPeakLevelHoldsTheLoudestAndResets(t *testing.T) {
+	r := &Radio{}
+	for _, lvl := range []float64{0.001, 0.2, 0.003, 0.05} {
+		r.observePeak(lvl)
+	}
+	if got := r.PeakLevel(); got != 0.2 {
+		t.Errorf("PeakLevel() = %v, want the loudest seen (0.2)", got)
+	}
+	// Reading starts a fresh measurement, so a quiet interval after a loud one
+	// reports quiet rather than the old maximum forever.
+	r.observePeak(0.004)
+	if got := r.PeakLevel(); got != 0.004 {
+		t.Errorf("PeakLevel() = %v after a reset, want 0.004", got)
+	}
+	if got := r.PeakLevel(); got != 0 {
+		t.Errorf("PeakLevel() = %v with nothing heard, want 0", got)
+	}
+}
