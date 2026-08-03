@@ -161,6 +161,30 @@ that are invisible from the code alone.
 - **CM108 HID PTT**: exactly 5 bytes in one write, `{0x00,0x00,value,mask,0x00}`,
   GPIO3 = mask `0x04`. Four bytes fails with EPIPE. The mask bit stays set when
   unkeying or the pin floats.
+- **Channel counts differ per interface, so negotiate — never assume.** The
+  **AIOC is mono in and mono out** (firmware `CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_
+  TX/RX = 1`). The **generic USB PnP fobs are asymmetric**: capture fixed MONO,
+  playback stereo-only (`FL FR`). A modem that insists on one channel cannot
+  transmit through the fobs at all, which is why the native backend asks for
+  mono and falls back to stereo, taking the left channel in and duplicating
+  mono out. Read `/proc/asound/card<N>/stream0` before believing anything.
+- **Neither the AIOC nor the Digirig keys PTT from an audio channel.** Digirig
+  is an open-collector switch on serial RTS. The AIOC drives PTT from an IOMUX
+  fed by CM108 GPIO1-4, serial DTR/RTS combinations, or `VPTT`. So duplicating
+  mono across both output channels is safe on this hardware — but it is safe by
+  circumstance, not by design, so keep it a fallback rather than a guarantee.
+- **The AIOC has three features worth building for** (`stm32/aioc-fw/Src/
+  settings.h`, registers `AIOC_IOMUX0/1`, `CM108_IOMUX0/1`, `VPTT_*`):
+  **VPTT**, which keys the radio when host audio crosses a level threshold with
+  a configurable hang time — a station with no PTT wiring at all; **VCOS**, a
+  virtual carrier-operated squelch that maps onto a CM108 HID button, meaning
+  **the radio's own carrier detect can be read over HID** instead of inferred
+  from the audio noise floor; and **two independent PTT outputs**, for dual-band
+  HTs. It also carries a fox-hunt beacon and Morse ID in firmware.
 - **Benchmarks on a Pi are worthless unless `vcgencmd get_throttled` reads
-  `0x0`.** An under-voltage board measured 3.7× where it truly does 7.3×.
+  `0x0`.** An under-voltage board measured 3.7× where it truly does 7.3×, and a
+  brownout can arrive mid-run — `bench` keeps the fastest of five repeats partly
+  for that reason.
+- **A 32-bit ARM binary runs happily on a 64-bit ARM kernel**, about a third
+  slower, saying nothing. Check `sterna version`, which prints the architecture.
 - Two USB sound cards drift up to ~200 ppm apart.

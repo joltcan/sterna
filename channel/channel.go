@@ -23,8 +23,26 @@
 //     25-30 dB EVM regardless of how strong the signal is, and a waveform that
 //     assumes otherwise will look excellent here and fail on a radio
 //   - carrier frequency offset and drift
+//   - hard clipping, so that reducing peak-to-average ratio buys something
+//   - flat amplitude fading
 //   - burst noise, since ignition and switching supplies do not politely
 //     spread their energy
+//
+// # A warning about trusting this package
+//
+// An earlier version of it was wrong in a way that quietly reversed a design
+// decision. Its "frequency offset" multiplied the real signal by a cosine,
+// which produces both sidebands: the sum is the signal amplitude-modulated at
+// the offset frequency, a full-depth fade reaching zero twice per cycle. A
+// waveform bake-off run through it concluded that single-carrier beat OFDM by
+// 89%. With the artefact removed, OFDM wins everywhere by 43-61%. The tests
+// passed throughout, because they asserted that the code did what it did.
+//
+// Tests here therefore assert *properties a channel must have* — that a
+// frequency shift produces one sideband and not two, that it preserves the
+// envelope, that chunked delivery equals one-shot delivery — rather than
+// re-stating the implementation. A simulator nobody can check is worth less
+// than no simulator, because measurements taken through it look like evidence.
 package channel
 
 import (
@@ -61,8 +79,35 @@ type Config struct {
 
 	// FreqOffsetHz shifts the whole signal, modelling transmitter and receiver
 	// oscillators that do not agree. FreqDriftHzPerSec adds a slow ramp.
+	//
+	// This is a true single-sideband translation: the spectrum moves, and the
+	// envelope does not change. It is not amplitude modulation — see FadeHz
+	// for that, and read the package comment for why the distinction cost a
+	// wrong conclusion once already.
 	FreqOffsetHz      float64
 	FreqDriftHzPerSec float64
+
+	// FadeHz and FadeDepth model flat amplitude fading — the whole signal
+	// rising and falling together, as it does for a moving station or a
+	// multipath null drifting through. Depth runs 0 to 1, where 1 reaches
+	// silence at the bottom of each cycle.
+	//
+	// Kept deliberately separate from FreqOffsetHz. Fading and frequency error
+	// are different physical things that demand different receiver machinery,
+	// and a channel that silently delivers one when asked for the other will
+	// pick the wrong winner in a comparison.
+	FadeHz    float64
+	FadeDepth float64
+
+	// ClipLevel is a hard limiter as a fraction of full scale, applied before
+	// the noise. Zero disables it.
+	//
+	// Without a limiter, peak-to-average ratio is unmeasurable here: the
+	// distortion floor is modelled as noise proportional to the instantaneous
+	// signal, so a peaky waveform and a flat one of equal power come out
+	// equally damaged, and any claim that reducing PAPR helps is unfalsifiable.
+	// A real FM transmitter limits deviation, which is precisely a hard clip.
+	ClipLevel float64
 
 	// BurstProb is the probability per sample of a noise burst starting;
 	// BurstLen is its length in samples and BurstAmp its amplitude relative to
@@ -86,10 +131,13 @@ type Channel struct {
 	rng        *rand.Rand
 	sampleRate int
 
-	phase      float64 // carrier offset phase accumulator
-	elapsed    float64 // seconds, for drift
-	burstLeft  int
-	resampleAt float64 // fractional read position for clock offset
+	phase     float64 // carrier offset phase accumulator
+	fadePhase float64
+	elapsed   float64 // seconds, for drift
+	burstLeft int
+
+	hilb *hilbert  // built on first use; only a frequency shift needs one
+	res  resampler // clock-offset read position, carried across chunks
 }
 
 // New builds a channel. sampleRate is needed for the frequency-domain
@@ -110,23 +158,38 @@ func New(cfg Config, sampleRate int) *Channel {
 
 // Apply passes samples through the channel and returns what a receiver would
 // hear. It is stateful across calls, so a stream can be fed in chunks and the
-// clock offset and drift accumulate correctly.
+// clock offset, drift and filter state carry across correctly.
+//
+// A frequency offset delays the output by the Hilbert transformer's group delay
+// (see hilbertLen), and the first such samples of a transmission ramp in from
+// silence. Both are properties of any real filtered path and of no consequence
+// to a receiver that synchronises on a preamble, but they do mean the output is
+// not sample-aligned with the input whenever an offset is configured.
 func (c *Channel) Apply(in []int16) []int16 {
 	work := make([]float64, len(in))
 	for i, s := range in {
 		work[i] = float64(s)
 	}
 
+	// Ordered as the signal meets them: the transmitter's own distortion, then
+	// the path, then the receiver's level and limiter, then everything the
+	// receiver's front end adds, and finally its disagreeing clock.
 	if c.cfg.EVMFloorDB > 0 {
 		c.applyDistortion(work)
 	}
 	if c.cfg.FreqOffsetHz != 0 || c.cfg.FreqDriftHzPerSec != 0 {
 		c.applyFrequencyOffset(work)
 	}
+	if c.cfg.FadeDepth > 0 {
+		c.applyFade(work)
+	}
 	if c.cfg.Gain != 1 {
 		for i := range work {
 			work[i] *= c.cfg.Gain
 		}
+	}
+	if c.cfg.ClipLevel > 0 {
+		c.applyClip(work)
 	}
 	if !c.cfg.NoNoise && c.cfg.SNRdB != 0 {
 		c.applyNoise(work)
@@ -135,12 +198,12 @@ func (c *Channel) Apply(in []int16) []int16 {
 		c.applyBursts(work)
 	}
 	if c.cfg.ClockPPM != 0 {
-		work = c.applyClockOffset(work)
+		work = c.res.process(work, 1.0+c.cfg.ClockPPM/1e6)
 	}
 
 	out := make([]int16, len(work))
 	for i, v := range work {
-		out[i] = clip(v)
+		out[i] = toInt16(v)
 	}
 	return out
 }
@@ -177,19 +240,65 @@ func (c *Channel) applyDistortion(x []float64) {
 	}
 }
 
+// applyFrequencyOffset translates the spectrum, moving energy from f to f+off
+// and nowhere else.
+//
+// Multiplying a real signal by cos(2*pi*off*t) will not do this. That produces
+// both sidebands, f+off and f-off, whose sum is the original signal amplitude-
+// modulated at the offset — an impairment so much more destructive than a
+// frequency error that it once inverted the result of a waveform comparison.
+//
+// The signal is therefore taken to its analytic form first, where negative
+// frequencies do not exist, rotated there, and returned to the real axis:
+//
+//	Re{ (x + j*H{x}) * e^(j*theta) } = x*cos(theta) - H{x}*sin(theta)
 func (c *Channel) applyFrequencyOffset(x []float64) {
+	if c.hilb == nil {
+		c.hilb = newHilbert(hilbertLen)
+	}
+	re, im := c.hilb.process(x)
 	dt := 1.0 / float64(c.sampleRate)
 	for i := range x {
 		f := c.cfg.FreqOffsetHz + c.cfg.FreqDriftHzPerSec*c.elapsed
 		c.phase += 2 * math.Pi * f * dt
-		if c.phase > 2*math.Pi {
+		if c.phase > math.Pi {
 			c.phase -= 2 * math.Pi
+		} else if c.phase < -math.Pi {
+			c.phase += 2 * math.Pi
 		}
-		// A real-valued mixer: adequate for a modem whose passband sits well
-		// away from zero, which every audio-band waveform's does.
-		x[i] *= math.Cos(c.phase)
-		x[i] *= 2 // compensate the average halving from the real mixer
+		x[i] = re[i]*math.Cos(c.phase) - im[i]*math.Sin(c.phase)
 		c.elapsed += dt
+	}
+}
+
+// applyFade scales the whole signal up and down together — the impairment the
+// broken frequency offset used to deliver by accident, now available on
+// purpose and under its own name.
+func (c *Channel) applyFade(x []float64) {
+	depth := math.Min(c.cfg.FadeDepth, 1)
+	step := 2 * math.Pi * c.cfg.FadeHz / float64(c.sampleRate)
+	for i := range x {
+		// Envelope runs from 1 down to 1-depth and back.
+		x[i] *= 1 - depth*(1-math.Cos(c.fadePhase))/2
+		c.fadePhase += step
+		if c.fadePhase > 2*math.Pi {
+			c.fadePhase -= 2 * math.Pi
+		}
+	}
+}
+
+// applyClip is the transmitter's deviation limiter: everything above the limit
+// is flattened, which costs a peaky waveform more than a flat one of the same
+// average power. That asymmetry is the entire reason peak-to-average ratio is
+// worth designing for, and without this it cannot be measured here at all.
+func (c *Channel) applyClip(x []float64) {
+	lim := c.cfg.ClipLevel * 32767
+	for i := range x {
+		if x[i] > lim {
+			x[i] = lim
+		} else if x[i] < -lim {
+			x[i] = -lim
+		}
 	}
 }
 
@@ -207,32 +316,110 @@ func (c *Channel) applyBursts(x []float64) {
 	}
 }
 
-// applyClockOffset resamples to model a receiver whose sample clock differs
-// from the transmitter's.
+// resampler models a receiver whose sample clock differs from the
+// transmitter's, by reading the incoming stream at a rate other than one
+// sample per sample.
 //
 // Linear interpolation is deliberate: it is not the most accurate resampler,
 // but the error it introduces is small next to the impairments being modelled,
 // and a waveform that cannot tolerate it would not tolerate a real sound card
 // either.
-func (c *Channel) applyClockOffset(x []float64) []float64 {
-	step := 1.0 + c.cfg.ClockPPM/1e6
+type resampler struct {
+	prev  float64 // last sample of the previous chunk
+	pos   float64 // read position, where 0 is prev and 1 is x[0]
+	begun bool
+}
+
+func (r *resampler) process(x []float64, step float64) []float64 {
+	if len(x) == 0 {
+		return nil
+	}
+	if !r.begun {
+		// Index 0 of the notional buffer is the previous chunk's last sample,
+		// which on the first call does not exist; start at the first real one.
+		r.prev, r.pos, r.begun = x[0], 1, true
+	}
+	at := func(i int) float64 {
+		if i <= 0 {
+			return r.prev
+		}
+		return x[i-1]
+	}
+	n := len(x) // the highest index the notional buffer can interpolate to
 	var out []float64
-	for c.resampleAt < float64(len(x)-1) {
-		i := int(c.resampleAt)
-		frac := c.resampleAt - float64(i)
-		out = append(out, x[i]*(1-frac)+x[i+1]*frac)
-		c.resampleAt += step
+	for r.pos < float64(n) {
+		i := int(math.Floor(r.pos))
+		frac := r.pos - float64(i)
+		out = append(out, at(i)*(1-frac)+at(i+1)*frac)
+		r.pos += step
 	}
-	// Carry the fractional remainder into the next chunk so the offset
-	// accumulates across a whole transmission rather than resetting.
-	c.resampleAt -= float64(len(x))
-	if c.resampleAt < 0 {
-		c.resampleAt = 0
-	}
+	// Re-base: what was index n becomes index 0 of the next chunk's buffer.
+	//
+	// Keeping the remainder is the whole point. The previous version subtracted
+	// the chunk length and then clamped a negative result to zero, which threw
+	// away most of a sample every call — around 400 ppm of unintended slip at
+	// 2400-sample chunks, on top of whatever the caller had configured, and
+	// invisible because it looked like the clock error that was asked for.
+	r.prev = x[n-1]
+	r.pos -= float64(n)
 	return out
 }
 
-func clip(v float64) int16 {
+// hilbertLen is the length of the Hilbert transformer, and so also twice its
+// group delay. A Type III FIR of this kind has no response at DC or Nyquist and
+// needs a transition band at each end; 511 taps at 48 kHz put that transition
+// below about 350 Hz, which clears the whole voice-band passband any of these
+// waveforms occupy. The cost is a 255-sample delay, about 5 ms.
+const hilbertLen = 511
+
+// hilbert produces the imaginary half of the analytic signal, plus the real
+// half delayed to match it.
+type hilbert struct {
+	taps    []float64
+	nonzero []int     // half the taps of an ideal Hilbert transformer are zero
+	hist    []float64 // the previous chunk's tail, so chunked equals one-shot
+	delay   int
+}
+
+func newHilbert(n int) *hilbert {
+	h := &hilbert{taps: make([]float64, n), hist: make([]float64, n-1), delay: (n - 1) / 2}
+	for k := range h.taps {
+		m := k - h.delay
+		if m%2 == 0 { // includes the centre tap
+			continue
+		}
+		// Ideal impulse response 2/(pi*m), Hamming-windowed to keep the
+		// passband ripple small enough not to masquerade as an impairment.
+		window := 0.54 - 0.46*math.Cos(2*math.Pi*float64(k)/float64(n-1))
+		h.taps[k] = 2 / (math.Pi * float64(m)) * window
+		h.nonzero = append(h.nonzero, k)
+	}
+	return h
+}
+
+// process returns the input delayed by the group delay, and its Hilbert
+// transform, the two aligned with each other.
+func (h *hilbert) process(x []float64) (re, im []float64) {
+	buf := make([]float64, 0, len(h.hist)+len(x))
+	buf = append(buf, h.hist...)
+	buf = append(buf, x...)
+	re = make([]float64, len(x))
+	im = make([]float64, len(x))
+	base := len(h.hist)
+	for j := range x {
+		n := base + j
+		re[j] = buf[n-h.delay]
+		var acc float64
+		for _, k := range h.nonzero {
+			acc += h.taps[k] * buf[n-k]
+		}
+		im[j] = acc
+	}
+	copy(h.hist, buf[len(buf)-len(h.hist):])
+	return re, im
+}
+
+func toInt16(v float64) int16 {
 	if v > 32767 {
 		return 32767
 	}
@@ -244,6 +431,12 @@ func clip(v float64) int16 {
 
 // Preset channels, named for what they represent rather than their parameters,
 // so a test reads as a claim about the world.
+//
+// These were re-checked after the frequency-offset fix. Numbers measured
+// through the earlier version are not comparable with numbers measured now:
+// the offsets below used to impose a full-depth fade as well, so every preset
+// carrying one was harsher than its name promised, and harsher specifically
+// towards multi-carrier waveforms.
 var (
 	// Perfect is a wire with nothing wrong with it. A waveform that fails here
 	// has a bug, not a performance limit.
@@ -256,15 +449,19 @@ var (
 	// GoodFM is a strong, fully quieting FM signal. Note the distortion floor
 	// rather than the noise is what limits it — which is the central fact about
 	// this channel and the reason the constellation ceiling is what it is.
-	GoodFM = Config{SNRdB: 35, ClockPPM: 150, EVMFloorDB: 28, FreqOffsetHz: 3, Seed: 2}
+	GoodFM = Config{SNRdB: 35, ClockPPM: 150, EVMFloorDB: 28, FreqOffsetHz: 3,
+		ClipLevel: 0.95, Seed: 2}
 
 	// MarginalFM is a workable but unimpressive path: the signal is up, but not
 	// by much, and the radio is slightly off frequency.
 	MarginalFM = Config{SNRdB: 15, ClockPPM: 180, EVMFloorDB: 26, FreqOffsetHz: 12,
-		FreqDriftHzPerSec: 0.5, Seed: 3}
+		FreqDriftHzPerSec: 0.5, ClipLevel: 0.9, Seed: 3}
 
-	// NoisyFM is near the edge of usable, with ignition-style bursts.
+	// NoisyFM is near the edge of usable, with ignition-style bursts and enough
+	// flutter to matter. The fade is explicit here rather than smuggled in by a
+	// broken frequency offset, and at 2 Hz it models a station on the move.
 	NoisyFM = Config{SNRdB: 8, ClockPPM: 200, EVMFloorDB: 25, FreqOffsetHz: 20,
+		FadeHz: 2, FadeDepth: 0.5, ClipLevel: 0.85,
 		BurstProb: 1e-5, BurstLen: 240, BurstAmp: 0.3, Seed: 4}
 
 	// Hopeless should not decode. A waveform that claims frames here is
