@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+#
+# Two-station link test that cannot lie to you.
+#
+# Every false result this project has chased came from a test harness that
+# guessed at time instead of waiting for a condition:
+#
+#   * a fixed `timeout` on the receiver truncated long runs, and the missing
+#     tail read as lost frames — which became a multi-day hunt for a
+#     "receiver degradation" bug that did not exist;
+#   * eight seconds of settle was not enough for the squelch to learn the noise
+#     floor, so the first transmission was delayed and the run scored 4/5
+#     against a waveform that actually does 10/10;
+#   * the receiver was stopped three seconds after the sender began, and an
+#     entire file transfer was scored as a total failure while it was still
+#     running.
+#
+# Three procedures, one mistake: sleeping for a guess rather than waiting for
+# the thing you actually need. This script waits for conditions instead, and
+# refuses to produce a number when a precondition is not met — a loud failure
+# is worth more than a plausible measurement.
+#
+# Usage:
+#   contrib/bench-link.sh <rx-host> <tx-host> <count> [waveform] [mode]
+set -uo pipefail
+
+RX_HOST=${1:?rx host, e.g. pi@192.0.2.20}
+TX_HOST=${2:?tx host, e.g. root@192.0.2.10}
+COUNT=${3:-10}
+WAVE=${4:-fsk1200}
+MODE=${5:-QPSK-1/2}
+DEV=${DEV:-plughw:CARD=Device,DEV=0}
+BIN=${BIN:-~/src/sterna/sterna}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+
+# --- preconditions, all fatal ------------------------------------------------
+for h in "$RX_HOST" "$TX_HOST"; do
+  ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
+  ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
+done
+# Same build at both ends, or a difference in results means nothing.
+a=$(ssh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+b=$(ssh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+[ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
+# A stale process holds the sound card and every later result is garbage.
+for h in "$RX_HOST" "$TX_HOST"; do
+  ssh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
+done
+
+echo "build: $a   waveform: $WAVE   mode: $MODE   frames: $COUNT"
+
+# --- start the receiver and WAIT FOR IT TO BE READY --------------------------
+ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV -record /tmp/bench.wav" \
+  > "$WORK/rx.log" 2>&1 &
+RX_SSH=$!
+
+# The squelch reports "still learning the noise floor" until it has measured
+# one; transmitting before then means the sender's own carrier sense blocks and
+# the first frame is late or lost. Wait for a level line that is NOT learning.
+echo -n "waiting for the receiver's squelch to settle"
+for _ in $(seq 1 60); do
+  if grep -q 'msg="receive level"' "$WORK/rx.log" && \
+     ! tail -3 "$WORK/rx.log" | grep -q 'still learning'; then
+    echo " — ready"; READY=1; break
+  fi
+  echo -n .; sleep 1
+done
+[ "${READY:-}" = 1 ] || { kill $RX_SSH 2>/dev/null; die "squelch never settled; check audio levels"; }
+
+# --- transmit, and wait for the SENDER to finish -----------------------------
+ssh "$TX_HOST" "$BIN tx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV -out $DEV \
+  -count $COUNT -interval 2s -text B" > "$WORK/tx.log" 2>&1
+SENT=$(grep -c 'msg=sent' "$WORK/tx.log")
+
+# --- stop the receiver only after the air is quiet ---------------------------
+# One frame's airtime plus a margin, so a transmission still in flight is not
+# scored as lost. Then SIGINT the remote process and let it exit, or the
+# -record WAV is never written.
+sleep 8
+ssh "$RX_HOST" 'pkill -INT -x sterna; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done'
+wait $RX_SSH 2>/dev/null
+
+GOT=$(grep -c 'msg=frame ' "$WORK/rx.log")
+echo
+echo "sent $SENT/$COUNT, received $GOT/$COUNT, overruns $(grep -c 'capture overrun' "$WORK/rx.log")"
+grep 'receive level' "$WORK/rx.log" | tail -1 | grep -o 'peak="[^"]*"' || true
+
+# --- offline decode of the same audio, which splits any loss in two ----------
+if ssh "$RX_HOST" "test -s /tmp/bench.wav"; then
+  OFF=$(ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/bench.wav" 2>&1 | grep -c 'msg=frame ')
+  echo "offline decode of the recording: $OFF/$COUNT"
+  [ "$OFF" -gt "$GOT" ] && echo "  -> the audio was fine and the LIVE path lost frames"
+  [ "$OFF" -eq "$GOT" ] && [ "$GOT" -lt "$COUNT" ] && echo "  -> the loss is in the waveform or the levels, not the capture path"
+fi
+[ "$SENT" -eq "$COUNT" ] && [ "$GOT" -eq "$COUNT" ] && echo "PASS" || echo "INCOMPLETE — see above before drawing any conclusion"

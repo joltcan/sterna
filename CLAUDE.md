@@ -151,6 +151,45 @@ figure — not what the code plainly does. Match the surrounding density; this
 codebase is deliberately well-commented because much of it encodes constraints
 that are invisible from the code alone.
 
+## Testing over the air — rules paid for three times
+
+Every false result this project has chased came from the same mistake: **a test
+harness that slept for a guess instead of waiting for a condition.** Not one
+was a bug in the modem.
+
+- A fixed `timeout` on the receiver truncated long runs; the missing tail read
+  as lost frames and became a multi-day hunt for a "receiver degradation" bug
+  that did not exist.
+- Eight seconds of settle was not enough for the squelch to learn a noise
+  floor, so the first transmission was delayed by carrier sense and a waveform
+  that does 10/10 scored 4/5.
+- A receiver was stopped three seconds after the sender began, and a file
+  transfer still in progress was scored as a total failure.
+
+**Use `contrib/bench-link.sh`**, which encodes the rules below, rather than
+writing another ad-hoc loop. If you must write one:
+
+1. **Never put a fixed timeout on the receiver.** Run it until the transmitter
+   has finished, then stop it. A truncated run is indistinguishable from loss.
+2. **Wait for the squelch to settle before transmitting.** It reports "still
+   learning the noise floor" until it has measured one, and treats unmeasured
+   as busy — the safe direction, which means the first transmission is *delayed*
+   rather than sent. Wait for a level line that is not "still learning".
+3. **A frame costs its airtime as well as the gap.** 60 frames at "1 s" takes
+   about 97 s, not 60.
+4. **Stop remote processes with `pkill -INT` and wait for them to exit** before
+   closing the ssh connection. Kill the ssh client first and the remote dies on
+   SIGHUP without running its shutdown — which is how a `-record` WAV silently
+   never gets written.
+5. **Check preconditions and fail loudly.** Both hosts reachable, the *same*
+   build at both ends, and no stale `sterna` holding the sound card. A plausible
+   number from a broken setup costs more than an error message.
+6. **Record with `-record` and decode offline.** Comparing live against offline
+   splits any loss in two: more offline than live means the capture path lost
+   it; the same means the waveform or the levels did.
+7. **Beware `pkill -f <pattern>` matching the ssh command line that runs it.**
+   It kills itself, and the symptom is an empty result.
+
 ## Hardware facts already established (do not re-derive)
 
 - **AIOC**: `serial:/dev/ttyACM0:dtr-rts` — keys on DTR asserted *with RTS low*;
