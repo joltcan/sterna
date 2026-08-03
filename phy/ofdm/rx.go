@@ -1,0 +1,861 @@
+package ofdm
+
+// Receiver.
+//
+// Order of operations, and why:
+//
+//  1. burst gate     - find the energetic region, so the envelope estimator is
+//                      not confused by silence
+//  2. envelope       - undo the real AM this channel imposes (see am.go);
+//                      nothing downstream works until this is done
+//  3. Schmidl & Cox  - a symbol with two identical halves gives a
+//                      power-normalised timing metric that does not care about
+//                      level or channel; the technique is aicodix's, the
+//                      numerology is not
+//  4. matched filter - refine timing to the sample against the known sync
+//                      symbol
+//  5. reference pair - two identical symbols give the channel estimate and,
+//                      via a Theil-Sen fit of their phase difference against
+//                      carrier index, a first sample-clock estimate
+//  6. header         - mode and length, CRC-16 protected: this is the gate
+//                      that keeps noise from being reported as a frame
+//  7. data           - per-symbol pilot tracking of gain, common phase and
+//                      timing slope; integer window nudging keeps the FFT
+//                      inside the cyclic prefix as the clocks diverge
+//  8. block FEC      - soft Viterbi per block, each with its own CRC
+
+import (
+	"sync"
+
+	"sort"
+
+	"sterna/phy"
+
+	"fmt"
+	"math"
+	"math/cmplx"
+)
+
+// rxDebug turns on a trace of the acquisition chain.
+var rxDebug = false
+
+// burstThreshold is how far above the measured noise floor a block must sit to
+// count as signal — 13 dB, which clears the floor comfortably without needing
+// the burst to be loud.
+const burstThreshold = 20.0
+
+// BlockStatus reports which blocks of the last frame verified, which is what a
+// selective-repeat ARQ needs.
+type BlockStatus struct {
+	Total int
+	OK    []bool
+}
+
+// Rx is the demodulator.
+var _ phy.Receiver = (*Rx)(nil)
+
+type Rx struct {
+	plan *fftPlan
+	win  []complex128 // FFT scratch, reused per symbol
+	buf  []float64
+	base int64 // absolute sample index of buf[0]
+	done int   // samples of buf already scanned
+
+	// measurements from the most recent frame attempt
+	mer       []float64 // per-carrier MER in dB
+	snrDB     float64
+	ppm       float64
+	ppmCoarse float64
+	amHz      float64
+	cfoHz     float64
+	blocks    BlockStatus
+	level     float64
+	frames    int
+}
+
+func newReceiver() *Rx {
+	return &Rx{plan: newFFT(fftN), win: make([]complex128, fftN)}
+}
+
+// Level satisfies the phy.Receiver interface.
+func (r *Rx) Level() float64 { return r.level }
+
+// Reset discards partial state.
+func (r *Rx) Reset() { r.buf = nil; r.done = 0 }
+
+// MER returns per-carrier modulation error ratio in dB for the last frame.
+// The rate ladder reads this to decide whether to climb.
+func (r *Rx) MER() []float64 { return r.mer }
+
+// SNR returns the mean post-equalisation SNR in dB for the last frame.
+func (r *Rx) SNR() float64 { return r.snrDB }
+
+// ClockPPM returns the tracked sample-clock offset of the last frame.
+func (r *Rx) ClockPPM() float64 { return r.ppm }
+
+// ClockPPMCoarse returns the one-shot preamble estimate, for comparison.
+func (r *Rx) ClockPPMCoarse() float64 { return r.ppmCoarse }
+
+// CFOHz returns the carrier frequency offset measured on the last frame.
+func (r *Rx) CFOHz() float64 { return r.cfoHz }
+
+// EnvelopeHz returns the detected AM (real-mixer frequency offset) rate.
+func (r *Rx) EnvelopeHz() float64 { return r.amHz }
+
+// Blocks returns per-block CRC status of the last frame attempt.
+func (r *Rx) Blocks() BlockStatus { return r.blocks }
+
+// Process consumes samples and returns any frames that completed.
+func (r *Rx) Process(samples []int16) [][]byte {
+	for _, s := range samples {
+		r.buf = append(r.buf, float64(s))
+	}
+	var pk float64
+	for _, s := range samples {
+		if a := math.Abs(float64(s)); a > pk {
+			pk = a
+		}
+	}
+	r.level = pk / 32768
+
+	var out [][]byte
+	for {
+		lo, hi, ok := r.nextBurst()
+		if !ok {
+			break
+		}
+		if p := r.decodeBurst(lo, hi); p != nil {
+			out = append(out, p)
+		}
+		r.done = hi
+	}
+	// keep the tail: a burst may still be arriving
+	if r.done > 4*symLen {
+		keep := r.done - 2*symLen
+		r.buf = append([]float64(nil), r.buf[keep:]...)
+		r.base += int64(keep)
+		r.done -= keep
+	}
+	return out
+}
+
+// nextBurst finds the next fully-arrived energetic region after r.done.
+//
+// The gate has to survive the envelope nulls: with a 20 Hz real-mixer offset
+// the signal genuinely goes to zero forty times a second, and a naive
+// threshold chops one frame into forty fragments. So the above-threshold mask
+// is morphologically closed over a quarter of a second before regions are
+// read off it.
+func (r *Rx) nextBurst() (int, int, bool) {
+	const step = 256
+	// Bridge only what a burst's own shape can produce — the raised-cosine
+	// edges and a symbol boundary. This used to bridge a quarter of a second,
+	// solely because the old channel simulator's broken frequency offset drove
+	// the envelope to zero forty times a second; there are no such nulls in a
+	// real signal, and closing over 250 ms made the gate depend on seeing a
+	// quarter second at a time, which is not how a sound card delivers audio.
+	const closeGap = symLen / step
+	n := len(r.buf)
+	if n-r.done < 8*symLen {
+		return 0, 0, false
+	}
+	np := n / step
+	pw := make([]float64, np)
+	for i := 0; i < np; i++ {
+		var acc float64
+		for j := 0; j < step; j++ {
+			v := r.buf[i*step+j]
+			acc += v * v
+		}
+		pw[i] = acc / step
+	}
+
+	// Threshold from the quiet end of the buffer, not from its loudest block.
+	//
+	// A fraction of the maximum cannot work on a stream: the maximum changes as
+	// audio arrives, so the same transmission is gated differently depending on
+	// how the sound card happened to chunk it — which is why this decoded
+	// nothing when fed in chunks and everything when handed one buffer. A low
+	// percentile is a noise-floor estimate, and a noise floor does not care
+	// where the buffer boundaries fall.
+	sorted := append([]float64(nil), pw...)
+	sort.Float64s(sorted)
+	floor := sorted[len(sorted)/5] // 20th percentile
+	if floor <= 0 {
+		floor = 1e-9
+	}
+	thr := floor * burstThreshold
+	if mx := sorted[len(sorted)-1]; mx < thr {
+		return 0, 0, false // nothing here stands above the noise
+	}
+
+	on := make([]bool, np)
+	for i := range pw {
+		on[i] = pw[i] >= thr
+	}
+	for i := 0; i < np; i++ {
+		if on[i] {
+			continue
+		}
+		j := i
+		for j < np && !on[j] {
+			j++
+		}
+		if i > 0 && j < np && j-i <= closeGap {
+			for k := i; k < j; k++ {
+				on[k] = true
+			}
+		}
+		i = j
+	}
+
+	i := r.done / step
+	for i < np && !on[i] {
+		i++
+	}
+	if i >= np {
+		return 0, 0, false
+	}
+	j := i
+	for j < np && on[j] {
+		j++
+	}
+	// A run that reaches the end of what has arrived is a burst still being
+	// received, not a burst to decode. Consuming it would fail on a fragment
+	// and then advance past it, losing a frame that was merely incomplete —
+	// which on a stream is every frame, because audio always arrives split.
+	// Wait for the quiet that proves the transmission ended.
+	if j >= np {
+		return 0, 0, false
+	}
+	lo := i * step
+	hi := j * step
+	if hi-lo < 6*symLen {
+		if hi <= r.done {
+			return 0, 0, false
+		}
+		r.done = hi
+		return r.nextBurst()
+	}
+	lo -= 2 * step
+	if lo < 0 {
+		lo = 0
+	}
+	hi += 4 * symLen
+	if hi > n {
+		hi = n
+	}
+	return lo, hi, true
+}
+
+// scMetric is the Schmidl & Cox timing metric over a region: the squared
+// correlation coefficient between the two halves of the sync symbol.
+//
+// The textbook form normalises by the second half's energy alone, which is
+// valid only when both halves carry the same power. They do not here: the
+// envelope matched filter deliberately weights samples unequally, so a lag
+// whose second half lands in a null would score above 1. Normalising by the
+// geometric mean of the two energies keeps the metric a correlation
+// coefficient and keeps the peak where the signal is.
+func scMetric(x []float64) []float64 {
+	const h = fftN / 2
+	n := len(x)
+	if n < 2*h+1 {
+		return nil
+	}
+	out := make([]float64, n-2*h)
+	var p, e1, e2 float64
+	for i := 0; i < h; i++ {
+		p += x[i] * x[i+h]
+		e1 += x[i] * x[i]
+		e2 += x[i+h] * x[i+h]
+	}
+	for d := 0; d < len(out); d++ {
+		if e1 > 0 && e2 > 0 {
+			out[d] = p * p / (e1 * e2)
+		}
+		if d+1 < len(out) {
+			p += x[d+h]*x[d+2*h] - x[d]*x[d+h]
+			e1 += x[d+h]*x[d+h] - x[d]*x[d]
+			e2 += x[d+2*h]*x[d+2*h] - x[d+h]*x[d+h]
+		}
+	}
+	return out
+}
+
+// syncTimeCache holds the sync symbol in the time domain. It is computed once,
+// on first use, under a Once rather than by checking a nil — two receivers in
+// different goroutines is the ordinary case for a station that demodulates
+// while it prepares to transmit, and an unsynchronised lazy write is a race
+// whether or not the value they compute agrees.
+var (
+	syncTimeOnce  sync.Once
+	syncTimeCache []float64
+)
+
+// syncTime is the sync symbol in the time domain, for the matched filter.
+func syncTime(p *fftPlan) []float64 {
+	syncTimeOnce.Do(func() { syncTimeCache = buildSyncTime(p) })
+	return syncTimeCache
+}
+
+func buildSyncTime(p *fftPlan) []float64 {
+	fd := syncSeq()
+	buf := make([]complex128, fftN)
+	for k := carLo; k <= carHi; k++ {
+		buf[k] = fd[k]
+		buf[fftN-k] = cmplx.Conj(fd[k])
+	}
+	p.run(buf, true)
+	td := make([]float64, fftN)
+	for i := range td {
+		td[i] = real(buf[i])
+	}
+	return td
+}
+
+func (r *Rx) decodeBurst(lo, hi int) []byte {
+	region := r.buf[lo:hi]
+	// Take the frequency offset out before anything tries to find the timing:
+	// the real-valued correlators used below lose 13 dB at 20 Hz and lock onto
+	// the wrong lag.
+	region, coarse := precorrectCFO(region)
+	start := r.acquire(region)
+	if start < 0 {
+		return nil
+	}
+
+	// Take the carrier frequency offset out before demodulating. Timing comes
+	// first because the estimate is read off the two reference symbols, and
+	// they have to be located before they can be compared; Schmidl & Cox is
+	// insensitive enough to an offset for that ordering to work. The
+	// correction is sample-aligned, so the start index stays valid.
+	// Two stages, wide then narrow. The sync symbol's half-symbol correlation
+	// reaches +/-46.9 Hz but is noisy; the reference symbols are precise but
+	// wrap beyond +/-23 Hz. Coarse first puts the residual near zero, where the
+	// fine estimator is both accurate and unambiguous.
+	total := coarse
+	if f, ok := r.estimateCFO(region, start); ok && math.Abs(f) > cfoDeadband {
+		total += f
+		region = derotate(region, -f)
+	}
+	if rxDebug {
+		fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
+	}
+	r.cfoHz = total
+
+	return r.demod(region, start)
+}
+
+// acquire finds the first sample of the sync symbol's cyclic prefix, or -1.
+func (r *Rx) acquire(region []float64) int {
+	x := region
+
+	// --- coarse timing ---
+	m := scMetric(x)
+	if m == nil {
+		return -1
+	}
+	// Search the whole region: an ignition burst in the silence before the
+	// frame can drag the energy gate's start back, so the sync symbol is not
+	// reliably near the beginning.
+	best, bestD := 0.0, -1
+	for d := 0; d < len(m); d++ {
+		if m[d] > best {
+			best, bestD = m[d], d
+		}
+	}
+	if rxDebug {
+		fmt.Printf("  [dbg] region=%d scPeak=%.3f@%d\n", len(region), best, bestD)
+	}
+	if bestD < 0 || best < 0.10 {
+		return -1
+	}
+
+	// --- fine timing: matched filter against the known sync symbol ---
+	// The Schmidl-Cox plateau is as long as everything cyclic that precedes the
+	// useful symbol: the 20-sample prefix plus the 192-sample ramp, which is
+	// also a cyclic extension. Its peak can therefore sit up to ~212 samples
+	// early, so the matched filter searches asymmetrically forward.
+	//
+	// The template is g*ref, so the statistic is normalised by the *template's*
+	// energy at that lag, not the window's. Normalising by the window energy
+	// rewards lags that land in an envelope null, where there is almost no
+	// signal and almost no noise, and the detector then reports a frame start
+	// 300 samples early.
+	ref := syncTime(r.plan)
+	lo2 := bestD - 96
+	if lo2 < 0 {
+		lo2 = 0
+	}
+	hi2 := bestD + 96 + cpLen + rampLen
+	if hi2+fftN > len(x) {
+		hi2 = len(x) - fftN
+	}
+	bc, bi := 0.0, -1
+	for d := lo2; d <= hi2; d++ {
+		var c, et float64
+		for i := 0; i < fftN; i++ {
+			t := ref[i]
+			c += region[d+i] * t
+			et += t * t
+		}
+		if et <= 0 {
+			continue
+		}
+		if v := c * c / et; v > bc {
+			bc, bi = v, d
+		}
+	}
+	if bi < 0 {
+		return -1
+	}
+	if rxDebug {
+		fmt.Printf("  [dbg] mf peak=%.1f at %d (coarse %d)\n", bc, bi, bestD)
+	}
+	// symStart is the first sample of the sync symbol's cyclic prefix
+	symStart := bi - cpLen
+	if symStart < 0 {
+		symStart = 0
+	}
+	return symStart
+}
+
+// fftAt runs the FFT for the symbol whose cyclic prefix starts at p, returning
+// the occupied carriers. The window is placed halfway into the prefix so that
+// a small timing error in either direction stays cyclic.
+func (r *Rx) fftAt(x []float64, p int) []complex128 {
+	s := p + cpLen/2
+	if s < 0 || s+fftN > len(x) {
+		return nil
+	}
+	for i := 0; i < fftN; i++ {
+		r.win[i] = complex(x[s+i], 0)
+	}
+	r.plan.run(r.win, false)
+	out := make([]complex128, nCar)
+	copy(out, r.win[carLo:carHi+1])
+	return out
+}
+
+func (r *Rx) demod(x []float64, start int) []byte {
+	// --- reference symbols ---
+	y1 := r.fftAt(x, start+symLen)
+	y2 := r.fftAt(x, start+2*symLen)
+	if y1 == nil || y2 == nil {
+		return nil
+	}
+	ref := refSeq()
+	rv := make([]complex128, nCar)
+	for i := 0; i < nCar; i++ {
+		rv[i] = ref[carLo+i]
+	}
+
+	// Theil-Sen on the phase difference of the two identical symbols against
+	// carrier index: slope is the timing drift per symbol, intercept the
+	// residual rotation. This is aicodix's estimator; over one symbol pair at
+	// FM numerology the baseline is short, so it is only a starting value.
+	xs := make([]float64, nCar)
+	ys := make([]float64, nCar)
+	for i := 0; i < nCar; i++ {
+		xs[i] = float64(carLo + i)
+		ys[i] = cmplx.Phase(y2[i] * cmplx.Conj(y1[i]))
+	}
+	unwrap(ys)
+	sl, _ := theilSen(xs, ys)
+	r.ppmCoarse = sl * fftN / (2 * math.Pi) / symLen * 1e6
+
+	// channel estimate: average the two reference symbols after removing any
+	// gain/phase difference between them
+	var num, den complex128
+	for i := 0; i < nCar; i++ {
+		num += y2[i] * cmplx.Conj(y1[i])
+		den += complex(real(y1[i])*real(y1[i])+imag(y1[i])*imag(y1[i]), 0)
+	}
+	g2 := complex(1, 0)
+	if cmplx.Abs(den) > 0 {
+		g2 = num / den
+	}
+	h := make([]complex128, nCar)
+	for i := 0; i < nCar; i++ {
+		v := (y1[i] + y2[i]/g2) / 2
+		h[i] = v / rv[i]
+	}
+	h = smoothChannel(h)
+
+	// --- header ---
+	yh := r.fftAt(x, start+3*symLen)
+	if yh == nil {
+		return nil
+	}
+	// noise estimate from the reference symbols, for the header LLRs
+	var rn float64
+	for i := 0; i < nCar; i++ {
+		e := y1[i]/h[i] - rv[i]
+		rn += real(e)*real(e) + imag(e)*imag(e)
+	}
+	rn /= float64(nCar)
+	if rn < 1e-6 {
+		rn = 1e-6
+	}
+	mode, length, ok := decodeHeader(yh, h, rn)
+	if rxDebug {
+		fmt.Printf("  [dbg] refSNR=%.1f dB hdrOK=%v mode=%d len=%d\n", -10*math.Log10(rn), ok, mode, length)
+	}
+	if !ok {
+		return nil
+	}
+	if mode >= len(Modes) || length == 0 || length > 4095 {
+		return nil
+	}
+	md := Modes[mode]
+	nb := (length + blockBytes - 1) / blockBytes
+	cpb := codedBitsPerBlock(md.Rate34)
+	per := nData() * md.Bits
+	nsym := (nb*cpb + per - 1) / per
+	if start+(4+nsym)*symLen > len(x)+symLen {
+		return nil
+	}
+
+	// --- data symbols, two passes ---
+	//
+	// Pass 1 measures the timing error of every symbol against a fixed grid.
+	// The per-symbol measurement is *worse than useless* on its own: at 200 ppm
+	// the true drift is 0.21 samples per symbol, while eight pilots at 7 dB
+	// give a phase-slope estimate whose noise is equivalent to about one whole
+	// sample. Feeding that straight into a window nudge makes the FFT window
+	// random-walk out of the 20-sample cyclic prefix. A Theil-Sen line through
+	// all the measurements recovers the drift the individual measurements
+	// cannot see, and pass 2 flies the window along that line.
+	cst := constFor(md.Bits)
+	type meas struct{ sl, ic float64 }
+	ms := make([]meas, nsym)
+	var tx, ty []float64
+	// Pass 1 uses a plain FFT, not the ICI solver. The inter-carrier
+	// interference corrupts the pilot phases, but it corrupts them randomly,
+	// and a line fitted through forty symbols does not care: measured, the
+	// results are the same either way and the receiver runs 1.6x faster.
+	for s := 0; s < nsym; s++ {
+		p := start + (4+s)*symLen
+		y := r.fftAt(x, p)
+		if y == nil {
+			return nil
+		}
+		sl, ic, _, _, ok := pilotFit(y, h, s)
+		if !ok {
+			return nil
+		}
+		ms[s] = meas{sl, ic}
+		tx = append(tx, float64(s))
+		ty = append(ty, -sl*fftN/(2*math.Pi))
+	}
+	beta, alpha := 0.0, 0.0
+	if nsym >= 6 {
+		beta, alpha = theilSen(tx, ty)
+	}
+	r.ppm = -beta / symLen * 1e6
+
+	grid := make([]float64, nsym*per)
+	merNum := make([]float64, nCar)
+	merDen := make([]float64, nCar)
+	var snrAcc float64
+	var snrN int
+
+	for s := 0; s < nsym; s++ {
+		model := alpha + beta*float64(s)
+		nudge := int(math.Round(model))
+		p := start + (4+s)*symLen + nudge
+		y := r.fftAt(x, p)
+		if y == nil {
+			return nil
+		}
+		// residual sub-sample timing comes from the model, not the noisy
+		// per-symbol slope; only the common phase and gain are re-measured.
+		slUse := -2 * math.Pi * (model - float64(nudge)) / fftN
+		_, ic, gain, nv, ok := pilotFitAt(y, h, s, slUse)
+		if !ok {
+			return nil
+		}
+		snrAcc += nv
+		snrN++
+		di := 0
+		for i := 0; i < nCar; i++ {
+			c := y[i] / h[i] * cmplx.Exp(complex(0, -(slUse*float64(carLo+i)+ic))) / gain
+			if isPilot[i] {
+				// pilot carriers get an MER measurement too, against their
+				// known value, so the reported spectrum has no holes in it
+				e := c - complex(pilotVal(i, s), 0)
+				merNum[i] += real(e)*real(e) + imag(e)*imag(e)
+				merDen[i]++
+				continue
+			}
+			copy(grid[s*per+di*md.Bits:], cellLLR(cst, c, nv))
+			e := c - hardPoint(cst, c)
+			merNum[i] += real(e)*real(e) + imag(e)*imag(e)
+			merDen[i]++
+			di++
+		}
+	}
+
+	// measurements
+	r.mer = make([]float64, nCar)
+	for i := range r.mer {
+		if merDen[i] > 0 && merNum[i] > 0 {
+			r.mer[i] = -10 * math.Log10(merNum[i]/merDen[i])
+		}
+	}
+	if snrN > 0 {
+		// Arithmetic mean of the noise, not the harmonic mean of the SNR: with
+		// an envelope null every 25 ms the per-symbol SNR varies enormously,
+		// and averaging 1/nv would report the good symbols and hide the rest.
+		r.snrDB = -10 * math.Log10(snrAcc/float64(snrN))
+	}
+
+	// --- descramble, deinterleave, decode blocks ---
+	descrambleLLR(grid, 0x7A5F)
+	coded := make([]float64, nsym*per)
+	for i := range coded {
+		rr := i % nsym
+		cc := i / nsym
+		coded[i] = grid[rr*per+cc]
+	}
+	payload := make([]byte, 0, nb*blockBytes)
+	st := BlockStatus{Total: nb, OK: make([]bool, nb)}
+	allOK := true
+	for b := 0; b < nb; b++ {
+		lo := b * cpb
+		hi := lo + cpb
+		if hi > len(coded) {
+			allOK = false
+			break
+		}
+		pb, ok := decodeBlock(coded[lo:hi], md.Rate34)
+		st.OK[b] = ok
+		if !ok {
+			allOK = false
+			payload = append(payload, make([]byte, blockBytes)...)
+			continue
+		}
+		payload = append(payload, pb...)
+	}
+	r.blocks = st
+	if !allOK {
+		return nil
+	}
+	r.frames++
+	return payload[:length]
+}
+
+// cellLLR produces max-log LLRs (positive means bit 0) for one cell. Bit 0 of
+// the returned slice is the most significant bit of the constellation index,
+// matching the modulator's packing.
+func cellLLR(c *constellation, z complex128, nv float64) []float64 {
+	nb := c.bits
+	d0 := make([]float64, nb)
+	d1 := make([]float64, nb)
+	for i := 0; i < nb; i++ {
+		d0[i], d1[i] = math.Inf(1), math.Inf(1)
+	}
+	for s, p := range c.points {
+		dr, di := real(z)-real(p), imag(z)-imag(p)
+		d := dr*dr + di*di
+		for b := 0; b < nb; b++ {
+			if (s>>(nb-1-b))&1 == 0 {
+				if d < d0[b] {
+					d0[b] = d
+				}
+			} else if d < d1[b] {
+				d1[b] = d
+			}
+		}
+	}
+	out := make([]float64, nb)
+	for b := 0; b < nb; b++ {
+		v := (d1[b] - d0[b]) / nv
+		if v > 40 {
+			v = 40
+		} else if v < -40 {
+			v = -40
+		}
+		out[b] = v
+	}
+	return out
+}
+
+// chanSmooth is +/- this many carriers, i.e. 610 Hz. Wider measures better on
+// this harness (whose channel is exactly flat) but a real FM audio path has
+// de-emphasis tilt across the band, so the estimate should not be smoothed
+// over much more than that tilt.
+var chanSmooth = 6
+
+// smoothChannel denoises the channel estimate.
+//
+// Two reference symbols at 7 dB leave each h[k] with about 25% error, and that
+// error lands on every data cell that carrier ever carries: an unsmoothed
+// estimate puts a -10 dB EVM floor under the whole frame, which is worse than
+// anything the channel itself does. The FM audio path has no multipath, so the
+// true response is smooth; the estimate is fitted for linear phase (that is
+// just the residual timing offset), averaged across neighbouring carriers with
+// the ramp removed, and the ramp put back.
+func smoothChannel(h []complex128) []complex128 {
+	n := len(h)
+	xs := make([]float64, n)
+	ph := make([]float64, n)
+	for i := 0; i < n; i++ {
+		xs[i] = float64(i)
+		ph[i] = cmplx.Phase(h[i])
+	}
+	unwrap(ph)
+	sl, ic := theilSen(xs, ph)
+	d := make([]complex128, n)
+	for i := 0; i < n; i++ {
+		d[i] = h[i] * cmplx.Exp(complex(0, -(sl*xs[i]+ic)))
+	}
+	out := make([]complex128, n)
+	w := chanSmooth
+	for i := 0; i < n; i++ {
+		lo, hi := i-w, i+w
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > n-1 {
+			hi = n - 1
+		}
+		var acc complex128
+		for j := lo; j <= hi; j++ {
+			acc += d[j]
+		}
+		acc /= complex(float64(hi-lo+1), 0)
+		out[i] = acc * cmplx.Exp(complex(0, sl*xs[i]+ic))
+	}
+	return out
+}
+
+// pilotFit measures the phase ramp (sample-timing error), common phase, gain
+// and residual noise from the pilot carriers of one symbol.
+func pilotFit(y, h []complex128, s int) (sl, ic float64, gain complex128, nv float64, ok bool) {
+	var pk, pv []float64
+	var e []complex128
+	for i := 0; i < nCar; i++ {
+		if !isPilot[i] {
+			continue
+		}
+		if cmplx.Abs(h[i]) < 1e-12 {
+			return 0, 0, 0, 0, false
+		}
+		v := y[i] / h[i] * complex(pilotVal(i, s), 0)
+		pk = append(pk, float64(carLo+i))
+		pv = append(pv, cmplx.Phase(v))
+		e = append(e, v)
+	}
+	unwrap(pv)
+	sl, ic = theilSen(pk, pv)
+	gain, nv, ok = pilotGain(pk, e, sl, ic)
+	return
+}
+
+// pilotFitAt is pilotFit with the phase ramp supplied rather than measured.
+func pilotFitAt(y, h []complex128, s int, sl float64) (_ float64, ic float64, gain complex128, nv float64, ok bool) {
+	var pk []float64
+	var e []complex128
+	for i := 0; i < nCar; i++ {
+		if !isPilot[i] {
+			continue
+		}
+		if cmplx.Abs(h[i]) < 1e-12 {
+			return 0, 0, 0, 0, false
+		}
+		v := y[i] / h[i] * complex(pilotVal(i, s), 0)
+		pk = append(pk, float64(carLo+i))
+		e = append(e, v)
+	}
+	var acc complex128
+	for j := range e {
+		acc += e[j] * cmplx.Exp(complex(0, -sl*pk[j]))
+	}
+	ic = cmplx.Phase(acc)
+	gain, nv, ok = pilotGain(pk, e, sl, ic)
+	return 0, ic, gain, nv, ok
+}
+
+func pilotGain(pk []float64, e []complex128, sl, ic float64) (complex128, float64, bool) {
+	var gnum complex128
+	for j := range e {
+		gnum += e[j] * cmplx.Exp(complex(0, -(sl*pk[j]+ic)))
+	}
+	gain := gnum / complex(float64(len(e)), 0)
+	if cmplx.Abs(gain) < 1e-12 {
+		return 0, 0, false
+	}
+	var nv float64
+	for j := range e {
+		c := e[j]*cmplx.Exp(complex(0, -(sl*pk[j]+ic)))/gain - 1
+		nv += real(c)*real(c) + imag(c)*imag(c)
+	}
+	nv /= float64(len(e))
+	if nv < 1e-6 {
+		nv = 1e-6
+	}
+	return gain, nv, true
+}
+
+func hardPoint(c *constellation, z complex128) complex128 {
+	best, bi := math.Inf(1), 0
+	for i, p := range c.points {
+		d := real(z-p)*real(z-p) + imag(z-p)*imag(z-p)
+		if d < best {
+			best, bi = d, i
+		}
+	}
+	return c.points[bi]
+}
+
+func descrambleLLR(llr []float64, seed uint16) {
+	lfsr := seed
+	for i := range llr {
+		b := lfsr & 1
+		fb := ((lfsr >> 0) ^ (lfsr >> 1)) & 1
+		lfsr = (lfsr >> 1) | (fb << 14)
+		if b == 1 {
+			llr[i] = -llr[i]
+		}
+	}
+}
+
+func decodeHeader(y, h []complex128, nv float64) (mode, length int, ok bool) {
+	q := constFor(2)
+	llr := make([]float64, nCar*2)
+	for i := 0; i < nCar; i++ {
+		if cmplx.Abs(h[i]) < 1e-12 {
+			return 0, 0, false
+		}
+		z := y[i] / h[i]
+		l := cellLLR(q, z, nv)
+		llr[2*i] = l[0]
+		llr[2*i+1] = l[1]
+	}
+	descrambleLLR(llr, 0x1B3D)
+	// undo the wrap-around repetition used in headerSymbol
+	const infoLen = 16 + 16 + tail
+	coded := make([]float64, 2*infoLen)
+	for i := range llr {
+		coded[i%len(coded)] += llr[i]
+	}
+	bits := viterbi(coded)
+	if len(bits) < 32 {
+		return 0, 0, false
+	}
+	var hdr uint32
+	for i := 0; i < 16; i++ {
+		hdr = hdr<<1 | uint32(bits[i])
+	}
+	var crc uint16
+	for i := 0; i < 16; i++ {
+		crc = crc<<1 | uint16(bits[16+i])
+	}
+	hb := []byte{byte(hdr >> 8), byte(hdr)}
+	if phy.CRC16(hb) != crc {
+		return 0, 0, false
+	}
+	return int(hdr>>12) & 0xF, int(hdr & 0xFFF), true
+}

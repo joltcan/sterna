@@ -458,6 +458,14 @@ func Decode(b []byte) (*Frame, error) {
 	if unknown := f.Flags &^ knownFlags; unknown&criticalFlags != 0 || f.Flags&FlagReserved != 0 {
 		return nil, fmt.Errorf("%w: 0x%02x", ErrCriticalFlag, f.Flags)
 	}
+	// Drop the advisory bits this version does not know, rather than carrying
+	// them. "Ignored" has to mean gone: kept, they would let a caller act on a
+	// flag whose meaning it cannot know, and — found by fuzzing — they make a
+	// decoded frame impossible to re-encode, because Encode rightly refuses to
+	// emit bits it does not understand. That breaks every decode-then-send
+	// path, which is exactly the forward compatibility this nibble exists to
+	// provide: a station meeting a newer peer could relay nothing.
+	f.Flags &= knownFlags
 
 	rest := b[HeaderLen:]
 	take := func(n int) ([]byte, bool) {

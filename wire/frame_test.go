@@ -262,3 +262,45 @@ func TestSessionFramesStayCompact(t *testing.T) {
 		t.Fatal("connect frames are expected to carry the callsigns")
 	}
 }
+
+// Unrecognised advisory bits must be ignored, and ignoring them has to mean
+// dropping them: a frame that decodes but cannot be re-encoded cannot be
+// relayed, stored and forwarded, or round-tripped through a test — which
+// defeats the forward compatibility the advisory nibble exists for. Found by
+// FuzzDecode, which produced flags 0x21 within seconds.
+func TestUnknownAdvisoryFlagsAreDroppedNotCarried(t *testing.T) {
+	raw, err := (&Frame{Type: TypeData, Version: Version, Session: 7,
+		Flags: FlagMore, Payload: []byte("x")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[4] |= 0x01 // an advisory bit no version defines yet
+
+	f, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("an unknown advisory bit must not be rejected: %v", err)
+	}
+	if f.Flags&0x01 != 0 {
+		t.Errorf("flags = %#02x; the unknown advisory bit was kept rather than ignored", f.Flags)
+	}
+	if f.Flags&FlagMore == 0 {
+		t.Errorf("flags = %#02x; a known flag was lost", f.Flags)
+	}
+	if _, err := f.Encode(); err != nil {
+		t.Errorf("a decoded frame must be re-encodable, got: %v", err)
+	}
+}
+
+// A critical bit nobody understands still has to be refused — dropping the
+// advisory ones must not have loosened that.
+func TestUnknownCriticalFlagsAreStillRefused(t *testing.T) {
+	raw, err := (&Frame{Type: TypeData, Version: Version, Session: 7,
+		Payload: []byte("x")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[4] |= FlagReserved
+	if _, err := Decode(raw); err == nil {
+		t.Error("a reserved critical flag was accepted")
+	}
+}
