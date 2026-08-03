@@ -33,6 +33,7 @@ import (
 	"sterna/internal/tnc"
 	"sterna/phy"
 	"sterna/phy/fsk"
+	"sterna/phy/ofdm"
 )
 
 // command is one subcommand. The table is the single source of truth: the
@@ -134,6 +135,8 @@ type radioFlags struct {
 	rigStrict bool
 	txDelay   time.Duration
 	record    string
+	waveform  string
+	ofdmMode  string
 	verbose   bool
 }
 
@@ -151,7 +154,41 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&r.txDelay, "txdelay", 150*time.Millisecond, "delay between keying and sending audio")
 	fs.StringVar(&r.record, "record", "",
 		"save all captured audio to this WAV file on exit, for offline analysis of test runs")
+	fs.StringVar(&r.waveform, "waveform", "fsk1200",
+		"waveform: fsk1200 (bring-up, ~1200 baud) or ofdm (the real one)")
+	fs.StringVar(&r.ofdmMode, "mode", "QPSK-1/2",
+		"OFDM mode when -waveform ofdm: "+strings.Join(ofdmModeNames(), ", "))
 	fs.BoolVar(&r.verbose, "v", false, "verbose logging")
+}
+
+// ofdmModeNames lists the modes for the flag's help text, so a new mode in the
+// table is offered without anyone remembering to update prose.
+func ofdmModeNames() []string {
+	out := make([]string, 0, len(ofdm.Modes))
+	for _, m := range ofdm.Modes {
+		out = append(out, m.Name)
+	}
+	return out
+}
+
+// buildModem turns the flags into a waveform.
+//
+// fsk1200 stays the default until the OFDM waveform has been proven on real
+// radios rather than only in the simulator. It is slow — tens of bytes per
+// second — but it is the one that has moved a file over the air.
+func (r *radioFlags) buildModem() (phy.Modem, error) {
+	switch strings.ToLower(r.waveform) {
+	case "fsk1200", "fsk":
+		return fsk.New(), nil
+	case "ofdm":
+		w, err := ofdm.NewWaveform(r.ofdmMode)
+		if err != nil {
+			return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
+		}
+		return w, nil
+	default:
+		return nil, fmt.Errorf("unknown waveform %q (want fsk1200 or ofdm)", r.waveform)
+	}
 }
 
 func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
@@ -221,8 +258,16 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 		logger.Warn("MONITOR ONLY: this station will not transmit under any circumstances, " +
 			"and has not opened a PTT device")
 	}
-	logger.Info("radio ready", "audio", dev.String(), "ptt", guarded.String(), "waveform", fsk.New().Name())
-	rad := radio.New(cfg, dev, guarded, fsk.New(), onPTT)
+	modem, err := r.buildModem()
+	if err != nil {
+		dev.Close()
+		_ = key.Close()
+		return nil, err
+	}
+	logger.Info("radio ready", "audio", dev.String(), "ptt", guarded.String(),
+		"waveform", modem.Name(), "max_payload", modem.MaxPayload(),
+		"frame_airtime", modem.FrameDuration(modem.MaxPayload()).Round(time.Millisecond))
+	rad := radio.New(cfg, dev, guarded, modem, onPTT)
 	rad.SetLogger(logger)
 	return rad, nil
 }
@@ -288,12 +333,15 @@ func cmdRun(args []string) error {
 
 	lcfg := arq.DefaultConfig()
 	lcfg.MyCall = *mycall
-	// Frames are kept short on purpose. Two USB sound cards run from separate
-	// oscillators and can differ by a couple of hundred parts per million, and
-	// the bring-up waveform holds its symbol phase for a whole frame rather
-	// than tracking drift. At 1200 baud that budget runs out after roughly a
-	// second of continuous transmission, so cap the payload well inside it.
-	lcfg.MaxPayload = 128
+	// Ask the waveform how much it can carry rather than assuming.
+	//
+	// This used to be hardcoded to 128 bytes, which is a property of the
+	// bring-up FSK modem and not of the link layer: two USB sound cards differ
+	// by a couple of hundred ppm, and that waveform holds its symbol phase for
+	// a whole frame instead of tracking drift, so its budget runs out after
+	// about a second. OFDM tracks drift with pilots and carries far more, so a
+	// constant here would have thrown most of it away.
+	lcfg.MaxPayload = r.Modem().MaxPayload()
 	sess, err := arq.New(lcfg, r)
 	if err != nil {
 		return err
@@ -318,7 +366,7 @@ func cmdRun(args []string) error {
 	}()
 
 	if capability, ok := bench.Load(); ok {
-		if rtf, seen := capability.Waveforms[fsk.New().Name()]; seen && rtf < bench.MinRealTimeFactor {
+		if rtf, seen := capability.Waveforms[r.Modem().Name()]; seen && rtf < bench.MinRealTimeFactor {
 			logger.Warn("this machine measured below the decode headroom this waveform needs; "+
 				"expect missed frames under load",
 				"real_time_factor", fmt.Sprintf("%.1fx", rtf),
