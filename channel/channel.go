@@ -99,8 +99,11 @@ func New(cfg Config, sampleRate int) *Channel {
 		cfg.Gain = 1
 	}
 	return &Channel{
-		cfg:        cfg,
-		rng:        rand.New(rand.NewSource(cfg.Seed)),
+		cfg: cfg,
+		// Seeded deliberately: a simulated channel has to be reproducible, or
+		// a waveform measured today cannot be compared with the same waveform
+		// measured tomorrow. Nothing here is protected by unpredictability.
+		rng:        rand.New(rand.NewSource(cfg.Seed)), //nolint:gosec // reproducible noise, not a secret
 		sampleRate: sampleRate,
 	}
 }

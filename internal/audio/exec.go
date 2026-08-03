@@ -1,9 +1,11 @@
 package audio
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"sync"
@@ -25,15 +27,20 @@ type commandSet struct {
 
 var alsaCommands = commandSet{
 	name: "alsa",
+	// Deliberately not -q. Quiet mode is what a shell user wants and exactly
+	// what a program does not: alsa-utils reports a dropped-sample event only
+	// on stderr, and suppressing it leaves a hole in the audio with nothing to
+	// explain it. The banner it prints instead is one Debug line per stream,
+	// and it usefully states the format the card actually accepted.
 	capture: func(device string) *exec.Cmd {
-		args := []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
+		args := []string{"-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
 		if device != "" {
 			args = append(args, "-D", device)
 		}
 		return exec.Command("arecord", args...)
 	},
 	play: func(device string) *exec.Cmd {
-		args := []string{"-q", "-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
+		args := []string{"-t", "raw", "-f", "S16_LE", "-r", fmt.Sprint(SampleRate), "-c", "1"}
 		if device != "" {
 			args = append(args, "-D", device)
 		}
@@ -68,6 +75,7 @@ var soxCommands = commandSet{
 type execDevice struct {
 	cfg  Config
 	cmds commandSet
+	log  *slog.Logger
 
 	mu       sync.Mutex
 	captured *exec.Cmd
@@ -83,7 +91,7 @@ func openExec(cfg Config, cmds commandSet) (Device, error) {
 	if _, err := exec.LookPath(cmds.play("").Args[0]); err != nil {
 		return nil, fmt.Errorf("audio: %s backend needs %q: %s", cmds.name, cmds.play("").Args[0], cmds.hint)
 	}
-	return &execDevice{cfg: cfg, cmds: cmds}, nil
+	return &execDevice{cfg: cfg, cmds: cmds, log: cfg.Logger}, nil
 }
 
 func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
@@ -92,11 +100,18 @@ func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	if err != nil {
 		return nil, err
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
+	// Read, do not collect. This used to be a strings.Builder that nothing
+	// ever looked at, which meant every "overrun!!!" the sound card reported
+	// went into a buffer and died there — audio disappeared and the one line
+	// that said why was thrown away by the program complaining about it.
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("audio: starting capture: %w", err)
 	}
+	go relayStderr(stderr, d.log, "capture")
 	d.mu.Lock()
 	d.captured = cmd
 	d.mu.Unlock()
@@ -162,7 +177,42 @@ func (d *execDevice) Play(samples []int16) error {
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("audio: playback failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
+	// A player that underran still exits successfully; it only says so on
+	// stderr. That is a transmission the other end could not decode, so it
+	// belongs in the log rather than in the discarded output of a call that
+	// "succeeded".
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		reportAudioToolLine(d.log, "playback", line)
+	}
 	return nil
+}
+
+// relayStderr forwards a helper process's diagnostics to the log as they
+// happen, promoting the ones that mean lost audio.
+func relayStderr(r io.Reader, log *slog.Logger, stream string) {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		reportAudioToolLine(log, stream, sc.Text())
+	}
+}
+
+// reportAudioToolLine classifies one line from arecord, aplay or sox.
+//
+// "overrun!!!" (capture) and "underrun!!!" (playback) are the sound card
+// telling us samples were lost. Everything else is startup chatter, which is
+// worth Debug because it states the format the card actually accepted.
+func reportAudioToolLine(log *slog.Logger, stream, line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	l := strings.ToLower(line)
+	if strings.Contains(l, "overrun") || strings.Contains(l, "underrun") || strings.Contains(l, "xrun") {
+		log.Warn("audio: the sound card dropped samples — expect a corrupted or missing frame",
+			"stream", stream, "detail", line)
+		return
+	}
+	log.Debug("audio helper", "stream", stream, "detail", line)
 }
 
 func (d *execDevice) Close() error {

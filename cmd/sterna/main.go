@@ -130,8 +130,8 @@ type radioFlags struct {
 
 func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&r.backend, "audio", audio.DefaultBackend(),
-		"audio backend: alsa (Linux), winmm (Windows), sox, wav, null")
-	fs.StringVar(&r.capture, "in", "", "capture device (ALSA name, e.g. plughw:CARD=Device,DEV=0)")
+		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), winmm (Windows), sox, wav, null")
+	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
 	fs.StringVar(&r.playback, "out", "", "playback device")
 	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: none | serial:/dev/ttyACM0:rts | cm108:auto | rig[:host:port]")
 	fs.StringVar(&r.rigAddr, "rig", "", "rigctld address for frequency/mode control, e.g. 127.0.0.1:4532 (also usable for PTT via -ptt rig)")
@@ -150,6 +150,10 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 		Backend:  r.backend,
 		Capture:  r.capture,
 		Playback: r.playback,
+		// Without this the audio layer has nowhere to report an overrun, and
+		// a sound card that drops samples looks exactly like a band that has
+		// gone quiet.
+		Logger: logger,
 	})
 	if err != nil {
 		return nil, err
@@ -340,7 +344,8 @@ func cmdDevices(args []string) error {
 		printDevices("capture", "-in", capture)
 		fmt.Println()
 		printDevices("playback", "-out", playback)
-		fmt.Println("\nSelect by number or by any part of the name: -in pnp, -out 1.")
+		fmt.Println("\nSelect by the device string shown, by index, or by any part of the name:")
+		fmt.Println("  -in hw:0,0    -in 0    -in pnp")
 		fmt.Println("A number is exact; a name picks the first device containing it.")
 		return nil
 	}

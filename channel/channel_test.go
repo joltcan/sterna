@@ -174,7 +174,7 @@ func TestReproducibleFromSeed(t *testing.T) {
 // "works on MarginalFM" means something.
 func TestPresetsAreOrderedBySeverity(t *testing.T) {
 	in := tone(48000, 1500, 0.5)
-	var last float64 = math.Inf(1)
+	last := math.Inf(1)
 	for _, p := range []struct {
 		name string
 		cfg  Config

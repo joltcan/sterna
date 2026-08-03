@@ -6,18 +6,24 @@
 // Play must not return early, because the caller drops PTT immediately
 // afterwards and any buffered audio would be truncated mid-transmission.
 //
-// On Linux and macOS, M0 deliberately shells out to the system's audio tools
-// instead of binding a C audio library. That keeps the build dependency-free
-// (`go build` on a fresh Raspberry Pi, no cgo, trivial cross-compilation) and
-// is easy to reason about while the protocol is the interesting part. Windows
-// preinstalls no such tools, so it gets the one native backend (winmm, still
-// cgo-free) rather than an installation ritual. Native backends for the other
-// platforms can replace the exec ones later without touching callers.
+// No backend uses cgo. Linux talks to /dev/snd directly and Windows calls
+// winmm through syscall, so `go build` keeps working on a fresh Raspberry Pi
+// with no libraries installed and cross-compiling stays one command. macOS has
+// no native backend and shells out to sox, which is acceptable because macOS
+// is a development platform here, not a station.
+//
+// Shelling out was how Linux worked first, and it cost a week: audio piped
+// through arecord loses samples silently, because the only signal a pipe can
+// carry is a line on stderr that the reading end has no way to act on. That
+// backend survives as "alsa-exec" for cards the native path cannot negotiate
+// with, and the lesson is the reason Device has no way to fail quietly.
 package audio
 
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"runtime"
 	"strings"
 )
@@ -43,17 +49,25 @@ type Device interface {
 // DefaultBackend is the backend used when none is named: the one an
 // operator's machine can run without installing anything.
 func DefaultBackend() string {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return "winmm"
+	case "darwin":
+		// No native backend here, and macOS ships no arecord either, so the
+		// honest default is the one that needs `brew install sox`.
+		return "sox"
+	default:
+		return "alsa"
 	}
-	return "alsa"
 }
 
 // Config selects and configures a backend.
 type Config struct {
-	// Backend is "alsa" (Linux), "winmm" (Windows, native), "sox" (portable,
-	// dev machines), "wav" (offline files, used by tests and the channel
-	// simulator) or "null". Empty means DefaultBackend().
+	// Backend is "alsa" (Linux, native), "alsa-exec" (Linux, via arecord and
+	// aplay — the fallback for a card the native path cannot negotiate with),
+	// "winmm" (Windows, native), "sox" (portable, dev machines), "wav"
+	// (offline files, used by tests and the channel simulator) or "null".
+	// Empty means DefaultBackend().
 	Backend string
 	// Capture and Playback name the device in whatever form the backend
 	// understands: an ALSA device string such as "plughw:CARD=Device,DEV=0",
@@ -64,6 +78,11 @@ type Config struct {
 	// ChunkSamples is the capture granularity. 4800 samples is 100 ms, which
 	// keeps carrier-sense responsive without waking the CPU constantly.
 	ChunkSamples int
+	// Logger receives the backend's own diagnostics. The one that matters is
+	// the overrun: a card that dropped samples has silently punched a hole in
+	// the received audio, and without a line in the log that is
+	// indistinguishable from a station that never transmitted.
+	Logger *slog.Logger
 }
 
 // Open builds a Device from cfg.
@@ -71,12 +90,17 @@ func Open(cfg Config) (Device, error) {
 	if cfg.ChunkSamples <= 0 {
 		cfg.ChunkSamples = SampleRate / 10
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	backend := strings.ToLower(cfg.Backend)
 	if backend == "" {
 		backend = DefaultBackend()
 	}
 	switch backend {
 	case "alsa":
+		return openALSA(cfg)
+	case "alsa-exec":
 		return openExec(cfg, alsaCommands)
 	case "winmm":
 		return openWinMM(cfg)
@@ -87,7 +111,7 @@ func Open(cfg Config) (Device, error) {
 	case "null":
 		return openNull(cfg), nil
 	default:
-		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, winmm, sox, wav or null)", cfg.Backend)
+		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, alsa-exec, winmm, sox, wav or null)", cfg.Backend)
 	}
 }
 
