@@ -72,13 +72,19 @@ type Server struct {
 	sess Session
 	log  *slog.Logger
 
-	mu        sync.Mutex
-	cmdConn   net.Conn
-	dataConn  net.Conn
-	mycall    string
-	listen    bool
-	lastBuf   int
-	bandwidth int
+	mu       sync.Mutex
+	cmdConn  net.Conn
+	dataConn net.Conn
+	mycall   string
+	listen   bool
+	lastBuf  int
+	// bandwidth is the token reported in CONNECTED. VARA *HF* names bandwidths
+	// numerically (500/2300/2750); VARA *FM* names them NARROW and WIDE. This
+	// is an FM modem, so it must use the words: BPQ32 maps the token onto
+	// Winlink CMS mode numbers, and reporting "2300" from an FM station
+	// mis-classifies it upstream. A node filed under the wrong mode is worse
+	// off than one that is not listed at all.
+	bandwidth string
 }
 
 // New creates a server bound to a session.
@@ -92,7 +98,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	if cfg.DataPort == 0 {
 		cfg.DataPort = cfg.CommandPort + 1
 	}
-	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: 2300, lastBuf: -1}
+	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bwNarrow, lastBuf: -1}
 }
 
 // Run serves until ctx is cancelled.
@@ -121,6 +127,24 @@ func (s *Server) Run(ctx context.Context) error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// The two bandwidth tokens an FM station may report. VARA FM uses these words
+// where VARA HF uses a number of hertz.
+const (
+	bwNarrow = "NARROW"
+	bwWide   = "WIDE"
+)
+
+// fmBandwidth maps an HF-style bandwidth in hertz onto the FM vocabulary.
+// Anything at or below the widest narrow-profile channel is NARROW; the split
+// is at 2750 because that is the largest bandwidth VARA HF names, and a client
+// asking for more than a voice channel is asking for the data-port profile.
+func fmBandwidth(hz int) string {
+	if hz > 2750 {
+		return bwWide
+	}
+	return bwNarrow
 }
 
 // tuneKeepAlive asks the kernel to notice a peer that vanished without closing
@@ -290,6 +314,20 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		// VARA FM digipeating is a real two-hop addressed relay, answered as
+		// CONNECTED src dst VIA d1 d2 BW. Silently dropping the VIA clause and
+		// calling direct is worse than refusing: the operator asked to reach a
+		// station through a path, and a direct call either fails or — if the
+		// station happens to be audible — succeeds while quietly not being the
+		// contact that was requested.
+		for _, a := range args[2:] {
+			if strings.EqualFold(a, "VIA") {
+				s.log.Warn("refused CONNECT VIA: digipeated paths are not implemented",
+					"target", args[1], "path", args[3:])
+				s.reply("WRONG")
+				return
+			}
+		}
 		target := strings.ToUpper(args[1])
 		s.reply("OK")
 		go func() {
@@ -353,12 +391,15 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 
 	default:
 		// Bandwidth commands are spelled BW2300, BW500 and so on, with no
-		// space. We record the value and report it back in CONNECTED, even
-		// though this waveform does not yet offer a choice of bandwidths.
+		// space. They are HF vocabulary and an HF client may still send them,
+		// so they are accepted; what gets reported back in CONNECTED is the FM
+		// token the number falls into. The current waveform offers no choice of
+		// bandwidth, so this only affects how we are classified, not what goes
+		// on the air.
 		if strings.HasPrefix(verb, "BW") {
 			if n, err := strconv.Atoi(strings.TrimPrefix(verb, "BW")); err == nil {
 				s.mu.Lock()
-				s.bandwidth = n
+				s.bandwidth = fmBandwidth(n)
 				s.mu.Unlock()
 				s.reply("OK")
 				return
@@ -498,9 +539,9 @@ func (s *Server) pumpEvents(ctx context.Context) {
 					if called == "" {
 						called = me
 					}
-					s.reply(fmt.Sprintf("CONNECTED %s %s %d", ev.Peer, called, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s %s", ev.Peer, called, bw))
 				} else {
-					s.reply(fmt.Sprintf("CONNECTED %s %s %d", me, ev.Peer, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s %s", me, ev.Peer, bw))
 				}
 			case arq.EventDisconnected:
 				s.reply("DISCONNECTED")

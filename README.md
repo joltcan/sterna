@@ -52,6 +52,34 @@ Connect the output of one USB sound card to the input of another, then:
 direction at a time. Normal operation is `sterna run`, which listens continuously
 and transmits when there is something to send.
 
+## Actually sending something
+
+`sterna run` is a modem: it serves the host interface and waits for a client.
+Winlink Express, Pat, BPQ32 and VarAC are the clients it exists for. To move
+something without setting one of those up — or to prove the link works before
+you do — `sterna connect` is a small client for that same interface.
+
+Start the modem at both ends, then on the receiving station:
+
+```bash
+./sterna connect -mycall N0CALL -recv incoming.bin
+```
+
+and on the sending station:
+
+```bash
+./sterna connect -mycall N0AAA -target N0CALL -send report.txt
+```
+
+It reports progress from the far end's acknowledgements rather than from its
+own writes, because the socket accepts a file long before the radio has carried
+it. Leave off `-send` and `-recv` and it is a line-oriented chat instead: type,
+press enter, and what the other station types appears.
+
+It talks to the modem over TCP on 8300/8301 like any other client, so it also
+serves as a worked example of the dialect — and as a check that the dialect
+works, since anything `sterna connect` can do, Pat can do.
+
 On Windows nothing needs installing: the default backend talks to the sound
 card directly (winmm). `sterna devices` lists what is available, and `-in` and
 `-out` accept an index or any part of a name:

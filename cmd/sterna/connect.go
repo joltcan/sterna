@@ -1,0 +1,282 @@
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// A client for sterna's own host interface.
+//
+// It deliberately goes through the TCP dialect on 8300/8301 rather than calling
+// the link layer directly, which makes it a test of the interface as well as a
+// way to move a file: if this works, Pat and VarAC are talking to something
+// that behaves. It is also the only worked example of the dialect that ships
+// with the modem, and the thing to read when writing a client of your own.
+//
+// It is not the start of an application. The decision that sterna stays a modem
+// and that chat belongs in a separate program still holds — this is a
+// bring-up and demonstration tool in the same family as `tx` and `rx`, and it
+// earns its place by exercising the compatibility surface every real client
+// depends on.
+
+func cmdConnect(args []string) error {
+	fs := flag.NewFlagSet("connect", flag.ExitOnError)
+	host := fs.String("host", "127.0.0.1", "address of a running 'sterna run'")
+	port := fs.Int("port", 8300, "command port; the data port is this plus one")
+	mycall := fs.String("mycall", "", "your callsign (required)")
+	target := fs.String("target", "", "callsign to call; leave empty to wait for a call instead")
+	send := fs.String("send", "", "send this file once connected, then hang up")
+	recv := fs.String("recv", "", "write received data to this file instead of to the terminal")
+	wait := fs.Duration("wait", 5*time.Minute, "give up if no session is established in this long")
+	verbose := fs.Bool("v", false, "show PTT, busy and buffer notifications as they arrive")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*mycall) == "" {
+		return fmt.Errorf("-mycall is required: the station must identify itself")
+	}
+
+	cmd, err := net.Dial("tcp", net.JoinHostPort(*host, strconv.Itoa(*port)))
+	if err != nil {
+		return fmt.Errorf("connecting to the command port: %w (is 'sterna run' started?)", err)
+	}
+	defer cmd.Close()
+	data, err := net.Dial("tcp", net.JoinHostPort(*host, strconv.Itoa(*port+1)))
+	if err != nil {
+		return fmt.Errorf("connecting to the data port: %w", err)
+	}
+	defer data.Close()
+
+	sess := &tncClient{cmd: cmd, verbose: *verbose,
+		connected: make(chan string, 1), disconnected: make(chan struct{})}
+	// Set before the reader starts, or the drain wait races it and reads the
+	// zero value as "nothing outstanding" the instant a file is written.
+	sess.buffered.Store(-1)
+	go sess.readCommands()
+
+	sess.send("MYCALL " + strings.ToUpper(*mycall))
+	if *target == "" {
+		sess.send("LISTEN ON")
+		fmt.Printf("Listening as %s. Waiting for a call...\n", strings.ToUpper(*mycall))
+	} else {
+		sess.send("CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target))
+		fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
+	}
+
+	select {
+	case who := <-sess.connected:
+		fmt.Printf("Connected: %s\n", who)
+	case <-sess.disconnected:
+		return fmt.Errorf("the call was not answered")
+	case <-time.After(*wait):
+		return fmt.Errorf("no session after %s; giving up", *wait)
+	}
+
+	if *send != "" {
+		return sess.sendFile(data, *send)
+	}
+	return sess.interactive(data, *recv)
+}
+
+type tncClient struct {
+	cmd     net.Conn
+	verbose bool
+
+	connected    chan string
+	disconnected chan struct{}
+	closeOnce    bool
+	buffered     atomic.Int64 // last BUFFER value, -1 until one arrives
+	// bufSeq counts BUFFER notifications. The value alone cannot say whether a
+	// transfer has drained: the modem reports BUFFER 0 while idle too, so a
+	// wait for "zero" is satisfied before the first byte is even sent. Waiting
+	// for a zero that arrived *after* the write is the difference between
+	// timing the radio and timing a memcpy.
+	bufSeq atomic.Int64
+}
+
+func (c *tncClient) send(line string) {
+	// Carriage return only. Clients split their read buffer on \r, so a stray
+	// newline becomes the first byte of the next token — see docs/TNC.md.
+	fmt.Fprintf(c.cmd, "%s\r", line)
+}
+
+// readCommands consumes the command socket forever, turning notifications into
+// channel sends. Everything on that socket is CR-delimited in both directions.
+func (c *tncClient) readCommands() {
+	rd := bufio.NewReader(c.cmd)
+	for {
+		line, err := rd.ReadString('\r')
+		if err != nil {
+			c.finish()
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			continue
+		}
+		verb, rest, _ := strings.Cut(line, " ")
+		switch strings.ToUpper(verb) {
+		case "CONNECTED":
+			select {
+			case c.connected <- rest:
+			default:
+			}
+		case "DISCONNECTED":
+			c.finish()
+		case "BUFFER":
+			if n, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil {
+				c.buffered.Store(n)
+				c.bufSeq.Add(1)
+			}
+		case "IAMALIVE":
+			// Keepalive on an idle socket; nothing to do, and noisy to print.
+			continue
+		}
+		if c.verbose {
+			fmt.Fprintf(os.Stderr, "  < %s\n", line)
+		}
+	}
+}
+
+func (c *tncClient) finish() {
+	if !c.closeOnce {
+		c.closeOnce = true
+		close(c.disconnected)
+	}
+}
+
+// sendFile writes a file to the data socket and waits for the far end to
+// acknowledge all of it before hanging up.
+//
+// BUFFER is the only flow-control signal the dialect has: it counts bytes
+// accepted from us but not yet acknowledged by the other station. Hanging up
+// while it is non-zero would discard exactly the traffic we came to send, so
+// the wait for BUFFER 0 is the whole point rather than politeness.
+func (c *tncClient) sendFile(data net.Conn, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Sending %s (%d bytes)...\n", path, info.Size())
+
+	before := c.bufSeq.Load()
+	started := time.Now()
+	if _, err := io.Copy(data, f); err != nil {
+		return fmt.Errorf("sending: %w", err)
+	}
+
+	if err := c.waitDrained(before, true); err != nil {
+		return err
+	}
+	elapsed := time.Since(started)
+	fmt.Printf("Sent %d bytes in %s (%.0f bytes/s). Hanging up.\n",
+		info.Size(), elapsed.Round(time.Second), float64(info.Size())/elapsed.Seconds())
+
+	c.send("DISCONNECT")
+	select {
+	case <-c.disconnected:
+	case <-time.After(30 * time.Second):
+		fmt.Fprintln(os.Stderr, "warning: no DISCONNECTED from the modem; closing anyway")
+	}
+	return nil
+}
+
+// waitDrained blocks until the far end has acknowledged everything queued since
+// the caller's snapshot of bufSeq.
+//
+// Every path that finishes sending has to do this before hanging up. BUFFER is
+// the only flow-control signal the dialect offers, and DISCONNECT does not wait
+// for the radio: disconnecting straight after a write discards precisely the
+// traffic that was just handed over. Chat found this the hard way — two typed
+// lines vanished because end-of-input hung up while they were still queued.
+func (c *tncClient) waitDrained(before int64, progress bool) error {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		if c.bufSeq.Load() > before && c.buffered.Load() == 0 {
+			return nil
+		}
+		select {
+		case <-c.disconnected:
+			if n := c.buffered.Load(); n > 0 {
+				return fmt.Errorf("the session dropped with %d bytes unacknowledged", n)
+			}
+			return nil
+		case <-tick.C:
+			if n := c.buffered.Load(); progress && n > 0 {
+				fmt.Printf("  %d bytes still unacknowledged\n", n)
+			}
+		}
+	}
+}
+
+// interactive copies the terminal to the radio and back, which is a chat
+// session. With -recv it writes what arrives to a file instead, which is how
+// the receiving end of a file transfer is run.
+func (c *tncClient) interactive(data net.Conn, recvPath string) error {
+	out := io.Writer(os.Stdout)
+	if recvPath != "" {
+		f, err := os.Create(recvPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
+		fmt.Printf("Writing everything received to %s. Ctrl-C when the transfer is finished.\n", recvPath)
+	} else {
+		fmt.Println("Chat: type a line and press enter. Ctrl-C to hang up.")
+	}
+
+	var got atomic.Int64
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := data.Read(buf)
+			if n > 0 {
+				got.Add(int64(n))
+				if _, werr := out.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				c.finish()
+				return
+			}
+		}
+	}()
+
+	if recvPath == "" {
+		go func() {
+			in := bufio.NewScanner(os.Stdin)
+			before := c.bufSeq.Load()
+			for in.Scan() {
+				before = c.bufSeq.Load()
+				if _, err := data.Write([]byte(in.Text() + "\n")); err != nil {
+					return
+				}
+			}
+			// Standard input ended, so the operator is done talking — but the
+			// last line is still somewhere between here and the other station's
+			// screen, and DISCONNECT does not wait for it.
+			_ = c.waitDrained(before, false)
+			c.send("DISCONNECT")
+		}()
+	}
+
+	<-c.disconnected
+	fmt.Printf("\nSession ended. %d bytes received.\n", got.Load())
+	return nil
+}

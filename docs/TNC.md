@@ -34,7 +34,7 @@ advertised as one.
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
-| `BW500` / `BW2300` / `BW2750` | Recorded and reported back in `CONNECTED`. The current waveform offers no choice of bandwidth. |
+| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them. What comes back in `CONNECTED` is the FM token the figure falls into, `NARROW` or `WIDE`. The current waveform offers no choice of bandwidth, so this affects classification only. |
 
 ### Accepted but not acted on
 
@@ -52,8 +52,12 @@ accepted-and-ignored.
 a hard dependency, since clients that use it issue no separate `LISTEN` and
 would otherwise never receive a call.
 
-`CONNECT … VIA …` — digipeated paths — is **not** supported. It is currently
-treated as a direct connect, which is worse than refusing; that will change.
+`CONNECT … VIA …` — digipeated paths — is **not** supported, and is now
+**refused with `WRONG`** rather than silently flattened into a direct call. VARA
+FM treats a digipeated path as a first-class two-hop addressed relay, answered
+as `CONNECTED src dst VIA d1 d2 BW`. Calling direct instead either fails, or —
+worse — succeeds when the target happens to be audible, giving the operator a
+contact they did not ask for by a path they did not choose.
 
 ## Notifications
 
@@ -63,7 +67,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 |---|---|
 | `PENDING` | A call addressed to us has been decoded. Hosts pause channel scanning on this. |
 | `CANCELPENDING <call>` | That call did not complete. **Releases** the pause above — a host that never sees it stays parked. |
-| `CONNECTED <caller> <called> <bw>` | Session established. Callsigns are in **call order**: caller first. The second field is the callsign that was actually called, which is how hosts route a session to an application. |
+| `CONNECTED <caller> <called> <bw>` | Session established. Callsigns are in **call order**: caller first. The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 maps that token onto Winlink CMS mode numbers, so a number here files an FM station upstream as something it is not. |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |

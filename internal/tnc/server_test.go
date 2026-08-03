@@ -385,3 +385,58 @@ func TestChatOnRefusedInMonitorMode(t *testing.T) {
 	send(t, c, "CHAT OFF")
 	expect(t, r, "OK")
 }
+
+// A digipeated path is a real request, not a decoration. VARA FM answers
+// CONNECT src dst VIA d1 d2 with a matching CONNECTED ... VIA ...; we do not
+// implement it, and the previous behaviour was to drop the VIA clause and call
+// direct. That is worse than refusing: if the target happens to be audible the
+// call succeeds, and the operator gets a contact they did not ask for, by a
+// path they did not choose.
+func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+	send(t, c, "CONNECT SM0ABC SM0XYZ VIA SM0DIGI")
+	expect(t, r, "WRONG")
+
+	if _, connects, _ := sess.snapshot(); len(connects) != 0 {
+		t.Fatalf("a digipeated CONNECT reached the link layer as %v; it must be refused", connects)
+	}
+
+	// The plain form still works, or the guard has eaten a legitimate call.
+	send(t, c, "CONNECT SM0ABC SM0XYZ")
+	expect(t, r, "OK")
+	if _, connects, _ := sess.snapshot(); len(connects) != 1 || connects[0] != "SM0XYZ" {
+		t.Fatalf("a direct CONNECT did not reach the link layer: %v", connects)
+	}
+}
+
+// VARA FM names bandwidths NARROW and WIDE where VARA HF uses a number of
+// hertz. BPQ32 maps that token onto Winlink CMS mode numbers, so an FM station
+// reporting "2300" is filed upstream as something it is not.
+func TestBandwidthIsReportedInFMVocabulary(t *testing.T) {
+	if got := fmBandwidth(2300); got != bwNarrow {
+		t.Errorf("2300 Hz mapped to %q, want %q", got, bwNarrow)
+	}
+	if got := fmBandwidth(500); got != bwNarrow {
+		t.Errorf("500 Hz mapped to %q, want %q", got, bwNarrow)
+	}
+	// Anything past the widest bandwidth VARA HF names is asking for the
+	// data-port profile.
+	if got := fmBandwidth(6000); got != bwWide {
+		t.Errorf("6000 Hz mapped to %q, want %q", got, bwWide)
+	}
+
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
+}

@@ -49,6 +49,7 @@ var commands = []command{
 	{"devices", "list the sound devices -in and -out accept", cmdDevices},
 	{"tx", "transmit test frames (bring-up: pair with 'rx' at the other end)", cmdTX},
 	{"rx", "receive and print frames (bring-up: pair with 'tx')", cmdRX},
+	{"connect", "chat or send a file through a running modem, over the TNC interface", cmdConnect},
 	{"ptt-test", "key the transmitter briefly to verify PTT wiring", cmdPTTTest},
 	{"rig", "read frequency, mode and signal level from rigctld", cmdRig},
 	{"bench", "measure decode performance on this machine, no hardware needed", cmdBench},

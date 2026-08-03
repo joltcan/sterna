@@ -51,8 +51,11 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		"DISCONNECTED": true, "PTT": true, "BUSY": true, "IAMALIVE": true,
 		"OK": true, "WRONG": true, "SN": true, "BITRATE": true,
 		"MUST": true, "LISTEN ON": true,
-		// Arguments, not commands.
+		// Arguments and reported values, not commands. NARROW and WIDE are the
+		// bandwidth tokens an FM station reports in CONNECTED, where VARA HF
+		// would report a number of hertz.
 		"OFF": true, "ON": true, "TEXT": true, "FILES": true,
+		"NARROW": true, "WIDE": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
