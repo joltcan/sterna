@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+#
+# Two-station ARQ file transfer that cannot lie to you.
+#
+# bench-link.sh measures frames: one station transmits N times, the other
+# counts what it heard. That is not a session. A transfer adds the thing that
+# actually broke — rapid turnaround, where each station transmits, stops, and
+# must decode the other's reply within an acknowledgement timeout — and an
+# 800-byte file that moved 537 bytes and then dropped the link was invisible to
+# a frame count, because every frame it *did* send arrived.
+#
+# The same rule as bench-link.sh applies and is the only reason either script
+# exists: wait for conditions, never sleep for a guess, and refuse to print a
+# number when a precondition fails. Three separate multi-hour hunts in this
+# project were harness faults rather than modem faults.
+#
+# Both modems run with -v, so internal/arq's retry, timeout and undecodable
+# frame logging is on the record whether the transfer succeeds or not. A clean
+# transfer with six retries in the log is a different result from a clean
+# transfer with none, and only one of them is worth trusting on a radio.
+#
+# Usage:
+#   contrib/xfer-link.sh <rx-host> <tx-host> [bytes] [waveform] [mode]
+#
+# The direction matters and is the point of naming the hosts separately: OFDM
+# demodulation costs several times what fsk1200 does, so the receiving station
+# is the one that has to keep up. Run it both ways before concluding anything
+# about the waveform.
+set -uo pipefail
+
+RX_HOST=${1:?rx host, e.g. pi@192.0.2.20}
+TX_HOST=${2:?tx host, e.g. root@192.0.2.10}
+BYTES=${3:-800}
+WAVE=${4:-fsk1200}
+MODE=${5:-QPSK-1/2}
+DEV=${DEV:-plughw:CARD=Device,DEV=0}
+# Single-quoted so the tilde is not expanded here: the path is used on the
+# remote hosts, and a bare ~ expands against the local home at assignment.
+BIN=${BIN:-'$HOME/src/sterna/sterna'}
+RXCALL=${RXCALL:-TESTRX}
+TXCALL=${TXCALL:-TESTTX}
+WORK=$(mktemp -d)
+
+cleanup() {
+  for h in "$RX_HOST" "$TX_HOST"; do
+    ssh -o ConnectTimeout=5 "$h" 'pkill -INT -x sterna 2>/dev/null;
+      for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
+  done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+
+# --- preconditions, all fatal ------------------------------------------------
+for h in "$RX_HOST" "$TX_HOST"; do
+  ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
+  ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
+done
+a=$(ssh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+b=$(ssh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+[ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
+for h in "$RX_HOST" "$TX_HOST"; do
+  ssh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
+done
+
+# A station that cannot decode the waveform faster than it arrives will fall
+# behind and stay behind, and the symptom is a transfer that moves a few frames
+# and then times out — which looks exactly like a waveform fault. Check it here
+# rather than diagnosing it again later.
+for h in "$RX_HOST" "$TX_HOST"; do
+  if ssh "$h" 'command -v vcgencmd >/dev/null && vcgencmd get_throttled' 2>/dev/null | grep -qv 'throttled=0x0$'; then
+    echo "WARNING: $h reports throttling; see \`vcgencmd get_throttled\`." >&2
+    echo "         Any timing result from it is a lower bound." >&2
+  fi
+done
+
+echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
+
+# --- both modems up ----------------------------------------------------------
+ssh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' \
+  -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-rx.wav" \
+  </dev/null > "$WORK/rx-modem.log" 2>&1 &
+RX_SSH=$!
+ssh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' \
+  -audio alsa -in $DEV -out $DEV -ptt none" \
+  </dev/null > "$WORK/tx-modem.log" 2>&1 &
+TX_SSH=$!
+
+# The squelch treats an unmeasured floor as busy — the safe direction — so a
+# station that transmits before it has settled is blocked by its own carrier
+# sense, and the first frame is late rather than lost. That cost a run scored
+# 4/5 against a waveform that does 10/10.
+echo -n "waiting for both squelches to settle"
+for _ in $(seq 1 90); do
+  ok=0
+  for f in "$WORK/rx-modem.log" "$WORK/tx-modem.log"; do
+    grep -q 'msg="receive level"' "$f" 2>/dev/null &&
+      ! tail -3 "$f" | grep -q 'still learning' && ok=$((ok + 1))
+  done
+  [ "$ok" = 2 ] && { echo " — ready"; READY=1; break; }
+  echo -n .; sleep 1
+done
+[ "${READY:-}" = 1 ] || die "squelch never settled on both ends; check audio levels (sterna rx prints peak)"
+
+# --- the transfer ------------------------------------------------------------
+ssh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/xfer-src.bin" \
+  </dev/null > "$WORK/src.sha" || die "could not create the source file"
+
+# The receiving client first: it sends LISTEN ON, and a CONNECT that arrives
+# before it is listening is simply not answered.
+ssh "$RX_HOST" "$BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
+  </dev/null > "$WORK/rx-connect.log" 2>&1 &
+RXC_SSH=$!
+for _ in $(seq 1 30); do
+  grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null && break
+  sleep 1
+done
+grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null || die "the receiving client never started listening"
+
+# No timeout on the sender: it prints its own throughput when the far end has
+# acknowledged everything, and it fails loudly when the link drops. A fixed
+# timeout here is precisely the mistake that scored a running transfer as a
+# total failure.
+START=$(date +%s)
+ssh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
+  </dev/null > "$WORK/tx-connect.log" 2>&1
+TX_RC=$?
+ELAPSED=$(($(date +%s) - START))
+
+# The receiving client exits on DISCONNECTED by itself. Give it a bounded wait
+# and say so if it does not, rather than hanging or silently moving on.
+for _ in $(seq 1 60); do kill -0 $RXC_SSH 2>/dev/null || break; sleep 1; done
+if kill -0 $RXC_SSH 2>/dev/null; then
+  echo "NOTE: the receiving client did not see DISCONNECTED; stopping it." >&2
+  ssh "$RX_HOST" 'pkill -INT -f "sterna connect"' </dev/null >/dev/null 2>&1
+  wait $RXC_SSH 2>/dev/null
+fi
+
+# --- results -----------------------------------------------------------------
+echo
+sed -n '/Sending/,$p' "$WORK/tx-connect.log"
+[ "$TX_RC" = 0 ] || echo "the sender exited $TX_RC"
+
+WANT=$(cut -d' ' -f1 < "$WORK/src.sha")
+GOT=$(ssh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
+SIZE=$(ssh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
+
+echo
+echo "received ${SIZE:-0}/$BYTES bytes in ${ELAPSED}s"
+[ -n "${SIZE:-}" ] && [ "${SIZE:-0}" -gt 0 ] && [ "$ELAPSED" -gt 0 ] &&
+  echo "throughput $((SIZE / ELAPSED)) bytes/s"
+
+# Retries are the measurement the stall needed and nobody had: a transfer can
+# complete and still be one retry from failing.
+for who in rx tx; do
+  f="$WORK/$who-modem.log"
+  echo "$who: $(grep -c 'retr' "$f") retries, $(grep -c 'capture overrun' "$f") overruns, $(grep -ci 'timed out' "$f") timeouts"
+done
+
+if [ "$WANT" = "${GOT:-}" ] && [ -n "${GOT:-}" ]; then
+  echo "PASS — sha256 matches at both ends"
+else
+  echo "FAIL — sha256 differs or no file arrived"
+  echo "  sent     $WANT"
+  echo "  received ${GOT:-<nothing>}"
+  echo
+  echo "Logs kept for inspection:"
+  KEEP=$(mktemp -d); cp "$WORK"/*.log "$KEEP/"; trap 'cleanup' EXIT
+  echo "  $KEEP"
+  echo "A recording of everything the receiver heard is at $RX_HOST:/tmp/xfer-rx.wav —"
+  echo "decode it offline with: $BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-rx.wav"
+  echo "More offline than live means the capture path; the same means the waveform or the levels."
+fi

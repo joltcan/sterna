@@ -403,7 +403,47 @@ func cmdRun(args []string) error {
 	}
 
 	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen)
+	// The same periodic level report `rx` prints. A station left running is
+	// where a gain problem actually bites, and until now the one command an
+	// operator leaves up all day was the one that said nothing about its own
+	// receive path. It is also what a test harness waits on: the squelch treats
+	// an unmeasured floor as busy, so a script that transmits before this line
+	// appears is blocked by its own carrier sense.
+	go reportLevel(ctx, logger, r)
 	return sess.Run(ctx)
+}
+
+// reportLevel logs the receive level every 5 seconds until the context ends.
+func reportLevel(ctx context.Context, logger *slog.Logger, r *radio.Radio) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// Peak first, and deliberately: it is the number to set gain by.
+			// The instantaneous level is a smoothed RMS caught at whatever
+			// moment the tick landed, which on a quiet channel is almost always
+			// between frames — reading that as the signal understates it by
+			// tens of dB and sends you adjusting the wrong end.
+			peak := r.PeakLevel()
+			floor, threshold, ready := r.Squelch()
+			if !ready {
+				logger.Info("receive level",
+					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+					"note", "still learning the noise floor; treating the channel as busy")
+				continue
+			}
+			logger.Info("receive level",
+				"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+				"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+				"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
+				"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
+				"busy", r.Busy())
+		}
+	}
 }
 
 // cmdDevices answers "what do I type after -in and -out" without making the
@@ -513,35 +553,13 @@ func cmdRX(args []string) error {
 	logger.Info("listening; press Ctrl-C to stop")
 	// A periodic level report makes setting the receive gain possible without
 	// guessing, which is most of what goes wrong when bringing a station up.
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	go reportLevel(ctx, logger, r)
 	n := 0
 	for {
 		select {
 		case <-ctx.Done():
 			logger.Info("stopped", "frames", n)
 			return nil
-		case <-ticker.C:
-			// Peak first, and deliberately: it is the number to set gain by.
-			// The instantaneous level is a smoothed RMS caught at whatever
-			// moment the tick landed, which on a quiet channel is almost
-			// always between frames — reading that as the signal understates
-			// it by tens of dB and sends you adjusting the wrong end.
-			peak := r.PeakLevel()
-			floor, threshold, ready := r.Squelch()
-			if ready {
-				logger.Info("receive level",
-					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
-					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
-					"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
-					"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
-					"busy", r.Busy())
-			} else {
-				logger.Info("receive level",
-					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
-					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
-					"note", "still learning the noise floor; treating the channel as busy")
-			}
 		case f, ok := <-r.Frames():
 			if !ok {
 				return nil

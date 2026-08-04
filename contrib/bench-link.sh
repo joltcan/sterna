@@ -30,7 +30,11 @@ COUNT=${3:-10}
 WAVE=${4:-fsk1200}
 MODE=${5:-QPSK-1/2}
 DEV=${DEV:-plughw:CARD=Device,DEV=0}
-BIN=${BIN:-~/src/sterna/sterna}
+# Single-quoted so the tilde is not expanded here. This path is used on the
+# remote hosts, and a bare ~ expands against the *local* home at assignment —
+# which breaks whenever the local and remote usernames differ, and breaks as
+# "no working binary" rather than as a visible path error.
+BIN=${BIN:-'$HOME/src/sterna/sterna'}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
