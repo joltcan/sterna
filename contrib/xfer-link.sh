@@ -40,8 +40,13 @@ BIN=${BIN:-'$HOME/src/sterna/sterna'}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
 WORK=$(mktemp -d)
+# Keep the logs whatever happens. They used to be copied out only on failure,
+# and then a run that *passed* with sixteen retransmissions — which is a
+# finding, not a success — threw away the only record of it.
+KEEP=$(mktemp -d)
 
 cleanup() {
+  cp "$WORK"/*.log "$KEEP/" 2>/dev/null
   for h in "$RX_HOST" "$TX_HOST"; do
     ssh -o ConnectTimeout=5 "$h" 'pkill -INT -x sterna 2>/dev/null;
       for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
@@ -170,6 +175,7 @@ for who in rx tx; do
        "$(grep -c 'capture overrun' "$f") overruns," \
        "$(grep -c 'msg="heard an undecodable frame"' "$f") undecodable"
 done
+echo "logs: $KEEP"
 
 if [ "$WANT" = "${GOT:-}" ] && [ -n "${GOT:-}" ]; then
   echo "PASS — sha256 matches at both ends"
@@ -179,7 +185,6 @@ else
   echo "  received ${GOT:-<nothing>}"
   echo
   echo "Logs kept for inspection:"
-  KEEP=$(mktemp -d); cp "$WORK"/*.log "$KEEP/"
   echo "  $KEEP"
   echo
   echo "Both ends recorded what they heard. Decode each offline:"
