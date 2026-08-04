@@ -467,6 +467,18 @@ func cmdDevices(args []string) error {
 		printDevices("capture", "-in", capture)
 		fmt.Println()
 		printDevices("playback", "-out", playback)
+		// How a name is interpreted is the backend's business, so the advice
+		// has to match the backend rather than describe ALSA everywhere. On
+		// macOS the sox backend hands the string to CoreAudio through AUDIODEV
+		// unchanged, so neither an index nor a partial name resolves — telling
+		// an operator otherwise sends them debugging a device that was never
+		// selected.
+		if runtime.GOOS == "darwin" {
+			fmt.Println("\nPass the name exactly as shown; it goes to CoreAudio unchanged.")
+			fmt.Println("Names contain spaces, so quote them:")
+			fmt.Println(`  -in "USB PnP Sound Device" -out "USB PnP Sound Device"`)
+			return nil
+		}
 		fmt.Println("\nSelect by the device string shown, by index, or by any part of the name:")
 		fmt.Println("  -in hw:0,0    -in 0    -in pnp")
 		fmt.Println("A number is exact; a name picks the first device containing it.")
