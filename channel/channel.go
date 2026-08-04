@@ -120,6 +120,29 @@ type Config struct {
 	// zero value means unity.
 	Gain float64
 
+	// PassbandTiltDB shapes the channel across the audio band, so that carriers
+	// at the edges of the occupied range see less signal than those in the
+	// middle. A sound card, a transformer-coupled interface and an FM radio's
+	// audio stages all do this — coupling capacitors below, de-emphasis and
+	// anti-alias filtering above.
+	//
+	// The number is the shaping filter's centre gain, not the delivered spread:
+	// a smooth bow cannot be flat in the middle and square at the edges, so
+	// asking for 12 delivers about 5 dB between the band edges and 1500 Hz,
+	// symmetrically. TestTiltAttenuatesTheBandEdges measures and records what
+	// each setting actually produces, because the previous attempt at this knob
+	// delivered 0.2 dB when asked for 12 and nothing said so.
+	//
+	// It exists because its absence made the simulator lie in a way that cost
+	// real time. Flat noise gives every carrier the same signal-to-noise ratio,
+	// so the model reported every mode decoding at 15 dB and 500 ppm while two
+	// of them failed on a cable measuring 24.7 dB. Per-carrier MER from that
+	// cable spans 21.0 to 28.1 dB — 21.9 at 656 Hz and 21.5 at 2625 Hz against
+	// 27.8 in the middle. A mode is only as good as its worst carriers, so a
+	// channel that looks adequate on average can be several dB short exactly
+	// where a high-order constellation needs it most.
+	PassbandTiltDB float64
+
 	// Seed makes a run reproducible. A failure that cannot be reproduced
 	// cannot be fixed, so every result should carry the seed that produced it.
 	Seed int64
@@ -132,6 +155,10 @@ type Channel struct {
 	sampleRate int
 
 	phase     float64 // carrier offset phase accumulator
+	tiltX1    float64 // passband shaping filter state, carried across chunks
+	tiltX2    float64
+	tiltZ1    float64
+	tiltZ2    float64
 	fadePhase float64
 	elapsed   float64 // seconds, for drift
 	burstLeft int
@@ -183,6 +210,13 @@ func (c *Channel) Apply(in []int16) []int16 {
 	if c.cfg.FadeDepth > 0 {
 		c.applyFade(work)
 	}
+	// Before the noise, because it is the *signal* that the path attenuates.
+	// Shaping after the noise would tilt both together and leave every
+	// carrier's signal-to-noise ratio unchanged, which is the very thing this
+	// exists to stop being true.
+	if c.cfg.PassbandTiltDB != 0 {
+		c.applyTilt(work)
+	}
 	if c.cfg.Gain != 1 {
 		for i := range work {
 			work[i] *= c.cfg.Gain
@@ -206,6 +240,56 @@ func (c *Channel) Apply(in []int16) []int16 {
 		out[i] = toInt16(v)
 	}
 	return out
+}
+
+// Passband shaping: a peaking biquad centred in the occupied band, so the
+// carriers at the edges see PassbandTiltDB less than those in the middle.
+const (
+	tiltCentreHz = 1000.0 // geometric centre of 375-2671 Hz, so both edges sit equally far out
+	tiltQ        = 0.7    // makes the bow about as wide as the occupied band
+)
+
+// applyTilt shapes the signal across the *occupied* band.
+//
+// The first attempt at this was a three-tap FIR, and it was very nearly a
+// no-op: a short symmetric FIR varies its response across the whole 0-24 kHz
+// Nyquist range, while the carriers live in 375-2671 Hz, hard against DC where
+// such a filter is flat. Asking it for 12 dB delivered about 0.2 dB where the
+// signal actually is, and the mode screen it fed reported every mode surviving
+// — an impairment that appears to be applied and is not is worse than no
+// impairment at all, because the result looks like evidence.
+//
+// A peaking biquad centred in the band does the intended thing: unity at the
+// edges of the audio range, +tilt at 1500 Hz, so the difference across the
+// occupied carriers is the number asked for. TestTiltAttenuatesTheBandEdges
+// measures the delivered shape rather than trusting the coefficients.
+func (c *Channel) applyTilt(x []float64) {
+	// RBJ audio EQ cookbook, peaking EQ.
+	A := math.Pow(10, c.cfg.PassbandTiltDB/40)
+	w0 := 2 * math.Pi * tiltCentreHz / float64(c.sampleRate)
+	alpha := math.Sin(w0) / (2 * tiltQ)
+	cosw := math.Cos(w0)
+
+	b0 := 1 + alpha*A
+	b1 := -2 * cosw
+	b2 := 1 - alpha*A
+	a0 := 1 + alpha/A
+	a1 := -2 * cosw
+	a2 := 1 - alpha/A
+
+	b0, b1, b2 = b0/a0, b1/a0, b2/a0
+	a1, a2 = a1/a0, a2/a0
+
+	x1, x2 := c.tiltX1, c.tiltX2
+	y1, y2 := c.tiltZ1, c.tiltZ2
+	for i, v := range x {
+		y := b0*v + b1*x1 + b2*x2 - a1*y1 - a2*y2
+		x2, x1 = x1, v
+		y2, y1 = y1, y
+		x[i] = y
+	}
+	c.tiltX1, c.tiltX2 = x1, x2
+	c.tiltZ1, c.tiltZ2 = y1, y2
 }
 
 // applyNoise adds white Gaussian noise scaled to the requested SNR, measured
