@@ -5,6 +5,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sterna/phy"
+	"sterna/phy/fsk"
+	"sterna/phy/ofdm"
+	"sterna/wire"
 	"strings"
 	"testing"
 )
@@ -159,4 +163,38 @@ func TestBinaryDispatch(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The link layer's payload cap must leave room for the frame header, or every
+// send fails with "payload too large" — and it fails silently from the
+// operator's side, as a transfer that simply never progresses. Found on
+// hardware after the cap was changed from a hardcoded 128 to the waveform's
+// own maximum, which is off by exactly the header.
+func TestPayloadCapLeavesRoomForTheHeader(t *testing.T) {
+	for _, m := range []phy.Modem{fsk.New(), mustOFDM(t, "QPSK-1/2"), mustOFDM(t, "QAM256-3/4")} {
+		cap := m.MaxPayload() - dataFrameOverhead()
+		if cap < 1 {
+			t.Errorf("%s: cap %d leaves no room", m.Name(), cap)
+			continue
+		}
+		f := &wire.Frame{Type: wire.TypeData, Version: wire.Version, Session: 1,
+			Payload: make([]byte, cap)}
+		b, err := f.Encode()
+		if err != nil {
+			t.Fatalf("%s: %v", m.Name(), err)
+		}
+		if len(b) > m.MaxPayload() {
+			t.Errorf("%s: a full frame is %d bytes but the waveform carries %d",
+				m.Name(), len(b), m.MaxPayload())
+		}
+	}
+}
+
+func mustOFDM(t *testing.T, mode string) phy.Modem {
+	t.Helper()
+	w, err := ofdm.NewWaveform(mode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }

@@ -34,6 +34,7 @@ import (
 	"sterna/phy"
 	"sterna/phy/fsk"
 	"sterna/phy/ofdm"
+	"sterna/wire"
 )
 
 // command is one subcommand. The table is the single source of truth: the
@@ -191,6 +192,18 @@ func (r *radioFlags) buildModem() (phy.Modem, error) {
 	}
 }
 
+// dataFrameOverhead is what a data frame costs on top of its payload, measured
+// rather than assumed. It is more than wire.HeaderLen — Encode adds a trailer —
+// and getting it from the encoder means a change to the frame format cannot
+// silently push every transmission one byte over what the waveform can carry.
+func dataFrameOverhead() int {
+	empty, err := (&wire.Frame{Type: wire.TypeData, Version: wire.Version}).Encode()
+	if err != nil {
+		return wire.HeaderLen + 8 // unreachable; be conservative rather than wrong
+	}
+	return len(empty)
+}
+
 func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
 	dev, err := audio.Open(audio.Config{
 		Backend:  r.backend,
@@ -341,7 +354,19 @@ func cmdRun(args []string) error {
 	// a whole frame instead of tracking drift, so its budget runs out after
 	// about a second. OFDM tracks drift with pilots and carries far more, so a
 	// constant here would have thrown most of it away.
-	lcfg.MaxPayload = r.Modem().MaxPayload()
+	// Leave room for the frame the payload travels inside.
+	//
+	// Setting this to the modem's own maximum is off by exactly the header:
+	// the link layer wraps each payload in a wire frame, so a payload of
+	// MaxPayload() becomes a PDU the waveform cannot carry and every single
+	// send fails with "payload too large" — silently, from the operator's
+	// side, as a transfer that never progresses. Found on hardware; the FSK
+	// path hid it because its cap was a hardcoded 128 with headroom to spare.
+	lcfg.MaxPayload = r.Modem().MaxPayload() - dataFrameOverhead()
+	if lcfg.MaxPayload < 1 {
+		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
+			r.Modem().Name(), r.Modem().MaxPayload())
+	}
 	sess, err := arq.New(lcfg, r)
 	if err != nil {
 		return err
