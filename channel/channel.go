@@ -143,6 +143,24 @@ type Config struct {
 	// where a high-order constellation needs it most.
 	PassbandTiltDB float64
 
+	// PhaseNoiseDegRMS is random carrier phase jitter, in degrees RMS, as
+	// distinct from the deterministic FreqOffsetHz and FreqDriftHzPerSec.
+	//
+	// Real oscillators jitter. The effect on a receiver is a constellation
+	// that rotates slightly and randomly, and its cost depends entirely on how
+	// densely the constellation is packed: BPSK tolerates tens of degrees,
+	// QPSK a good many, QAM64 very few. That makes it the one impairment whose
+	// signature is a clean *spectral-efficiency ceiling* — everything up to
+	// some bits-per-carrier works and everything above it fails — which is
+	// exactly what the bench pair shows and what nothing else modelled here
+	// reproduces.
+	//
+	// PhaseNoiseCornerHz sets how fast the jitter wanders. Slow jitter is
+	// tracked out by the pilots; fast jitter is not, so the corner matters as
+	// much as the depth.
+	PhaseNoiseDegRMS   float64
+	PhaseNoiseCornerHz float64
+
 	// Seed makes a run reproducible. A failure that cannot be reproduced
 	// cannot be fixed, so every result should carry the seed that produced it.
 	Seed int64
@@ -155,6 +173,7 @@ type Channel struct {
 	sampleRate int
 
 	phase     float64 // carrier offset phase accumulator
+	pnState   float64 // phase-noise low-pass state
 	tiltX1    float64 // passband shaping filter state, carried across chunks
 	tiltX2    float64
 	tiltZ1    float64
@@ -207,6 +226,9 @@ func (c *Channel) Apply(in []int16) []int16 {
 	if c.cfg.FreqOffsetHz != 0 || c.cfg.FreqDriftHzPerSec != 0 {
 		c.applyFrequencyOffset(work)
 	}
+	if c.cfg.PhaseNoiseDegRMS > 0 {
+		c.applyPhaseNoise(work)
+	}
 	if c.cfg.FadeDepth > 0 {
 		c.applyFade(work)
 	}
@@ -240,6 +262,39 @@ func (c *Channel) Apply(in []int16) []int16 {
 		out[i] = toInt16(v)
 	}
 	return out
+}
+
+// applyPhaseNoise rotates the signal by a slowly wandering random phase.
+//
+// The phase is white Gaussian noise through a one-pole low-pass at
+// PhaseNoiseCornerHz, which is the standard way to give jitter a bandwidth
+// rather than letting it be white — a real oscillator's phase wanders, it does
+// not hop independently every sample. The filter is then rescaled so the
+// delivered RMS is the number asked for, because a one-pole low-pass
+// attenuates its input by a factor that depends on the corner and getting that
+// wrong would make the knob quietly weaker than it claims. TestPhaseNoise
+// measures the delivered deviation rather than trusting this arithmetic.
+func (c *Channel) applyPhaseNoise(x []float64) {
+	if c.hilb == nil {
+		c.hilb = newHilbert(hilbertLen)
+	}
+	corner := c.cfg.PhaseNoiseCornerHz
+	if corner <= 0 {
+		corner = 20 // a few tens of hertz is where sound-card jitter lives
+	}
+	// One-pole low-pass, and the compensation that keeps the output RMS equal
+	// to the requested RMS: a filter with coefficient a has output variance
+	// (1-a)/(1+a) times its white input's.
+	a := math.Exp(-2 * math.Pi * corner / float64(c.sampleRate))
+	gain := math.Sqrt((1 + a) / (1 - a))
+	sigma := c.cfg.PhaseNoiseDegRMS * math.Pi / 180
+
+	re, im := c.hilb.process(x)
+	for i := range x {
+		c.pnState = a*c.pnState + (1-a)*c.rng.NormFloat64()*gain
+		th := c.pnState * sigma
+		x[i] = re[i]*math.Cos(th) - im[i]*math.Sin(th)
+	}
 }
 
 // Passband shaping: a peaking biquad centred in the occupied band, so the
