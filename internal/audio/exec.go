@@ -52,7 +52,14 @@ var alsaCommands = commandSet{
 var soxCommands = commandSet{
 	name: "sox",
 	capture: func(device string) *exec.Cmd {
-		args := []string{"-q", "-d", "-t", "raw", "-b", "16", "-e", "signed-integer",
+		// No -d, and that omission is the whole point. `rec` already means
+		// `sox -d`, so an explicit -d adds a *second* default-device input and
+		// the invocation stalls producing nothing whatsoever — not less audio,
+		// no audio, indefinitely. sox is the default backend on macOS, so
+		// capture there had never worked at all: sterna reported an -Inf level
+		// and hundreds of overruns while sox on its own, given the same
+		// AUDIODEV, recorded the same signal perfectly.
+		args := []string{"-q", "-t", "raw", "-b", "16", "-e", "signed-integer",
 			"-r", fmt.Sprint(SampleRate), "-c", "1", "-"}
 		cmd := exec.Command("rec", args...)
 		if device != "" {
