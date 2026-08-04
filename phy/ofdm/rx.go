@@ -359,16 +359,28 @@ func (r *Rx) acquire(region []float64) int {
 	// Search the whole region: an ignition burst in the silence before the
 	// frame can drag the energy gate's start back, so the sync symbol is not
 	// reliably near the beginning.
-	best, bestD := 0.0, -1
-	for d := 0; d < len(m); d++ {
-		if m[d] > best {
-			best, bestD = m[d], d
-		}
-	}
+	// Take several candidates, not just the highest.
+	//
+	// The Schmidl & Cox metric is a *normalised* correlation, so noise alone
+	// reaches 1.000 given enough lags to try — the two half-symbol windows only
+	// have to resemble each other, and over a quiet tail they eventually do.
+	// Measured on a real capture: a genuine sync symbol scored 0.999 at lag 613
+	// and the noise after the burst scored 1.000 at lag 22098, so the higher
+	// peak was the wrong one and every acknowledgement in that recording was
+	// lost. An earlier fix caught the degenerate version of this — near-zero
+	// energy giving a ratio of 6.36 — by gating on energy, but a real receiver
+	// noise floor has energy, and this peak is a legitimate-looking 1.000.
+	//
+	// The matched filter is what actually tells them apart: on the same
+	// capture it scored 4.2e9 at the true sync symbol against 61.9 at the
+	// spurious one. It was never given the chance, because it only searches
+	// +/-96 samples around whatever this loop chose. So choose several and let
+	// the matched filter decide between them.
+	cands := syncCandidates(region, m, syncCandidates_, fftN/2, 0.10)
 	if rxDebug {
-		fmt.Printf("  [dbg] region=%d scPeak=%.3f@%d\n", len(region), best, bestD)
+		fmt.Printf("  [dbg] region=%d candidates=%v\n", len(region), cands)
 	}
-	if bestD < 0 || best < 0.10 {
+	if len(cands) == 0 {
 		return -1
 	}
 
@@ -384,34 +396,17 @@ func (r *Rx) acquire(region []float64) int {
 	// signal and almost no noise, and the detector then reports a frame start
 	// 300 samples early.
 	ref := syncTime(r.plan)
-	lo2 := bestD - 96
-	if lo2 < 0 {
-		lo2 = 0
-	}
-	hi2 := bestD + 96 + cpLen + rampLen
-	if hi2+fftN > len(x) {
-		hi2 = len(x) - fftN
-	}
-	bc, bi := 0.0, -1
-	for d := lo2; d <= hi2; d++ {
-		var c, et float64
-		for i := 0; i < fftN; i++ {
-			t := ref[i]
-			c += region[d+i] * t
-			et += t * t
-		}
-		if et <= 0 {
-			continue
-		}
-		if v := c * c / et; v > bc {
-			bc, bi = v, d
+	bc, bi, bd := 0.0, -1, -1
+	for _, d := range cands {
+		if v, at := matchSync(region, ref, d); v > bc {
+			bc, bi, bd = v, at, d
 		}
 	}
 	if bi < 0 {
 		return -1
 	}
 	if rxDebug {
-		fmt.Printf("  [dbg] mf peak=%.1f at %d (coarse %d)\n", bc, bi, bestD)
+		fmt.Printf("  [dbg] mf peak=%.1f at %d (coarse %d)\n", bc, bi, bd)
 	}
 	// symStart is the first sample of the sync symbol's cyclic prefix
 	symStart := bi - cpLen
@@ -419,6 +414,110 @@ func (r *Rx) acquire(region []float64) int {
 		symStart = 0
 	}
 	return symStart
+}
+
+// syncCandidates_ is how many timing candidates the matched filter judges.
+//
+// Four rather than one because the first is not reliably the right one, and
+// rather than many because each costs a matched-filter sweep and the true peak
+// has never been seen below the top few.
+const syncCandidates_ = 4
+
+// syncCandidates returns up to n well-separated timing candidates, strongest
+// first, considering only lags where there is actually a signal.
+//
+// The energy test is what makes this work, and ranking by the metric alone is
+// what did not. Measured on one real capture: 3485 of 22608 lags scored above
+// 0.9, the genuine sync symbol scored 0.998 and noise in the quiet tail after
+// the burst scored 1.000. Picking the maximum is therefore close to a coin
+// toss between the true peak and several thousand impostors — the companion
+// capture, which decodes, won that toss by two thousandths.
+//
+// A sync symbol is part of a transmission, so it cannot be somewhere the
+// transmission is not. Requiring a candidate's own window to carry within 6 dB
+// of the loudest window in the region discards every lag in the tail without
+// any appeal to the metric, and 6 dB is a wide margin against the ~27 dB
+// between this signal and this noise floor.
+//
+// Separation matters too: the metric has a plateau as long as everything
+// cyclic before the useful symbol, so the top few raw samples of one peak are
+// all the same candidate and would fill every slot.
+func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
+	// Windowed energy over one symbol, as a running sum.
+	energy := make([]float64, len(m))
+	var acc float64
+	for i := 0; i < fftN && i < len(region); i++ {
+		acc += region[i] * region[i]
+	}
+	peak := 0.0
+	for d := range energy {
+		energy[d] = acc
+		if acc > peak {
+			peak = acc
+		}
+		if d+fftN < len(region) {
+			acc += region[d+fftN]*region[d+fftN] - region[d]*region[d]
+		}
+	}
+	const minFraction = 0.25 // -6 dB
+	need := peak * minFraction
+
+	out := make([]int, 0, n)
+	taken := make([]bool, len(m))
+	for len(out) < n {
+		best, bestD := floor, -1
+		for d := range m {
+			if !taken[d] && energy[d] >= need && m[d] > best {
+				best, bestD = m[d], d
+			}
+		}
+		if bestD < 0 {
+			break
+		}
+		out = append(out, bestD)
+		for d := max(0, bestD-minSep); d < min(len(m), bestD+minSep); d++ {
+			taken[d] = true
+		}
+	}
+	return out
+}
+
+// matchSync correlates the known sync symbol against the region near d,
+// returning the best score and where it was found.
+//
+// The statistic is normalised by the *template's* energy rather than the
+// window's. Normalising by the window rewards lags that land in a quiet patch,
+// where there is almost no signal and almost no noise, and the detector then
+// reports a frame start hundreds of samples early.
+func matchSync(region, ref []float64, d int) (score float64, at int) {
+	lo := d - 96
+	if lo < 0 {
+		lo = 0
+	}
+	// The Schmidl-Cox plateau is as long as everything cyclic that precedes the
+	// useful symbol: the 20-sample prefix plus the 192-sample ramp, which is
+	// also a cyclic extension. Its peak can therefore sit up to ~212 samples
+	// early, so the search is asymmetric, forward.
+	hi := d + 96 + cpLen + rampLen
+	if hi+fftN > len(region) {
+		hi = len(region) - fftN
+	}
+	best, bestAt := 0.0, -1
+	for p := lo; p <= hi; p++ {
+		var c, et float64
+		for i := 0; i < fftN; i++ {
+			t := ref[i]
+			c += region[p+i] * t
+			et += t * t
+		}
+		if et <= 0 {
+			continue
+		}
+		if v := c * c / et; v > best {
+			best, bestAt = v, p
+		}
+	}
+	return best, bestAt
 }
 
 // fftAt runs the FFT for the symbol whose cyclic prefix starts at p, returning
