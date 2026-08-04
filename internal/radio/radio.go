@@ -33,10 +33,24 @@ type Config struct {
 	TXDelay time.Duration
 	// TXTail is a short delay after the audio ends, before unkeying.
 	TXTail time.Duration
-	// InterFrameGap separates frames sent in one transmission. It has to be
-	// comfortably longer than the demodulator's own gap-closing window — one
-	// OFDM symbol, about 22 ms — or consecutive frames read as a single long
-	// burst and only the first is decoded.
+	// InterFrameGap separates frames sent in one transmission.
+	//
+	// It has to clear two different things, and the second is much the larger.
+	// The demodulator bridges gaps shorter than one symbol — about 22 ms — so
+	// consecutive frames would otherwise read as one long burst. But it also
+	// pads the *end* of each burst it locates by four symbols, about 87 ms,
+	// before it starts looking for the next one; if that padding runs into the
+	// following frame, the search resumes past that frame's synchronisation
+	// symbol and it cannot be decoded at all.
+	//
+	// 100 ms leaves 13 ms of margin over the padding and is not enough:
+	// measured, QAM64-1/2 decoded 1 of 4 frames in a group at that spacing
+	// while BPSK-1/2 and QPSK-1/2 decoded all four, because the overrun lands
+	// differently depending on the frame's exact length. 200 ms is clean for
+	// every mode; 250 leaves room for a waveform with longer symbols.
+	//
+	// The cost is small against what it buys: three gaps per group of four is
+	// 750 ms, where the three radio turnarounds it removes are several seconds.
 	InterFrameGap time.Duration
 	// BusyThreshold fixes the level above which the channel counts as occupied.
 	// Leave it zero — the default — and the threshold is measured from this
@@ -68,7 +82,7 @@ func DefaultConfig() Config {
 	return Config{
 		TXDelay:       150 * time.Millisecond,
 		TXTail:        30 * time.Millisecond,
-		InterFrameGap: 100 * time.Millisecond,
+		InterFrameGap: 250 * time.Millisecond,
 		// BusyThreshold deliberately left zero: measured, not configured.
 		SlotTime:    100 * time.Millisecond,
 		Persistence: 0.5,
