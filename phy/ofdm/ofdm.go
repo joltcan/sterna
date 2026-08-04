@@ -228,7 +228,13 @@ func refSeq() []complex128 {
 // pilotVal is the BPSK pilot for carrier i of data symbol s. It changes with
 // the symbol index so the pilots do not sum into a set of standing tones.
 func pilotVal(i, s int) float64 {
-	x := uint32(i*2654435761) ^ uint32((s+1)*40503)
+	// Multiply in uint32 rather than in int and truncate. The constant is
+	// 0x9E3779B1, which does not fit in a 32-bit int, so `i*2654435761` is a
+	// compile error on every 32-bit target — and armv7 and windows/386 are
+	// both targets. The result is identical on a 64-bit build: truncating a
+	// 64-bit product to 32 bits and wrapping a 32-bit product agree for
+	// non-negative operands, and these are symbol and carrier indices.
+	x := uint32(i)*2654435761 ^ uint32(s+1)*40503 //nolint:gosec // indices are non-negative
 	x ^= x >> 13
 	x *= 0x5bd1e995
 	x ^= x >> 15
