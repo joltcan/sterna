@@ -37,6 +37,7 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 # Single-quoted so the tilde is not expanded here: the path is used on the
 # remote hosts, and a bare ~ expands against the local home at assignment.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
 
@@ -109,7 +110,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 
 # --- both modems up ----------------------------------------------------------
-rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' \
+rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW \
   -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-rx.wav" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
@@ -118,7 +119,7 @@ RX_SSH=$!
 # receiver leaves the more likely failure with no audio to examine. That cost a
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
-rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' \
+rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW \
   -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-tx.wav" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!

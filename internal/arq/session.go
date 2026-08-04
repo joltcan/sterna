@@ -560,12 +560,19 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
 					"attempt", attempt+1, "of", s.cfg.Retries+1,
-					"ack_timeout", s.cfg.AckTimeout)
+					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch)))
 			}
 			if err := s.sendGroup(ctx, batch); err != nil {
 				return err
 			}
-			f, err := s.awaitAny(ctx, s.cfg.AckTimeout, wire.TypeAck, wire.TypeSREJ)
+			// Scale the wait with the group. AckTimeout is documented as
+			// covering one frame plus two turnarounds, and the far end cannot
+			// answer a group of four until it has demodulated all four — which
+			// on a receiver with little headroom takes most of the group's own
+			// airtime again. Measured: a four-frame QAM64-1/2 group is 5.0 s on
+			// the air and a fixed 4 s wait expired before every single reply.
+			timeout := s.cfg.AckTimeout * time.Duration(len(batch))
+			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
 			if err != nil || f == nil {
 				s.log.Debug("waiting for an acknowledgement failed", "err", err)
 				continue

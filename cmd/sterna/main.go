@@ -315,6 +315,11 @@ func cmdRun(args []string) error {
 	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
 	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
 	listen := fs.Bool("listen", false, "answer incoming connections at startup")
+	// A window is only free if the far end can demodulate the whole group as
+	// fast as it arrives. A station with little decode headroom overruns its
+	// capture buffer partway through a long group and loses all of it, so this
+	// has to be reducible without rebuilding.
+	window := fs.Int("window", 0, "frames per transmission before waiting for an acknowledgement (0 = default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -366,6 +371,9 @@ func cmdRun(args []string) error {
 	// side, as a transfer that never progresses. Found on hardware; the FSK
 	// path hid it because its cap was a hardcoded 128 with headroom to spare.
 	lcfg.MaxPayload = r.Modem().MaxPayload() - dataFrameOverhead()
+	if *window > 0 {
+		lcfg.Window = *window
+	}
 	if lcfg.MaxPayload < 1 {
 		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
 			r.Modem().Name(), r.Modem().MaxPayload())
