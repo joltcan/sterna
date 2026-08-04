@@ -82,8 +82,13 @@ ssh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' \
   -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-rx.wav" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
+# Record at BOTH ends. In a session every station is a receiver — the sending
+# station has to decode the acknowledgements — so recording only the nominal
+# receiver leaves the more likely failure with no audio to examine. That cost a
+# diagnosis: the sender heard every acknowledgement at a healthy level and
+# decoded none of them, and there was no recording of the one path that mattered.
 ssh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' \
-  -audio alsa -in $DEV -out $DEV -ptt none" \
+  -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-tx.wav" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
 
@@ -153,9 +158,17 @@ echo "received ${SIZE:-0}/$BYTES bytes in ${ELAPSED}s"
 
 # Retries are the measurement the stall needed and nobody had: a transfer can
 # complete and still be one retry from failing.
+#
+# These patterns must match what internal/arq and internal/audio actually
+# print. A count of a message that is never emitted reads as a clean run, and
+# the first version of this script reported "0 retries" for exactly that reason
+# — the ARQ layer logged no retries at all, so the number could only ever be
+# zero however badly the link was behaving.
 for who in rx tx; do
   f="$WORK/$who-modem.log"
-  echo "$who: $(grep -c 'retr' "$f") retries, $(grep -c 'capture overrun' "$f") overruns, $(grep -ci 'timed out' "$f") timeouts"
+  echo "$who: $(grep -c 'msg="no acknowledgement; retransmitting"' "$f") retries," \
+       "$(grep -c 'capture overrun' "$f") overruns," \
+       "$(grep -c 'msg="heard an undecodable frame"' "$f") undecodable"
 done
 
 if [ "$WANT" = "${GOT:-}" ] && [ -n "${GOT:-}" ]; then
@@ -166,9 +179,13 @@ else
   echo "  received ${GOT:-<nothing>}"
   echo
   echo "Logs kept for inspection:"
-  KEEP=$(mktemp -d); cp "$WORK"/*.log "$KEEP/"; trap 'cleanup' EXIT
+  KEEP=$(mktemp -d); cp "$WORK"/*.log "$KEEP/"
   echo "  $KEEP"
-  echo "A recording of everything the receiver heard is at $RX_HOST:/tmp/xfer-rx.wav —"
-  echo "decode it offline with: $BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-rx.wav"
+  echo
+  echo "Both ends recorded what they heard. Decode each offline:"
+  echo "  ssh $RX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-rx.wav\""
+  echo "  ssh $TX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-tx.wav\""
   echo "More offline than live means the capture path; the same means the waveform or the levels."
+  echo "The sending station's recording is the one to look at when it is the"
+  echo "acknowledgements that went missing."
 fi

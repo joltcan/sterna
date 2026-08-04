@@ -476,14 +476,35 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 
 		var acked bool
 		for attempt := 0; attempt <= s.cfg.Retries && !acked; attempt++ {
+			if attempt > 0 {
+				// Retries were entirely silent, which made a link that was one
+				// retry from failing indistinguishable from a healthy one — and
+				// made "check the log for retries" a diagnostic that could only
+				// ever report none. A transfer that completes on the fifth
+				// attempt every time is a different result from one that
+				// completes first time, and only the log can tell them apart.
+				s.log.Info("no acknowledgement; retransmitting",
+					"seq", seq, "attempt", attempt+1, "of", s.cfg.Retries+1,
+					"bytes", len(chunk), "ack_timeout", s.cfg.AckTimeout)
+			}
 			if err := s.sendSessionFrame(ctx, wire.TypeData, seq, chunk); err != nil {
 				return err
 			}
-			if f, err := s.await(ctx, wire.TypeAck, s.cfg.AckTimeout); err == nil && f != nil && f.Ack == seq {
+			f, err := s.await(ctx, wire.TypeAck, s.cfg.AckTimeout)
+			switch {
+			case err != nil:
+				s.log.Debug("waiting for an acknowledgement failed", "seq", seq, "err", err)
+			case f != nil && f.Ack != seq:
+				// A stale acknowledgement for an earlier frame means the far end
+				// is behind us, not that the link is bad. Worth seeing.
+				s.log.Debug("acknowledgement for a different frame", "want", seq, "got", f.Ack)
+			case f != nil:
 				acked = true
 			}
 		}
 		if !acked {
+			s.log.Warn("link lost: no acknowledgement after every retry",
+				"seq", seq, "attempts", s.cfg.Retries+1, "unacknowledged_bytes", s.Outbound())
 			s.finishSession(peer, wire.ReasonProtocolError)
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", seq)
 		}
@@ -510,9 +531,24 @@ func (s *Session) await(ctx context.Context, want wire.Type, timeout time.Durati
 				return nil, fmt.Errorf("arq: receiver stopped")
 			}
 			f, err := wire.Decode(raw)
-			if err != nil || !s.forMe(f) {
+			if err != nil {
+				// handleIncoming logs this, but await does not go through it,
+				// so without this line every frame heard while waiting for an
+				// acknowledgement was invisible. That made the live count
+				// uncomparable with an offline decode of the same audio, which
+				// is the one diagnostic that separates a capture-path fault
+				// from a waveform fault.
+				s.log.Debug("heard an undecodable frame while waiting",
+					"want", want, "bytes", len(raw), "err", err)
 				continue
 			}
+			if !s.forMe(f) {
+				s.log.Debug("heard a frame for another station while waiting",
+					"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
+				continue
+			}
+			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
+				"seq", f.Seq, "ack", f.Ack, "bytes", len(f.Payload))
 			if f.Type == want {
 				return f, nil
 			}
