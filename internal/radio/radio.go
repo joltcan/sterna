@@ -33,6 +33,11 @@ type Config struct {
 	TXDelay time.Duration
 	// TXTail is a short delay after the audio ends, before unkeying.
 	TXTail time.Duration
+	// InterFrameGap separates frames sent in one transmission. It has to be
+	// comfortably longer than the demodulator's own gap-closing window — one
+	// OFDM symbol, about 22 ms — or consecutive frames read as a single long
+	// burst and only the first is decoded.
+	InterFrameGap time.Duration
 	// BusyThreshold fixes the level above which the channel counts as occupied.
 	// Leave it zero — the default — and the threshold is measured from this
 	// card's own noise floor instead, which is the only way it can be right:
@@ -61,8 +66,9 @@ type Config struct {
 // DefaultConfig returns settings that are safe on typical VHF hardware.
 func DefaultConfig() Config {
 	return Config{
-		TXDelay: 150 * time.Millisecond,
-		TXTail:  30 * time.Millisecond,
+		TXDelay:       150 * time.Millisecond,
+		TXTail:        30 * time.Millisecond,
+		InterFrameGap: 100 * time.Millisecond,
 		// BusyThreshold deliberately left zero: measured, not configured.
 		SlotTime:    100 * time.Millisecond,
 		Persistence: 0.5,
@@ -242,13 +248,48 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 	if r.cfg.Monitor {
 		return ErrMonitorOnly
 	}
-	if d := r.modem.FrameDuration(len(payload)); r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
-		return fmt.Errorf("radio: frame of %d bytes would transmit for %s, over the %s limit",
-			len(payload), d.Round(time.Millisecond), r.cfg.MaxTransmit)
+	return r.SendBatch(ctx, [][]byte{payload})
+}
+
+// SendBatch puts several frames on the air in a single transmission.
+//
+// One carrier-sense check, one key-up, one TXDelay and one unkey for the whole
+// group. That is the entire point: on a half-duplex link the turnaround costs
+// more than the frame does, and a link layer that waits for an acknowledgement
+// after every frame pays it twice per frame.
+//
+// The frames are separated by a short silence rather than run together. A
+// receiver finds a transmission by its energy, so back-to-back frames with no
+// gap read as one long burst and only the first is decoded; a gap comfortably
+// longer than the demodulator's own gap-closing window keeps them separate.
+func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
+	if len(payloads) == 0 {
+		return nil
 	}
-	samples, err := r.modem.Modulate(payload)
-	if err != nil {
-		return err
+	if r.cfg.Monitor {
+		return ErrMonitorOnly
+	}
+
+	gap := make([]int16, r.modem.SampleRate()*int(r.cfg.InterFrameGap/time.Millisecond)/1000)
+	var samples []int16
+	for i, payload := range payloads {
+		s, err := r.modem.Modulate(payload)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			samples = append(samples, gap...)
+		}
+		samples = append(samples, s...)
+	}
+
+	// The limit is on the transmission, not on the frame, so it has to be
+	// checked against the whole batch — otherwise a window of frames each
+	// inside the limit adds up to a transmission that is not.
+	d := time.Duration(float64(len(samples)) / float64(r.modem.SampleRate()) * float64(time.Second))
+	if r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
+		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
+			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
 	if err := r.waitForClearChannel(ctx); err != nil {
 		return err
@@ -280,8 +321,12 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 		return fmt.Errorf("radio: keying transmitter: %w", err)
 	}
 	time.Sleep(r.cfg.TXDelay)
-	r.log.Debug("transmitting", "bytes", len(payload),
-		"airtime", r.modem.FrameDuration(len(payload)).Round(time.Millisecond))
+	total := 0
+	for _, p := range payloads {
+		total += len(p)
+	}
+	r.log.Debug("transmitting", "frames", len(payloads), "bytes", total,
+		"airtime", d.Round(time.Millisecond))
 	return r.dev.Play(samples)
 }
 

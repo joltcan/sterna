@@ -1,11 +1,21 @@
 // Package arq carries a reliable session over an unreliable frame service.
 //
-// M0 implements stop-and-wait: one outstanding frame, acknowledged before the
-// next is sent. It is the simplest thing that reliably moves a message and it
-// is enough to bring a real client session up end to end. The windowed
-// selective-repeat design with soft combining that the project wants replaces
-// it later, behind the same interface and the same wire format — which is why
-// the format already carries a cumulative acknowledgement it does not yet need.
+// It is windowed selective repeat: up to Config.Window frames go out in one
+// transmission, the last of them asking for a reply, and the far end answers
+// once — with a cumulative acknowledgement when the group arrived intact, or a
+// selective reject naming exactly the holes when it did not.
+//
+// This started as stop-and-wait, one frame acknowledged before the next was
+// sent, which was the simplest thing that reliably moved a message. It was
+// also the wrong shape for the medium: on a half-duplex radio the turnaround
+// costs more than the frame, and paying two of them per frame is most of the
+// airtime. The wire format anticipated this from the beginning — Ack has
+// always been documented as cumulative, TypeSREJ as a bitmap of what is
+// missing, and FlagPoll as the marker for the frame a reply is expected after
+// — so none of it needed changing to use them.
+//
+// Soft combining across retransmissions is still future work, and the block
+// structure is kept friendly to it.
 package arq
 
 import (
@@ -36,6 +46,18 @@ type Transceiver interface {
 	Frames() <-chan []byte
 	// Busy reports whether the channel sounds occupied.
 	Busy() bool
+}
+
+// BatchTransceiver is an optional capability: putting several frames on the
+// air in one transmission, with one key-up between them all rather than one
+// each.
+//
+// Optional rather than part of Transceiver because the saving is a property of
+// a half-duplex radio, not of the link layer. A simulated channel has no
+// turnaround to amortise and implements only Send; the window logic above is
+// identical either way, and only the airtime differs.
+type BatchTransceiver interface {
+	SendBatch(ctx context.Context, frames [][]byte) error
 }
 
 // State is the link's connection state.
@@ -101,6 +123,16 @@ type Config struct {
 	Retries int
 	// MaxPayload is the largest chunk of host data carried in one frame.
 	MaxPayload int
+	// Window is how many frames may be outstanding before the sender stops and
+	// waits to be acknowledged.
+	//
+	// One is stop-and-wait, which is what this was: every frame paid a full
+	// radio turnaround and produced an acknowledgement that had to be acquired
+	// on its own. The wire format was designed for more than that from the
+	// start — Ack is documented as cumulative, TypeSREJ carries a bitmap of
+	// what is missing, and FlagPoll marks the frame a reply is expected after.
+	// None of it was used.
+	Window int
 }
 
 // DefaultConfig returns sane settings for the bring-up waveform.
@@ -110,6 +142,11 @@ func DefaultConfig() Config {
 		AckTimeout: 4 * time.Second,
 		Retries:    5,
 		MaxPayload: 128,
+		// Four is Dire Wolf's AX.25 default for modulo-8 sequencing, and a
+		// sensible place to start for the same reason: it is enough to hide
+		// most of the turnaround cost without putting so much on the air that
+		// one bad transmission loses a lot of work.
+		Window: 4,
 	}
 }
 
@@ -136,6 +173,7 @@ type Session struct {
 	sessID   uint32
 	lastID   uint32 // retained so a late teardown for the previous session can be answered
 	txSeq    uint16
+	pending  map[uint16][]byte // received out of order, waiting for the gap before them
 	rxSeq    uint16
 	lastIDAt time.Time
 	outbound int
@@ -465,60 +503,165 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	s.outbound += len(data)
 	s.mu.Unlock()
 
+	// Number every chunk up front. The sequence space is the session's, so the
+	// numbers have to be reserved before the first transmission rather than
+	// handed out as frames go, or a retransmission would be renumbered.
+	var chunks [][]byte
 	for off := 0; off < len(data); {
 		end := min(off+s.cfg.MaxPayload, len(data))
-		chunk := data[off:end]
+		chunks = append(chunks, data[off:end])
+		off = end
+	}
+	s.mu.Lock()
+	first := s.txSeq + 1
+	s.txSeq += uint16(len(chunks)) //nolint:gosec // bounded by the caller's buffer
+	s.mu.Unlock()
 
-		s.mu.Lock()
-		s.txSeq++
-		seq := s.txSeq
-		s.mu.Unlock()
+	window := max(1, s.cfg.Window)
+	confirmed := make([]bool, len(chunks))
+	base := 0 // the first chunk the far end has not confirmed
 
-		var acked bool
-		for attempt := 0; attempt <= s.cfg.Retries && !acked; attempt++ {
-			if attempt > 0 {
-				// Retries were entirely silent, which made a link that was one
-				// retry from failing indistinguishable from a healthy one — and
-				// made "check the log for retries" a diagnostic that could only
-				// ever report none. A transfer that completes on the fifth
-				// attempt every time is a different result from one that
-				// completes first time, and only the log can tell them apart.
-				s.log.Info("no acknowledgement; retransmitting",
-					"seq", seq, "attempt", attempt+1, "of", s.cfg.Retries+1,
-					"bytes", len(chunk), "ack_timeout", s.cfg.AckTimeout)
+	for base < len(chunks) {
+		// Everything still outstanding inside the window, oldest first. A
+		// chunk already confirmed out of order is not sent again — that is
+		// what makes this selective repeat rather than go-back-N, and on a
+		// link that loses a third of its bursts the difference is most of the
+		// airtime.
+		var idx []int
+		var batch [][]byte
+		for i := base; i < len(chunks) && len(idx) < window; i++ {
+			if confirmed[i] {
+				continue
 			}
-			if err := s.sendSessionFrame(ctx, wire.TypeData, seq, chunk); err != nil {
+			idx = append(idx, i)
+		}
+		for n, i := range idx {
+			flags := uint8(0)
+			if n == len(idx)-1 {
+				// Ask for a reply after the last frame of the group, and only
+				// after it. An acknowledgement per frame is the cost this
+				// exists to remove.
+				flags |= wire.FlagPoll
+			} else {
+				flags |= wire.FlagHasData
+			}
+			f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
+				Flags: flags, Payload: chunks[i]}
+			raw, err := s.encodeSession(f)
+			if err != nil {
 				return err
 			}
-			f, err := s.await(ctx, wire.TypeAck, s.cfg.AckTimeout)
-			switch {
-			case err != nil:
-				s.log.Debug("waiting for an acknowledgement failed", "seq", seq, "err", err)
-			case f != nil && f.Ack != seq:
-				// A stale acknowledgement for an earlier frame means the far end
-				// is behind us, not that the link is bad. Worth seeing.
-				s.log.Debug("acknowledgement for a different frame", "want", seq, "got", f.Ack)
-			case f != nil:
-				acked = true
-			}
-		}
-		if !acked {
-			s.log.Warn("link lost: no acknowledgement after every retry",
-				"seq", seq, "attempts", s.cfg.Retries+1, "unacknowledged_bytes", s.Outbound())
-			s.finishSession(peer, wire.ReasonProtocolError)
-			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", seq)
+			batch = append(batch, raw)
 		}
 
-		s.mu.Lock()
-		s.outbound = max(0, s.outbound-len(chunk))
-		s.mu.Unlock()
-		off = end
+		var replied bool
+		for attempt := 0; attempt <= s.cfg.Retries && !replied; attempt++ {
+			if attempt > 0 {
+				s.log.Info("no acknowledgement; retransmitting",
+					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
+					"attempt", attempt+1, "of", s.cfg.Retries+1,
+					"ack_timeout", s.cfg.AckTimeout)
+			}
+			if err := s.sendGroup(ctx, batch); err != nil {
+				return err
+			}
+			f, err := s.awaitAny(ctx, s.cfg.AckTimeout, wire.TypeAck, wire.TypeSREJ)
+			if err != nil || f == nil {
+				s.log.Debug("waiting for an acknowledgement failed", "err", err)
+				continue
+			}
+			replied = true
+			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+		}
+		if !replied {
+			s.log.Warn("link lost: no acknowledgement after every retry",
+				"from", first+uint16(idx[0]), "attempts", s.cfg.Retries+1, //nolint:gosec // bounded above
+				"unacknowledged_bytes", s.Outbound())
+			s.finishSession(peer, wire.ReasonProtocolError)
+			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
+		}
+
+		for base < len(chunks) && confirmed[base] {
+			s.mu.Lock()
+			s.outbound = max(0, s.outbound-len(chunks[base]))
+			s.mu.Unlock()
+			base++
+		}
 	}
 	return nil
 }
 
+// applyAck folds one acknowledgement into what the sender knows.
+//
+// Ack is cumulative: everything up to and including it arrived. A SREJ says
+// the same and then adds a bitmap of what is still missing above it, so
+// anything in the covered range that is *not* flagged has arrived too and must
+// not be sent again.
+//
+// highest is the last sequence number this group actually put on the air, and
+// it is what bounds the bitmap. A bitmap is a whole number of bytes, so its
+// final byte is padded with zeros — and a zero means "arrived". Trusting those
+// pad bits marks frames that were never sent as delivered, and the transfer
+// then stops early believing itself finished. Found by the test below, which
+// hung rather than failing loudly.
+func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []bool) {
+	for i := range confirmed {
+		if seqLE(first+uint16(i), f.Ack) { //nolint:gosec // bounded by the slice
+			confirmed[i] = true
+		}
+	}
+	if f.Type != wire.TypeSREJ {
+		return
+	}
+	bits := min(len(f.Payload)*8, int(highest-f.Ack))
+	for bit := 0; bit < bits; bit++ {
+		seq := f.Ack + 1 + uint16(bit) //nolint:gosec // bounded by bits
+		i := int(seq - first)
+		if i < 0 || i >= len(confirmed) {
+			continue
+		}
+		if f.Payload[bit/8]&(1<<(bit%8)) == 0 {
+			confirmed[i] = true
+		}
+	}
+}
+
+// sendGroup puts a whole window on the air in one transmission where the
+// transceiver can do that, and one at a time where it cannot.
+func (s *Session) sendGroup(ctx context.Context, frames [][]byte) error {
+	if b, ok := s.tx.(BatchTransceiver); ok {
+		return b.SendBatch(ctx, frames)
+	}
+	for _, raw := range frames {
+		if err := s.tx.Send(ctx, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seqLE compares sequence numbers that wrap, so a session may run past 65535
+// frames without the comparison inverting.
+func seqLE(a, b uint16) bool { return int16(b-a) >= 0 } //nolint:gosec // wraparound is the point
+
 // await waits for a specific frame type, processing anything else that arrives.
 func (s *Session) await(ctx context.Context, want wire.Type, timeout time.Duration) (*wire.Frame, error) {
+	return s.awaitAny(ctx, timeout, want)
+}
+
+// awaitAny waits for the first frame of any of the given types.
+//
+// A windowed sender cannot know which it will get: a clean window comes back
+// as an ACK, a window with a hole in it as a SREJ, and both are answers.
+func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...wire.Type) (*wire.Frame, error) {
+	wanted := func(t wire.Type) bool {
+		for _, w := range want {
+			if t == w {
+				return true
+			}
+		}
+		return false
+	}
 	deadline := time.After(timeout)
 	for {
 		select {
@@ -549,7 +692,7 @@ func (s *Session) await(ctx context.Context, want wire.Type, timeout time.Durati
 			}
 			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
 				"seq", f.Seq, "ack", f.Ack, "bytes", len(f.Payload))
-			if f.Type == want {
+			if wanted(f.Type) {
 				return f, nil
 			}
 			s.dispatch(ctx, f)
@@ -661,17 +804,15 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if s.State() != StateConnected {
 			return
 		}
-		s.mu.Lock()
-		duplicate := f.Seq == s.rxSeq
-		if !duplicate {
-			s.rxSeq = f.Seq
+		deliver := s.accept(f)
+		for _, p := range deliver {
+			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: p})
 		}
-		s.mu.Unlock()
-		// Acknowledge even a duplicate: the far end resent because our previous
-		// acknowledgement went missing, and it needs one to move on.
-		_ = s.sendSessionAck(ctx, f.Seq)
-		if !duplicate && len(f.Payload) > 0 {
-			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: f.Payload})
+		// Reply once per group, after the frame that asked for one. A sender
+		// that never sets Poll — the old stop-and-wait behaviour — still gets
+		// an acknowledgement per frame, because it polls on every frame.
+		if f.Flags&wire.FlagPoll != 0 {
+			_ = s.sendAckOrSREJ(ctx)
 		}
 
 	case wire.TypeDisc:
@@ -715,10 +856,94 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 }
 
 func (s *Session) sendSessionFrame(ctx context.Context, t wire.Type, seq uint16, payload []byte) error {
+	raw, err := s.encodeSession(&wire.Frame{Type: t, Seq: seq, Payload: payload})
+	if err != nil {
+		return err
+	}
+	return s.tx.Send(ctx, raw)
+}
+
+// encodeSession fills in the fields every session frame carries — the session
+// id, and the piggybacked cumulative acknowledgement — and encodes it.
+func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 	s.mu.Lock()
-	sess, ack := s.sessID, s.rxSeq
+	f.Session, f.Ack = s.sessID, s.rxSeq
 	s.mu.Unlock()
-	f := &wire.Frame{Type: t, Session: sess, Seq: seq, Ack: ack, Payload: payload}
+	return f.Encode()
+}
+
+// accept files one received data frame and returns whatever has become
+// deliverable as a result.
+//
+// Data must reach the host in the order it was sent, so a frame that arrives
+// with a gap before it is held until the gap is filled. Holding rather than
+// dropping is the whole value of a window: one lost frame costs one
+// retransmission instead of everything sent after it.
+func (s *Session) accept(f *wire.Frame) [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if seqLE(f.Seq, s.rxSeq) {
+		return nil // already delivered; the far end did not hear our reply
+	}
+	if s.pending == nil {
+		s.pending = map[uint16][]byte{}
+	}
+	if _, dup := s.pending[f.Seq]; dup {
+		return nil
+	}
+	// Copy: the frame's payload aliases the receive buffer, and this one is
+	// held across calls rather than used and dropped.
+	s.pending[f.Seq] = append([]byte(nil), f.Payload...)
+
+	var out [][]byte
+	for {
+		next := s.rxSeq + 1
+		p, ok := s.pending[next]
+		if !ok {
+			break
+		}
+		delete(s.pending, next)
+		s.rxSeq = next
+		if len(p) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sendAckOrSREJ answers a group: a plain acknowledgement when everything up to
+// this point arrived, and a selective reject naming the holes when it did not.
+//
+// The bitmap starts at the first frame we are missing and sets one bit per
+// sequence number, so the sender resends exactly those and nothing else.
+func (s *Session) sendAckOrSREJ(ctx context.Context) error {
+	s.mu.Lock()
+	sess, rx := s.sessID, s.rxSeq
+	var highest uint16
+	var any bool
+	for seq := range s.pending {
+		if !any || !seqLE(seq, highest) {
+			highest, any = seq, true
+		}
+	}
+	var bitmap []byte
+	if any {
+		n := int(highest - rx) // frames above the contiguous run
+		bitmap = make([]byte, (n+7)/8)
+		for i := 0; i < n; i++ {
+			if _, have := s.pending[rx+1+uint16(i)]; !have { //nolint:gosec // bounded by n
+				bitmap[i/8] |= 1 << (i % 8)
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	t := wire.TypeAck
+	if len(bitmap) > 0 {
+		t = wire.TypeSREJ
+	}
+	f := &wire.Frame{Type: t, Session: sess, Ack: rx, Payload: bitmap}
 	raw, err := f.Encode()
 	if err != nil {
 		return err
