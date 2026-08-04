@@ -9,6 +9,19 @@
 //
 //	none                          no PTT at all (VOX, or receive-only testing)
 //	serial:/dev/ttyUSB0:rts       assert RTS — Digirig Mobile, most CAT cables
+//	serial:COM7:rts-dcb           Windows only: the same pin as rts, asserted
+//	                              through SetCommState instead of
+//	                              EscapeCommFunction. Same result electrically,
+//	                              a different path through the driver — which is
+//	                              the route .NET's SerialPort.RtsEnable and most
+//	                              Delphi serial code take, and therefore what a
+//	                              lot of existing amateur software does. It
+//	                              exists to test one Windows station that resets
+//	                              its USB interface when sterna keys it and
+//	                              reportedly does not when other software keys
+//	                              the same cable. Try it before concluding the
+//	                              hardware is at fault. RTS only, so it cannot
+//	                              key an AIOC, which needs dtr-rts.
 //	serial:/dev/ttyACM0:dtr-rts   assert DTR and hold RTS low — the AIOC's default
 //	serial:/dev/ttyUSB0:dtr       assert DTR only
 //	serial:COM3:rts               the same on Windows, naming the COM port

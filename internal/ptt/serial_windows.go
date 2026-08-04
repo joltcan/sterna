@@ -108,6 +108,11 @@ func configurePort(h syscall.Handle) error {
 	return nil
 }
 
+// modeRTSDCB names the alternative keying route. It is a constant because it
+// is referenced from the open, the key, the release and the help text, and a
+// typo in any one of them would silently fall back to the other path.
+const modeRTSDCB = "rts-dcb"
+
 // EscapeCommFunction codes, from winbase.h.
 const (
 	setRTS = 3 // SETRTS
@@ -121,6 +126,10 @@ func openSerial(dev, mode string) (Keyer, error) {
 	switch mode {
 	case "rts":
 		k.keyOps = []uintptr{setRTS}
+	case modeRTSDCB:
+		// Same pin as "rts", reached through SetCommState instead. Keying is
+		// handled separately; these are only the fallback for release.
+		k.keyOps = []uintptr{setRTS}
 	case "dtr":
 		k.keyOps = []uintptr{setDTR}
 	case "dtr-rts":
@@ -128,7 +137,7 @@ func openSerial(dev, mode string) (Keyer, error) {
 		// line goes up, or the radio sees a brief invalid state.
 		k.keyOps = []uintptr{clrRTS, setDTR}
 	default:
-		return nil, fmt.Errorf("ptt: serial mode must be rts, dtr or dtr-rts, got %q", mode)
+		return nil, fmt.Errorf("ptt: serial mode must be rts, rts-dcb, dtr or dtr-rts, got %q", mode)
 	}
 
 	h, err := openPort(dev)
@@ -193,16 +202,52 @@ func (k *serialKeyer) escape(ops []uintptr, keepGoing bool) error {
 	return first
 }
 
+// setRTSViaDCB asserts or releases RTS through SetCommState rather than
+// EscapeCommFunction.
+//
+// Both reach the same pin by different routes through the driver.
+// EscapeCommFunction is the direct line-control call; SetCommState rewrites
+// the port configuration with fRtsControl set to ENABLE or DISABLE, which is
+// what .NET's SerialPort.RtsEnable and most Delphi serial code do — which is
+// to say, what a great deal of existing amateur radio software does.
+//
+// This exists because a Windows station resets its USB interface when sterna
+// keys it and reportedly does not when other software keys the same cable. If
+// that difference is real, the API path is the first place to look, and
+// offering both is far cheaper than arguing about which one a closed-source
+// program uses.
+func (k *serialKeyer) setRTSViaDCB(on bool) error {
+	var d dcb
+	d.length = uint32(unsafe.Sizeof(d))
+	if r, _, err := procGetCommState.Call(uintptr(k.h), uintptr(unsafe.Pointer(&d))); r == 0 {
+		return fmt.Errorf("GetCommState: %v", err)
+	}
+	// fRtsControl is bits 12-13 of the flags word: 0 = DISABLE (line low),
+	// 1 = ENABLE (line high). Clear the field before setting it, and keep
+	// fBinary, which must always be set.
+	d.flags = (d.flags &^ (0x3 << 12)) | 1
+	if on {
+		d.flags |= 1 << 12
+	}
+	if r, _, err := procSetCommState.Call(uintptr(k.h), uintptr(unsafe.Pointer(&d))); r == 0 {
+		return fmt.Errorf("SetCommState: %v", err)
+	}
+	return nil
+}
+
 func (k *serialKeyer) Key() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.mode == modeRTSDCB {
+		return k.setRTSViaDCB(true)
+	}
 	return k.escape(k.keyOps, false)
 }
 
 func (k *serialKeyer) Unkey() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	err := k.escape(k.idleOps, true)
+	err := k.release()
 	if err == nil {
 		return nil
 	}
@@ -223,10 +268,21 @@ func (k *serialKeyer) Unkey() error {
 		return fmt.Errorf("unkey failed and the port cannot be reopened — unplug the interface to be certain the transmitter is released: %v (reopen: %v)", err, rerr)
 	}
 	k.h = h
-	if err := k.escape(k.idleOps, true); err != nil {
+	if err := k.release(); err != nil {
 		return fmt.Errorf("unkey failed even after reopening the port — unplug the interface to be certain the transmitter is released: %w", err)
 	}
 	return nil
+}
+
+// release drops the lines by whichever route this keyer uses. Releasing has to
+// match keying: a mode that raised RTS through SetCommState and then lowered
+// it with EscapeCommFunction would be testing a mixture of the two paths, and
+// a mixture is the one thing this comparison must not measure.
+func (k *serialKeyer) release() error {
+	if k.mode == modeRTSDCB {
+		return k.setRTSViaDCB(false)
+	}
+	return k.escape(k.idleOps, true)
 }
 
 func (k *serialKeyer) Close() error {
@@ -235,7 +291,7 @@ func (k *serialKeyer) Close() error {
 	if k.h == syscall.InvalidHandle {
 		return nil
 	}
-	_ = k.escape(k.idleOps, true)
+	_ = k.release()
 	return syscall.CloseHandle(k.h)
 }
 

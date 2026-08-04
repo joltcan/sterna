@@ -147,7 +147,9 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), winmm (Windows), sox, wav, null")
 	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
 	fs.StringVar(&r.playback, "out", "", "playback device")
-	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: none | serial:/dev/ttyACM0:rts | cm108:auto | rig[:host:port]")
+	fs.StringVar(&r.pttSpec, "ptt", "none",
+		"PTT: none | serial:/dev/ttyACM0:rts | cm108:auto | rig[:host:port] "+
+			"(Windows also accepts serial:COM7:rts-dcb, which keys the same pin through a different driver path)")
 	fs.StringVar(&r.rigAddr, "rig", "", "rigctld address for frequency/mode control, e.g. 127.0.0.1:4532 (also usable for PTT via -ptt rig)")
 	fs.BoolVar(&r.monitor, "monitor", false,
 		"receive only: transmission is disabled outright and the PTT device is never opened. "+
