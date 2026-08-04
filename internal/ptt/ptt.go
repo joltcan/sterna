@@ -24,6 +24,7 @@
 package ptt
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -97,6 +98,32 @@ type Guarded struct {
 	keyed  bool
 	cancel chan struct{}
 	onTrip func()
+	// lost latches when a release has definitively failed.
+	//
+	// Measured on a Digirig on 2026-08-04, not imagined: RF from the station's
+	// own transmission reset the interface's internal USB hub mid-transmission,
+	// the handle died, the reopen failed because the device had not come back —
+	// and the radio stayed keyed until the cable was physically unplugged.
+	//
+	// Once that has happened the software has no way to release the line, so
+	// the only thing left that helps is to refuse to key again. A station that
+	// cannot prove it is able to stop transmitting must not start.
+	lost    bool
+	lostErr error
+}
+
+// ErrTransmitterLost reports that PTT was asserted and could not be released,
+// and that this station has therefore stopped transmitting.
+var ErrTransmitterLost = errors.New(
+	"ptt: the transmitter could not be released, so this station will not key again — " +
+		"unplug the interface and confirm the radio has stopped transmitting")
+
+// Lost reports whether a release has failed. Once true it stays true: the
+// condition is cleared by fixing the hardware and restarting, not by hoping.
+func (g *Guarded) Lost() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lost
 }
 
 // NewGuarded wraps k so that PTT is force-released after timeout. onTrip, if
@@ -108,6 +135,9 @@ func NewGuarded(k Keyer, timeout time.Duration, onTrip func()) *Guarded {
 func (g *Guarded) Key() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.lost {
+		return fmt.Errorf("%w (the release failed with: %v)", ErrTransmitterLost, g.lostErr)
+	}
 	if g.keyed {
 		return nil
 	}
@@ -132,8 +162,7 @@ func (g *Guarded) Key() error {
 				g.mu.Lock()
 				tripped := g.keyed
 				if tripped {
-					_ = g.inner.Unkey()
-					g.keyed = false
+					_ = g.releaseLocked()
 				}
 				g.mu.Unlock()
 				if tripped && g.onTrip != nil {
@@ -155,8 +184,38 @@ func (g *Guarded) Unkey() error {
 	if !g.keyed {
 		return nil
 	}
+	return g.releaseLocked()
+}
+
+// releaseLocked releases the transmitter, retrying briefly before giving up.
+//
+// The retries are here because the failure this exists for is a USB device
+// that re-enumerates: the handle dies, and for a second or so afterwards
+// nothing can be reopened because the device is not back yet. A single attempt
+// at that moment gives up while the situation is still recoverable. The
+// backends reopen the port themselves, so retrying reaches the device once it
+// returns.
+//
+// If it never returns, the release has definitively failed and the station
+// latches: it will not key again. That is deliberately unrecoverable at
+// runtime. The condition means a transmitter was left on air with nothing able
+// to stop it, and the operator has to go and look at the hardware — resuming
+// automatically would be resuming on the assumption that the thing which just
+// failed silently fixed itself.
+func (g *Guarded) releaseLocked() error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if err = g.inner.Unkey(); err == nil {
+			g.keyed = false
+			return nil
+		}
+	}
 	g.keyed = false
-	return g.inner.Unkey()
+	g.lost, g.lostErr = true, err
+	return fmt.Errorf("%w: %v", ErrTransmitterLost, err)
 }
 
 func (g *Guarded) Close() error {
