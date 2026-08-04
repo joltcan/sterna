@@ -99,9 +99,19 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 				break
 			}
 
+			// Hand the receiver a burst *and the quiet after it*. A receiver
+			// that works on a stream cannot decode a run of audio reaching the
+			// end of what has arrived, because it cannot know whether the
+			// transmission has ended or is merely still coming — so measuring
+			// against the bare burst reports DECODE FAILED for a waveform that
+			// is working, and reports it in microseconds, which then looks like
+			// an implausibly good real-time factor rather than an error.
+			padded := make([]int16, len(samples)+m.SampleRate()/4)
+			copy(padded, samples)
+
 			rx := m.NewReceiver()
 			t1 := time.Now()
-			frames := rx.Process(samples)
+			frames := rx.Process(padded)
 			demodDur := time.Since(t1)
 
 			decoded := false
@@ -203,6 +213,12 @@ func Load() (Capability, bool) {
 	return c, true
 }
 
+// rowFormat is shared by Describe and Header so the two cannot drift apart.
+// The waveform column is wide enough for the longest mode name
+// ("sterna-ofdm/QAM256-3/4"); it used to be ten characters, which was fine when
+// only fsk1200 was ever measured and pushed every OFDM row out of line.
+const rowFormat = "%-22s %6s %8s %9s %11s %12s  %s"
+
 // Describe renders a measurement as an aligned table row.
 func Describe(r Result) string {
 	status := "ok"
@@ -212,13 +228,16 @@ func Describe(r Result) string {
 	case !r.Sustainable():
 		status = "TOO SLOW"
 	}
-	return fmt.Sprintf("%-10s %6dB %8s %9s %11s %11.1fx  %s",
-		r.Waveform, r.PayloadBytes,
+	return fmt.Sprintf(rowFormat,
+		r.Waveform,
+		fmt.Sprintf("%dB", r.PayloadBytes),
 		r.Airtime.Round(time.Millisecond),
 		r.Modulate.Round(100*time.Microsecond),
 		r.Demodulate.Round(100*time.Microsecond),
-		r.RealTimeFactor, status)
+		fmt.Sprintf("%.1fx", r.RealTimeFactor),
+		status)
 }
 
-// Header matches Describe's columns.
-const Header = "waveform    payload  airtime  modulate  demodulate   real-time  status"
+// Header matches Describe's columns, because it is built from the same format.
+var Header = fmt.Sprintf(rowFormat,
+	"waveform", "payload", "airtime", "modulate", "demodulate", "real-time", "status")

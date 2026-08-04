@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -661,6 +662,55 @@ func cmdRig(args []string) error {
 	return nil
 }
 
+// benchModems picks what to measure.
+//
+// The default is everything, because the capability record is per-waveform and
+// gates which modes this station advertises: measuring only one leaves the
+// others unmeasured *and* unrepresented, which reads as "not supported" rather
+// than "not tried". This used to measure fsk1200 alone, so a station that had
+// run bench still had no figure for the waveform it would actually use.
+func benchModems(waveform, mode string) ([]phy.Modem, error) {
+	ofdmModes := func() ([]phy.Modem, error) {
+		if mode != "" {
+			w, err := ofdm.NewWaveform(mode)
+			if err != nil {
+				return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
+			}
+			return []phy.Modem{w}, nil
+		}
+		out := make([]phy.Modem, 0, len(ofdm.Modes))
+		for _, m := range ofdm.Modes {
+			w, err := ofdm.NewWaveform(m.Name)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, w)
+		}
+		return out, nil
+	}
+
+	switch strings.ToLower(waveform) {
+	case "all":
+		if mode != "" {
+			return nil, fmt.Errorf("-mode applies to -waveform ofdm; pass -waveform ofdm to use it")
+		}
+		ms, err := ofdmModes()
+		if err != nil {
+			return nil, err
+		}
+		return append([]phy.Modem{fsk.New()}, ms...), nil
+	case "fsk1200", "fsk":
+		if mode != "" {
+			return nil, fmt.Errorf("-mode applies to -waveform ofdm; fsk1200 has one mode")
+		}
+		return []phy.Modem{fsk.New()}, nil
+	case "ofdm":
+		return ofdmModes()
+	default:
+		return nil, fmt.Errorf("unknown waveform %q (want all, fsk1200 or ofdm)", waveform)
+	}
+}
+
 // cmdBench measures what the waveform costs here, so the receive-capability
 // figure the protocol advertises is measured rather than guessed.
 func cmdBench(args []string) error {
@@ -668,7 +718,13 @@ func cmdBench(args []string) error {
 	repeats := fs.Int("repeats", 5, "runs per payload size; the fastest is kept")
 	save := fs.Bool("save", true, "cache the result as this machine's receive capability")
 	asJSON := fs.Bool("json", false, "print the capability record as JSON")
+	waveform := fs.String("waveform", "all", "what to measure: all, fsk1200, or ofdm")
+	mode := fs.String("mode", "", "with -waveform ofdm, measure only this mode (default: every mode)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	modems, err := benchModems(*waveform, *mode)
+	if err != nil {
 		return err
 	}
 
@@ -694,11 +750,14 @@ func cmdBench(args []string) error {
 		*save = false
 	}
 
-	m := fsk.New()
 	// A spread of sizes: the largest frames govern whether a mode is
-	// sustainable, and small ones show the fixed per-frame cost.
+	// sustainable, and small ones show the fixed per-frame cost. Measure skips
+	// any size a waveform cannot carry, so the same list serves every mode.
 	sizes := []int{32, 128, 256, 512, 1024}
-	results := bench.Measure(m, sizes, *repeats)
+	var results []bench.Result
+	for _, m := range modems {
+		results = append(results, bench.Measure(m, sizes, *repeats)...)
+	}
 	capability := bench.Summarise(results)
 
 	if *asJSON {
@@ -714,7 +773,15 @@ func cmdBench(args []string) error {
 			fmt.Println(bench.Describe(r))
 		}
 		fmt.Println()
-		for name, rtf := range capability.Waveforms {
+		// Sorted: with every OFDM mode measured this is nine lines, and a map's
+		// random order makes two runs on the same machine impossible to diff.
+		names := make([]string, 0, len(capability.Waveforms))
+		for name := range capability.Waveforms {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			rtf := capability.Waveforms[name]
 			verdict := "sustainable"
 			if rtf < bench.MinRealTimeFactor {
 				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
