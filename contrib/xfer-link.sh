@@ -39,6 +39,32 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
+
+# The two bench hosts are not always on the same subnet as the machine running
+# this, and a laptop that moves between networks loses the route to one of them
+# while the other stays reachable. SSH_OPTS_RX and SSH_OPTS_TX are spliced into
+# the ssh command for each end, so a jump host can be given for one of them
+# without editing ~/.ssh/config:
+#
+#   SSH_OPTS_TX='-J pi@192.0.2.20' contrib/xfer-link.sh pi@... root@... 800 ofdm
+#
+# Per-end rather than global because ssh refuses a jump host that is also the
+# destination — "jumphost loop" — so one setting cannot serve both.
+SSH_OPTS_RX=${SSH_OPTS_RX:-}
+SSH_OPTS_TX=${SSH_OPTS_TX:-}
+
+# Options go before the destination: ssh treats anything after it as the remote
+# command, so a stray -o there is silently run on the far end instead.
+# shellcheck disable=SC2086 # the options must word-split; they are the operator's own
+rsh() {
+  local h=$1; shift
+  local common=(-o ConnectTimeout=10 -o BatchMode=yes)
+  if [ "$h" = "$RX_HOST" ]; then
+    ssh "${common[@]}" $SSH_OPTS_RX "$h" "$@"
+  else
+    ssh "${common[@]}" $SSH_OPTS_TX "$h" "$@"
+  fi
+}
 WORK=$(mktemp -d)
 # Keep the logs whatever happens. They used to be copied out only on failure,
 # and then a run that *passed* with sixteen retransmissions — which is a
@@ -48,7 +74,7 @@ KEEP=$(mktemp -d)
 cleanup() {
   cp "$WORK"/*.log "$KEEP/" 2>/dev/null
   for h in "$RX_HOST" "$TX_HOST"; do
-    ssh -o ConnectTimeout=5 "$h" 'pkill -INT -x sterna 2>/dev/null;
+    rsh "$h" 'pkill -INT -x sterna 2>/dev/null;
       for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
   done
   rm -rf "$WORK"
@@ -59,14 +85,14 @@ die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
 
 # --- preconditions, all fatal ------------------------------------------------
 for h in "$RX_HOST" "$TX_HOST"; do
-  ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
-  ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
+  rsh "$h" true 2>/dev/null || die "$h unreachable"
+  rsh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
 done
-a=$(ssh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
-b=$(ssh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+a=$(rsh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
+b=$(rsh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
 [ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
 for h in "$RX_HOST" "$TX_HOST"; do
-  ssh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
+  rsh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
 done
 
 # A station that cannot decode the waveform faster than it arrives will fall
@@ -74,7 +100,7 @@ done
 # and then times out — which looks exactly like a waveform fault. Check it here
 # rather than diagnosing it again later.
 for h in "$RX_HOST" "$TX_HOST"; do
-  if ssh "$h" 'command -v vcgencmd >/dev/null && vcgencmd get_throttled' 2>/dev/null | grep -qv 'throttled=0x0$'; then
+  if rsh "$h" 'command -v vcgencmd >/dev/null && vcgencmd get_throttled' 2>/dev/null | grep -qv 'throttled=0x0$'; then
     echo "WARNING: $h reports throttling; see \`vcgencmd get_throttled\`." >&2
     echo "         Any timing result from it is a lower bound." >&2
   fi
@@ -83,7 +109,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 
 # --- both modems up ----------------------------------------------------------
-ssh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' \
+rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' \
   -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-rx.wav" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
@@ -92,7 +118,7 @@ RX_SSH=$!
 # receiver leaves the more likely failure with no audio to examine. That cost a
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
-ssh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' \
+rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' \
   -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-tx.wav" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
@@ -114,12 +140,12 @@ done
 [ "${READY:-}" = 1 ] || die "squelch never settled on both ends; check audio levels (sterna rx prints peak)"
 
 # --- the transfer ------------------------------------------------------------
-ssh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/xfer-src.bin" \
+rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/xfer-src.bin" \
   </dev/null > "$WORK/src.sha" || die "could not create the source file"
 
 # The receiving client first: it sends LISTEN ON, and a CONNECT that arrives
 # before it is listening is simply not answered.
-ssh "$RX_HOST" "$BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
+rsh "$RX_HOST" "$BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
   </dev/null > "$WORK/rx-connect.log" 2>&1 &
 RXC_SSH=$!
 for _ in $(seq 1 30); do
@@ -133,7 +159,7 @@ grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null || die "the receiving 
 # timeout here is precisely the mistake that scored a running transfer as a
 # total failure.
 START=$(date +%s)
-ssh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
+rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
   </dev/null > "$WORK/tx-connect.log" 2>&1
 TX_RC=$?
 ELAPSED=$(($(date +%s) - START))
@@ -143,7 +169,7 @@ ELAPSED=$(($(date +%s) - START))
 for _ in $(seq 1 60); do kill -0 $RXC_SSH 2>/dev/null || break; sleep 1; done
 if kill -0 $RXC_SSH 2>/dev/null; then
   echo "NOTE: the receiving client did not see DISCONNECTED; stopping it." >&2
-  ssh "$RX_HOST" 'pkill -INT -f "sterna connect"' </dev/null >/dev/null 2>&1
+  rsh "$RX_HOST" 'pkill -INT -f "sterna connect"' </dev/null >/dev/null 2>&1
   wait $RXC_SSH 2>/dev/null
 fi
 
@@ -153,8 +179,8 @@ sed -n '/Sending/,$p' "$WORK/tx-connect.log"
 [ "$TX_RC" = 0 ] || echo "the sender exited $TX_RC"
 
 WANT=$(cut -d' ' -f1 < "$WORK/src.sha")
-GOT=$(ssh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
-SIZE=$(ssh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
+GOT=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
+SIZE=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
 
 echo
 echo "received ${SIZE:-0}/$BYTES bytes in ${ELAPSED}s"
