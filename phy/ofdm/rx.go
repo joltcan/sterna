@@ -64,6 +64,7 @@ type Rx struct {
 	// measurements from the most recent frame attempt
 	mer       []float64 // per-carrier MER in dB
 	snrDB     float64
+	floor     float64 // tracked noise floor, deliberately surviving Reset
 	ppm       float64
 	ppmCoarse float64
 	amHz      float64
@@ -139,6 +140,52 @@ func (r *Rx) Process(samples []int16) [][]byte {
 	return out
 }
 
+// trackFloor maintains the noise floor across calls instead of re-deriving it
+// from whatever happens to be in the buffer.
+//
+// This was a percentile of the current buffer — the 20th — and that assumes the
+// buffer is mostly quiet. It stops being true exactly when it matters. A long
+// transmission arriving on a channel that has only been quiet briefly fills the
+// buffer with signal, the percentile lands *inside* the burst, the threshold
+// goes 13 dB above the signal itself and nothing is ever gated. Measured: a
+// burst occupying more than about 80% of the buffer was never decoded at any
+// length or signal-to-noise ratio, which put a false ceiling on frame size and
+// cost about 37% of the achievable goodput.
+//
+// It is the second on-air fault from the same root cause. Acquisition had a
+// statistic — a normalised correlation — that quietly stopped meaning what it
+// should when its window held noise instead of signal. This is the same shape:
+// a statistic over the receiver's own buffer that assumes something about the
+// buffer's contents.
+//
+// So the floor is now a property of the channel rather than of one buffer. It
+// falls immediately to any quieter measurement, because a channel that has
+// genuinely gone quiet should be believed at once, and rises only slowly,
+// because the only thing that raises the observed minimum over a whole buffer
+// is a transmission filling it — and a transmission must never be mistaken for
+// the noise floor. Deliberately not reset by Reset(): the floor survives our
+// own transmissions, which is the case that broke.
+func (r *Rx) trackFloor(sorted []float64) float64 {
+	// The 5th percentile rather than the true minimum: one dead block from a
+	// dropout or a sample glitch should not redefine the channel.
+	obs := sorted[len(sorted)/20]
+	if obs <= 0 {
+		obs = 1e-9
+	}
+	switch {
+	case r.floor <= 0:
+		r.floor = obs // first measurement, nothing to blend with
+	case obs < r.floor:
+		r.floor = obs // quieter than we thought: believe it immediately
+	default:
+		// Rise at 2% per call. A station transmitting continuously for many
+		// seconds moves it a little; a genuinely noisier channel is followed
+		// within a few seconds of audio.
+		r.floor += 0.02 * (obs - r.floor)
+	}
+	return r.floor
+}
+
 // nextBurst finds the next fully-arrived energetic region after r.done.
 //
 // The gate has to survive the envelope nulls: with a 20 Hz real-mixer offset
@@ -180,10 +227,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	// where the buffer boundaries fall.
 	sorted := append([]float64(nil), pw...)
 	sort.Float64s(sorted)
-	floor := sorted[len(sorted)/5] // 20th percentile
-	if floor <= 0 {
-		floor = 1e-9
-	}
+	floor := r.trackFloor(sorted)
 	thr := floor * burstThreshold
 	if mx := sorted[len(sorted)-1]; mx < thr {
 		return 0, 0, false // nothing here stands above the noise
