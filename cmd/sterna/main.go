@@ -128,18 +128,19 @@ func main() {
 
 // radioFlags collects the hardware options every on-air subcommand needs.
 type radioFlags struct {
-	backend   string
-	capture   string
-	playback  string
-	pttSpec   string
-	monitor   bool
-	rigAddr   string
-	rigStrict bool
-	txDelay   time.Duration
-	record    string
-	waveform  string
-	ofdmMode  string
-	verbose   bool
+	backend    string
+	capture    string
+	playback   string
+	pttSpec    string
+	monitor    bool
+	rigAddr    string
+	rigStrict  bool
+	txDelay    time.Duration
+	record     string
+	waveform   string
+	ofdmMode   string
+	ofdmBlocks int
+	verbose    bool
 }
 
 func (r *radioFlags) register(fs *flag.FlagSet) {
@@ -160,6 +161,10 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"waveform: fsk1200 (bring-up, ~1200 baud) or ofdm (the real one)")
 	fs.StringVar(&r.ofdmMode, "mode", "QPSK-1/2",
 		"OFDM mode when -waveform ofdm: "+strings.Join(ofdmModeNames(), ", "))
+	fs.IntVar(&r.ofdmBlocks, "blocks", 0,
+		"OFDM payload blocks of 32 bytes per frame (0 = the mode's default, ~1 s of airtime). "+
+			"Longer frames amortise the radio turnaround and measure ~37% more goodput, "+
+			"but a lost frame costs more to resend")
 	fs.BoolVar(&r.verbose, "v", false, "verbose logging")
 }
 
@@ -186,6 +191,17 @@ func (r *radioFlags) buildModem() (phy.Modem, error) {
 		w, err := ofdm.NewWaveform(r.ofdmMode)
 		if err != nil {
 			return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
+		}
+		// The waveform has always been able to carry a longer frame; nothing
+		// ever asked it to. Mode.Blocks() aims at one second of airtime, and
+		// measurement puts the goodput optimum well past that — 339 B/s at 32
+		// blocks against 247 at the default for QAM16-1/2 — because a longer
+		// frame spreads the ~580 ms radio turnaround over more bytes.
+		if r.ofdmBlocks > 0 {
+			if r.ofdmBlocks > 127 {
+				return nil, fmt.Errorf("-blocks %d is above the 127 the frame header can describe", r.ofdmBlocks)
+			}
+			w.SetPayloadBlocks(r.ofdmBlocks)
 		}
 		return w, nil
 	default:
