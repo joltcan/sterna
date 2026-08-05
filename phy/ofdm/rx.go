@@ -241,6 +241,39 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 // enough that a receiver on a newly noisy channel is not deaf for long.
 const floorDeafAfter = 50
 
+// lineResidualLimit is the median absolute residual, in samples, above which
+// the straight-line timing model is judged not to describe the capture and
+// the local-median track takes over. Healthy captures measure well under one
+// sample; the wandering bench capture measured up to 11.6.
+const lineResidualLimit = 1.5
+
+// medianTrackHalf is the half-width, in symbols, of the local median. 8
+// symbols is about 170 ms — short enough to follow the measured wander
+// (smooth curves over roughly half a second and up), long enough that the
+// median still suppresses the ~1-sample noise of a single measurement.
+const medianTrackHalf = 8
+
+// medianTrack is a running local median over the per-symbol timing
+// measurements: robust to the odd wild estimate, and able to bend where a
+// fitted line cannot.
+func medianTrack(ty []float64, half int) []float64 {
+	out := make([]float64, len(ty))
+	win := make([]float64, 0, 2*half+1)
+	for s := range ty {
+		lo, hi := s-half, s+half+1
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > len(ty) {
+			hi = len(ty)
+		}
+		win = append(win[:0], ty[lo:hi]...)
+		sort.Float64s(win)
+		out[s] = win[len(win)/2]
+	}
+	return out
+}
+
 // nextBurst finds the next fully-arrived energetic region after r.done.
 //
 // The gate has to survive the envelope nulls: with a 20 Hz real-mixer offset
@@ -748,8 +781,37 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		ty = append(ty, -sl*fftN/(2*math.Pi))
 	}
 	beta, alpha := 0.0, 0.0
+	var track []float64
 	if nsym >= 6 {
 		beta, alpha = theilSen(tx, ty)
+		// The line assumes the two sample clocks differ by a constant ratio,
+		// and real capture chains break that assumption. Measured on a bench
+		// recording: the effective clock ratio wandered along smooth curves
+		// spanning -670 to +766 ppm, the per-symbol timing moved +-5 to 12
+		// samples within one 2.3 s frame, and the line's residual left a
+		// phase ramp that destroyed the band-edge carriers — whose interleaver
+		// columns are the first and last handful of blocks, so every long
+		// frame died at block CRC while every short frame (which bypasses
+		// this model entirely) decoded. A USB audio path or an adaptive
+		// resampler slews; a crystal pair does not, and this model must
+		// survive both.
+		//
+		// The line stays, because on a well-behaved channel forty noisy
+		// measurements genuinely do share one slope and the global fit is the
+		// best noise suppressor there is. The median of the line's absolute
+		// residuals is the discriminator: healthy captures measure well under
+		// a sample, the wandering one measured up to 11.6. Only when the line
+		// is demonstrably not describing the data does the model switch to a
+		// local median of the same measurements — noisier than the line, but
+		// it follows the wander the line cannot represent.
+		res := make([]float64, nsym)
+		for s := 0; s < nsym; s++ {
+			res[s] = math.Abs(ty[s] - (alpha + beta*float64(s)))
+		}
+		sort.Float64s(res)
+		if res[nsym/2] > lineResidualLimit {
+			track = medianTrack(ty, medianTrackHalf)
+		}
 	}
 	r.ppm = -beta / symLen * 1e6
 
@@ -761,6 +823,9 @@ func (r *Rx) demod(x []float64, start int) []byte {
 
 	for s := 0; s < nsym; s++ {
 		model := alpha + beta*float64(s)
+		if track != nil {
+			model = track[s]
+		}
 		nudge := int(math.Round(model))
 		p := start + (4+s)*symLen + nudge
 		y := r.fftAt(x, p)

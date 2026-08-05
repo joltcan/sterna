@@ -156,7 +156,21 @@ func scComplex(z []complex128) (mag []float64, corr []complex128, energy []float
 			mag[d] = a * a / (e1 * e2)
 		}
 		corr[d] = p
-		energy[d] = e1 + e2
+		// The exported energy is the *smaller* window's, not the sum. With the
+		// sum, one loud window carries a dead one: at a frame's ramp-down into
+		// digital silence the leading window still holds signal while the
+		// trailing one holds only the Hilbert transformer's ringing (measured
+		// e2/e1 down to 1e-16), the pair passes a combined-energy gate, and
+		// the "correlation coefficient" |P|^2/(e1*e2) is then unbounded —
+		// measured up to 16.3, at a lag whose phase invented a 46 Hz offset,
+		// one whole carrier spacing, on a channel with none. Gating on the
+		// smaller window requires what the statistic's meaning requires: two
+		// windows that both contain signal.
+		if e1 < e2 {
+			energy[d] = e1
+		} else {
+			energy[d] = e2
+		}
 		if d+1 < len(mag) {
 			p += cmplx.Conj(z[d+h])*z[d+2*h] - cmplx.Conj(z[d])*z[d+h]
 			e1 += sq(z[d+h]) - sq(z[d])
@@ -200,6 +214,12 @@ func precorrectCFO(region []float64) ([]float64, float64) {
 	best, at := 0.0, -1
 	for d := range mag {
 		if energy[d] < floor {
+			continue
+		}
+		// A correlation coefficient cannot exceed 1. A value above it is not
+		// a strong peak, it is the arithmetic failing — a near-empty window —
+		// and the right response is to disbelieve the lag entirely.
+		if mag[d] > 1.01 {
 			continue
 		}
 		if mag[d] > best {
