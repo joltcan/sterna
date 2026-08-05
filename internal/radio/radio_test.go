@@ -5,9 +5,11 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"sterna/phy"
 	"sterna/phy/fsk"
+	"sterna/phy/ofdm"
 )
 
 // recordingDevice and recordingKeyer let a test assert what the radio did to the
@@ -103,6 +105,47 @@ func TestOverlongFrameRefusedBeforeKeying(t *testing.T) {
 }
 
 var _ phy.Modem = fsk.New()
+
+// A step down the mode ladder stretches every frame — fewer bits per symbol,
+// same payload — and a step that made frames illegal under the transmit
+// budget would kill the session the moment it tried to help it. The radio
+// owns the budget, so the radio refuses the step and leaves the mode alone.
+func TestStepDownRefusedWhenFramesWouldNoLongerFit(t *testing.T) {
+	w, err := ofdm.NewWaveform("QAM16-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(127) // 9.2 s at QAM16-1/2; the rung below is 12.3 s
+
+	cfg := DefaultConfig()
+	cfg.MaxTransmit = 10 * time.Second
+	r := New(cfg, &recordingDevice{}, &recordingKeyer{}, w, nil)
+	if r.TxMode() != "QAM16-1/2" {
+		t.Fatalf("TxMode = %q", r.TxMode())
+	}
+	if r.StepDown() {
+		t.Fatal("stepped down into frames that cannot be transmitted")
+	}
+	if r.TxMode() != "QAM16-1/2" {
+		t.Fatalf("refused step left the mode at %s", r.TxMode())
+	}
+
+	// The same step under a budget that fits it must be allowed.
+	w2, _ := ofdm.NewWaveform("QAM16-1/2")
+	w2.SetPayloadBlocks(127)
+	cfg.MaxTransmit = 60 * time.Second
+	r2 := New(cfg, &recordingDevice{}, &recordingKeyer{}, w2, nil)
+	if !r2.StepDown() || r2.TxMode() != "QPSK-3/4" {
+		t.Fatalf("step refused under a 60 s budget; mode %s", r2.TxMode())
+	}
+
+	// A modem without a ladder reports no mode and refuses every step, which
+	// is how the link layer knows rate control has nothing to work with.
+	r3 := New(cfg, &recordingDevice{}, &recordingKeyer{}, fsk.New(), nil)
+	if r3.TxMode() != "" || r3.StepDown() || r3.StepUp() {
+		t.Fatal("a ladderless modem pretended to have a mode ladder")
+	}
+}
 
 // MaxBatch is what lets the link layer group by airtime instead of finding
 // out from a refusal: the answer must match what SendBatch will actually

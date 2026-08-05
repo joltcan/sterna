@@ -41,6 +41,12 @@ WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
+# Every run records under its own name. A fixed /tmp/xfer-rx.wav meant each
+# run destroyed the previous run's evidence, and the recording that would have
+# explained one failed run was overwritten by the run that came after it.
+STAMP=$(date +%Y%m%d-%H%M%S)
+RXWAV=/tmp/xfer-rx-$STAMP.wav
+TXWAV=/tmp/xfer-tx-$STAMP.wav
 
 # The two bench hosts are not always on the same subnet as the machine running
 # this, and a laptop that moves between networks loses the route to one of them
@@ -112,7 +118,7 @@ echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX
 
 # --- both modems up ----------------------------------------------------------
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS \
-  -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-rx.wav" \
+  -audio alsa -in $DEV -out $DEV -ptt none -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
 # Record at BOTH ends. In a session every station is a receiver — the sending
@@ -121,7 +127,7 @@ RX_SSH=$!
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
 rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS \
-  -audio alsa -in $DEV -out $DEV -ptt none -record /tmp/xfer-tx.wav" \
+  -audio alsa -in $DEV -out $DEV -ptt none -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
 
@@ -216,8 +222,8 @@ else
   echo "  $KEEP"
   echo
   echo "Both ends recorded what they heard. Decode each offline:"
-  echo "  ssh $RX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-rx.wav\""
-  echo "  ssh $TX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/xfer-tx.wav\""
+  echo "  ssh $RX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in $RXWAV\""
+  echo "  ssh $TX_HOST \"$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in $TXWAV\""
   echo "More offline than live means the capture path; the same means the waveform or the levels."
   echo "The sending station's recording is the one to look at when it is the"
   echo "acknowledgements that went missing."

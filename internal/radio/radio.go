@@ -352,6 +352,49 @@ func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
 	return r.dev.Play(samples)
 }
 
+// modeLadder is the optional modem capability behind TxMode/StepDown/StepUp.
+// Structural rather than imported: the modem package owes this file nothing.
+type modeLadder interface {
+	TxMode() string
+	StepDown() bool
+	StepUp() bool
+}
+
+// TxMode names the modem's current transmit mode, or "" for a modem with no
+// mode ladder — which is how the link layer knows rate control has nothing
+// to work with.
+func (r *Radio) TxMode() string {
+	if m, ok := r.modem.(modeLadder); ok {
+		return m.TxMode()
+	}
+	return ""
+}
+
+// StepDown moves the modem one rung more robust, refusing a step whose
+// frames could no longer fit a single transmission: a lower mode carries
+// fewer bits per symbol, so the same payload takes proportionally longer on
+// the air, and a step that made every frame illegal would kill the session
+// the moment it tried to help it. The radio owns this guard because the
+// radio owns the transmit-time limit.
+func (r *Radio) StepDown() bool {
+	m, ok := r.modem.(modeLadder)
+	if !ok || !m.StepDown() {
+		return false
+	}
+	if r.cfg.MaxTransmit > 0 && r.modem.FrameDuration(r.modem.MaxPayload()) > r.cfg.MaxTransmit {
+		m.StepUp()
+		return false
+	}
+	return true
+}
+
+// StepUp moves the modem one rung back toward its configured ceiling. Always
+// airtime-safe: more bits per symbol only ever shortens the frame.
+func (r *Radio) StepUp() bool {
+	m, ok := r.modem.(modeLadder)
+	return ok && m.StepUp()
+}
+
 // MaxBatch reports how many frames of the given encoded sizes, oldest first,
 // fit inside one transmission under MaxTransmit, counting the inter-frame
 // gaps the batch will carry. The link layer asks before building a group, so

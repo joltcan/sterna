@@ -201,7 +201,13 @@ func newStationWindow(t *testing.T, call string, tx Transceiver, listen bool, wi
 		t.Fatal(err)
 	}
 	sess.SetListen(listen)
+	return runStation(t, sess)
+}
 
+// runStation starts a session's event loop and fans its events out the way
+// every station constructor here needs.
+func runStation(t *testing.T, sess *Session) *station {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = sess.Run(ctx) }()

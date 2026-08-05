@@ -253,15 +253,22 @@ type Waveform struct {
 	mode   Mode
 	plan   *fftPlan
 	blocks int
+	// modeIdx is the current rung on the Modes ladder; ceil is where the
+	// waveform was constructed, and stepping never goes above it — the
+	// operator's -mode is a ceiling, not a suggestion, because the operator
+	// knows what the far station's hardware can demodulate in real time and
+	// the ladder does not.
+	modeIdx int
+	ceil    int
 }
 
 // New builds a modem for one mode of the ladder.
 func NewWaveform(modeName string) (*Waveform, error) {
-	_, m, ok := modeByName(modeName)
+	mi, m, ok := modeByName(modeName)
 	if !ok {
 		return nil, errors.New("unknown mode " + modeName)
 	}
-	return &Waveform{mode: m, plan: newFFT(fftN), blocks: m.Blocks()}, nil
+	return &Waveform{mode: m, plan: newFFT(fftN), blocks: m.Blocks(), modeIdx: mi, ceil: mi}, nil
 }
 
 // SetPayloadBlocks overrides the default frame size, in 32-byte blocks. The
@@ -277,6 +284,43 @@ func (w *Waveform) Name() string    { return "sterna-ofdm/" + w.mode.Name }
 func (w *Waveform) SampleRate() int { return sampleRate }
 func (w *Waveform) MaxPayload() int { return w.blocks * blockBytes }
 func (w *Waveform) Mode() Mode      { return w.mode }
+
+// TxMode, StepDown and StepUp let the link layer walk the mode ladder at
+// runtime. No coordination with the far station is needed: every frame's
+// header names its own mode, and the receiver demodulates what the header
+// says rather than what it was configured with — so a retransmission can go
+// out a rung lower than the transmission it repeats.
+//
+// The payload capacity does not move when the mode does: blocks was fixed at
+// construction, so MaxPayload is constant across steps and only the airtime
+// changes. That is deliberate — a cap that shrank mid-session would strand
+// frames already accepted at the old size.
+//
+// Not safe for concurrent use with Modulate or FrameDuration: stepping
+// belongs to the one goroutine that transmits, which is how the ARQ session
+// drives it.
+func (w *Waveform) TxMode() string { return w.mode.Name }
+
+// StepDown moves one rung toward BPSK-1/2. It reports false at the floor.
+func (w *Waveform) StepDown() bool {
+	if w.modeIdx == 0 {
+		return false
+	}
+	w.modeIdx--
+	w.mode = Modes[w.modeIdx]
+	return true
+}
+
+// StepUp moves one rung back toward the constructed mode. It reports false
+// at that ceiling, and can never exceed it.
+func (w *Waveform) StepUp() bool {
+	if w.modeIdx >= w.ceil {
+		return false
+	}
+	w.modeIdx++
+	w.mode = Modes[w.modeIdx]
+	return true
+}
 
 // NewReceiver satisfies the phy.Modem interface.
 func (w *Waveform) NewReceiver() phy.Receiver { return w.NewRx() }

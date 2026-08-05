@@ -361,6 +361,10 @@ func cmdRun(args []string) error {
 	// capture buffer partway through a long group and loses all of it, so this
 	// has to be reducible without rebuilding.
 	window := fs.Int("window", 0, "frames per transmission before waiting for an acknowledgement (0 = default)")
+	adapt := fs.Bool("adapt", false,
+		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
+			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
+			"-mode remains the ceiling. Experimental until proven on the bench")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -415,6 +419,7 @@ func cmdRun(args []string) error {
 	if *window > 0 {
 		lcfg.Window = *window
 	}
+	lcfg.Adapt = *adapt
 	if lcfg.MaxPayload < 1 {
 		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
 			r.Modem().Name(), r.Modem().MaxPayload())

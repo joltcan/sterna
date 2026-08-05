@@ -152,6 +152,14 @@ type Config struct {
 	// what is missing, and FlagPoll marks the frame a reply is expected after.
 	// None of it was used.
 	Window int
+	// Adapt lets the session walk the modem's mode ladder on its own retry
+	// statistics — stepping down when first-try frame success falls under
+	// the measured ~85-90% crossover or a transmission draws no reply at
+	// all, and probing back up after a clean run. It does nothing on a
+	// Transceiver without a mode ladder. Off by default until it has been
+	// proven on the bench: an adaptation that has only ever been simulated
+	// is a hypothesis, not a feature.
+	Adapt bool
 }
 
 // DefaultConfig returns sane settings for the bring-up waveform.
@@ -183,6 +191,7 @@ type Session struct {
 	events   chan Event
 	requests chan request
 	log      *slog.Logger
+	rate     *rater // nil unless Config.Adapt found a mode ladder to walk
 
 	mu       sync.Mutex
 	state    State
@@ -225,13 +234,19 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 	if cfg.MaxPayload <= 0 {
 		cfg.MaxPayload = 128
 	}
-	return &Session{
+	s := &Session{
 		cfg:      cfg,
 		tx:       tx,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}, nil
+	}
+	if cfg.Adapt {
+		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
+			s.rate = newRater(st)
+		}
+	}
+	return s, nil
 }
 
 // SetLogger routes the session's diagnostics to l. Frame-level activity is
@@ -616,10 +631,31 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
 			if err != nil || f == nil {
 				s.log.Debug("waiting for an acknowledgement failed", "err", err)
+				if s.rate != nil {
+					// No reply at all is the failure that kills sessions: a
+					// mode the far end cannot demodulate loses every retry
+					// having never moved a byte. Step down before the next
+					// attempt — the wire bytes are mode-independent, so the
+					// retransmission simply goes out a rung lower.
+					s.rate.silence(s.log)
+				}
 				continue
 			}
 			replied = true
 			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+			if attempt == 0 && s.rate != nil {
+				// The first reply to the first transmission is a clean
+				// measurement of first-try frame success — the statistic the
+				// measured rate crossover is expressed in. Later attempts
+				// are not: by then the group is a mix of ages.
+				ok := 0
+				for _, i := range idx {
+					if confirmed[i] {
+						ok++
+					}
+				}
+				s.rate.observe(s.log, len(idx), ok)
+			}
 		}
 		if !replied {
 			s.log.Warn("link lost: no acknowledgement after every retry",
