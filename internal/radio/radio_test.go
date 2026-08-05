@@ -104,6 +104,43 @@ func TestOverlongFrameRefusedBeforeKeying(t *testing.T) {
 
 var _ phy.Modem = fsk.New()
 
+// MaxBatch is what lets the link layer group by airtime instead of finding
+// out from a refusal: the answer must match what SendBatch will actually
+// accept, gaps included, and must never be zero — a lone over-limit frame is
+// refused at send time with an error naming the limit, not hidden here.
+func TestMaxBatchMatchesWhatSendBatchAccepts(t *testing.T) {
+	m := fsk.New()
+	cfg := DefaultConfig()
+
+	size := 64 // encoded frame bytes; airtime comes from the modem itself
+	one := m.FrameDuration(size)
+
+	// A limit of 2.5 frames' airtime: two fit (one gap), three do not.
+	cfg2 := cfg
+	cfg2.MaxTransmit = 2*one + cfg.InterFrameGap + one/2
+	r2 := New(cfg2, &recordingDevice{}, &recordingKeyer{}, m, nil)
+	if got := r2.MaxBatch([]int{size, size, size, size}); got != 2 {
+		t.Errorf("MaxBatch under a 2.5-frame limit = %d; want 2", got)
+	}
+
+	// No limit configured: the whole window fits.
+	cfg3 := cfg
+	cfg3.MaxTransmit = 0
+	r3 := New(cfg3, &recordingDevice{}, &recordingKeyer{}, m, nil)
+	if got := r3.MaxBatch([]int{size, size, size}); got != 3 {
+		t.Errorf("MaxBatch with no limit = %d; want 3", got)
+	}
+
+	// A single frame over the limit still reports 1, so the refusal happens
+	// loudly in SendBatch rather than as a session that never sends anything.
+	cfg4 := cfg
+	cfg4.MaxTransmit = one / 2
+	r4 := New(cfg4, &recordingDevice{}, &recordingKeyer{}, m, nil)
+	if got := r4.MaxBatch([]int{size, size}); got != 1 {
+		t.Errorf("MaxBatch with an over-limit first frame = %d; want 1", got)
+	}
+}
+
 // The instantaneous level is a smoothed RMS sampled whenever a status tick
 // happens to fire, so on a channel that is idle between transmissions it
 // reports the noise floor far more often than the signal. Gain was being set

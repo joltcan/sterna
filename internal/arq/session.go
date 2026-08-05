@@ -60,6 +60,25 @@ type BatchTransceiver interface {
 	SendBatch(ctx context.Context, frames [][]byte) error
 }
 
+// BatchBudget is an optional capability: a radio that enforces a
+// transmit-time limit says how many of the next frames fit inside one
+// transmission, so the session groups by airtime as well as by count.
+//
+// Without it the two limits meet the hard way: a window of frames each
+// inside the limit adds up to a transmission the radio must refuse, and the
+// refusal surfaces mid-session as a dead link when nothing about the channel
+// is wrong. Measured on the bench: four QAM16-1/2 frames of 32 blocks came
+// to 10.35 s against what was then a 10 s limit, so `-blocks 32` at the
+// default window could never move a byte.
+//
+// Sizes are encoded frame lengths in bytes, oldest first. The answer is how
+// many of them, in order, fit one transmission, and it is at least 1 — a
+// single frame that cannot fit is a configuration error, refused loudly at
+// send time rather than hidden here.
+type BatchBudget interface {
+	MaxBatch(sizes []int) int
+}
+
 // State is the link's connection state.
 type State int
 
@@ -534,6 +553,28 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 				continue
 			}
 			idx = append(idx, i)
+		}
+		// The window bounds the group by count; the radio's transmit-time
+		// limit bounds it by airtime, and both have to hold. Trim before the
+		// flags are assigned, because the poll has to ride the last frame
+		// actually transmitted. The sizing frames are encoded and thrown away
+		// rather than the overhead being assumed constant — measuring the
+		// encoder is the same lesson the payload cap was taught.
+		if bb, ok := s.tx.(BatchBudget); ok && len(idx) > 1 {
+			sizes := make([]int, len(idx))
+			for n, i := range idx {
+				raw, err := s.encodeSession(&wire.Frame{Type: wire.TypeData,
+					Seq: first + uint16(i), Payload: chunks[i]}) //nolint:gosec // bounded by the caller's buffer
+				if err != nil {
+					return err
+				}
+				sizes[n] = len(raw)
+			}
+			if k := bb.MaxBatch(sizes); k > 0 && k < len(idx) {
+				s.log.Debug("transmit-time limit trims the group",
+					"window", len(idx), "fit", k)
+				idx = idx[:k]
+			}
 		}
 		for n, i := range idx {
 			flags := uint8(0)

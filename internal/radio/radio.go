@@ -64,7 +64,10 @@ type Config struct {
 	SlotTime    time.Duration
 	Persistence float64
 	// MaxTransmit caps a single transmission, protecting the radio's PA and
-	// honouring transmit-time limits.
+	// honouring transmit-time limits. Zero disables the software cap, which
+	// leaves the radio's own time-out timer as the only backstop — fine on a
+	// mobile rig with a fan, unwise on a handheld, whose PA is rated for
+	// conversation duty, not for minutes of continuous OFDM at full power.
 	MaxTransmit time.Duration
 	// Monitor makes this station receive-only, permanently, for as long as the
 	// process runs. It is an interlock rather than a configuration: transmission
@@ -86,7 +89,12 @@ func DefaultConfig() Config {
 		// BusyThreshold deliberately left zero: measured, not configured.
 		SlotTime:    100 * time.Millisecond,
 		Persistence: 0.5,
-		MaxTransmit: 10 * time.Second,
+		// 60 s rather than the 10 s this started with: long frames are worth
+		// ~37% of goodput and a four-frame group of them is tens of seconds,
+		// while the protective work has moved to MaxBatch, which trims groups
+		// to fit whatever the limit is. Operators of handhelds should lower
+		// it — see the field's comment.
+		MaxTransmit: 60 * time.Second,
 	}
 }
 
@@ -342,6 +350,32 @@ func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
 	r.log.Debug("transmitting", "frames", len(payloads), "bytes", total,
 		"airtime", d.Round(time.Millisecond))
 	return r.dev.Play(samples)
+}
+
+// MaxBatch reports how many frames of the given encoded sizes, oldest first,
+// fit inside one transmission under MaxTransmit, counting the inter-frame
+// gaps the batch will carry. The link layer asks before building a group, so
+// the group never has to be refused after the fact.
+//
+// The answer is at least 1 even when the first frame alone is over the
+// limit: a lone over-limit frame is a configuration error, and SendBatch
+// refuses it with an error that names the limit, where hiding it here would
+// stall the session with no group ever sent and nothing in the log.
+func (r *Radio) MaxBatch(sizes []int) int {
+	if r.cfg.MaxTransmit <= 0 {
+		return len(sizes)
+	}
+	var d time.Duration
+	for k, n := range sizes {
+		if k > 0 {
+			d += r.cfg.InterFrameGap
+		}
+		d += r.modem.FrameDuration(n)
+		if d > r.cfg.MaxTransmit && k > 0 {
+			return k
+		}
+	}
+	return len(sizes)
 }
 
 // waitForClearChannel implements p-persistent carrier sense. Transmitting on

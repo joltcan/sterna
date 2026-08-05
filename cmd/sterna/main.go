@@ -128,19 +128,20 @@ func main() {
 
 // radioFlags collects the hardware options every on-air subcommand needs.
 type radioFlags struct {
-	backend    string
-	capture    string
-	playback   string
-	pttSpec    string
-	monitor    bool
-	rigAddr    string
-	rigStrict  bool
-	txDelay    time.Duration
-	record     string
-	waveform   string
-	ofdmMode   string
-	ofdmBlocks int
-	verbose    bool
+	backend     string
+	capture     string
+	playback    string
+	pttSpec     string
+	monitor     bool
+	rigAddr     string
+	rigStrict   bool
+	txDelay     time.Duration
+	maxTransmit time.Duration
+	record      string
+	waveform    string
+	ofdmMode    string
+	ofdmBlocks  int
+	verbose     bool
 }
 
 func (r *radioFlags) register(fs *flag.FlagSet) {
@@ -155,6 +156,11 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"Use when another program owns this radio's PTT line")
 	fs.BoolVar(&r.rigStrict, "rig-strict", false, "refuse to start if the radio is not ready (wrong mode, unreadable)")
 	fs.DurationVar(&r.txDelay, "txdelay", 150*time.Millisecond, "delay between keying and sending audio")
+	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
+		"longest single transmission; frame groups are trimmed to fit it. "+
+			"0 disables the software cap and trusts the radio's own time-out timer. "+
+			"Lower it on a handheld: an HT's PA is rated for conversation duty, "+
+			"not minutes of continuous data at full power")
 	fs.StringVar(&r.record, "record", "",
 		"save all captured audio to this WAV file on exit, for offline analysis of test runs")
 	fs.StringVar(&r.waveform, "waveform", "fsk1200",
@@ -248,8 +254,17 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 		dev.Close()
 		return nil, err
 	}
-	// Never let a wedged modem hold the transmitter down.
-	guarded := ptt.NewGuarded(key, 30*time.Second, func() {
+	// Never let a wedged modem hold the transmitter down. The guard sits a
+	// margin above the longest legal transmission — it exists to catch a
+	// modem that has stopped making progress, not to cut a long frame that is
+	// still sending, which is what a fixed 30 s did the day -max-transmit
+	// grew past it. With the cap disabled it falls back to ten minutes: a
+	// backstop for a wedged process, far above any sane transmission.
+	guardAt := r.maxTransmit + r.txDelay + 5*time.Second
+	if r.maxTransmit <= 0 {
+		guardAt = 10 * time.Minute
+	}
+	guarded := ptt.NewGuarded(key, guardAt, func() {
 		logger.Error("PTT guard tripped: transmitter was keyed too long and has been released")
 	})
 
@@ -283,6 +298,7 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 
 	cfg := radio.DefaultConfig()
 	cfg.TXDelay = r.txDelay
+	cfg.MaxTransmit = r.maxTransmit
 	cfg.Monitor = r.monitor
 	if r.monitor {
 		logger.Warn("MONITOR ONLY: this station will not transmit under any circumstances, " +
@@ -293,6 +309,17 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 		dev.Close()
 		_ = key.Close()
 		return nil, err
+	}
+	// A group of frames is trimmed to the transmit-time limit at send time,
+	// but a single frame that cannot fit on its own has no smaller group to
+	// fall back to — it would surface mid-session as a refused transmission
+	// that reads like a dead link. Refuse it here, where the operator can
+	// still change the configuration.
+	if d := modem.FrameDuration(modem.MaxPayload()); cfg.MaxTransmit > 0 && d > cfg.MaxTransmit {
+		dev.Close()
+		_ = key.Close()
+		return nil, fmt.Errorf("one full frame is %s of airtime, over the %s single-transmission limit; lower -blocks",
+			d.Round(time.Millisecond), cfg.MaxTransmit)
 	}
 	logger.Info("radio ready", "audio", dev.String(), "ptt", guarded.String(),
 		"waveform", modem.Name(), "max_payload", modem.MaxPayload(),
