@@ -99,15 +99,29 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 				break
 			}
 
-			// Hand the receiver a burst *and the quiet after it*. A receiver
-			// that works on a stream cannot decode a run of audio reaching the
-			// end of what has arrived, because it cannot know whether the
-			// transmission has ended or is merely still coming — so measuring
-			// against the bare burst reports DECODE FAILED for a waveform that
-			// is working, and reports it in microseconds, which then looks like
-			// an implausibly good real-time factor rather than an error.
-			padded := make([]int16, len(samples)+m.SampleRate()/4)
-			copy(padded, samples)
+			// Hand the receiver a burst *and the quiet around it*. The quiet
+			// after is needed because a receiver that works on a stream cannot
+			// decode a run of audio reaching the end of what has arrived — it
+			// cannot know whether the transmission has ended or is merely
+			// still coming — so measuring against the bare burst reports
+			// DECODE FAILED for a waveform that is working, and reports it in
+			// microseconds, which then looks like an implausibly good
+			// real-time factor rather than an error.
+			//
+			// The quiet *before* is needed because the receiver's first noise
+			// floor estimate is a percentile of its first buffer, and a buffer
+			// that is nearly all burst puts that estimate inside the signal —
+			// which gated off frames above 4.7 s of airtime and read as a
+			// frame-size limit in the waveform. A real channel always has a
+			// leading quiet (the squelch settle guarantees it); the harness
+			// has to grant the same, sized to the burst so the percentile
+			// lands in the quiet whatever the frame length is.
+			lead := len(samples) / 10
+			if min := m.SampleRate() / 2; lead < min {
+				lead = min
+			}
+			padded := make([]int16, lead+len(samples)+m.SampleRate()/4)
+			copy(padded[lead:], samples)
 
 			rx := m.NewReceiver()
 			t1 := time.Now()

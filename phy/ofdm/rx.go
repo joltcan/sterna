@@ -60,6 +60,9 @@ type Rx struct {
 	buf  []float64
 	base int64 // absolute sample index of buf[0]
 	done int   // samples of buf already scanned
+	// allLoud counts consecutive trackFloor calls in which no block of the
+	// buffer was below the busy threshold; see floorDeafAfter.
+	allLoud int
 
 	// measurements from the most recent frame attempt
 	mer       []float64 // per-carrier MER in dB
@@ -168,23 +171,75 @@ func (r *Rx) Process(samples []int16) [][]byte {
 func (r *Rx) trackFloor(sorted []float64) float64 {
 	// The 5th percentile rather than the true minimum: one dead block from a
 	// dropout or a sample glitch should not redefine the channel.
-	obs := sorted[len(sorted)/20]
+	if r.floor <= 0 {
+		obs := sorted[len(sorted)/20]
+		if obs <= 0 {
+			obs = 1e-9
+		}
+		r.floor = obs // first measurement, nothing to blend with
+		return r.floor
+	}
+
+	// The floor may only learn from blocks the gate itself considers quiet.
+	//
+	// The first version took its percentile over the whole buffer, and that
+	// reintroduced the fault it was built to fix, one step removed: once a
+	// burst exceeds about nineteen times the leading quiet, the fifth
+	// percentile of the buffer sits inside the burst, the floor climbs toward
+	// the burst's envelope at 2% per call, and the threshold ends up inside
+	// the signal's own envelope dips. The mask then fragments, the fragment is
+	// consumed — sync symbol included — and the frame is unrecoverable.
+	// Measured: with half a second of leading quiet the cliff sat between
+	// 475404 and 481668 burst samples in *both* BPSK-1/2 and QPSK-1/2, which
+	// is the 1-in-20 signature of the percentile itself.
+	//
+	// Taking the observation only from sub-threshold blocks removes the cliff:
+	// however long the burst grows, the quiet that preceded it is still in the
+	// buffer, still below threshold, and still what the floor learns from.
+	thr := r.floor * burstThreshold
+	quiet := sort.SearchFloat64s(sorted, thr)
+	if quiet == 0 {
+		// Nothing in the whole buffer is below threshold. Either a burst
+		// filled it with no quiet at all before it, or the channel's floor
+		// genuinely stepped up more than the threshold ratio — a squelch
+		// opening onto raw hiss, a gain change. The first fixes itself when
+		// quiet returns; the second never would, because everything above
+		// threshold is excluded from learning. So after enough consecutive
+		// all-loud calls to rule out any legitimate transmission's leading
+		// edge, believe the buffer again.
+		r.allLoud++
+		if r.allLoud >= floorDeafAfter {
+			obs := sorted[len(sorted)/20]
+			if obs <= 0 {
+				obs = 1e-9
+			}
+			r.floor += 0.02 * (obs - r.floor)
+		}
+		return r.floor
+	}
+	r.allLoud = 0
+
+	obs := sorted[quiet/20] // 5th percentile of the quiet blocks only
 	if obs <= 0 {
 		obs = 1e-9
 	}
-	switch {
-	case r.floor <= 0:
-		r.floor = obs // first measurement, nothing to blend with
-	case obs < r.floor:
+	if obs < r.floor {
 		r.floor = obs // quieter than we thought: believe it immediately
-	default:
-		// Rise at 2% per call. A station transmitting continuously for many
-		// seconds moves it a little; a genuinely noisier channel is followed
-		// within a few seconds of audio.
+	} else {
+		// Rise at 2% per call, and never toward anything above threshold, so
+		// a genuinely noisier channel is followed within a few seconds while
+		// a transmission cannot drag the floor into itself.
 		r.floor += 0.02 * (obs - r.floor)
 	}
 	return r.floor
 }
+
+// floorDeafAfter is how many consecutive all-loud buffers the floor tracker
+// tolerates before it concludes the channel itself got louder and starts
+// following again. At the ~100 ms chunks a sound card delivers this is about
+// five seconds — longer than any legitimate frame's leading edge, short
+// enough that a receiver on a newly noisy channel is not deaf for long.
+const floorDeafAfter = 50
 
 // nextBurst finds the next fully-arrived energetic region after r.done.
 //
