@@ -170,3 +170,77 @@ func TestBenchCaptureDecodes(t *testing.T) {
 			"track recovered 13+ when it landed, and 0 means the line model is back", data)
 	}
 }
+
+// The new bench host's capture chain runs ~1000 ppm fast — the same fob read
+// ~200 ppm on the previous host, so the pacing belongs to the host's USB
+// stack, and the modem has to survive whatever pacing a host imposes. At
+// 2.4 s of airtime that is ~115 samples of real timing excursion, past the
+// pilot estimator's 146.29/2-sample alias ceiling: without temporal
+// unwrapping the measurements wrap to the wrong alias, the track follows
+// them, and every block of every long frame dies while short frames pass.
+func TestStaticClockOffsetBeyondTheAlias(t *testing.T) {
+	w, err := NewWaveform("QAM16-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(32)
+	sent := payload(w.MaxPayload(), 31)
+	burst, err := w.Modulate(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ppm := range []float64{1000, -1000} {
+		ch := channel.New(channel.Config{NoNoise: true, ClockPPM: ppm}, sampleRate)
+		var stream []int16
+		stream = append(stream, make([]int16, sampleRate)...)
+		stream = append(stream, burst...)
+		stream = append(stream, make([]int16, sampleRate)...)
+		warped := ch.Apply(stream)
+
+		rx := w.NewRx()
+		ok := false
+		for _, f := range feed(rx, warped, 4800) {
+			if bytes.Equal(f, sent) {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("a 2.4 s frame at %+.0f ppm did not decode; the timing "+
+				"measurements are wrapping at the fftN/pilotStride alias again", ppm)
+		}
+	}
+}
+
+// The MacBook-era capture: ~+1000 ppm static pacing plus smooth wander, no
+// excisions, audio otherwise pristine. Stock open-loop timing decoded 1 data
+// frame of 24; the closed pass-1 loop recovers most of the rest. Runs where
+// debug/ holds the recording.
+func TestMacBookCaptureDecodes(t *testing.T) {
+	const path = "../../debug/ofdm-macbook-1000ppm-session.wav"
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("capture not present; see evidence/README.md")
+	}
+	if testing.Short() {
+		t.Skip("233 s of audio through the demodulator")
+	}
+	samples, err := readWAVForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, werr := NewWaveform("QAM16-1/2")
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	rx := w.NewRx()
+	data := 0
+	for _, f := range feed(rx, samples, 4800) {
+		if len(f) > 100 {
+			data++
+		}
+	}
+	if data < 12 {
+		t.Fatalf("decoded %d data frames from the capture; 16 when the closed "+
+			"loop landed, 1 without it — the pass-1 window has stopped following", data)
+	}
+}

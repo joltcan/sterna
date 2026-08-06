@@ -241,6 +241,12 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 // enough that a receiver on a newly noisy channel is not deaf for long.
 const floorDeafAfter = 50
 
+func medianOf(x []float64) float64 {
+	s := append([]float64(nil), x...)
+	sort.Float64s(s)
+	return s[len(s)/2]
+}
+
 // lineResidualLimit is the median absolute residual, in samples, above which
 // the straight-line timing model is judged not to describe the capture and
 // the local-median track takes over. Healthy captures measure well under one
@@ -766,8 +772,27 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	// interference corrupts the pilot phases, but it corrupts them randomly,
 	// and a line fitted through forty symbols does not care: measured, the
 	// results are the same either way and the receiver runs 1.6x faster.
+	// Pass 1 flies its own window along a running prediction — closed loop —
+	// rather than measuring every symbol against the fixed acquisition grid.
+	// The pilot phase-slope estimate is only unambiguous within
+	// +-fftN/(2*pilotStride) = +-73 samples, and it degrades well before
+	// that: as the carrier-to-carrier pilot phase steps approach +-pi, the
+	// unwrap across carriers starts folding and the fitted slope is biased
+	// toward zero. Measured at +1000 ppm — the new bench host's real capture
+	// pacing — an open-loop measurement read -37 samples where the true
+	// offset was -55, then wrapped outright, and no after-the-fact
+	// unwrapping can repair measurements that were wrong before they
+	// wrapped. Nudging the measurement window onto the prediction keeps
+	// every measurement within a few samples of zero, where it is exact;
+	// the prediction is a median of the last few absolute measurements, so
+	// one wild estimate cannot steer the window off the frame.
+	var recent []float64
 	for s := 0; s < nsym; s++ {
-		p := start + (4+s)*symLen
+		nudge := 0
+		if len(recent) > 0 {
+			nudge = int(math.Round(medianOf(recent)))
+		}
+		p := start + (4+s)*symLen + nudge
 		y := r.fftAt(x, p)
 		if y == nil {
 			return nil
@@ -777,8 +802,13 @@ func (r *Rx) demod(x []float64, start int) []byte {
 			return nil
 		}
 		ms[s] = meas{sl, ic}
+		m := float64(nudge) - sl*fftN/(2*math.Pi)
 		tx = append(tx, float64(s))
-		ty = append(ty, -sl*fftN/(2*math.Pi))
+		ty = append(ty, m)
+		recent = append(recent, m)
+		if len(recent) > 5 {
+			recent = recent[1:]
+		}
 	}
 	beta, alpha := 0.0, 0.0
 	var track []float64
@@ -811,6 +841,11 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		sort.Float64s(res)
 		if res[nsym/2] > lineResidualLimit {
 			track = medianTrack(ty, medianTrackHalf)
+		}
+		if rxDebug {
+			fmt.Printf("  [dbg] timing beta=%.3f alpha=%.1f medres=%.2f track=%v ty[0]=%.1f ty[%d]=%.1f ty[%d]=%.1f\n",
+				beta, alpha, res[nsym/2], track != nil,
+				ty[0], nsym/2, ty[nsym/2], nsym-1, ty[nsym-1])
 		}
 	}
 	r.ppm = -beta / symLen * 1e6
