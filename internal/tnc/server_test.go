@@ -408,10 +408,22 @@ func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
 	}
 
 	// The plain form still works, or the guard has eaten a legitimate call.
+	// The OK on the socket does not mean the link layer has been called yet —
+	// that happens on the server's own goroutine — so wait for it rather than
+	// racing it. This lost on a slow CI runner while passing locally for
+	// weeks, which is exactly the failure mode of checking immediately.
 	send(t, c, "CONNECT SM0ABC SM0XYZ")
 	expect(t, r, "OK")
-	if _, connects, _ := sess.snapshot(); len(connects) != 1 || connects[0] != "SM0XYZ" {
-		t.Fatalf("a direct CONNECT did not reach the link layer: %v", connects)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, connects, _ := sess.snapshot()
+		if len(connects) == 1 && connects[0] == "SM0XYZ" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a direct CONNECT did not reach the link layer: %v", connects)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

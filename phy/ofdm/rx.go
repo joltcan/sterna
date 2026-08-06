@@ -508,7 +508,7 @@ func (r *Rx) acquire(region []float64) int {
 	// spurious one. It was never given the chance, because it only searches
 	// +/-96 samples around whatever this loop chose. So choose several and let
 	// the matched filter decide between them.
-	cands := syncCandidates(region, m, syncCandidates_, fftN/2, 0.10)
+	cands := syncCandidates(region, m, syncCandidateCount, fftN/2, 0.10)
 	if rxDebug {
 		fmt.Printf("  [dbg] region=%d candidates=%v\n", len(region), cands)
 	}
@@ -548,12 +548,12 @@ func (r *Rx) acquire(region []float64) int {
 	return symStart
 }
 
-// syncCandidates_ is how many timing candidates the matched filter judges.
+// syncCandidateCount is how many timing candidates the matched filter judges.
 //
 // Four rather than one because the first is not reliably the right one, and
 // rather than many because each costs a matched-filter sweep and the true peak
 // has never been seen below the top few.
-const syncCandidates_ = 4
+const syncCandidateCount = 4
 
 // syncCandidates returns up to n well-separated timing candidates, strongest
 // first, considering only lags where there is actually a signal.

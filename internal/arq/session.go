@@ -961,14 +961,6 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 	return nil
 }
 
-func (s *Session) sendSessionFrame(ctx context.Context, t wire.Type, seq uint16, payload []byte) error {
-	raw, err := s.encodeSession(&wire.Frame{Type: t, Seq: seq, Payload: payload})
-	if err != nil {
-		return err
-	}
-	return s.tx.Send(ctx, raw)
-}
-
 // encodeSession fills in the fields every session frame carries — the session
 // id, and the piggybacked cumulative acknowledgement — and encodes it.
 func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
@@ -1027,14 +1019,14 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	s.mu.Lock()
 	sess, rx := s.sessID, s.rxSeq
 	var highest uint16
-	var any bool
+	var holes bool
 	for seq := range s.pending {
-		if !any || !seqLE(seq, highest) {
-			highest, any = seq, true
+		if !holes || !seqLE(seq, highest) {
+			highest, holes = seq, true
 		}
 	}
 	var bitmap []byte
-	if any {
+	if holes {
 		n := int(highest - rx) // frames above the contiguous run
 		bitmap = make([]byte, (n+7)/8)
 		for i := 0; i < n; i++ {
@@ -1050,18 +1042,6 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 		t = wire.TypeSREJ
 	}
 	f := &wire.Frame{Type: t, Session: sess, Ack: rx, Payload: bitmap}
-	raw, err := f.Encode()
-	if err != nil {
-		return err
-	}
-	return s.tx.Send(ctx, raw)
-}
-
-func (s *Session) sendSessionAck(ctx context.Context, seq uint16) error {
-	s.mu.Lock()
-	sess := s.sessID
-	s.mu.Unlock()
-	f := &wire.Frame{Type: wire.TypeAck, Session: sess, Ack: seq}
 	raw, err := f.Encode()
 	if err != nil {
 		return err

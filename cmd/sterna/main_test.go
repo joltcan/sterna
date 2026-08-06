@@ -172,13 +172,13 @@ func TestBinaryDispatch(t *testing.T) {
 // own maximum, which is off by exactly the header.
 func TestPayloadCapLeavesRoomForTheHeader(t *testing.T) {
 	for _, m := range []phy.Modem{fsk.New(), mustOFDM(t, "QPSK-1/2"), mustOFDM(t, "QAM256-3/4")} {
-		cap := m.MaxPayload() - dataFrameOverhead()
-		if cap < 1 {
-			t.Errorf("%s: cap %d leaves no room", m.Name(), cap)
+		room := m.MaxPayload() - dataFrameOverhead()
+		if room < 1 {
+			t.Errorf("%s: cap %d leaves no room", m.Name(), room)
 			continue
 		}
 		f := &wire.Frame{Type: wire.TypeData, Version: wire.Version, Session: 1,
-			Payload: make([]byte, cap)}
+			Payload: make([]byte, room)}
 		b, err := f.Encode()
 		if err != nil {
 			t.Fatalf("%s: %v", m.Name(), err)

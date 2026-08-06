@@ -117,8 +117,8 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 			// has to grant the same, sized to the burst so the percentile
 			// lands in the quiet whatever the frame length is.
 			lead := len(samples) / 10
-			if min := m.SampleRate() / 2; lead < min {
-				lead = min
+			if least := m.SampleRate() / 2; lead < least {
+				lead = least
 			}
 			padded := make([]int16, lead+len(samples)+m.SampleRate()/4)
 			copy(padded[lead:], samples)
