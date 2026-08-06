@@ -551,6 +551,28 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	s.txSeq += uint16(len(chunks)) //nolint:gosec // bounded by the caller's buffer
 	s.mu.Unlock()
 
+	if err := s.sendChunks(ctx, chunks, first); err != nil {
+		// The sequence numbers above are burned: they were reserved before
+		// the first transmission (a retransmission must never be renumbered),
+		// and some of them may already be on the air. A session that carries
+		// on "connected" past this point can never heal — the far end holds
+		// everything it hears and waits for the gap, which nobody will ever
+		// send. Caught live on the bench: one 30-second carrier-sense
+		// give-up returned an error, the session stayed up, the peer
+		// buffered sixteen frames it could never deliver, and both stations
+		// beaconed identification into a dead link for two hours. The only
+		// honest state after a failed send is down.
+		if s.State() == StateConnected {
+			s.finishSession(peer, wire.ReasonProtocolError)
+		}
+		return err
+	}
+	return nil
+}
+
+// sendChunks moves pre-numbered chunks across the link. Any error out of it
+// leaves the sequence space damaged; sendData above owns that consequence.
+func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16) error {
 	window := max(1, s.cfg.Window)
 	confirmed := make([]bool, len(chunks))
 	base := 0 // the first chunk the far end has not confirmed
@@ -661,7 +683,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 			s.log.Warn("link lost: no acknowledgement after every retry",
 				"from", first+uint16(idx[0]), "attempts", s.cfg.Retries+1, //nolint:gosec // bounded above
 				"unacknowledged_bytes", s.Outbound())
-			s.finishSession(peer, wire.ReasonProtocolError)
+			s.finishSession(s.Peer(), wire.ReasonProtocolError)
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
 		}
 
