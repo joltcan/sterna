@@ -11,9 +11,40 @@ a replacement for the proprietary VARA FM. Go, no external dependencies.
 3. `AI_POLICY.md` — **binding on you.** Provenance and contribution rules.
 4. `~/sterna-notes/sterna-session-status.md` — the live handoff
    document: on-air debugging state, deployment details, open hardware threads.
-   Not in this repo. **Read it before starting and update it when you finish.**
+   Not in this repo. **Read it before starting; Session discipline below governs 
+   keeping it updated.**
 5. `~/sterna-notes/open-modem-research.md` — the cited research
    behind every design decision. Part IV is the v1 wire-format reasoning.
+
+## Session discipline — the conversation is disposable
+
+The status file (item 4 above) is this project's working memory; the chat is
+not. Context gets compacted and sessions die mid-task, so:
+
+- **Write as you go.** Every finding, decision, dead end, and open question
+  goes into the status file the moment you have it — never held only in the
+  conversation. If the session vanished right now, nothing should be lost.
+- **The status file always has a `## Now` block at the top:** the current
+  goal, what "done" looks like, and the next concrete step. If it is missing,
+  write one before doing anything else.
+- **On start, after compaction, or when told to continue: read the status
+  file and pick up from its next step.** Do not wait for direction, do not
+  re-summarize what is already written there, and do not re-derive anything
+  under "Hardware facts".
+- **Do not stop to check in.** A question you can answer with a reasonable
+  assumption is not a reason to halt — make the assumption, record it in the
+  status file, and keep working until the done-condition in `## Now` is met.
+  Report when it is met, or when you are genuinely blocked.
+- **Autonomy runs between the stop points, not through them.** Pushing,
+  commit identity, and adding a dependency remain the maintainer's call, as
+  written in the Git section and Before you hand anything back below.
+. Summarizing progress is not a stop point.
+- **Current rig is cabled:** two soundcards joined by audio cables — no
+  transmitter in the loop. `contrib/bench-link.sh` may run freely without
+  asking. Clock drift, levels, and squelch behaviour are still real on this
+  rig; fading and interference are not.
+- **On-air is a stop point until stated otherwise.** When a transmitter
+  enters the loop, say what you want to key and wait.
 
 ## Git: what you may and may not do
 
@@ -151,7 +182,7 @@ figure — not what the code plainly does. Match the surrounding density; this
 codebase is deliberately well-commented because much of it encodes constraints
 that are invisible from the code alone.
 
-## Testing over the air — rules paid for three times
+## Testing the link — rules paid for three times
 
 Every false result this project has chased came from the same mistake: **a test
 harness that slept for a guess instead of waiting for a condition.** Not one
