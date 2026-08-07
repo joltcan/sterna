@@ -75,6 +75,7 @@ type Rx struct {
 	blocks    BlockStatus
 	level     float64
 	frames    int
+	hdr       int // frames whose header decoded, whether or not the payload followed
 }
 
 func newReceiver() *Rx {
@@ -108,6 +109,12 @@ func (r *Rx) EnvelopeHz() float64 { return r.amHz }
 
 // Blocks returns per-block CRC status of the last frame attempt.
 func (r *Rx) Blocks() BlockStatus { return r.blocks }
+
+// Undecoded counts frames whose header decoded and whose payload did not.
+// These deaths are otherwise pure silence: Process returns nothing and no
+// counter moves — and on the bench that silence read as "no frame was ever
+// sent" while three acknowledgements were dying at block CRC.
+func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 
 // Process consumes samples and returns any frames that completed.
 func (r *Rx) Process(samples []int16) [][]byte {
@@ -745,6 +752,7 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	if mode >= len(Modes) || length == 0 || length > 4095 {
 		return nil
 	}
+	r.hdr++
 	md := Modes[mode]
 	nb := (length + blockBytes - 1) / blockBytes
 	cpb := codedBitsPerBlock(md.Rate34)

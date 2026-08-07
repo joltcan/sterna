@@ -233,3 +233,37 @@ func TestModulateAndDemodulateConcurrently(t *testing.T) {
 	}
 	<-done
 }
+
+// A frame whose header decodes and whose payload does not must move the
+// Undecoded counter — that death is otherwise indistinguishable from a
+// frame that was never transmitted, which is how three dead bench
+// acknowledgements read as a silent channel.
+func TestUndecodedCountsHeaderOnlyDeaths(t *testing.T) {
+	w, err := NewWaveform("QAM16-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := payload(13, 11)
+	burst, err := w.Modulate(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Silence the last quarter: the preamble, references and header survive,
+	// the tail data symbols do not, so the receiver commits to the frame and
+	// then loses it.
+	for i := len(burst) * 3 / 4; i < len(burst); i++ {
+		burst[i] = 0
+	}
+	var stream []int16
+	stream = append(stream, make([]int16, sampleRate)...)
+	stream = append(stream, burst...)
+	stream = append(stream, make([]int16, sampleRate)...)
+
+	rx := w.NewRx()
+	if got := feed(rx, stream, 4800); len(got) != 0 {
+		t.Fatalf("the mutilated frame decoded (%d frames); the test proves nothing", len(got))
+	}
+	if n := rx.Undecoded(); n != 1 {
+		t.Fatalf("Undecoded() = %d after a header-only death; want 1", n)
+	}
+}

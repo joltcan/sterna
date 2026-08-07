@@ -173,6 +173,8 @@ func (r *Radio) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	counter, _ := r.rx.(undecodedCounter)
+	undecoded := 0
 	go func() {
 		defer close(r.frames)
 		for chunk := range stream {
@@ -189,6 +191,14 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.rx.Reset()
 			}
 			frames := r.rx.Process(chunk)
+			if counter != nil {
+				// One log line per death, not per tick: the bench harness
+				// counts lines, and three frames dying between two ticks are
+				// three losses, not one.
+				for n := counter.Undecoded(); undecoded < n; undecoded++ {
+					r.log.Info("heard an undecodable frame", "stage", "payload")
+				}
+			}
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
 			r.observePeak(lvl)
@@ -358,6 +368,14 @@ type modeLadder interface {
 	TxMode() string
 	StepDown() bool
 	StepUp() bool
+}
+
+// undecodedCounter is an optional Receiver capability: frames whose header
+// decoded but whose payload did not. Without it those deaths are silence —
+// Process returns nothing and nothing counts — and silence on a bench reads
+// as "no frame was ever sent" when the truth is "every frame died".
+type undecodedCounter interface {
+	Undecoded() int
 }
 
 // TxMode names the modem's current transmit mode, or "" for a modem with no
