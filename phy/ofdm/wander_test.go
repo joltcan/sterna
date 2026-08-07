@@ -311,3 +311,55 @@ func TestAckSessionCaptureDecodes(t *testing.T) {
 			"timing model, 4 without it — nsym<6 frames have lost their model again", frames)
 	}
 }
+
+// The header symbol was the last one nothing tracked: its window sat on the
+// fixed acquisition grid while every data symbol was nudged onto a measured
+// track, so past about 2000 ppm it drifted out from under the channel
+// estimate taken a symbol and a half earlier. Acquisition, CFO and reference
+// SNR all stayed healthy — 17.4 dB with hdrOK=false — and the whole frame
+// was lost at the one symbol with no correction.
+//
+// 3000 ppm is well past anything a real converter pair does; the bench
+// host's worst measured pacing is about 1800, and this leaves margin over
+// it for both frame lengths.
+func TestHeaderSurvivesLargeClockOffsets(t *testing.T) {
+	for _, blocks := range []int{0, 32} {
+		w, err := NewWaveform("QAM16-1/2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocks > 0 {
+			w.SetPayloadBlocks(blocks)
+		}
+		size := 13
+		if blocks > 0 {
+			size = w.MaxPayload()
+		}
+		sent := payload(size, 23)
+		burst, merr := w.Modulate(sent)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+
+		for _, ppm := range []float64{3000, -3000} {
+			ch := channel.New(channel.Config{NoNoise: true, ClockPPM: ppm}, sampleRate)
+			var stream []int16
+			stream = append(stream, make([]int16, sampleRate)...)
+			stream = append(stream, burst...)
+			stream = append(stream, make([]int16, sampleRate)...)
+			warped := ch.Apply(stream)
+
+			rx := w.NewRx()
+			ok := false
+			for _, f := range feed(rx, warped, 4800) {
+				if bytes.Equal(f, sent) {
+					ok = true
+				}
+			}
+			if !ok {
+				t.Errorf("a %d-byte frame at %+.0f ppm did not decode; the header "+
+					"window has stopped following the clock estimate", size, ppm)
+			}
+		}
+	}
+}

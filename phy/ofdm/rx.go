@@ -728,7 +728,31 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	h = smoothChannel(h)
 
 	// --- header ---
-	yh := r.fftAt(x, start+3*symLen)
+	//
+	// The header gets the same courtesy the data symbols get, and for the
+	// same reason. Its window sat on the fixed acquisition grid while every
+	// data symbol was nudged onto a measured track, so as the clocks
+	// diverged the header drifted out from under its own channel estimate —
+	// which is measured one and a half symbols earlier, on the reference
+	// pair. Past about 2000 ppm the residual phase ramp across the carriers
+	// broke the header CRC while acquisition, CFO and reference SNR were all
+	// healthy: 17.4 dB and hdrOK=false, the whole frame lost at the one
+	// symbol nothing was tracking.
+	//
+	// The correction is the drift between the reference pair's centre and
+	// the header, taken from the estimate the reference pair has just
+	// produced. It only has to land inside the tolerance, which measured
+	// about seven samples wide; what matters is that it grows with the
+	// offset instead of staying at zero. The negation is ppmCoarse's own
+	// sign convention against this window, established by measuring which
+	// nudges decode at a known offset rather than by reasoning about it.
+	//
+	// Measured effect, both signs, QAM16-1/2: short frames went from failing
+	// past 2000 ppm to decoding at 5000, long 32-block frames from 2000 to
+	// 3000, where the data-symbol model becomes the binding limit instead.
+	// The bench host's worst measured pacing is about 1800.
+	hdrNudge := int(math.Round(-r.ppmCoarse / 1e6 * 1.5 * symLen))
+	yh := r.fftAt(x, start+3*symLen+hdrNudge)
 	if yh == nil {
 		return nil
 	}
