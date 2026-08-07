@@ -16,6 +16,7 @@ import (
 	"sterna/phy/ofdm"
 
 	"sterna/channel"
+	"sterna/wire"
 )
 
 // A station is one end's complete stack — modem, radio, session — on one end
@@ -121,6 +122,20 @@ func (d *keyedDevice) Play(samples []int16) error {
 	return d.Device.Play(samples)
 }
 
+// dataFrameOverhead is what a data frame costs before any host bytes: the
+// link layer hands the modem an encoded wire frame, not a raw payload, so a
+// station configured for the modem's full MaxPayload builds a PDU the
+// waveform refuses. cmd/sterna subtracts exactly this, and a harness that
+// did not would be a friendlier channel than the real one.
+func dataFrameOverhead(t *testing.T) int {
+	t.Helper()
+	empty, err := (&wire.Frame{Type: wire.TypeData, Version: wire.Version}).Encode()
+	if err != nil {
+		t.Fatalf("encoding an empty data frame: %v", err)
+	}
+	return len(empty)
+}
+
 type station struct {
 	call   string
 	radio  *radio.Radio
@@ -140,7 +155,7 @@ type station struct {
 // here. 0.05 keeps it real (a transmitting peer reads far above it, the floor
 // far below) while skipping the settling wait.
 func newStation(t *testing.T, call, mode string, dev audio.Device,
-	mut func(*radio.Config, *arq.Config), measured bool) *station {
+	mut func(*radio.Config, *arq.Config, *ofdm.Waveform), measured bool) *station {
 	t.Helper()
 
 	modem, err := ofdm.NewWaveform(mode)
@@ -158,17 +173,22 @@ func newStation(t *testing.T, call, mode string, dev audio.Device,
 
 	lcfg := arq.DefaultConfig()
 	lcfg.MyCall = call
-	lcfg.MaxPayload = modem.MaxPayload()
 	lcfg.Retries = 4
-	// Derived, never guessed: a reply cannot arrive before the peer has
-	// finished hearing the frame, decoded it, waited out its own carrier
-	// sense and keyed. Two frame airtimes plus four turnarounds is the
-	// design's rule, and it moves automatically with the mode and -blocks.
-	turnaround := rcfg.TXDelay + rcfg.TXTail + rcfg.SlotTime
-	lcfg.AckTimeout = 2*modem.FrameDuration(modem.MaxPayload()) + 4*turnaround
 
 	if mut != nil {
-		mut(&rcfg, &lcfg)
+		mut(&rcfg, &lcfg, modem)
+	}
+
+	// Derived after mut, never guessed, so a test that lengthens the frame
+	// gets a timeout that matches it. A reply cannot arrive before the peer
+	// has finished hearing the frame, decoded it, waited out its own carrier
+	// sense and keyed: two frame airtimes plus four turnarounds.
+	if lcfg.MaxPayload == 0 {
+		lcfg.MaxPayload = modem.MaxPayload() - dataFrameOverhead(t)
+	}
+	if lcfg.AckTimeout == arq.DefaultConfig().AckTimeout {
+		turnaround := rcfg.TXDelay + rcfg.TXTail + rcfg.SlotTime
+		lcfg.AckTimeout = 2*modem.FrameDuration(lcfg.MaxPayload) + 4*turnaround
 	}
 
 	k := &seqKeyer{}

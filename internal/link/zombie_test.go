@@ -7,6 +7,7 @@ import (
 
 	"sterna/internal/arq"
 	"sterna/internal/radio"
+	"sterna/phy/ofdm"
 	"sterna/wire"
 )
 
@@ -135,7 +136,7 @@ func TestTornDownSessionStopsBeaconing(t *testing.T) {
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)
 
-	shortID := func(_ *radio.Config, l *arq.Config) { l.IDInterval = 3 * time.Second }
+	shortID := func(_ *radio.Config, l *arq.Config, _ *ofdm.Waveform) { l.IDInterval = 3 * time.Second }
 	a := newStation(t, "TESTA", sessionMode, c.A(), shortID, false)
 	b := newStation(t, "TESTB", sessionMode, c.B(), shortID, false)
 	c.Start(ctx)
