@@ -39,11 +39,15 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
+ADAPT=${ADAPT:-0}     # 1 turns on retry-driven rate control at BOTH ends; the
+                      # configured mode becomes the ceiling, not the promise
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
 # Every run records under its own name. A fixed /tmp/xfer-rx.wav meant each
 # run destroyed the previous run's evidence, and the recording that would have
 # explained one failed run was overwritten by the run that came after it.
+ADAPTFLAG=""
+[ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt"
 STAMP=$(date +%Y%m%d-%H%M%S)
 RXWAV=/tmp/xfer-rx-$STAMP.wav
 TXWAV=/tmp/xfer-tx-$STAMP.wav
@@ -117,7 +121,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 
 # --- both modems up ----------------------------------------------------------
-rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS \
+rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS $ADAPTFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
@@ -126,7 +130,7 @@ RX_SSH=$!
 # receiver leaves the more likely failure with no audio to examine. That cost a
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
-rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS \
+rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS $ADAPTFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
