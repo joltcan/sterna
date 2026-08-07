@@ -252,8 +252,16 @@ type Channel struct {
 	elapsed   float64 // seconds, for drift
 	burstLeft int
 
-	hilb *hilbert  // built on first use; only a frequency shift needs one
-	res  resampler // clock-offset read position, carried across chunks
+	// One transformer per user, built on first use. They were a single
+	// shared field, and with both impairments configured each chunk ran two
+	// process calls through it: the history the frequency offset saw on the
+	// next chunk was the tail of the phase-noise-rotated signal, not of its
+	// own input, so every chunk boundary carried a discontinuity. Latent
+	// until something turned both on at once, and it would have looked like
+	// an impairment rather than a bug.
+	hilbOffset *hilbert
+	hilbPhase  *hilbert
+	res        resampler // clock-offset read position, carried across chunks
 }
 
 // New builds a channel. sampleRate is needed for the frequency-domain
@@ -369,8 +377,8 @@ func (c *Channel) Apply(in []int16) []int16 {
 // wrong would make the knob quietly weaker than it claims. TestPhaseNoise
 // measures the delivered deviation rather than trusting this arithmetic.
 func (c *Channel) applyPhaseNoise(x []float64) {
-	if c.hilb == nil {
-		c.hilb = newHilbert(hilbertLen)
+	if c.hilbPhase == nil {
+		c.hilbPhase = newHilbert(hilbertLen)
 	}
 	corner := c.cfg.PhaseNoiseCornerHz
 	if corner <= 0 {
@@ -383,7 +391,7 @@ func (c *Channel) applyPhaseNoise(x []float64) {
 	gain := math.Sqrt((1 + a) / (1 - a))
 	sigma := c.cfg.PhaseNoiseDegRMS * math.Pi / 180
 
-	re, im := c.hilb.process(x)
+	re, im := c.hilbPhase.process(x)
 	for i := range x {
 		c.pnState = a*c.pnState + (1-a)*c.rng.NormFloat64()*gain
 		th := c.pnState * sigma
@@ -615,10 +623,10 @@ func (c *Channel) applyDistortion(x []float64) {
 //
 //	Re{ (x + j*H{x}) * e^(j*theta) } = x*cos(theta) - H{x}*sin(theta)
 func (c *Channel) applyFrequencyOffset(x []float64) {
-	if c.hilb == nil {
-		c.hilb = newHilbert(hilbertLen)
+	if c.hilbOffset == nil {
+		c.hilbOffset = newHilbert(hilbertLen)
 	}
-	re, im := c.hilb.process(x)
+	re, im := c.hilbOffset.process(x)
 	dt := 1.0 / float64(c.sampleRate)
 	for i := range x {
 		f := c.cfg.FreqOffsetHz + c.cfg.FreqDriftHzPerSec*c.elapsed

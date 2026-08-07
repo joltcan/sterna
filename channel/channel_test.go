@@ -429,3 +429,42 @@ func TestPresetsAreOrderedBySeverity(t *testing.T) {
 		last = snr
 	}
 }
+
+// Two impairments both need the analytic signal, and for a while they shared
+// one transformer. Each chunk then ran two process calls through it, so the
+// history the frequency offset saw on the next chunk was the tail of the
+// phase-noise-rotated signal rather than of its own input — a discontinuity at
+// every chunk boundary, invisible until a configuration turned both on, and
+// then indistinguishable from a channel effect.
+//
+// Chunk-invariance is the property that catches it: with one transformer the
+// chunked run diverges from the one-shot run, with two it does not.
+func TestFrequencyOffsetAndPhaseNoiseDoNotShareState(t *testing.T) {
+	cfg := Config{
+		FreqOffsetHz: 12, PhaseNoiseDegRMS: 4, PhaseNoiseCornerHz: 30,
+		NoNoise: true, Seed: 5,
+	}
+	const total = 24000
+	in := tone(total, 1500, 0.5)
+
+	oneShot := New(cfg, rate).Apply(in)
+	c := New(cfg, rate)
+	var got []int16
+	for i := 0; i < total; i += 1024 {
+		hi := i + 1024
+		if hi > total {
+			hi = total
+		}
+		got = append(got, c.Apply(in[i:hi])...)
+	}
+	if len(got) != len(oneShot) {
+		t.Fatalf("chunked delivered %d samples, one-shot %d", len(got), len(oneShot))
+	}
+	for i := range got {
+		if got[i] != oneShot[i] {
+			t.Fatalf("chunked and one-shot diverge at sample %d (%d vs %d): the two "+
+				"analytic-signal users are sharing history again",
+				i, got[i], oneShot[i])
+		}
+	}
+}
