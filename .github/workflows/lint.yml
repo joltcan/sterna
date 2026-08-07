@@ -1,9 +1,9 @@
 name: Lint
 
+# Manual-only while the project is private, to conserve Actions minutes.
+# Run the checks locally; dispatch by hand when a second opinion is wanted.
+# Restore the push/pull_request triggers when the project goes public.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:

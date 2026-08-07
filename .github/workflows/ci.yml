@@ -1,9 +1,11 @@
 name: CI
 
+# Manual-only while the project is private: the free Actions minutes are
+# few and this matrix is expensive (macOS bills 10x, Windows 2x). Run
+# `make check` and golangci-lint locally instead; dispatch this by hand
+# before a release or when a platform-specific change needs proving.
+# Restore the push/pull_request triggers when the project goes public.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
