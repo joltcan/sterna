@@ -812,7 +812,22 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	}
 	beta, alpha := 0.0, 0.0
 	var track []float64
-	if nsym >= 6 {
+	// Two points are enough for a slope, and frames too short for a good fit
+	// are exactly the frames that cannot afford to go without one. This gate
+	// was nsym >= 6, on the theory that short frames span too little time to
+	// accumulate drift worth modelling. The bench disproved it: QAM16-1/2
+	// packs every frame up to 32 bytes into nsym=4, and at the +1500 ppm the
+	// new host's playback timebase actually slews, four untracked symbols
+	// walk the FFT window several samples off the symbol — the lone block
+	// fails CRC while every long frame on the same channel decodes, because
+	// long frames get the very model short ones were denied. Measured cliff:
+	// ~1000-1300 ppm depending on the burst; the session's acknowledgements
+	// died at +1500 while its sub-900-ppm control frames survived. A 4-point
+	// Theil-Sen is noisy (~25% on the slope), but the pass-2 window only
+	// needs the model within a couple of samples, and the residual switch
+	// below still applies. The acquisition stage itself gives out near
+	// +-2000 ppm, so this model is no longer the binding limit.
+	if nsym >= 2 {
 		beta, alpha = theilSen(tx, ty)
 		// The line assumes the two sample clocks differ by a constant ratio,
 		// and real capture chains break that assumption. Measured on a bench

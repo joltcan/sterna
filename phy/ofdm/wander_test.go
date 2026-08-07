@@ -244,3 +244,70 @@ func TestMacBookCaptureDecodes(t *testing.T) {
 			"loop landed, 1 without it — the pass-1 window has stopped following", data)
 	}
 }
+
+// A 13-byte acknowledgement at QAM16-1/2 is four data symbols, which until
+// 2026-08-07 was below the timing model's nsym gate — so a host whose
+// playback timebase slews past ~1000 ppm killed every ack while the long
+// data frames it was acknowledging sailed through on their tracked model.
+// That asymmetry wedged real transfers: data delivered, acks dead, link
+// lost. The synthetic reproduction of the bench capture's +1500 ppm.
+func TestShortFrameSurvivesHostPacing(t *testing.T) {
+	w, err := NewWaveform("QAM16-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := payload(13, 47)
+	burst, err := w.Modulate(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ppm := range []float64{1500, -1500} {
+		ch := channel.New(channel.Config{NoNoise: true, ClockPPM: ppm}, sampleRate)
+		var stream []int16
+		stream = append(stream, make([]int16, sampleRate)...)
+		stream = append(stream, burst...)
+		stream = append(stream, make([]int16, sampleRate)...)
+		warped := ch.Apply(stream)
+
+		rx := w.NewRx()
+		ok := false
+		for _, f := range feed(rx, warped, 4800) {
+			if bytes.Equal(f, sent) {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("a 13-byte frame at %+.0f ppm did not decode; frames "+
+				"under six symbols have lost their timing model again", ppm)
+		}
+	}
+}
+
+// The real thing: the laptop's capture of the 2026-08-07 session whose two
+// acknowledgements arrived at -15 dBFS, 26 dB over the floor, and decoded
+// nowhere. Four control frames decode on any build; the two acks and the
+// closing DISC need the short-frame timing model.
+func TestAckSessionCaptureDecodes(t *testing.T) {
+	const path = "../../debug/ofdm-ack-undecodable-session-20260807.wav"
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("capture not present; see evidence/README.md")
+	}
+	if testing.Short() {
+		t.Skip("212 s of audio through the demodulator")
+	}
+	samples, err := readWAVForTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, werr := NewWaveform("QAM16-1/2")
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	rx := w.NewRx()
+	frames := len(feed(rx, samples, 4800))
+	if frames < 7 {
+		t.Fatalf("decoded %d frames from the capture; 7 with the short-frame "+
+			"timing model, 4 without it — nsym<6 frames have lost their model again", frames)
+	}
+}
