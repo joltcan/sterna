@@ -1,0 +1,381 @@
+package link
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"sterna/internal/arq"
+	"sterna/internal/audio"
+	"sterna/internal/bench"
+	"sterna/internal/radio"
+	"sterna/phy/ofdm"
+
+	"sterna/channel"
+)
+
+// A station is one end's complete stack — modem, radio, session — on one end
+// of the cable. Session tests build two and let them talk; nothing between
+// them is faked, which is the whole point: every bench failure this harness
+// exists for lived in the seams a frame-level fake cuts away.
+
+// seqKeyer is a ptt.Keyer that records what it was asked to do and when.
+//
+// keyedDevice below consults it on every Play, so the ordering the radio
+// promises — audio only ever leaves a keyed transmitter — is enforced on
+// every transmission of every session test, not just where someone
+// remembered to check.
+type seqKeyer struct {
+	mu     sync.Mutex
+	keys   []time.Time
+	unkeys []time.Time
+	on     bool
+}
+
+func (k *seqKeyer) Key() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.on = true
+	k.keys = append(k.keys, time.Now())
+	return nil
+}
+
+func (k *seqKeyer) Unkey() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.on = false
+	k.unkeys = append(k.unkeys, time.Now())
+	return nil
+}
+
+func (k *seqKeyer) Close() error   { return nil }
+func (k *seqKeyer) String() string { return "test keyer" }
+
+func (k *seqKeyer) keyed() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.on
+}
+
+// counts reports how many times the transmitter was keyed and unkeyed. A
+// station that says it replied but never keyed is a different fault from one
+// that keyed into a dead path — the silent-ack case needs both told apart.
+func (k *seqKeyer) counts() (keys, unkeys int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.keys), len(k.unkeys)
+}
+
+// eventLog drains the session's event channel on its own goroutine and keeps
+// everything. Draining eagerly is not optional: EventData is a blocking emit,
+// so a test that only reads events when it happens to look would wedge the
+// session loop it is trying to observe.
+type eventLog struct {
+	mu     sync.Mutex
+	events []arq.Event
+	data   []byte
+}
+
+func (l *eventLog) drain(ch <-chan arq.Event) {
+	for ev := range ch {
+		l.mu.Lock()
+		l.events = append(l.events, ev)
+		if ev.Kind == arq.EventData {
+			l.data = append(l.data, ev.Data...)
+		}
+		l.mu.Unlock()
+	}
+}
+
+func (l *eventLog) snapshot() []arq.Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]arq.Event(nil), l.events...)
+}
+
+func (l *eventLog) received() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]byte(nil), l.data...)
+}
+
+// keyedDevice fails the test if audio ever reaches the cable while PTT is
+// down. On a real station that is not a cosmetic ordering question: audio
+// sent before the PA is up is audio nobody hears, and it is exactly the kind
+// of regression that looks like a decode problem at the far end.
+type keyedDevice struct {
+	audio.Device
+	t     *testing.T
+	call  string
+	keyer *seqKeyer
+}
+
+func (d *keyedDevice) Play(samples []int16) error {
+	if !d.keyer.keyed() {
+		d.t.Errorf("%s: %d samples reached the cable with PTT down", d.call, len(samples))
+	}
+	return d.Device.Play(samples)
+}
+
+type station struct {
+	call   string
+	radio  *radio.Radio
+	sess   *arq.Session
+	modem  *ofdm.Waveform
+	keyer  *seqKeyer
+	events *eventLog
+}
+
+// newStation wires a full stack onto dev and starts it. mut may adjust either
+// config before anything is built; measured=true leaves BusyThreshold zero so
+// the squelch learns the cable's floor exactly as it does on hardware, which
+// costs about two seconds of settling.
+//
+// The alternative — a threshold of 1.0 and no capture, as the radio's own unit
+// tests use — would disable carrier sense, and carrier sense is under test
+// here. 0.05 keeps it real (a transmitting peer reads far above it, the floor
+// far below) while skipping the settling wait.
+func newStation(t *testing.T, call, mode string, dev audio.Device,
+	mut func(*radio.Config, *arq.Config), measured bool) *station {
+	t.Helper()
+
+	modem, err := ofdm.NewWaveform(mode)
+	if err != nil {
+		t.Fatalf("%s: %v", call, err)
+	}
+
+	rcfg := radio.DefaultConfig()
+	rcfg.TXDelay = 20 * time.Millisecond
+	rcfg.TXTail = 20 * time.Millisecond
+	rcfg.SlotTime = 20 * time.Millisecond
+	if !measured {
+		rcfg.BusyThreshold = 0.05
+	}
+
+	lcfg := arq.DefaultConfig()
+	lcfg.MyCall = call
+	lcfg.MaxPayload = modem.MaxPayload()
+	lcfg.Retries = 4
+	// Derived, never guessed: a reply cannot arrive before the peer has
+	// finished hearing the frame, decoded it, waited out its own carrier
+	// sense and keyed. Two frame airtimes plus four turnarounds is the
+	// design's rule, and it moves automatically with the mode and -blocks.
+	turnaround := rcfg.TXDelay + rcfg.TXTail + rcfg.SlotTime
+	lcfg.AckTimeout = 2*modem.FrameDuration(modem.MaxPayload()) + 4*turnaround
+
+	if mut != nil {
+		mut(&rcfg, &lcfg)
+	}
+
+	k := &seqKeyer{}
+	rad := radio.New(rcfg, &keyedDevice{Device: dev, t: t, call: call, keyer: k}, k, modem, nil)
+	sess, err := arq.New(lcfg, rad)
+	if err != nil {
+		t.Fatalf("%s: %v", call, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := rad.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("%s: %v", call, err)
+	}
+	log := &eventLog{}
+	go log.drain(sess.Events())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = sess.Run(ctx) }()
+
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: session did not stop within 10s of cancellation", call)
+		}
+		_ = rad.Close()
+	})
+
+	return &station{call: call, radio: rad, sess: sess, modem: modem, keyer: k, events: log}
+}
+
+// await waits for one event kind, polling rather than reading the channel:
+// the event log's drain goroutine owns that channel, and it has to, because
+// a blocked emit stalls the session loop.
+//
+// On expiry it dumps both stations' state before failing. A timeout that
+// prints only a deadline tells you nothing about which of the two ends went
+// quiet, and that is the whole question.
+func (s *station) await(t *testing.T, k arq.EventKind, within time.Duration) arq.Event {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		for _, ev := range s.events.snapshot() {
+			if ev.Kind == k {
+				return ev
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: no %s event within %v\n%s", s.call, eventName(k), within, s.diagnose())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// diagnose describes what this station believes about itself and the channel.
+func (s *station) diagnose() string {
+	floor, threshold, ready := s.radio.Squelch()
+	keys, unkeys := s.keyer.counts()
+	kinds := map[arq.EventKind]int{}
+	for _, ev := range s.events.snapshot() {
+		kinds[ev.Kind]++
+	}
+	var seen string
+	for k, n := range kinds {
+		seen += fmt.Sprintf(" %s=%d", eventName(k), n)
+	}
+	if seen == "" {
+		seen = " none"
+	}
+	return fmt.Sprintf("  %s: state=%s outbound=%d busy=%v level=%.5f "+
+		"floor=%.5f threshold=%.5f squelch_ready=%v keyed=%d unkeyed=%d events:%s",
+		s.call, s.sess.State(), s.sess.Outbound(), s.radio.Busy(), s.radio.Level(),
+		floor, threshold, ready, keys, unkeys, seen)
+}
+
+func eventName(k arq.EventKind) string {
+	switch k {
+	case arq.EventConnected:
+		return "CONNECTED"
+	case arq.EventDisconnected:
+		return "DISCONNECTED"
+	case arq.EventData:
+		return "DATA"
+	case arq.EventBusy:
+		return "BUSY"
+	case arq.EventStatus:
+		return "STATUS"
+	case arq.EventPending:
+		return "PENDING"
+	case arq.EventCancelPending:
+		return "CANCELPENDING"
+	}
+	return fmt.Sprintf("kind(%d)", int(k))
+}
+
+// waitClear waits until this station's squelch has settled and the channel is
+// quiet — the in-process form of xfer-link.sh's "waiting for both squelches to
+// settle", and load-bearing for the same reason: an unmeasured floor counts as
+// busy, so a test that transmits before this returns is blocked by its own
+// carrier sense and reads as a dead link.
+func (s *station) waitClear(t *testing.T, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		if _, _, ready := s.radio.Squelch(); ready && !s.radio.Busy() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: channel never went clear within %v\n%s", s.call, within, s.diagnose())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// evidenceOnFailure saves the cable's four streams when a test fails, so a
+// session failure can be re-decoded offline exactly as a bench capture is.
+// LINK_KEEP_WAV=1 keeps them from a passing run too.
+func evidenceOnFailure(t *testing.T, c *Cable) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() && os.Getenv("LINK_KEEP_WAV") != "1" {
+			return
+		}
+		dir := filepath.Join("..", "..", "debug", "link", t.Name())
+		if err := c.SaveEvidence(dir); err != nil {
+			t.Logf("could not save evidence: %v", err)
+			return
+		}
+		t.Logf("evidence written to %s", dir)
+	})
+}
+
+// requireQuiet fails the test if the cable dropped capture chunks. Every
+// session test calls it before believing any other number: a dropped chunk is
+// a hole in the received audio, so a run with overruns has measured the test
+// machine, not the modem. Same doctrine as the bench scripts, which refuse to
+// print a number when a precondition fails.
+func requireQuiet(t *testing.T, c *Cable) {
+	t.Helper()
+	if ov := c.Stats().Overruns; ov[EndA] != 0 || ov[EndB] != 0 {
+		t.Fatalf("cable dropped capture chunks (A=%d B=%d): this run measured the "+
+			"machine, not the modem, and its verdict is void", ov[EndA], ov[EndB])
+	}
+}
+
+var (
+	realtimeOnce sync.Once
+	realtimeWhy  string
+)
+
+// requireRealtime skips when this machine cannot demodulate comfortably
+// faster than real time. The cable runs at real time by design, so a host
+// that decodes slower than the audio arrives falls behind and stays behind —
+// which surfaces as capture overruns and reads like a modem fault. Measured
+// once per process, the same way the station capability is measured.
+func requireRealtime(t *testing.T) {
+	t.Helper()
+	realtimeOnce.Do(func() {
+		w, err := ofdm.NewWaveform("QPSK-3/4")
+		if err != nil {
+			realtimeWhy = "could not build a modem to measure with: " + err.Error()
+			return
+		}
+		worst := 0.0
+		for i, r := range bench.Measure(w, []int{w.MaxPayload()}, 3) {
+			if !r.Decoded {
+				realtimeWhy = "the measurement frame did not decode on this machine"
+				return
+			}
+			if i == 0 || r.RealTimeFactor < worst {
+				worst = r.RealTimeFactor
+			}
+		}
+		if worst < 2 {
+			realtimeWhy = fmt.Sprintf("demodulation runs at %.1fx real time here; "+
+				"the cable runs at real time, so this machine would fall behind and "+
+				"the failures would be its own", worst)
+		}
+	})
+	if realtimeWhy != "" {
+		t.Skip("link: " + realtimeWhy)
+	}
+}
+
+// benchCable is the cable session tests run on: bench-grade wires, a real
+// noise floor at both ends, and 100 ms chunks as ALSA delivers them.
+//
+// channel.Cable's own ClockPPM is dropped deliberately — the cable rejects a
+// per-direction clock, because two independent per-direction offsets can
+// disagree about which crystal is fast, which no bench can. Clocks belong to
+// the stations, where the two directions stay reciprocal.
+func benchCable(t *testing.T, mut func(*Config)) *Cable {
+	t.Helper()
+	wires := channel.Cable
+	wires.ClockPPM = 0
+	cfg := Config{
+		AtoB: wires,
+		BtoA: wires,
+		Seed: 20260807,
+	}
+	if mut != nil {
+		mut(&cfg)
+	}
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
