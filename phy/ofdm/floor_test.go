@@ -4,35 +4,39 @@ import (
 	"testing"
 )
 
-// The reported SNR has a mode-dependent floor, and knowing it is what makes
-// the number usable at all.
+// On a perfect wire the only impairment left is the transmitter's own, and
+// this test pins where it shows up and where it does not.
 //
-// On a perfect wire — no noise, no frequency offset, no clock error — the true
-// signal-to-noise ratio is limited only by 16-bit quantisation, around 90 dB.
-// The receiver reports 26.5 dB for BPSK-1/2 and 39.1 dB for QAM64-3/4. That is
-// the measurement's own floor, not the channel's.
+// No noise, no frequency offset, no clock error: the path adds nothing, and
+// Rx.SNR() — which measures the path, from the difference of two identical
+// reference symbols — correctly reports nothing wrong, pinning at its 60 dB
+// clamp for every mode. The clip-and-refilter in Modulate is still there
+// though, spending in-band EVM to buy peak reduction, and MER sees it because
+// MER is measured on the cells themselves.
 //
-// The consequence is the useful part: **a reading near a mode's floor is
-// saturated and says nothing about the channel; a reading well below it is
-// dominated by the channel and can be believed.** Two link characterisations
-// were published before anyone measured this, and knowing the floors separates
-// them — a BPSK capture reading 24.7 dB against a 26.5 dB floor was saturated
-// and meant nothing, while a QAM16-3/4 capture reading 12.7 dB against a
-// 34.3 dB floor was 22 dB clear of its floor and meant what it said.
+// The floors group by clip threshold, not by constellation: 2.6 for the three
+// modes at 26 dB, 3.0 for the two at 33-34, 3.2 for the three at 36-38. That
+// correspondence is the useful part. **A mode's MER cannot exceed its clip
+// floor however good the channel is, so an MER reading near the floor is
+// saturated and says nothing, while one well below it is dominated by the
+// channel and can be believed.** Two link characterisations were published
+// before anyone measured this; the numbers here are what separate them.
 //
-// This test pins the floors so that a change to the equaliser, the pilot fit or
-// the channel estimate cannot move them silently.
-func TestReportedSNRHasAModeDependentFloor(t *testing.T) {
-	// Measured 2026-08-05. Generous tolerance: the point is to catch a floor
+// This test used to pin the same floors on Rx.SNR(), which is where the old
+// estimator's mode dependence came from — it measured the transmitter and
+// called it the channel. The floors have not moved; only the instrument
+// reporting them has.
+func TestPerfectWireFloorIsTheTransmittersOwnClipping(t *testing.T) {
+	// Measured 2026-08-07. Generous tolerance: the point is to catch a floor
 	// moving by several dB, not to freeze a decimal.
 	want := map[string]float64{
-		"BPSK-1/2":   26.5,
-		"QPSK-1/2":   26.7,
-		"QPSK-3/4":   27.2,
-		"QAM16-1/2":  34.3,
-		"QAM16-3/4":  34.3,
-		"QAM64-1/2":  36.3,
-		"QAM64-3/4":  39.1,
+		"BPSK-1/2":   26.0,
+		"QPSK-1/2":   26.0,
+		"QPSK-3/4":   26.4,
+		"QAM16-1/2":  33.2,
+		"QAM16-3/4":  34.4,
+		"QAM64-1/2":  36.1,
+		"QAM64-3/4":  38.1,
 		"QAM256-3/4": 36.3,
 	}
 	for _, md := range Modes {
@@ -40,7 +44,7 @@ func TestReportedSNRHasAModeDependentFloor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sum float64
+		var mer, snr float64
 		n := 0
 		for i := 0; i < 5; i++ {
 			p := payload(w.MaxPayload()-13, int64(i))
@@ -54,7 +58,14 @@ func TestReportedSNRHasAModeDependentFloor(t *testing.T) {
 			s = append(s, make([]int16, sampleRate/2)...)
 			rx := w.NewRx()
 			if got := rx.Process(s); len(got) > 0 {
-				sum += rx.SNR()
+				var acc float64
+				cells := 0
+				for _, v := range rx.MER() {
+					acc += v
+					cells++
+				}
+				mer += acc / float64(cells)
+				snr += rx.SNR()
 				n++
 			}
 		}
@@ -62,12 +73,21 @@ func TestReportedSNRHasAModeDependentFloor(t *testing.T) {
 			t.Errorf("%s did not decode on a perfect wire", md.Name)
 			continue
 		}
-		got := sum / float64(n)
-		t.Logf("%-12s floor %.1f dB", md.Name, got)
-		if d := got - want[md.Name]; d > 3 || d < -3 {
-			t.Errorf("%s floor moved: %.1f dB, was %.1f — if this is an improvement, "+
-				"update the table and re-read anything derived from SNR()",
-				md.Name, got, want[md.Name])
+		mer /= float64(n)
+		snr /= float64(n)
+		t.Logf("%-12s MER floor %.1f dB, SNR %.1f dB", md.Name, mer, snr)
+		if d := mer - want[md.Name]; d > 3 || d < -3 {
+			t.Errorf("%s clip floor moved: MER %.1f dB, was %.1f — if this is an "+
+				"improvement, update the table and re-read anything derived from it",
+				md.Name, mer, want[md.Name])
 		}
+		// SNR is logged here and deliberately not asserted. On a noiseless
+		// wire the two reference symbols are bit-identical samples, so their
+		// difference is exactly zero and the reading pins at the ceiling
+		// nvFloor sets for every mode alike — which would test that constant
+		// and nothing else. The property that matters, that SNR measures the
+		// path while MER measures what reached the cells, needs a channel
+		// that actually adds noise, and is asserted in
+		// TestSNRAndMERMeasureDifferentThings.
 	}
 }

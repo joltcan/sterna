@@ -9,9 +9,10 @@ import "log/slog"
 // faster mode wins by 20-25%, below it the more robust mode wins by up to an
 // order of magnitude. First-try success is exactly what the session already
 // learns from each group's first acknowledgement, so the controller needs no
-// channel estimator at all — which matters, because the SNR estimate is
-// currently untrustworthy and a controller fed by a broken instrument is
-// worse than none.
+// channel estimator at all. It observes the thing it is trying to optimise
+// rather than a proxy for it, and it keeps working where the estimator runs
+// out: the phy measures SNR over the 43 ms of reference symbols at the head
+// of a burst, so a path that fades within the frame is invisible to it.
 //
 // The ACK stays a measurement, never a command (the EGPRS-grounded decision
 // of research part VII): the *transmitting* station observes its own

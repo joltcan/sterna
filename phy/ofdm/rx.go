@@ -44,6 +44,13 @@ var rxDebug = false
 // the burst to be loud.
 const burstThreshold = 20.0
 
+// nvFloor is the smallest noise variance any estimator here will report, which
+// caps a reported SNR at 60 dB. Nothing on air is that quiet; the floor exists
+// because the simulator's noiseless wire really does leave a residual of zero,
+// and because a zero divisor in the LLR scaling would produce NaNs rather than
+// confident bits.
+const nvFloor = 1e-6
+
 // BlockStatus reports which blocks of the last frame verified, which is what a
 // selective-repeat ARQ needs.
 type BlockStatus struct {
@@ -89,10 +96,32 @@ func (r *Rx) Level() float64 { return r.level }
 func (r *Rx) Reset() { r.buf = nil; r.done = 0 }
 
 // MER returns per-carrier modulation error ratio in dB for the last frame.
-// The rate ladder reads this to decide whether to climb.
+// This is what actually landed on the cells — channel noise plus the
+// transmitter's own clip distortion plus any residual timing or phase error —
+// so it is the number to read when asking whether *this* mode is working.
+// It is not a property of the path: a mode with a tighter clip threshold
+// measures worse on an identical channel. For that, read SNR.
 func (r *Rx) MER() []float64 { return r.mer }
 
-// SNR returns the mean post-equalisation SNR in dB for the last frame.
+// SNR returns the signal-to-noise ratio of the path in dB for the last frame,
+// measured in the occupied bandwidth — equivalently, per-subcarrier Es/N0,
+// which is the same quantity because the subcarriers tile the occupied band.
+//
+// A simulator that spreads its noise over the whole 24 kHz sample band is
+// stating a different quantity, lower by 10*log10(fftN/(2*nCar)) = 10.1 dB.
+// On a real FM audio path the noise arrives already band-limited to roughly
+// 300-3000 Hz and the two conventions differ by well under a decibel, so this
+// is the definition worth reporting to the far end. Anything that compares
+// against a wideband figure has to convert.
+//
+// Two limits, both measured, neither of them fatal for what this is used
+// for. It saturates near 60 dB, where the noise variance hits nvFloor — far
+// above anything an audio path delivers, but it means a reading of 60 is
+// "cleaner than this can tell you" rather than a number. And it loses its
+// mode-independence under an uncorrected carrier offset: at 8 Hz the spread
+// across constellations reaches ~2 dB. The CFO loop normally leaves far less
+// than that, and a station carrying 8 Hz of residual offset has a problem
+// this reading is not the way to find.
 func (r *Rx) SNR() float64 { return r.snrDB }
 
 // ClockPPM returns the tracked sample-clock offset of the last frame.
@@ -727,6 +756,12 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	}
 	h = smoothChannel(h)
 
+	// link SNR, measured here because this is the last point at which the
+	// receiver holds two received copies of one known signal. See
+	// refPairNoise. A frame is never dropped for a failed measurement: the
+	// reported number is a diagnostic, the payload is the job.
+	linkNV, okNV := refPairNoise(y1, y2, h, sl)
+
 	// --- header ---
 	//
 	// The header gets the same courtesy the data symbols get, and for the
@@ -763,8 +798,8 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		rn += real(e)*real(e) + imag(e)*imag(e)
 	}
 	rn /= float64(nCar)
-	if rn < 1e-6 {
-		rn = 1e-6
+	if rn < nvFloor {
+		rn = nvFloor
 	}
 	mode, length, ok := decodeHeader(yh, h, rn)
 	if rxDebug {
@@ -900,8 +935,6 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	grid := make([]float64, nsym*per)
 	merNum := make([]float64, nCar)
 	merDen := make([]float64, nCar)
-	var snrAcc float64
-	var snrN int
 
 	for s := 0; s < nsym; s++ {
 		model := alpha + beta*float64(s)
@@ -921,8 +954,6 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		if !ok {
 			return nil
 		}
-		snrAcc += nv
-		snrN++
 		di := 0
 		for i := 0; i < nCar; i++ {
 			c := y[i] / h[i] * cmplx.Exp(complex(0, -(slUse*float64(carLo+i)+ic))) / gain
@@ -949,11 +980,16 @@ func (r *Rx) demod(x []float64, start int) []byte {
 			r.mer[i] = -10 * math.Log10(merNum[i]/merDen[i])
 		}
 	}
-	if snrN > 0 {
-		// Arithmetic mean of the noise, not the harmonic mean of the SNR: with
-		// an envelope null every 25 ms the per-symbol SNR varies enormously,
-		// and averaging 1/nv would report the good symbols and hide the rest.
-		r.snrDB = -10 * math.Log10(snrAcc/float64(snrN))
+	// The reported SNR is the reference-pair measurement, not the mean of the
+	// per-symbol pilot residual this used to average. The pilot residual is a
+	// fine noise variance for weighting a soft decision — it is measured on
+	// cells next to the ones it weights — but it is the wrong thing to publish:
+	// it also contains the transmitter's clip distortion, so it saturates at a
+	// floor set by the mode's own clip threshold and reports a 10 dB spread
+	// across constellations on one unchanged channel. What survives on the data
+	// cells is still reported, per carrier, by MER.
+	if okNV {
+		r.snrDB = -10 * math.Log10(linkNV)
 	}
 
 	// --- descramble, deinterleave, decode blocks ---
@@ -1076,6 +1112,70 @@ func smoothChannel(h []complex128) []complex128 {
 	return out
 }
 
+// refPairNoise measures the path's noise variance from the two reference
+// symbols, in units of mean received cell power — so -10*log10 of it is the
+// signal-to-noise ratio in the occupied band.
+//
+// Modulate builds the reference symbol once and appends the same 1044 samples
+// twice, so subtracting one received copy from the other cancels the signal
+// exactly. That is the whole point: the difference needs no channel estimate,
+// no constellation and no hard decisions, so it is the same measurement
+// whatever mode is riding on the frame. The pilot residual it replaces could
+// not be, because it is taken through the data symbols and therefore carries
+// the transmitter's mode-dependent clip distortion with it.
+//
+// Two things have to come out of the difference before what is left is noise.
+// The two sample clocks disagree, which puts a phase ramp across the carriers
+// between one symbol and the next: sl is that ramp, already fitted from this
+// very pair, so reusing it costs nothing. Removing it is not optional. On a
+// 28.1 dB channel a scalar fit alone reads 27.5 dB at 200 ppm, 25.1 at 600,
+// 22.3 at 1000 — the new bench host's real playback pacing — and 19.4 at 1500;
+// with the ramp out it reads 27.9 to 28.1 at every one of them. What remains
+// is one complex gain, which absorbs residual carrier offset (a whole symbol
+// of it, 2.7 radians at 20 Hz) and any level change, and is fitted here by
+// least squares.
+//
+// The survivor is n2 - g*n1, variance (1+|g|^2)*sigma^2 per carrier, summed
+// over nCar carriers less the one complex parameter just spent. Dividing by
+// the smoothed channel's power puts it in per-cell units; h's own noise
+// inflates that denominator by about nv/26 — under 0.05 dB at any SNR this
+// waveform decodes at — because it is averaged over two symbols and then over
+// thirteen carriers.
+//
+// It is deliberately blind to the transmitter's clip distortion, which is
+// identical in both copies and cancels. That is the right call for a number
+// whose job is to describe the path and to mean the same thing at both ends of
+// a link running different modes; MER reports what actually reached the cells.
+func refPairNoise(y1, y2, h []complex128, sl float64) (float64, bool) {
+	z := make([]complex128, nCar)
+	var gnum complex128
+	var gden float64
+	for i := 0; i < nCar; i++ {
+		z[i] = y2[i] * cmplx.Exp(complex(0, -sl*float64(carLo+i)))
+		gnum += z[i] * cmplx.Conj(y1[i])
+		gden += real(y1[i])*real(y1[i]) + imag(y1[i])*imag(y1[i])
+	}
+	if gden <= 0 {
+		return 0, false
+	}
+	g := gnum / complex(gden, 0)
+	gg := real(g)*real(g) + imag(g)*imag(g)
+	var dn, sig float64
+	for i := 0; i < nCar; i++ {
+		e := z[i] - g*y1[i]
+		dn += real(e)*real(e) + imag(e)*imag(e)
+		sig += real(h[i])*real(h[i]) + imag(h[i])*imag(h[i])
+	}
+	if sig <= 0 {
+		return 0, false
+	}
+	nv := dn * float64(nCar) / ((1 + gg) * float64(nCar-1) * sig)
+	if nv < nvFloor {
+		nv = nvFloor
+	}
+	return nv, true
+}
+
 // pilotFit measures the phase ramp (sample-timing error), common phase, gain
 // and residual noise from the pilot carriers of one symbol.
 func pilotFit(y, h []complex128, s int) (sl, ic float64, gain complex128, nv float64, ok bool) {
@@ -1137,9 +1237,24 @@ func pilotGain(pk []float64, e []complex128, sl, ic float64) (complex128, float6
 		c := e[j]*cmplx.Exp(complex(0, -(sl*pk[j]+ic)))/gain - 1
 		nv += real(c)*real(c) + imag(c)*imag(c)
 	}
+	// Divided by len(e), which is one short of the unbiased estimator: gain is
+	// the complex mean of these same pilots, so one complex parameter has
+	// already been fitted to the data this residual is measured over and the
+	// unbiased divisor would be len(e)-1, understating the noise by
+	// 10*log10(8/7) = 0.58 dB.
+	//
+	// The biased divisor is kept deliberately. Since the reported SNR moved to
+	// refPairNoise this value has exactly one consumer — cellLLR — where it is
+	// a weight, not a measurement, and correctness of the weight is judged by
+	// what decodes. Viterbi's metric is scale-invariant in principle, but the
+	// LLRs are clamped at +-40, so scaling them by 8/7 is algebraically a
+	// looser clamp and it is not free: over 88,760 paired trials the change
+	// moved four block decisions and lost two frames that had verified, with
+	// nothing recovered in the other direction. A measurement nobody publishes
+	// is not worth two frames.
 	nv /= float64(len(e))
-	if nv < 1e-6 {
-		nv = 1e-6
+	if nv < nvFloor {
+		nv = nvFloor
 	}
 	return gain, nv, true
 }
