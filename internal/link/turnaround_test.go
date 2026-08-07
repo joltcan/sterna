@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"sterna/internal/arq"
+	"sterna/internal/radio"
+	"sterna/phy/ofdm"
 	"sterna/wire"
 )
 
@@ -158,4 +160,211 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 			requireQuiet(t, c)
 		})
 	}
+}
+
+// A collision, provoked on purpose because nothing else here will produce one.
+//
+// Carrier sense exists to make this improbable and is good at it: a station
+// that hears anything above its threshold will not key, and the p-persistent
+// draw scatters the ones that start together. Two stations working a channel
+// normally will not transmit over each other often enough for a test to wait
+// for it, so this one is built: both connected, each handed a Send from its
+// own goroutine at the same instant, at a moment when neither has anything to
+// hear and both carrier-sense checks therefore pass.
+//
+// Two details are what make it a collision rather than two polite transfers,
+// and both were learned by getting them wrong here.
+//
+// The channel has to be genuinely clear at both ends first, which both ends
+// reporting Connected does not mean. The handshake ends with the answering
+// station identifying, and that audio is still crossing the caller's capture
+// latency when the caller's event arrives, so the caller's busy latch is still
+// up. A barrier released there does not produce a collision; it produces one
+// station deferring behind the other, measured here at a second and a half.
+//
+// And the two payloads have to be the same length. Modulation is not free and
+// it sits between Send and the keyer: a station with two frames to build took
+// 800 ms to get from its Send to its key-up on this machine, against the
+// ~200 ms its peer's audio needs to cross the capture latency and raise the
+// busy latch. So unequal payloads make the later station defer, which is
+// carrier sense working, not a collision.
+//
+// What follows is not RF collision. The bench is two cards joined by cables —
+// one transmitter per direction, nothing summed — so neither signal damages
+// the other. The damage is deafness: a keyed station discards everything its
+// card captures, because on most interfaces its own signal leaks back in, so
+// each end simply misses the frame the other sent underneath its own. What
+// does reach it is the tail of that frame, arriving after unkey into a
+// demodulator that was just reset, which is not a decodable frame at all.
+// That is the physics the cable already has, and nothing special-cases it.
+//
+// So the assertion is recovery, not detection: nothing in the stack is
+// supposed to notice a collision, and the acknowledgement machinery is
+// supposed to carry both stations out of it.
+//
+// B is given a longer acknowledgement timeout than A, and that is the finding
+// this test carries rather than a convenience. There is no randomised backoff
+// after a failed ARQ attempt — only p-persistent carrier sense, whose 20 ms
+// slot here (100 ms in the shipping default) cannot separate two stations by a
+// frame's airtime. Two stations with the same retry clock therefore collide,
+// wait the same timeout, and collide again: measured on this cable at five
+// attempts, 40-70 ms apart every time, both sessions torn down with not one
+// byte delivered. Differing timers are what a real pair has and what breaks
+// the tie here — the first station to retry does so while the other is still
+// listening. Whether the protocol should provide that tie-break itself, rather
+// than inheriting it from two operators' configurations, is a maintainer's
+// call and is deliberately not asserted either way.
+func TestSimultaneousTransmitRecoversWithDifferingAckTimers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a collision and both stations' recovery from it, in real-time audio")
+	}
+	requireRealtime(t, sessionMode, 0)
+	c := benchCable(t, nil)
+	evidenceOnFailure(t, c)
+	ctx := testCtx(t)
+
+	// Six frame airtimes against A's derived two-plus-turnarounds. AckTimeout
+	// is documented as having to comfortably exceed one frame and two
+	// turnarounds, not as having to match the far end's, and TXDelay alone
+	// spans an order of magnitude across the interfaces this modem runs on.
+	slowAck := func(_ *radio.Config, l *arq.Config, w *ofdm.Waveform) {
+		l.AckTimeout = 6 * w.FrameDuration(w.MaxPayload())
+	}
+	a := newStation(t, "TESTA", sessionMode, c.A(), nil, false)
+	b := newStation(t, "TESTB", sessionMode, c.B(), slowAck, false)
+	c.Start(ctx)
+	a.waitClear(t, 10*time.Second)
+	b.waitClear(t, 10*time.Second)
+
+	b.sess.SetListen(true)
+	if err := a.sess.Connect("TESTB"); err != nil {
+		t.Fatalf("connect: %v\n%s\n%s", err, a.diagnose(), b.diagnose())
+	}
+	a.await(t, arq.EventConnected, 20*time.Second)
+	b.await(t, arq.EventConnected, 20*time.Second)
+	a.waitClear(t, 20*time.Second)
+	b.waitClear(t, 20*time.Second)
+
+	chunk := a.modem.MaxPayload() - dataFrameOverhead(t)
+	toB := payloadOf(chunk, 'X')
+	toA := payloadOf(chunk, 'Y')
+
+	type outcome struct {
+		who string
+		err error
+	}
+	done := make(chan outcome, 2)
+	release := make(chan struct{})
+	send := func(s *station, data []byte) {
+		go func() {
+			<-release
+			done <- outcome{s.call, s.sess.Send(data)}
+		}()
+	}
+	send(a, toB)
+	send(b, toA)
+
+	// Both sessions are parked at their select, so each request is taken the
+	// moment it is posted and the two stacks walk down to their keyers
+	// together.
+	began := time.Now()
+	close(release)
+
+	// A stall detector, not a performance bound. B carries the long retry
+	// budget — five attempts at six frame airtimes apiece — and it fits inside
+	// this with room to spare, so the deadline can only fire on a wedge; where
+	// the link genuinely gives up, the session's own error is the better
+	// failure message and it has to arrive first.
+	budget := 60 * a.modem.FrameDuration(a.modem.MaxPayload())
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-done:
+			if got.err != nil {
+				requireQuiet(t, c)
+				t.Fatalf("%s did not recover from the collision: %v\n%s\n%s",
+					got.who, got.err, a.diagnose(), b.diagnose())
+			}
+		case <-time.After(budget):
+			requireQuiet(t, c)
+			t.Fatalf("only %d of the two transfers finished within %v\n%s\n%s",
+				i, budget, a.diagnose(), b.diagnose())
+		}
+	}
+
+	// The counter-example guard, and it skips rather than fails.
+	//
+	// Whether the two stations actually collide is a race between their
+	// independent p-persistent draws and the ~220 ms an audio front needs to
+	// cross the capture latency and raise the peer's busy latch. On a busy
+	// machine — or on the Raspberry Pi this project targets — the skew
+	// widens past that and the later station defers instead, which is
+	// carrier sense working exactly as designed. Measured: at GOMAXPROCS=2
+	// under -race that happens about one run in eleven, and the transfers
+	// still complete byte-exact. A run that never collided has nothing to
+	// say about recovery from a collision; it is not a failure.
+	//
+	// The threshold is most of a frame's airtime rather than a flat margin.
+	// A designed collision here overlaps for essentially the whole
+	// transmission; a couple of hundred milliseconds is also what two
+	// *deferring* stations can show when their payload lengths differ, so a
+	// low bar would wave through the very case the guard exists to exclude.
+	ov := overlap(began, a.keyer.spans(), b.keyer.spans())
+	if want := 3 * a.modem.FrameDuration(a.modem.MaxPayload()) / 4; ov < want {
+		t.Skipf("the two transmitters were keyed together for only %v of a wanted "+
+			"%v: this machine deferred instead of colliding, so the run proves "+
+			"nothing about recovery", ov.Round(time.Millisecond), want.Round(time.Millisecond))
+	}
+
+	requireQuiet(t, c)
+
+	if got := b.events.received(); !bytes.Equal(got, toB) {
+		t.Errorf("B received %d bytes, not A's %d, byte-exact", len(got), len(toB))
+	}
+	if got := a.events.received(); !bytes.Equal(got, toA) {
+		t.Errorf("A received %d bytes, not B's %d, byte-exact", len(got), len(toA))
+	}
+
+	// A collision must cost airtime, never the link. The zombie was a session
+	// left standing after a send failed; this is the opposite requirement, and
+	// both ends have to meet it.
+	for _, s := range []*station{a, b} {
+		if st := s.sess.State(); st != arq.StateConnected {
+			t.Errorf("%s came out of the collision in state %s: it survived the "+
+				"physics but not the recovery", s.call, st)
+		}
+	}
+
+	t.Logf("transmitters keyed together for %v; both transfers recovered in %v, "+
+		"costing %d data frames from A and %d from B",
+		ov.Round(time.Millisecond), time.Since(began).Round(time.Millisecond),
+		c.Tap(AtoB).Count(wire.TypeData), c.Tap(BtoA).Count(wire.TypeData))
+}
+
+// overlap is the longest stretch during which a span from each list was live
+// at once, ignoring anything that finished before since. Overlapping key-ups
+// are the machine-checkable form of "both stations transmitted at the same
+// time", which no counter and no event can show.
+func overlap(since time.Time, x, y []txSpan) time.Duration {
+	var worst time.Duration
+	for _, p := range x {
+		if !p.end.After(since) {
+			continue
+		}
+		for _, q := range y {
+			if !q.end.After(since) {
+				continue
+			}
+			lo, hi := p.start, p.end
+			if q.start.After(lo) {
+				lo = q.start
+			}
+			if q.end.Before(hi) {
+				hi = q.end
+			}
+			if d := hi.Sub(lo); d > worst {
+				worst = d
+			}
+		}
+	}
+	return worst
 }

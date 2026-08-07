@@ -71,6 +71,35 @@ func (k *seqKeyer) counts() (keys, unkeys int) {
 	return len(k.keys), len(k.unkeys)
 }
 
+// txSpan is one interval during which this transmitter was keyed.
+type txSpan struct{ start, end time.Time }
+
+// spans pairs the key-ups with their key-downs, so two stations' transmissions
+// can be laid against each other on one timeline — the only way to prove from
+// outside that a collision really happened rather than two transfers that
+// merely followed one another closely.
+//
+// Pairing by index is exact: a radio keys, transmits and unkeys serially, so
+// the two slices interleave strictly. A trailing key with no unkey is a
+// transmission still in progress and is reported as running to now.
+func (k *seqKeyer) spans() []txSpan {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	// Completed transmissions only. An unfinished key-up has no end, and
+	// giving it "now" would let two stations that merely happen to be
+	// mid-transmission when they are asked look like they overlapped — which
+	// is exactly the thing the collision guard exists to be un-foolable
+	// about.
+	out := make([]txSpan, 0, len(k.unkeys))
+	for i, at := range k.keys {
+		if i >= len(k.unkeys) {
+			break
+		}
+		out = append(out, txSpan{start: at, end: k.unkeys[i]})
+	}
+	return out
+}
+
 // eventLog drains the session's event channel on its own goroutine and keeps
 // everything. Draining eagerly is not optional: EventData is a blocking emit,
 // so a test that only reads events when it happens to look would wedge the

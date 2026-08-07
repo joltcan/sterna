@@ -11,11 +11,12 @@ import (
 	"sterna/wire"
 )
 
-// soakOnly gates the tests whose wall time is set by a production constant
-// rather than by anything they do. Both of them below wait out timers built
-// for a real channel — 30 s of carrier sense, a 30 s identification tick —
-// and both drop to a handful of seconds if those two constants ever become
-// configuration. Until then they run on request, and before a release.
+// soakOnly gates the tests whose wall time is set by something no test can
+// shorten. The two below wait out timers built for a real channel — 30 s of
+// carrier sense, a 30 s identification tick — and both drop to a handful of
+// seconds if those two constants ever become configuration. The clock-wander
+// test waits out a measured physical period instead, which no constant
+// promotion can touch. Until then they run on request, and before a release.
 func soakOnly(t *testing.T, why string) {
 	t.Helper()
 	if os.Getenv("LINK_SOAK") != "1" {
