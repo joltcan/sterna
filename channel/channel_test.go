@@ -258,7 +258,15 @@ func TestFadeIsAvailableSeparatelyAndDoesMoveTheEnvelope(t *testing.T) {
 // channel has to give the same answer either way. Anything held in a filter or
 // a resample position has to survive the boundary.
 func TestChunkedDeliveryEqualsOneShot(t *testing.T) {
-	cfg := Config{ClockPPM: 200, FreqOffsetHz: 12, EVMFloorDB: 0, NoNoise: true, Seed: 9}
+	// Every stateful impairment belongs in here. The band limit and the tilt
+	// were both absent when this test was written, so for a while it proved
+	// chunk-invariance only of the resampler and the Hilbert history — and a
+	// filter that resets per chunk is precisely how an impairment goes
+	// silently missing in this package's history.
+	cfg := Config{
+		ClockPPM: 200, FreqOffsetHz: 12, EVMFloorDB: 0, NoNoise: true, Seed: 9,
+		PassbandLowHz: 300, PassbandHighHz: 3000, PassbandTiltDB: 6,
+	}
 	const total = 24000
 	in := tone(total, 1500, 0.5)
 

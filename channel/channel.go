@@ -27,6 +27,10 @@
 //   - flat amplitude fading
 //   - burst noise, since ignition and switching supplies do not politely
 //     spread their energy
+//   - the audio path's own bandwidth, because a microphone socket and a data
+//     port are the same radio with two different frequency responses, and which
+//     one the cable is wired to decides more about the achievable speed than
+//     anything in the waveform
 //
 // # A warning about trusting this package
 //
@@ -46,6 +50,7 @@
 package channel
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 )
@@ -143,6 +148,70 @@ type Config struct {
 	// where a high-order constellation needs it most.
 	PassbandTiltDB float64
 
+	// PassbandLowHz and PassbandHighHz are the audio path's usable edges: the
+	// frequencies at which it is 3 dB down, at the bottom and at the top. Zero
+	// at either end means no limit there, so the zero value is still a wire.
+	//
+	// This is the difference between the two sockets on the radio, which
+	// docs/HARDWARE.md says decides almost everything about how fast a link can
+	// run. The microphone and speaker path passes roughly 300-3000 Hz; the data
+	// port on the 9600 pin is a tap off the modulator and the discriminator and
+	// passes roughly 6 kHz; and some radios' data ports are worse than their own
+	// microphone path, which can only be settled by measuring. So: 300 and 3000
+	// for a handheld, 0 and 6000 for a good data port, and whatever was measured
+	// for a real one. Compose them onto a preset rather than editing it —
+	//
+	//	cfg := channel.GoodFM
+	//	cfg.PassbandLowHz, cfg.PassbandHighHz = 300, 3000
+	//
+	// PassbandTiltDB is not a substitute and is not made redundant. It is a
+	// peaking bow centred at 1000 Hz, symmetric in log frequency, so it takes
+	// exactly as much from the 375 Hz carrier as from the 2671 Hz one, and it
+	// asymptotes back towards 0 dB: set to 6 it delivers only 1.0 dB more droop
+	// at 6 kHz than at 3 kHz. It cannot express "flat to 3 kHz and then
+	// falling", which is the one shape that separates the two sockets. Both may
+	// be set at once and they compose.
+	//
+	// This matters before the wide profile exists, not only after. Every mode
+	// screened so far ran through a channel that passes 2671.875 Hz — the narrow
+	// profile's top carrier, and a pilot — completely unattenuated, which no
+	// microphone path does. If the top carriers have been flattered, the mode
+	// table is optimistic in exactly the place a dense constellation is most
+	// fragile. And when the wide 6 kHz profile arrives it has to be screened
+	// against this rather than against the cable, because a cable passes 6 kHz
+	// happily and a radio does not.
+	//
+	// The shape is Butterworth — maximally flat below the corner, monotonic
+	// above it — six poles above PassbandHighHz and two below PassbandLowHz. The
+	// orders differ because the physics differs: the top of a voice path is a
+	// designed filter and falls steeply, the bottom is coupling capacitors and
+	// falls gently. TestBandLimitDeliversTheShapeItClaims measures the delivered
+	// curve and records it, rather than trusting these coefficients, because the
+	// first attempt at PassbandTiltDB delivered 0.2 dB when asked for 12 and
+	// nothing said so.
+	//
+	// Two things to know before reading a screening run taken through this.
+	//
+	// The noise is scaled to the chunk's power *after* the band limit, so
+	// removing real signal energy removes noise along with it and the surviving
+	// mid-band carriers come out better than SNRdB asked for — 2.9 dB better in
+	// the measured case. The honest figure is the gap between carriers, not the
+	// absolute; TestBandLimitCostsSignalToNoiseAtTheTop measures both.
+	//
+	// And a filter disperses as well as attenuates. Measured, a 300-3000 Hz path
+	// spreads its group delay by 24 samples across the occupied band, which is
+	// more than the narrow profile's 20-sample cyclic prefix, and nearly all of
+	// that comes from the lower edge: a second-order high-pass peaks at around
+	// 36 samples of delay just above its corner, which is where the 375 Hz pilot
+	// sits. Real coupling networks do this and the model should, but it means a
+	// screen with PassbandLowHz set is testing inter-symbol interference at the
+	// bottom of the band as well as attenuation, and a failure there must not be
+	// attributed to the roll-off without checking. The upper edge alone is
+	// nearly dispersionless by comparison.
+	// TestBandLimitDeliversGroupDelayTooAndSaysHowMuch records the curve.
+	PassbandLowHz  float64
+	PassbandHighHz float64
+
 	// PhaseNoiseDegRMS is random carrier phase jitter, in degrees RMS, as
 	// distinct from the deterministic FreqOffsetHz and FreqDriftHzPerSec.
 	//
@@ -178,6 +247,7 @@ type Channel struct {
 	tiltX2    float64
 	tiltZ1    float64
 	tiltZ2    float64
+	band      []biquad // audio-path band limit; each section carries its own state
 	fadePhase float64
 	elapsed   float64 // seconds, for drift
 	burstLeft int
@@ -199,6 +269,7 @@ func New(cfg Config, sampleRate int) *Channel {
 		// measured tomorrow. Nothing here is protected by unpredictability.
 		rng:        rand.New(rand.NewSource(cfg.Seed)), //nolint:gosec // reproducible noise, not a secret
 		sampleRate: sampleRate,
+		band:       buildBandLimit(cfg, sampleRate),
 	}
 }
 
@@ -211,6 +282,12 @@ func New(cfg Config, sampleRate int) *Channel {
 // silence. Both are properties of any real filtered path and of no consequence
 // to a receiver that synchronises on a preamble, but they do mean the output is
 // not sample-aligned with the input whenever an offset is configured.
+//
+// A band limit delays it too, and unequally: measured, a 300-3000 Hz path
+// spreads the group delay 24 samples across the occupied carriers, most of it
+// from the lower edge. A preamble absorbs a common delay but not a spread —
+// beyond the cyclic prefix that spread is inter-symbol interference, which is
+// the impairment PassbandLowHz mostly delivers.
 func (c *Channel) Apply(in []int16) []int16 {
 	work := make([]float64, len(in))
 	for i, s := range in {
@@ -232,12 +309,29 @@ func (c *Channel) Apply(in []int16) []int16 {
 	if c.cfg.FadeDepth > 0 {
 		c.applyFade(work)
 	}
-	// Before the noise, because it is the *signal* that the path attenuates.
-	// Shaping after the noise would tilt both together and leave every
-	// carrier's signal-to-noise ratio unchanged, which is the very thing this
-	// exists to stop being true.
+	// Both shaping filters go before the noise, because it is the *signal* that
+	// the path attenuates. Shaping after the noise would move both together and
+	// leave every carrier's signal-to-noise ratio unchanged, which is the very
+	// thing they exist to stop being true.
+	//
+	// They are linear and time-invariant, so their order relative to each other
+	// does not change the result; they are next to each other because they are
+	// the same kind of thing — the path's frequency response, in two parts.
 	if c.cfg.PassbandTiltDB != 0 {
 		c.applyTilt(work)
+	}
+	//
+	// Before ClipLevel, deliberately. A real transmitter's audio meets the
+	// microphone amplifier's filter and then the deviation limiter, in that
+	// order, so band-limiting first is the transmit chain as built. It is not
+	// free of consequence: removing the top of the band lowers peak-to-average
+	// ratio, so the limiter takes less off what remains than it would from an
+	// unfiltered signal. That is also what happens on a radio.
+	//
+	// Guarded on the filter rather than the config, so a corner outside the
+	// representable range is skipped here too instead of half-applied.
+	if len(c.band) > 0 {
+		c.applyBandLimit(work)
 	}
 	if c.cfg.Gain != 1 {
 		for i := range work {
@@ -345,6 +439,135 @@ func (c *Channel) applyTilt(x []float64) {
 	}
 	c.tiltX1, c.tiltX2 = x1, x2
 	c.tiltZ1, c.tiltZ2 = y1, y2
+}
+
+// The audio path's own bandwidth: where it stops passing signal at the top, and
+// at the bottom.
+//
+// Steepness is fixed rather than configurable because the knob is meant to name
+// a physical thing — which socket on the radio the audio goes through — and one
+// number per edge is what a radio's audio response is specified by. The two
+// orders differ because the two edges are made of different parts. The top of a
+// voice path is a designed filter, several poles of it: an anti-alias stage
+// ahead of a codec, a splatter filter ahead of the modulator, the de-emphasis
+// network on receive. The bottom is coupling capacitors and whatever high-pass
+// keeps voice out of the sub-audible tone band, and falls far more gently.
+//
+// Six poles is 36 dB per octave, two is 12.
+const (
+	bandLimitPolesHigh = 6
+	bandLimitPolesLow  = 2
+)
+
+// biquad is one second-order section in Direct Form I, carrying its own state
+// so that chunked delivery equals one-shot delivery. Direct Form I is chosen
+// for exactly that: all four state variables are ordinary input and output
+// samples, so handing the stream over at a chunk boundary is exact rather than
+// nearly exact.
+type biquad struct {
+	b0, b1, b2, a1, a2 float64
+	x1, x2, y1, y2     float64
+}
+
+func (s *biquad) run(x []float64) {
+	b0, b1, b2, a1, a2 := s.b0, s.b1, s.b2, s.a1, s.a2
+	x1, x2, y1, y2 := s.x1, s.x2, s.y1, s.y2
+	for i, v := range x {
+		y := b0*v + b1*x1 + b2*x2 - a1*y1 - a2*y2
+		x2, x1 = x1, v
+		y2, y1 = y1, y
+		x[i] = y
+	}
+	s.x1, s.x2, s.y1, s.y2 = x1, x2, y1, y2
+}
+
+// butterworthQs returns the pole Q of each section of a Butterworth cascade of
+// the given even order. Their product is 1/sqrt(2), which is what puts the
+// finished cascade exactly 3 dB down at its corner however many poles it has —
+// so the knob keeps meaning "where the path is 3 dB down" if the order is ever
+// revisited.
+// Even orders only. An odd order would realise order-1 poles here, so the
+// cascade would sit about 4.8 dB down at the corner it claims — a filter that
+// quietly means something other than it says, which is the failure this
+// package has already paid for once. The callers below pass constants; the
+// panic is for whoever changes them.
+func butterworthQs(order int) []float64 {
+	if order < 2 || order%2 != 0 {
+		panic(fmt.Sprintf("channel: band limit needs an even pole count, got %d", order))
+	}
+	qs := make([]float64, 0, order/2)
+	for k := 0; k < order/2; k++ {
+		theta := math.Pi * float64(2*k+1) / float64(2*order)
+		qs = append(qs, 1/(2*math.Cos(theta)))
+	}
+	return qs
+}
+
+// lowpassSection and highpassSection are the RBJ audio EQ cookbook forms. Their
+// use of sin and cos of the normalised corner is the bilinear transform's
+// frequency prewarping, so the corner lands where it was asked for rather than
+// where the transform would otherwise put it; the price is that the skirt is
+// slightly steeper than the analogue prototype's near Nyquist, which the
+// delivered-response test measures rather than predicts.
+func lowpassSection(hz, q float64, rate int) biquad {
+	w0 := 2 * math.Pi * hz / float64(rate)
+	cosw, alpha := math.Cos(w0), math.Sin(w0)/(2*q)
+	num, a0 := (1-cosw)/2, 1+alpha
+	return biquad{
+		b0: num / a0, b1: 2 * num / a0, b2: num / a0,
+		a1: -2 * cosw / a0, a2: (1 - alpha) / a0,
+	}
+}
+
+func highpassSection(hz, q float64, rate int) biquad {
+	w0 := 2 * math.Pi * hz / float64(rate)
+	cosw, alpha := math.Cos(w0), math.Sin(w0)/(2*q)
+	num, a0 := (1+cosw)/2, 1+alpha
+	return biquad{
+		b0: num / a0, b1: -2 * num / a0, b2: num / a0,
+		a1: -2 * cosw / a0, a2: (1 - alpha) / a0,
+	}
+}
+
+// buildBandLimit turns the two corner frequencies into a cascade, once, at
+// construction. Empty means no band limit.
+//
+// A corner at or above Nyquist is not a band limit — there is no room above it
+// to roll anything off — so it is dropped rather than clamped. Clamping would
+// deliver an impairment nobody asked for, and this package's standing rule is
+// that an impairment which appears to be applied and is not is worse than none
+// at all; the same goes for one that appears not to be applied and is.
+// TestBandLimitOutsideNyquistIsNotSilentlyReshaped pins it.
+// buildBandLimit returns the cascade, or nothing when no edge is configured.
+//
+// An inverted passband is refused rather than built. Low above High is not a
+// narrower channel, it is silence — measured, -41.7 dB at 375 Hz and -60.8 at
+// 1000 — and a screen run that way produces a table of zeroes that reads like
+// a waveform result.
+func buildBandLimit(cfg Config, rate int) []biquad {
+	if lo, hi := cfg.PassbandLowHz, cfg.PassbandHighHz; lo > 0 && hi > 0 && lo >= hi {
+		panic(fmt.Sprintf("channel: passband %g..%g Hz is inverted; "+
+			"that is not a channel, it is silence", lo, hi))
+	}
+	nyquist := float64(rate) / 2
+	var secs []biquad
+	if hz := cfg.PassbandHighHz; hz > 0 && hz < nyquist {
+		for _, q := range butterworthQs(bandLimitPolesHigh) {
+			secs = append(secs, lowpassSection(hz, q, rate))
+		}
+	}
+	if hz := cfg.PassbandLowHz; hz > 0 && hz < nyquist {
+		for _, q := range butterworthQs(bandLimitPolesLow) {
+			secs = append(secs, highpassSection(hz, q, rate))
+		}
+	}
+	return secs
+}
+
+func (c *Channel) applyBandLimit(x []float64) {
+	for i := range c.band {
+		c.band[i].run(x)
+	}
 }
 
 // applyNoise adds white Gaussian noise scaled to the requested SNR, measured
