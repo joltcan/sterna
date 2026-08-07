@@ -111,6 +111,12 @@ type Stats struct {
 	TxSamples [2]int64
 }
 
+// deliveryDepth is the ALSA ring analogue: a stalled consumer loses audio
+// and is told so, it does not stall the medium. Eight 100 ms chunks is
+// 800 ms, which is what the native ALSA backend asks a card for — so a
+// consumer too slow here would have been too slow on the hardware too.
+const deliveryDepth = 8
+
 // play is one queued transmission on an end's play timeline.
 type play struct {
 	start   int64 // reference sample index of samples[0]
@@ -221,10 +227,8 @@ func New(cfg Config) (*Cable, error) {
 			newLCGNoise(deriveSeed(cfg.Seed, 0x12)),
 		},
 		capCh: [2]chan []int16{
-			// Depth 8 is the ALSA ring analogue: a stalled consumer loses
-			// audio and is told so, it does not stall the medium.
-			make(chan []int16, 8),
-			make(chan []int16, 8),
+			make(chan []int16, deliveryDepth),
+			make(chan []int16, deliveryDepth),
 		},
 		taps: [2]*Tap{newTap(rxA), newTap(rxB)},
 	}

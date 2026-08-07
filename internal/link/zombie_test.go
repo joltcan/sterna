@@ -39,7 +39,7 @@ func soakOnly(t *testing.T, why string) {
 // path it arrived through on the bench.
 func TestCarrierSenseGiveUpTearsTheSessionDown(t *testing.T) {
 	soakOnly(t, "waits out the radio's real 30 s carrier-sense deadline")
-	requireRealtime(t)
+	requireRealtime(t, sessionMode, 0)
 	c := benchCable(t, nil)
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)
@@ -131,7 +131,7 @@ func TestCarrierSenseGiveUpTearsTheSessionDown(t *testing.T) {
 // test first proves a healthy connected pair does beacon.
 func TestTornDownSessionStopsBeaconing(t *testing.T) {
 	soakOnly(t, "waits out the session's real 30 s identification tick, twice")
-	requireRealtime(t)
+	requireRealtime(t, sessionMode, 0)
 	c := benchCable(t, nil)
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)

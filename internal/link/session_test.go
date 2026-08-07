@@ -19,7 +19,7 @@ const sessionMode = "QPSK-3/4"
 // would show up as a station that is either permanently deaf or permanently
 // blind, the two failure modes the measured squelch was built for.
 func TestSquelchLearnsTheCableFloor(t *testing.T) {
-	requireRealtime(t)
+	requireRealtime(t, sessionMode, 0)
 	c := benchCable(t, nil)
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)
@@ -79,7 +79,7 @@ func TestSquelchLearnsTheCableFloor(t *testing.T) {
 // faked between them. Everything else in this package is only believable if
 // this passes, so it is deliberately the plainest test here.
 func TestSessionOverTheCable(t *testing.T) {
-	requireRealtime(t)
+	requireRealtime(t, sessionMode, 0)
 	c := benchCable(t, nil)
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)

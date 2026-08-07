@@ -183,7 +183,12 @@ func newStation(t *testing.T, call, mode string, dev audio.Device,
 	// gets a timeout that matches it. A reply cannot arrive before the peer
 	// has finished hearing the frame, decoded it, waited out its own carrier
 	// sense and keyed: two frame airtimes plus four turnarounds.
-	if lcfg.MaxPayload == 0 {
+	// Compared against the default rather than against zero: DefaultConfig
+	// ships a 128-byte payload for the bring-up FSK waveform, so a zero
+	// check never fires and every station would quietly run 128-byte frames
+	// on a modem built for 1024 — a test named for long frames that never
+	// sends one. Left alone only if mut set it deliberately.
+	if lcfg.MaxPayload == arq.DefaultConfig().MaxPayload {
 		lcfg.MaxPayload = modem.MaxPayload() - dataFrameOverhead(t)
 	}
 	if lcfg.AckTimeout == arq.DefaultConfig().AckTimeout {
@@ -335,42 +340,77 @@ func requireQuiet(t *testing.T, c *Cable) {
 	}
 }
 
+// rtCost is what one burst of a given mode costs this machine.
+type rtCost struct {
+	airtime time.Duration
+	factor  float64
+}
+
 var (
-	realtimeOnce sync.Once
-	realtimeWhy  string
+	realtimeMu   sync.Mutex
+	realtimeSeen = map[string]rtCost{}
 )
 
-// requireRealtime skips when this machine cannot demodulate comfortably
-// faster than real time. The cable runs at real time by design, so a host
-// that decodes slower than the audio arrives falls behind and stays behind —
-// which surfaces as capture overruns and reads like a modem fault. Measured
-// once per process, the same way the station capability is measured.
-func requireRealtime(t *testing.T) {
+// sessionShare is the fraction of the delivery buffer's slack one station
+// may spend decoding a burst. Two stations and the mixer share this machine,
+// so a receiver that could just about keep up alone cannot be assumed to
+// keep up in company.
+const sessionShare = 0.5
+
+// requireRealtime skips when this machine cannot decode a whole burst inside
+// the slack the delivery buffer gives it.
+//
+// The measure is not "faster than real time" in the abstract: the burst gate
+// waits for the quiet that proves a transmission ended, so an entire frame
+// is demodulated in one call, at the end. That decode is a stall in the
+// consumer, and the cable keeps delivering through it — 800 ms of buffered
+// chunks and then drops. So the question is one comparison: does
+// airtime/factor fit in the slack? It explains what a blanket factor cannot,
+// namely why 1 s frames sail through the race detector on this machine while
+// 2.4 s ones do not, at an identical measured 4x.
+//
+// Cached per mode and frame size.
+func requireRealtime(t *testing.T, mode string, blocks int) {
 	t.Helper()
-	realtimeOnce.Do(func() {
-		w, err := ofdm.NewWaveform("QPSK-3/4")
+	key := fmt.Sprintf("%s/%d", mode, blocks)
+
+	realtimeMu.Lock()
+	entry, known := realtimeSeen[key]
+	if !known {
+		w, err := ofdm.NewWaveform(mode)
 		if err != nil {
-			realtimeWhy = "could not build a modem to measure with: " + err.Error()
-			return
+			realtimeMu.Unlock()
+			t.Fatalf("could not build a %s modem to measure with: %v", mode, err)
 		}
-		worst := 0.0
+		if blocks > 0 {
+			w.SetPayloadBlocks(blocks)
+		}
+		entry = rtCost{airtime: w.FrameDuration(w.MaxPayload())}
 		for i, r := range bench.Measure(w, []int{w.MaxPayload()}, 3) {
 			if !r.Decoded {
-				realtimeWhy = "the measurement frame did not decode on this machine"
-				return
+				entry.factor = 0
+				break
 			}
-			if i == 0 || r.RealTimeFactor < worst {
-				worst = r.RealTimeFactor
+			if i == 0 || r.RealTimeFactor < entry.factor {
+				entry.factor = r.RealTimeFactor
 			}
 		}
-		if worst < 2 {
-			realtimeWhy = fmt.Sprintf("demodulation runs at %.1fx real time here; "+
-				"the cable runs at real time, so this machine would fall behind and "+
-				"the failures would be its own", worst)
-		}
-	})
-	if realtimeWhy != "" {
-		t.Skip("link: " + realtimeWhy)
+		realtimeSeen[key] = entry
+	}
+	realtimeMu.Unlock()
+
+	slack := time.Duration(deliveryDepth) * time.Second * audio.SampleRate / 10 / audio.SampleRate
+	budget := time.Duration(float64(slack) * sessionShare)
+	if entry.factor <= 0 {
+		t.Skipf("link: a %s frame does not decode on this machine at all", key)
+	}
+	decode := time.Duration(float64(entry.airtime) / entry.factor)
+	if decode > budget {
+		t.Skipf("link: decoding one %s burst costs %v here (%v of airtime at %.1fx), "+
+			"over the %v this machine may spend against the cable's %v of buffer: "+
+			"it would fall behind and the failures would be its own",
+			key, decode.Round(time.Millisecond), entry.airtime.Round(time.Millisecond),
+			entry.factor, budget, slack)
 	}
 }
 

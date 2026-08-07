@@ -22,7 +22,7 @@ func TestSilentAckPathShowsAtTheCaptureLevel(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a full session plus a retry budget of real-time audio")
 	}
-	requireRealtime(t)
+	requireRealtime(t, sessionMode, 0)
 	c := benchCable(t, nil)
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)

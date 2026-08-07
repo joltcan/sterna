@@ -24,7 +24,7 @@ func longFrames(_ *radio.Config, _ *arq.Config, w *ofdm.Waveform) {
 // true to follow. This runs the whole thing — long frame out, acknowledgement
 // back — through two stacks whose crystals differ by that much.
 func TestLongFrameSurvivesTheBenchClockOffset(t *testing.T) {
-	requireRealtime(t)
+	requireRealtime(t, "QAM16-1/2", 32)
 	c := benchCable(t, func(cfg *Config) { cfg.A.Clock = HostPacing })
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)
@@ -63,7 +63,7 @@ func TestSustainedTransferSurvivesTheClockOffset(t *testing.T) {
 	if testing.Short() {
 		t.Skip("two multi-frame transfers of real-time session audio")
 	}
-	requireRealtime(t)
+	requireRealtime(t, "QAM16-1/2", 32)
 
 	for _, tc := range []struct {
 		name string
