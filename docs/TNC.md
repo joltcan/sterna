@@ -29,6 +29,7 @@ advertised as one.
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`. Chat clients send this instead of `LISTEN`. |
 | `LISTEN ON` / `OFF` | Answer, or stop answering, incoming connections. An argument is required. |
 | `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. |
+| `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session, letting queued data drain first. |
 | `ABORT` | Drop the session immediately — queue discarded, nothing transmitted, far end left to time out. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
@@ -36,17 +37,54 @@ advertised as one.
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
 
+### The general call
+
+`CQFRAME <sourcecall> <bandwidth>` is the discovery mechanism the chat
+applications are built around: it is how a station announces itself, and it is
+the only way a chat client ever learns that anybody is out there. It is
+implemented in both directions.
+
+- **`<bandwidth>` is accepted in either vocabulary and emitted in one.** A
+  number of hertz (`500`, `2300`, `2750`, …) is accepted because an HF-minded
+  client will send one; `NARROW` and `WIDE` are accepted because that is what
+  VARA FM says. Anything else answers `WRONG` and nothing is transmitted.
+- **What goes on the air is this station's own profile**, not what the client
+  asked for. The token is read from the carrier the modem is actually running —
+  the same source as the token in `CONNECTED`, and for the same reason: a call
+  advertising a width the transmitter cannot produce collects callers who then
+  cannot work it, and a number files an FM station upstream as something it is
+  not. A client cannot widen a radio by asking.
+- **A token that disagrees with this station's profile is still accepted**, and
+  the call goes out at the profile's own width with the difference logged. This
+  is deliberately not what `BW` does with the same disagreement. `BW` is a
+  request to *configure*, so refusing it tells the client something true;
+  `CQFRAME` is a request to *act now*, and its arguments are advisory
+  throughout — the callsign is ignored on the same grounds. Refusing a general
+  call over an advisory field would break discovery for exactly the clients
+  this command exists to serve.
+- **Only one call at a time.** A second `CQFRAME` while one is still being
+  transmitted answers `WRONG`. Without that a host can queue transmissions
+  faster than the radio can make them, and none of them can be called back.
+- **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
+  goes out under `MYCALL`; a client cannot pick a different callsign to
+  transmit under by naming one in an argument.
+- **The call identifies the station.** Identification is transmitted before the
+  general call, on the same terms as any other transmission — and this is the
+  case that needs it most, since a general call is typically the first thing an
+  otherwise silent station puts on the air. If the identification cannot be
+  transmitted, neither can the call.
+- **A general call is a transmission.** It waits for a clear channel like
+  everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
+
+Hearing another station's call produces the `CQFRAME` notification below.
+
 ### Accepted but not acted on
 
 These are accepted with `OK` so clients initialise cleanly, and are listed here
 rather than quietly pretended:
 
-`PUBLIC`, `CHAT`, `CWID`, `CQFRAME`, `COMPRESSION`, `P2P`, `WINLINK`,
-`RETRIES`, `CALLINT`, `IGNOREKISSDCD`.
-
-**`CQFRAME`** remains a genuine functional gap rather than a cosmetic one: it is
-the discovery mechanism chat applications are built around, and is still
-accepted-and-ignored.
+`PUBLIC`, `CWID`, `COMPRESSION`, `P2P`, `WINLINK`, `RETRIES`, `CALLINT`,
+`IGNOREKISSDCD`.
 
 `CHAT ON` / `CHAT OFF` is now implemented and **implies `LISTEN ON` / `OFF`** —
 a hard dependency, since clients that use it issue no separate `LISTEN` and
@@ -65,8 +103,9 @@ Sent unsolicited on the command socket, interleaved with command replies.
 
 | Notification | Meaning |
 |---|---|
-| `PENDING` | A call addressed to us has been decoded. Hosts pause channel scanning on this. |
-| `CANCELPENDING <call>` | That call did not complete. **Releases** the pause above — a host that never sees it stays parked. |
+| `PENDING` | A call addressed to us has been decoded, **or** a general call of ours has started transmitting. Hosts pause channel scanning on this. |
+| `CANCELPENDING <call>` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. For a general call the callsign is our own, since the operation was ours. |
+| `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> <bw>` | Session established. Callsigns are in **call order**: caller first. The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 maps that token onto Winlink CMS mode numbers, so a number here files an FM station upstream as something it is not. |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
@@ -92,6 +131,11 @@ nobody answers.
 
 **Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`.
 
+**Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
+`PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
+(bare, no callsign). Another station's call arrives unsolicited as `CQFRAME <their call>
+<their bandwidth>`.
+
 ## Robustness
 
 - **A new client displaces the old one.** A client that died without closing its
@@ -108,9 +152,9 @@ nobody answers.
 
 Started with `-monitor`, sterna is receive-only as a structural guarantee, not a
 setting: transmission is refused at the single point every frame passes through
-and the PTT device is never opened. `LISTEN ON` and `CONNECT` are refused with
-`WRONG` and a logged reason, so a client is told plainly rather than watching a
-session fail to establish.
+and the PTT device is never opened. `LISTEN ON`, `CONNECT` and `CQFRAME` are
+refused with `WRONG` and a logged reason, so a client is told plainly rather
+than watching a session fail to establish.
 
 This exists for sharing one antenna with another modem that owns the PTT line.
 Only one process can hold a serial port, and two modems on a channel cannot

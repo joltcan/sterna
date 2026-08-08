@@ -105,6 +105,10 @@ const (
 	EventStatus
 	EventPending
 	EventCancelPending
+	// EventCQ reports a general call heard from another station. It is the
+	// discovery half of the chat applications: until it is surfaced a client
+	// has no way of learning that anybody is out there at all.
+	EventCQ
 )
 
 // Event is emitted to the host interface.
@@ -123,6 +127,12 @@ type Event struct {
 	// CalledAs names which of our callsigns the peer used, for hosts that route
 	// an inbound session to an application by that name.
 	CalledAs string
+	// Bandwidth is the carrier width a general call advertised, on EventCQ. It
+	// is the *calling* station's, not ours: a client decides whether it can
+	// work the caller from it, so reporting our own would be worse than
+	// reporting nothing. Empty when the call carried a token we could not
+	// vouch for.
+	Bandwidth string
 }
 
 // Config configures the local station.
@@ -429,6 +439,16 @@ func (s *Session) Abort() error { return s.do("abort", "", nil) }
 // Send queues host data for transmission.
 func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
 
+// SendCQ transmits a general call announcing that this station is here and
+// what carrier it is running.
+//
+// bandwidth is the token the call advertises and it must describe the waveform
+// actually going out — the host interface takes it from the modem's profile
+// rather than from whatever the client asked for, because a CQ advertising a
+// width the transmitter cannot produce attracts callers that then cannot be
+// worked.
+func (s *Session) SendCQ(bandwidth string) error { return s.do("cq", bandwidth, nil) }
+
 func (s *Session) do(kind, arg string, data []byte) error {
 	reply := make(chan error, 1)
 	select {
@@ -449,6 +469,8 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 		return s.abort()
 	case "send":
 		return s.sendData(ctx, req.data)
+	case "cq":
+		return s.sendCQ(ctx, req.arg)
 	default:
 		return fmt.Errorf("arq: unknown request %q", req.kind)
 	}
@@ -496,6 +518,88 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	}
 	s.setState(StateIdle, "")
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
+}
+
+// cqDestination is the pseudo-callsign a general call is addressed to.
+//
+// It is not a station and nothing answers to it. It is the marker that makes
+// the frame legible to every receiver rather than to one, and wire.IsBroadcast
+// already knows it by that name.
+const cqDestination = "CQ"
+
+// maxCQBandwidth bounds the bandwidth token a general call advertises.
+//
+// The token arrives from the air at the far end and is echoed into a
+// line-oriented host protocol, so it is length-bounded and free of whitespace
+// and control characters for exactly the reason wire.ValidCallsign bounds a
+// callsign: otherwise a remote station could inject text into a client's
+// command stream. Sixteen octets is several times the longest word either
+// dialect uses.
+const maxCQBandwidth = 16
+
+func validCQBandwidth(tok string) error {
+	if tok == "" {
+		return errors.New("arq: a CQ must advertise a bandwidth")
+	}
+	if len(tok) > maxCQBandwidth {
+		return fmt.Errorf("arq: bandwidth token %q is %d octets, over the %d limit",
+			tok, len(tok), maxCQBandwidth)
+	}
+	for _, r := range tok {
+		if r <= ' ' || r == 0x7f {
+			return fmt.Errorf("arq: bandwidth token %q contains whitespace or control characters", tok)
+		}
+	}
+	return nil
+}
+
+// sendCQ puts one general call on the air.
+//
+// PENDING brackets the whole operation and CANCELPENDING releases it, which is
+// what lets a chat client show a CQ as an operation in progress and hold off
+// scanning while it runs. The release is deferred rather than written at each
+// exit: a host that saw the PENDING and never sees its release stays parked
+// forever, which is the failure the connect path was already bitten by.
+func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
+	if err := validCQBandwidth(bandwidth); err != nil {
+		return err
+	}
+	me := s.myCall()
+
+	s.emit(Event{Kind: EventPending, Peer: me})
+	defer s.emit(Event{Kind: EventCancelPending, Peer: me})
+
+	// Identification is not conditional on what kind of transmission this is,
+	// and a CQ is a transmission by this station like any other. It is in fact
+	// the case that needs it most: a CQ is typically the first thing an
+	// otherwise silent station puts on the air, so the identification timer has
+	// long since lapsed and nothing else is going to carry the callsign.
+	//
+	// Sent first, and a failure here abandons the call rather than being
+	// swallowed — on a monitor-only station, or a channel that never clears,
+	// this is where the refusal happens and no CQ follows it.
+	if err := s.identify(ctx); err != nil {
+		return err
+	}
+
+	f := &wire.Frame{
+		Type: wire.TypeCQ,
+		// Session stays zero deliberately: a general call belongs to no
+		// session. Stamping it with a live session identifier would label a
+		// frame meant for everyone with the name of a conversation between two
+		// particular stations.
+		Src:     me,
+		Dst:     cqDestination,
+		Payload: []byte(bandwidth),
+	}
+	raw, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	// The same choke point as every other transmission, so the CQ inherits
+	// carrier sense, the transmit-time limit and the monitor interlock without
+	// any of them being restated — or forgotten — here.
+	return s.tx.Send(ctx, raw)
 }
 
 func (s *Session) disconnect(ctx context.Context) error {
@@ -858,7 +962,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			// the dispatcher, so a long transfer whose only inbound traffic is
 			// acknowledgements would have aged out as a silent peer while it
 			// was working perfectly.
-			s.heard()
+			s.heard(f)
 			if wanted(f.Type) {
 				return f, nil
 			}
@@ -870,10 +974,29 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // heard records that the far end is still there. Called from both receive
 // paths — the dispatcher and the acknowledgement wait — because they are
 // separate loops and a frame passes through exactly one of them.
-func (s *Session) heard() {
+// heard records that our *peer* is still there, and only our peer.
+//
+// It used to record any frame that passed forMe, which was harmless while
+// the only unaddressed frames we accepted were identification and beacons.
+// Accepting general calls changed that: a CQ from a station we are not
+// talking to is heard on a busy channel every few seconds, and it was
+// postponing the peer-gone backstop every time. Measured with a 30 s
+// identification interval — a vanished peer was written off after 90 s on a
+// silent channel, and never at all with one unrelated station calling CQ
+// every two seconds. A liveness timer that anybody on the frequency can
+// reset is not a liveness timer.
+func (s *Session) heard(f *wire.Frame) {
 	s.mu.Lock()
-	s.lastHeard = time.Now()
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.state != StateConnected {
+		return
+	}
+	// Either it cites our session, or it comes from the station we believe
+	// we are connected to. A stranger's broadcast is neither.
+	if (f.Session != 0 && f.Session == s.sessID) ||
+		(f.Src != "" && strings.EqualFold(f.Src, s.peer)) {
+		s.lastHeard = time.Now()
+	}
 }
 
 // forMe decides whether a frame is ours to act on.
@@ -883,6 +1006,21 @@ func (s *Session) heard() {
 // and are accepted only while that session is ours. Without the session check,
 // an unaddressed frame from any station on the channel would be treated as part
 // of our conversation.
+//
+// A general call has to escape both rules, and the way it escapes them is what
+// makes it work. It cites no session — a stranger's CQ belongs to no
+// conversation of ours, and matching it by session identifier would silently
+// drop every CQ ever heard, which is the entire discovery loop. And it names no
+// station, because it is addressed to everyone. So it is accepted on the
+// strength of its type, from anybody, which is safe for one specific reason:
+// the dispatcher below treats a CQ as information and nothing else. It opens no
+// session, changes no state and causes no transmission. That is the property
+// that has to hold if this rule is to stay defensible.
+//
+// The broadcast exemption is confined to the types that mean it. It used to
+// apply to every addressed type, which meant a CONNECT sent to the pseudo-call
+// "CQ" was accepted as though it had named us — a station could open a session
+// here without knowing the callsign it was calling.
 func (s *Session) forMe(f *wire.Frame) bool {
 	s.mu.Lock()
 	sess := s.sessID
@@ -893,7 +1031,14 @@ func (s *Session) forMe(f *wire.Frame) bool {
 		return live && sess != 0 && f.Session == sess
 	}
 	if f.Dst == "" || wire.IsBroadcast(f.Dst) {
-		return true
+		switch f.Type {
+		case wire.TypeID, wire.TypeBeacon, wire.TypeCQ:
+			// One-to-many by design: identification, beacons and general calls
+			// name no station because they are meant for every station.
+			return true
+		default:
+			return false
+		}
 	}
 	for _, mine := range s.callsigns() {
 		if wire.SameCall(f.Dst, mine) {
@@ -931,14 +1076,31 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		return
 	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
-	s.heard()
+	s.heard(f)
 	s.dispatch(ctx, f)
 }
 
 func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 	switch f.Type {
-	case wire.TypeID, wire.TypeBeacon, wire.TypeCQ:
+	case wire.TypeID, wire.TypeBeacon:
 		// Informational for now.
+
+	case wire.TypeCQ:
+		// A general call, and the only thing done with it is to tell the host.
+		// Nothing here answers it, keys the transmitter or touches session
+		// state — see forMe above, whose acceptance rule depends on that being
+		// true.
+		bw := string(f.Payload)
+		if err := validCQBandwidth(bw); err != nil {
+			// The token came off the air and the host protocol above is line
+			// delimited, so one we cannot vouch for is dropped rather than
+			// passed on. The call itself still goes up: a station heard is the
+			// point of the frame, and a missing width is a smaller loss than a
+			// missing contact.
+			s.log.Debug("CQ carries an unusable bandwidth token", "src", f.Src, "err", err)
+			bw = ""
+		}
+		s.emit(Event{Kind: EventCQ, Peer: f.Src, Bandwidth: bw})
 
 	case wire.TypeConnect:
 		s.mu.Lock()

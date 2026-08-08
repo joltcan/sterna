@@ -25,8 +25,10 @@ type fakeSession struct {
 	aborts      int
 	callsigns   []string
 	sent        [][]byte
+	cqs         []string
 	state       arq.State
 	events      chan arq.Event
+	cqHold      chan struct{}
 }
 
 func newFakeSession() *fakeSession {
@@ -68,7 +70,44 @@ func (f *fakeSession) Send(b []byte) error {
 	f.sent = append(f.sent, append([]byte(nil), b...))
 	return nil
 }
-func (f *fakeSession) Outbound() int { return 0 }
+
+// SendCQ stands in for the real session's transmit path, including the
+// PENDING/CANCELPENDING bracketing the dialect requires around it. holdCQ
+// keeps a call "on the air" so a test can see what the server does with a
+// second one while the first is still going.
+func (f *fakeSession) SendCQ(bandwidth string) error {
+	f.mu.Lock()
+	f.cqs = append(f.cqs, bandwidth)
+	hold := f.cqHold
+	f.mu.Unlock()
+	f.events <- arq.Event{Kind: arq.EventPending}
+	if hold != nil {
+		<-hold
+	}
+	f.events <- arq.Event{Kind: arq.EventCancelPending}
+	return nil
+}
+
+// holdCQ parks every SendCQ between its PENDING and its CANCELPENDING until
+// it is turned off again.
+func (f *fakeSession) holdCQ(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if on {
+		if f.cqHold == nil {
+			f.cqHold = make(chan struct{})
+		}
+		return
+	}
+	if f.cqHold != nil {
+		close(f.cqHold)
+		f.cqHold = nil
+	}
+}
+
+// emit pushes an event as the link layer would.
+func (f *fakeSession) emit(ev arq.Event) { f.events <- ev }
+func (f *fakeSession) Outbound() int     { return 0 }
 func (f *fakeSession) State() arq.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -85,6 +124,14 @@ func (f *fakeSession) snapshot() ([]bool, []string, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]bool(nil), f.listenCalls...), append([]string(nil), f.connects...), f.disconnects
+}
+
+// cqSnapshot returns the bandwidth token of every CQ the host interface asked
+// the link layer to transmit.
+func (f *fakeSession) cqSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.cqs...)
 }
 
 // start brings up a server on ephemeral ports and returns its command port.

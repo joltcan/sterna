@@ -82,6 +82,9 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"LISTEN":  " OFF",
 		"CONNECT": " N0CALL W1AW",
 		"CHAT":    " OFF", // CHAT now takes an argument: it implies LISTEN
+		// CQFRAME is implemented rather than accepted-and-ignored, so it now
+		// takes the callsign and bandwidth the dialect specifies.
+		"CQFRAME": " N0CALL NARROW",
 	}
 	for _, cmd := range SupportedCommands {
 		send(t, conn, cmd+args[cmd])
@@ -120,6 +123,10 @@ func TestDocumentedNotificationsMatchTheCode(t *testing.T) {
 	for _, n := range []string{
 		"PENDING", "CANCELPENDING", "CONNECTED", "DISCONNECTED",
 		"BUFFER", "PTT ON", "PTT OFF", "BUSY ON", "BUSY OFF", "IAMALIVE",
+		// CQFRAME is both a command and a notification, and the map above
+		// tolerates that. It was the only notification in the dialect with no
+		// drift guard, which is exactly the one a typo would reach.
+		"CQFRAME",
 	} {
 		if !strings.Contains(doc, n) {
 			t.Errorf("docs/TNC.md does not document the %q notification", n)

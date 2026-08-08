@@ -68,6 +68,7 @@ type Session interface {
 	Disconnect() error
 	Abort() error
 	Send(data []byte) error
+	SendCQ(bandwidth string) error
 	Outbound() int
 	State() arq.State
 	Events() <-chan arq.Event
@@ -99,6 +100,10 @@ type Server struct {
 	// have advertised WIDE to BPQ32 and the CMS. Asking does not widen a
 	// radio.
 	bandwidth string
+	// cqInFlight is true while a general call is being transmitted. See the
+	// CQFRAME handler: without it a host can queue transmissions faster than
+	// the radio can make them, and none of them can be called back.
+	cqInFlight bool
 }
 
 // New creates a server bound to a session.
@@ -168,6 +173,34 @@ func fmBandwidth(hz int) string {
 		return bwWide
 	}
 	return bwNarrow
+}
+
+// parseBandwidth maps a bandwidth token onto the FM vocabulary, in whichever
+// dialect it arrives.
+//
+// Both directions need it, for different reasons. On input a client may be
+// HF-minded and send a number of hertz or FM-minded and send the word, and
+// refusing either would refuse half the client population. On output — a
+// general call heard from another station — the token came off the air, so it
+// is mapped onto one of the two words rather than echoed, and the
+// line-delimited command socket never carries a string a remote station chose.
+func parseBandwidth(tok string) (string, bool) {
+	tok = strings.TrimSpace(tok)
+	switch strings.ToUpper(tok) {
+	case bwNarrow:
+		return bwNarrow, true
+	case bwWide:
+		return bwWide, true
+	}
+	// Digits only. strconv.Atoi accepts a leading sign, and "+2300" is a form
+	// neither dialect defines; a token we do not recognise should be refused
+	// rather than guessed at.
+	if tok != "" && strings.IndexFunc(tok, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+		if hz, err := strconv.Atoi(tok); err == nil && hz > 0 {
+			return fmBandwidth(hz), true
+		}
+	}
+	return "", false
 }
 
 // tuneKeepAlive asks the kernel to notice a peer that vanished without closing
@@ -328,7 +361,11 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 
 	case "CONNECT":
 		// "CONNECT <mycall> <target>" is the form the clients send.
-		if len(args) < 2 {
+		// Exactly two arguments. CONNECT in this same switch goes to the
+		// trouble of refusing a VIA clause it cannot honour rather than
+		// dropping it silently, and a command that quietly does something
+		// other than what was asked is the worse failure either way.
+		if len(args) != 2 {
 			s.reply("WRONG")
 			return
 		}
@@ -402,7 +439,90 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.sess.SetListen(on)
 		s.reply("OK")
 
-	case "PUBLIC", "CWID", "CQFRAME", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
+	case "CQFRAME":
+		// The discovery half of the chat applications. Without it a chat client
+		// never learns that anybody is out there, so the whole ecosystem is
+		// deaf on this modem however well the link layer works.
+		//
+		// "CQFRAME <sourcecall> <bandwidth>" is the form the clients send. The
+		// callsign argument does not choose who transmits, exactly as it does
+		// not in CONNECT: this station calls under MYCALL, and a client cannot
+		// pick a different callsign to transmit under by naming one in an
+		// argument.
+		// Exactly two arguments. CONNECT in this same switch goes to the
+		// trouble of refusing a VIA clause it cannot honour rather than
+		// dropping it silently, and a command that quietly does something
+		// other than what was asked is the worse failure either way.
+		if len(args) != 2 {
+			s.reply("WRONG")
+			return
+		}
+		if s.cfg.Monitor {
+			// A CQ is a transmission by this station like any other, so the
+			// interlock applies to it on the same terms.
+			s.log.Warn("refused CQFRAME: this station is monitor-only")
+			s.reply("WRONG")
+			return
+		}
+		asked, ok := parseBandwidth(args[1])
+		if !ok {
+			s.log.Debug("refused CQFRAME: unrecognised bandwidth token", "token", args[1])
+			s.reply("WRONG")
+			return
+		}
+		// Accepted on input, then discarded in favour of the station's own
+		// profile. What goes on the air has to be the carrier this modem is
+		// actually running: a CQ advertising a width the transmitter cannot
+		// produce collects callers who then cannot work it, and — as with the
+		// token in CONNECTED — a number would file an FM station upstream as
+		// something it is not.
+		// A disagreeing token is accepted and replaced, not refused — and
+		// this is deliberately *not* what BW does with the same
+		// disagreement.
+		//
+		// BW is a request to configure, so refusing it tells the client
+		// something true about the station. CQFRAME is a request to act now,
+		// and its arguments are advisory throughout: the callsign is ignored
+		// too, because a client cannot choose what this station transmits
+		// under. Refusing a general call over an advisory field would break
+		// discovery for exactly the clients this command exists to serve,
+		// which is a worse outcome than a client believing it advertised a
+		// width it did not. Logged where they differ, and documented.
+		s.mu.Lock()
+		bw := s.bandwidth
+		busy := s.cqInFlight
+		if !busy {
+			s.cqInFlight = true
+		}
+		s.mu.Unlock()
+		// One at a time. The send runs on its own goroutine so the command
+		// socket stays responsive, and without a guard a host could queue an
+		// unbounded burst of them: measured, 500 CQFRAME lines produced 500
+		// outstanding sends and 500 goroutines, every one of which is a
+		// transmission the operator has no way to stop. A general call is not
+		// something to have a queue of.
+		if busy {
+			s.log.Info("refused CQFRAME: one is already being transmitted")
+			s.reply("WRONG")
+			return
+		}
+		if asked != bw {
+			s.log.Info("CQFRAME asked for a bandwidth this station does not run; "+
+				"transmitting its own", "asked", asked, "transmitting", bw)
+		}
+		s.reply("OK")
+		go func() {
+			defer func() {
+				s.mu.Lock()
+				s.cqInFlight = false
+				s.mu.Unlock()
+			}()
+			if err := s.sess.SendCQ(bw); err != nil {
+				s.log.Info("CQ was not transmitted", "err", err)
+			}
+		}()
+
+	case "PUBLIC", "CWID", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
 		// Accepted for client compatibility. Compression and bandwidth are
 		// properties of a waveform this modem does not have yet; accepting the
 		// command without acting on it keeps clients happy and is recorded
@@ -585,7 +705,39 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			case arq.EventCancelPending:
 				// The release half of that lock: without it a scanning node
 				// stays parked for several intervals after every failed call.
-				s.reply(fmt.Sprintf("CANCELPENDING %s", ev.Peer))
+				//
+				// Bare, with no callsign. The dialect specifies it that way
+				// in both places it appears, and a client that matches the
+				// documented string exactly would never release its scan
+				// pause if we appended anything.
+				s.reply("CANCELPENDING")
+			case arq.EventCQ:
+				// Someone else's general call. The bandwidth reported is
+				// theirs, not ours: it says what the caller is transmitting,
+				// which is what a client needs before it decides to answer.
+				// A token we cannot place means narrow — the same rule the
+				// configured profile follows, because narrow is the only
+				// answer that is safe to be wrong about.
+				if ev.Peer == "" {
+					// Three fields or nothing. A CQ whose source is empty
+					// renders as "CQFRAME  NARROW", and a client splitting on
+					// whitespace reads the bandwidth as the calling station.
+					// The wire layer permits an empty callsign, so this is
+					// reachable from the air by anyone.
+					s.log.Info("heard a CQ with no callsign; not reporting it")
+					continue
+				}
+				bw, ok := parseBandwidth(ev.Bandwidth)
+				if !ok {
+					// The link layer sets this empty when it could not vouch
+					// for the token. Narrow is the safe answer to be wrong
+					// about, but it is still a guess standing in for a
+					// known-unknown, so it is logged rather than silent.
+					s.log.Info("heard a CQ with an unusable bandwidth token; reporting narrow",
+						"from", ev.Peer, "token", ev.Bandwidth)
+					bw = bwNarrow
+				}
+				s.reply(fmt.Sprintf("CQFRAME %s %s", ev.Peer, bw))
 			case arq.EventBusy:
 				if ev.Busy {
 					s.reply("BUSY ON")
