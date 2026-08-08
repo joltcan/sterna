@@ -27,6 +27,35 @@ microphone path and about 25,200 bps through the data port.
 So a radio without a usable data port is not slow because of software or
 licensing. It is slow because there is physically less room to work in.
 
+## Choosing one
+
+```bash
+sterna run -waveform ofdm                  # narrow, the default
+sterna run -waveform ofdm -profile wide    # data port only
+```
+
+Narrow occupies 2.3 kHz of audio and works through any radio's microphone path.
+Wide occupies 4.9 kHz of audio, needs the data port, and carries exactly twice
+the payload rate on a clean path — 18.6 kbps at the top of the ladder against
+9.5. That figure is measured in a simulator against a modelled data port; wide
+has not yet been on the air, so read it as the arithmetic it is.
+
+**Check your band plan before you check your radio.** Audio bandwidth is not
+channel bandwidth: a wide signal occupies roughly **20 kHz of RF**, which does
+not fit IARU Region 1's 12.5 kHz channel plan on 2 m at all. 70 cm has room. In
+the United States the limit is regulatory rather than planned — data emissions
+on 2 m are capped at 20 kHz, which wide only just meets. **Narrow is the
+default everywhere for this reason**, and it is not a compromise: it is the
+only profile that is both legal and plannable worldwide.
+
+**Both stations must be set the same.** The profile is not negotiated and
+cannot be: a receiver looks for a synchronisation symbol built from its own
+carriers, so it never finds a transmission of the other profile at all. A
+mismatch is not a slow link, it is a dead one, and neither end is told why. Set
+it out of band, the same way you agree a frequency.
+
+Wide has been measured through a simulated data port, not yet over the air.
+
 ## Three things that catch people out
 
 **Having the port is not the same as having the bandwidth.** Some radios' data

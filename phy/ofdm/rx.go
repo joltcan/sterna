@@ -25,8 +25,6 @@ package ofdm
 //  8. block FEC      - soft Viterbi per block, each with its own CRC
 
 import (
-	"sync"
-
 	"sort"
 
 	"sterna/phy"
@@ -62,6 +60,11 @@ type BlockStatus struct {
 var _ phy.Receiver = (*Rx)(nil)
 
 type Rx struct {
+	// prof is the carrier layout this receiver demodulates. It comes from the
+	// Waveform that made it and never changes. A receiver of the wrong profile
+	// cannot acquire a burst at all — see the note on Profile — so this is not
+	// a hint, it is the whole contract.
+	prof *Profile
 	plan *fftPlan
 	win  []complex128 // FFT scratch, reused per symbol
 	buf  []float64
@@ -85,12 +88,18 @@ type Rx struct {
 	hdr       int // frames whose header decoded, whether or not the payload followed
 }
 
-func newReceiver() *Rx {
-	return &Rx{plan: newFFT(fftN), win: make([]complex128, fftN)}
+func newReceiver(p *Profile) *Rx {
+	if p == nil {
+		p = Narrow
+	}
+	return &Rx{prof: p, plan: newFFT(fftN), win: make([]complex128, fftN)}
 }
 
 // Level satisfies the phy.Receiver interface.
 func (r *Rx) Level() float64 { return r.level }
+
+// Profile reports the carrier layout this receiver demodulates.
+func (r *Rx) Profile() *Profile { return r.prof }
 
 // Reset discards partial state.
 func (r *Rx) Reset() { r.buf = nil; r.done = 0 }
@@ -108,7 +117,9 @@ func (r *Rx) MER() []float64 { return r.mer }
 // which is the same quantity because the subcarriers tile the occupied band.
 //
 // A simulator that spreads its noise over the whole 24 kHz sample band is
-// stating a different quantity, lower by 10*log10(fftN/(2*nCar)) = 10.1 dB.
+// stating a different quantity, lower by 10*log10(fftN/(2*nCar)) — which is a
+// property of the profile, not a constant: 10.10 dB narrow, 6.84 dB wide.
+// Anything that converts must read nCar from the profile in use.
 // On a real FM audio path the noise arrives already band-limited to roughly
 // 300-3000 Hz and the two conventions differ by well under a decibel, so this
 // is the definition worth reporting to the far end. Anything that compares
@@ -404,7 +415,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	}
 	lo := i * step
 	hi := j * step
-	if hi-lo < 6*symLen {
+	if hi-lo < r.prof.minBurstRun {
 		if hi <= r.done {
 			return 0, 0, false
 		}
@@ -455,37 +466,6 @@ func scMetric(x []float64) []float64 {
 		}
 	}
 	return out
-}
-
-// syncTimeCache holds the sync symbol in the time domain. It is computed once,
-// on first use, under a Once rather than by checking a nil — two receivers in
-// different goroutines is the ordinary case for a station that demodulates
-// while it prepares to transmit, and an unsynchronised lazy write is a race
-// whether or not the value they compute agrees.
-var (
-	syncTimeOnce  sync.Once
-	syncTimeCache []float64
-)
-
-// syncTime is the sync symbol in the time domain, for the matched filter.
-func syncTime(p *fftPlan) []float64 {
-	syncTimeOnce.Do(func() { syncTimeCache = buildSyncTime(p) })
-	return syncTimeCache
-}
-
-func buildSyncTime(p *fftPlan) []float64 {
-	fd := syncSeq()
-	buf := make([]complex128, fftN)
-	for k := carLo; k <= carHi; k++ {
-		buf[k] = fd[k]
-		buf[fftN-k] = cmplx.Conj(fd[k])
-	}
-	p.run(buf, true)
-	td := make([]float64, fftN)
-	for i := range td {
-		td[i] = real(buf[i])
-	}
-	return td
 }
 
 func (r *Rx) decodeBurst(lo, hi int) []byte {
@@ -569,7 +549,13 @@ func (r *Rx) acquire(region []float64) int {
 	// rewards lags that land in an envelope null, where there is almost no
 	// signal and almost no noise, and the detector then reports a frame start
 	// 300 samples early.
-	ref := syncTime(r.plan)
+	// The template comes from the profile, built once at start-up. It used to
+	// be a package-level slice filled on first use under a sync.Once: race-
+	// free, and silently wrong the moment a second profile existed, because
+	// whichever receiver ran first would have installed its own sync symbol
+	// and every receiver of the other profile would have correlated against
+	// carriers it does not use and never acquired anything.
+	ref := r.prof.syncTD
 	bc, bi, bd := 0.0, -1, -1
 	for _, d := range cands {
 		if v, at := matchSync(region, ref, d); v > bc {
@@ -706,8 +692,8 @@ func (r *Rx) fftAt(x []float64, p int) []complex128 {
 		r.win[i] = complex(x[s+i], 0)
 	}
 	r.plan.run(r.win, false)
-	out := make([]complex128, nCar)
-	copy(out, r.win[carLo:carHi+1])
+	out := make([]complex128, r.prof.nCar)
+	copy(out, r.win[r.prof.carLo:r.prof.carHi+1])
 	return out
 }
 
@@ -718,10 +704,10 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	if y1 == nil || y2 == nil {
 		return nil
 	}
-	ref := refSeq()
+	nCar := r.prof.nCar
 	rv := make([]complex128, nCar)
 	for i := 0; i < nCar; i++ {
-		rv[i] = ref[carLo+i]
+		rv[i] = r.prof.refFD[r.prof.carLo+i]
 	}
 
 	// Theil-Sen on the phase difference of the two identical symbols against
@@ -731,7 +717,7 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	xs := make([]float64, nCar)
 	ys := make([]float64, nCar)
 	for i := 0; i < nCar; i++ {
-		xs[i] = float64(carLo + i)
+		xs[i] = float64(r.prof.carLo + i)
 		ys[i] = cmplx.Phase(y2[i] * cmplx.Conj(y1[i]))
 	}
 	unwrap(ys)
@@ -754,13 +740,13 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		v := (y1[i] + y2[i]/g2) / 2
 		h[i] = v / rv[i]
 	}
-	h = smoothChannel(h)
+	h = smoothChannel(h, r.prof.chanSmooth)
 
 	// link SNR, measured here because this is the last point at which the
 	// receiver holds two received copies of one known signal. See
 	// refPairNoise. A frame is never dropped for a failed measurement: the
 	// reported number is a diagnostic, the payload is the job.
-	linkNV, okNV := refPairNoise(y1, y2, h, sl)
+	linkNV, okNV := r.refPairNoise(y1, y2, h, sl)
 
 	// --- header ---
 	//
@@ -801,7 +787,7 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	if rn < nvFloor {
 		rn = nvFloor
 	}
-	mode, length, ok := decodeHeader(yh, h, rn)
+	mode, length, ok := r.decodeHeader(yh, h, rn)
 	if rxDebug {
 		fmt.Printf("  [dbg] refSNR=%.1f dB hdrOK=%v mode=%d len=%d\n", -10*math.Log10(rn), ok, mode, length)
 	}
@@ -815,7 +801,7 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	md := Modes[mode]
 	nb := (length + blockBytes - 1) / blockBytes
 	cpb := codedBitsPerBlock(md.Rate34)
-	per := nData() * md.Bits
+	per := r.prof.nData * md.Bits
 	nsym := (nb*cpb + per - 1) / per
 	if start+(4+nsym)*symLen > len(x)+symLen {
 		return nil
@@ -864,7 +850,7 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		if y == nil {
 			return nil
 		}
-		sl, ic, _, _, ok := pilotFit(y, h, s)
+		sl, ic, _, _, ok := r.pilotFit(y, h, s)
 		if !ok {
 			return nil
 		}
@@ -950,14 +936,14 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		// residual sub-sample timing comes from the model, not the noisy
 		// per-symbol slope; only the common phase and gain are re-measured.
 		slUse := -2 * math.Pi * (model - float64(nudge)) / fftN
-		_, ic, gain, nv, ok := pilotFitAt(y, h, s, slUse)
+		_, ic, gain, nv, ok := r.pilotFitAt(y, h, s, slUse)
 		if !ok {
 			return nil
 		}
 		di := 0
 		for i := 0; i < nCar; i++ {
-			c := y[i] / h[i] * cmplx.Exp(complex(0, -(slUse*float64(carLo+i)+ic))) / gain
-			if isPilot[i] {
+			c := y[i] / h[i] * cmplx.Exp(complex(0, -(slUse*float64(r.prof.carLo+i)+ic))) / gain
+			if r.prof.isPilot[i] {
 				// pilot carriers get an MER measurement too, against their
 				// known value, so the reported spectrum has no holes in it
 				e := c - complex(pilotVal(i, s), 0)
@@ -1063,13 +1049,9 @@ func cellLLR(c *constellation, z complex128, nv float64) []float64 {
 	return out
 }
 
-// chanSmooth is +/- this many carriers, i.e. 610 Hz. Wider measures better on
-// this harness (whose channel is exactly flat) but a real FM audio path has
-// de-emphasis tilt across the band, so the estimate should not be smoothed
-// over much more than that tilt.
-var chanSmooth = 6
-
-// smoothChannel denoises the channel estimate.
+// smoothChannel denoises the channel estimate. w is the half-width of the
+// averaging window in carriers, which the profile owns — see Profile.chanSmooth
+// for why it is a property of the audio path rather than a constant.
 //
 // Two reference symbols at 7 dB leave each h[k] with about 25% error, and that
 // error lands on every data cell that carrier ever carries: an unsmoothed
@@ -1078,7 +1060,7 @@ var chanSmooth = 6
 // true response is smooth; the estimate is fitted for linear phase (that is
 // just the residual timing offset), averaged across neighbouring carriers with
 // the ramp removed, and the ramp put back.
-func smoothChannel(h []complex128) []complex128 {
+func smoothChannel(h []complex128, w int) []complex128 {
 	n := len(h)
 	xs := make([]float64, n)
 	ph := make([]float64, n)
@@ -1093,7 +1075,6 @@ func smoothChannel(h []complex128) []complex128 {
 		d[i] = h[i] * cmplx.Exp(complex(0, -(sl*xs[i]+ic)))
 	}
 	out := make([]complex128, n)
-	w := chanSmooth
 	for i := 0; i < n; i++ {
 		lo, hi := i-w, i+w
 		if lo < 0 {
@@ -1146,12 +1127,13 @@ func smoothChannel(h []complex128) []complex128 {
 // identical in both copies and cancels. That is the right call for a number
 // whose job is to describe the path and to mean the same thing at both ends of
 // a link running different modes; MER reports what actually reached the cells.
-func refPairNoise(y1, y2, h []complex128, sl float64) (float64, bool) {
+func (r *Rx) refPairNoise(y1, y2, h []complex128, sl float64) (float64, bool) {
+	nCar := r.prof.nCar
 	z := make([]complex128, nCar)
 	var gnum complex128
 	var gden float64
 	for i := 0; i < nCar; i++ {
-		z[i] = y2[i] * cmplx.Exp(complex(0, -sl*float64(carLo+i)))
+		z[i] = y2[i] * cmplx.Exp(complex(0, -sl*float64(r.prof.carLo+i)))
 		gnum += z[i] * cmplx.Conj(y1[i])
 		gden += real(y1[i])*real(y1[i]) + imag(y1[i])*imag(y1[i])
 	}
@@ -1178,18 +1160,18 @@ func refPairNoise(y1, y2, h []complex128, sl float64) (float64, bool) {
 
 // pilotFit measures the phase ramp (sample-timing error), common phase, gain
 // and residual noise from the pilot carriers of one symbol.
-func pilotFit(y, h []complex128, s int) (sl, ic float64, gain complex128, nv float64, ok bool) {
+func (r *Rx) pilotFit(y, h []complex128, s int) (sl, ic float64, gain complex128, nv float64, ok bool) {
 	var pk, pv []float64
 	var e []complex128
-	for i := 0; i < nCar; i++ {
-		if !isPilot[i] {
+	for i := 0; i < r.prof.nCar; i++ {
+		if !r.prof.isPilot[i] {
 			continue
 		}
 		if cmplx.Abs(h[i]) < 1e-12 {
 			return 0, 0, 0, 0, false
 		}
 		v := y[i] / h[i] * complex(pilotVal(i, s), 0)
-		pk = append(pk, float64(carLo+i))
+		pk = append(pk, float64(r.prof.carLo+i))
 		pv = append(pv, cmplx.Phase(v))
 		e = append(e, v)
 	}
@@ -1200,18 +1182,18 @@ func pilotFit(y, h []complex128, s int) (sl, ic float64, gain complex128, nv flo
 }
 
 // pilotFitAt is pilotFit with the phase ramp supplied rather than measured.
-func pilotFitAt(y, h []complex128, s int, sl float64) (_ float64, ic float64, gain complex128, nv float64, ok bool) {
+func (r *Rx) pilotFitAt(y, h []complex128, s int, sl float64) (_ float64, ic float64, gain complex128, nv float64, ok bool) {
 	var pk []float64
 	var e []complex128
-	for i := 0; i < nCar; i++ {
-		if !isPilot[i] {
+	for i := 0; i < r.prof.nCar; i++ {
+		if !r.prof.isPilot[i] {
 			continue
 		}
 		if cmplx.Abs(h[i]) < 1e-12 {
 			return 0, 0, 0, 0, false
 		}
 		v := y[i] / h[i] * complex(pilotVal(i, s), 0)
-		pk = append(pk, float64(carLo+i))
+		pk = append(pk, float64(r.prof.carLo+i))
 		e = append(e, v)
 	}
 	var acc complex128
@@ -1282,7 +1264,8 @@ func descrambleLLR(llr []float64, seed uint16) {
 	}
 }
 
-func decodeHeader(y, h []complex128, nv float64) (mode, length int, ok bool) {
+func (r *Rx) decodeHeader(y, h []complex128, nv float64) (mode, length int, ok bool) {
+	nCar := r.prof.nCar
 	q := constFor(2)
 	llr := make([]float64, nCar*2)
 	for i := 0; i < nCar; i++ {

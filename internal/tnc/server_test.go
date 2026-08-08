@@ -89,6 +89,10 @@ func (f *fakeSession) snapshot() ([]bool, []string, int) {
 
 // start brings up a server on ephemeral ports and returns its command port.
 func start(t *testing.T, sess Session, monitor bool) int {
+	return startWithBandwidth(t, sess, monitor, "")
+}
+
+func startWithBandwidth(t *testing.T, sess Session, monitor bool, bandwidth string) int {
 	t.Helper()
 	// Find a free port pair by binding and releasing.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -101,6 +105,7 @@ func start(t *testing.T, sess Session, monitor bool) int {
 	cfg := DefaultConfig()
 	cfg.CommandPort, cfg.DataPort = port, port+1
 	cfg.Monitor = monitor
+	cfg.Bandwidth = bandwidth
 	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -451,4 +456,48 @@ func TestBandwidthIsReportedInFMVocabulary(t *testing.T) {
 	expect(t, r, "OK")
 	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
+}
+
+// The token in CONNECTED has to describe the transmission, not the request.
+//
+// It used to be whatever the last BWnnnn command asked for, and the code said
+// so honestly: "the current waveform offers no choice of bandwidth, so this
+// only affects how we are classified". Now that a wide carrier profile exists,
+// a client sending BW2750 at a station transmitting 2.3 kHz would have
+// advertised WIDE to BPQ32 and the Winlink CMS, filing the node upstream as
+// something it is not. A client cannot widen a radio by asking.
+func TestAdvertisedBandwidthFollowsTheStationNotTheClient(t *testing.T) {
+	for _, tc := range []struct {
+		configured string
+		want       string
+		// agree is a BWnnnn the configured profile can honour; refuse is one
+		// it cannot.
+		agree, refuse string
+	}{
+		{configured: "", want: bwNarrow, agree: "BW2300", refuse: "BW6000"},
+		{configured: bwNarrow, want: bwNarrow, agree: "BW2750", refuse: "BW6000"},
+		{configured: bwWide, want: bwWide, agree: "BW6000", refuse: "BW2300"},
+		// An unrecognised token is not a third profile; it means narrow,
+		// because narrow is the only answer that is safe to be wrong about.
+		{configured: "3 kHz please", want: bwNarrow, agree: "BW500", refuse: "BW9000"},
+	} {
+		sess := newFakeSession()
+		port := startWithBandwidth(t, sess, false, tc.configured)
+		c, r := dialCmd(t, port)
+
+		send(t, c, "MYCALL SM0ABC")
+		expect(t, r, "OK")
+
+		// A request the station can honour is accepted...
+		send(t, c, tc.agree)
+		expect(t, r, "OK")
+		// ...and one it cannot is refused rather than answered OK and ignored.
+		send(t, c, tc.refuse)
+		expect(t, r, "WRONG")
+
+		// Either way the advertised token is the station's own.
+		sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+		expect(t, r, "CONNECTED SM0ABC SM0XYZ "+tc.want)
+		c.Close()
+	}
 }

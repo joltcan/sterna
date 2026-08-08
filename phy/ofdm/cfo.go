@@ -49,10 +49,11 @@ func (r *Rx) estimateCFO(x []float64, start int) (float64, bool) {
 	if y1 == nil || y2 == nil {
 		return 0, false
 	}
+	nCar := r.prof.nCar
 	idx := make([]float64, nCar)
 	dphi := make([]float64, nCar)
 	for i := 0; i < nCar; i++ {
-		idx[i] = float64(carLo + i)
+		idx[i] = float64(r.prof.carLo + i)
 		dphi[i] = cmplx.Phase(y2[i] * cmplx.Conj(y1[i]))
 	}
 	unwrap(dphi)

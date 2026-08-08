@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -197,4 +198,54 @@ func mustOFDM(t *testing.T, mode string) phy.Modem {
 		t.Fatal(err)
 	}
 	return w
+}
+
+// The profile flag has to reach the waveform, and it has to default to narrow.
+// Narrow is not a preference: it is the only carrier range that fits a
+// microphone path and a 12.5 kHz channel, so an operator who has not chosen
+// must get it.
+func TestProfileFlagReachesTheWaveform(t *testing.T) {
+	build := func(profile string) (phy.Modem, error) {
+		r := &radioFlags{waveform: "ofdm", ofdmMode: "QPSK-1/2", ofdmProfile: profile}
+		return r.buildModem()
+	}
+	for _, tc := range []struct {
+		flag string
+		want string
+	}{
+		{ofdm.Narrow.Name(), "NARROW"},
+		{"wide", "WIDE"},
+		{"WIDE", "WIDE"}, // the operator should not have to match the case
+	} {
+		m, err := build(tc.flag)
+		if err != nil {
+			t.Fatalf("-profile %s: %v", tc.flag, err)
+		}
+		bw, ok := m.(interface{ Bandwidth() string })
+		if !ok {
+			t.Fatalf("-profile %s: the OFDM waveform no longer reports a bandwidth, "+
+				"so the TNC layer will advertise narrow whatever is on the air", tc.flag)
+		}
+		if got := bw.Bandwidth(); got != tc.want {
+			t.Errorf("-profile %s advertises %q, want %q", tc.flag, got, tc.want)
+		}
+	}
+
+	// The default, taken from the flag registration rather than restated here.
+	var rf radioFlags
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	rf.register(fs)
+	rf.waveform = "ofdm"
+	m, err := rf.buildModem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bw := m.(interface{ Bandwidth() string }).Bandwidth(); bw != "NARROW" {
+		t.Errorf("the default profile advertises %q; narrow must be the default everywhere", bw)
+	}
+
+	// And an unknown one is refused rather than quietly widened or narrowed.
+	if _, err := build("6khz"); err == nil {
+		t.Error("an unknown profile name was accepted")
+	}
 }

@@ -140,6 +140,7 @@ type radioFlags struct {
 	record      string
 	waveform    string
 	ofdmMode    string
+	ofdmProfile string
 	ofdmBlocks  int
 	verbose     bool
 }
@@ -167,6 +168,19 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"waveform: fsk1200 (bring-up, ~1200 baud) or ofdm (the real one)")
 	fs.StringVar(&r.ofdmMode, "mode", "QPSK-1/2",
 		"OFDM mode when -waveform ofdm: "+strings.Join(ofdmModeNames(), ", "))
+	// Narrow is the default and has to stay the default. It is the only
+	// profile that fits a microphone path, a 12.5 kHz channel and every band
+	// plan there is; wide is a data-port-only option that the operator has to
+	// ask for, having checked their radio and their band plan first.
+	fs.StringVar(&r.ofdmProfile, "profile", ofdm.Narrow.Name(),
+		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
+			"narrow occupies 2.3 kHz of audio and works through a radio's microphone path. "+
+			"wide occupies 4.9 kHz and needs the data port (the 9600 pin on the six-pin "+
+			"mini-DIN) — roughly twice the speed, but the transmitted signal is about 20 kHz "+
+			"wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
+			"Both ends must be set the same: the profile is not negotiated, and a station "+
+			"running narrow cannot hear a wide transmission at all, so a mismatch is a dead "+
+			"link rather than a slow one")
 	// The measured gain from long frames has moved twice, downwards both
 	// times, and the help text should not promise the old figure. It read
 	// ~2x on 2026-08-05, but most of that was long frames amortising the
@@ -201,7 +215,12 @@ func (r *radioFlags) buildModem() (phy.Modem, error) {
 	case "fsk1200", "fsk":
 		return fsk.New(), nil
 	case "ofdm":
-		w, err := ofdm.NewWaveform(r.ofdmMode)
+		prof, ok := ofdm.ProfileByName(r.ofdmProfile)
+		if !ok {
+			return nil, fmt.Errorf("unknown OFDM profile %q (profiles: %s)",
+				r.ofdmProfile, strings.Join(ofdm.ProfileNames(), ", "))
+		}
+		w, err := ofdm.NewWaveformProfile(r.ofdmMode, prof)
 		if err != nil {
 			return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
 		}
@@ -451,6 +470,15 @@ func cmdRun(args []string) error {
 	// claims to be another mode.
 	tcfg.Version = "sterna FM " + version
 	tcfg.Monitor = rf.monitor
+	// The NARROW/WIDE token has to describe what is going on the air, so it is
+	// read off the modem rather than off the flag that built it: a waveform
+	// with no wide profile does not implement this and correctly falls through
+	// to narrow. Asserting a capability interface on the modem follows the
+	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
+	// that only an FM waveform can answer.
+	if bw, ok := r.Modem().(interface{ Bandwidth() string }); ok {
+		tcfg.Bandwidth = bw.Bandwidth()
+	}
 	server = tnc.New(tcfg, sess, logger)
 
 	go func() {
@@ -768,22 +796,42 @@ func cmdRig(args []string) error {
 // others unmeasured *and* unrepresented, which reads as "not supported" rather
 // than "not tried". This used to measure fsk1200 alone, so a station that had
 // run bench still had no figure for the waveform it would actually use.
-func benchModems(waveform, mode string) ([]phy.Modem, error) {
-	ofdmModes := func() ([]phy.Modem, error) {
-		if mode != "" {
-			w, err := ofdm.NewWaveform(mode)
-			if err != nil {
-				return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
-			}
-			return []phy.Modem{w}, nil
+//
+// "Everything" stops at the narrow profile, which is what a station runs
+// unless its operator says otherwise. A wide symbol carries twice the cells
+// and costs proportionally more to demodulate, and the two profiles are
+// recorded under different waveform names precisely so one measurement cannot
+// stand in for the other — so measuring both by default would double every
+// run to file a figure most stations will never use. An operator who has a
+// data port names it here, the same way they name it on `run`.
+func benchModems(waveform, mode, profile string) ([]phy.Modem, error) {
+	profiles := []*ofdm.Profile{ofdm.Narrow}
+	if profile != "" {
+		p, ok := ofdm.ProfileByName(profile)
+		if !ok {
+			return nil, fmt.Errorf("unknown OFDM profile %q (profiles: %s)",
+				profile, strings.Join(ofdm.ProfileNames(), ", "))
 		}
-		out := make([]phy.Modem, 0, len(ofdm.Modes))
-		for _, m := range ofdm.Modes {
-			w, err := ofdm.NewWaveform(m.Name)
-			if err != nil {
-				return nil, err
+		profiles = []*ofdm.Profile{p}
+	}
+	ofdmModes := func() ([]phy.Modem, error) {
+		names := make([]string, 0, len(ofdm.Modes))
+		if mode != "" {
+			names = append(names, mode)
+		} else {
+			for _, m := range ofdm.Modes {
+				names = append(names, m.Name)
 			}
-			out = append(out, w)
+		}
+		out := make([]phy.Modem, 0, len(names)*len(profiles))
+		for _, p := range profiles {
+			for _, name := range names {
+				w, err := ofdm.NewWaveformProfile(name, p)
+				if err != nil {
+					return nil, fmt.Errorf("%w (modes: %s)", err, strings.Join(ofdmModeNames(), ", "))
+				}
+				out = append(out, w)
+			}
 		}
 		return out, nil
 	}
@@ -793,6 +841,9 @@ func benchModems(waveform, mode string) ([]phy.Modem, error) {
 		if mode != "" {
 			return nil, fmt.Errorf("-mode applies to -waveform ofdm; pass -waveform ofdm to use it")
 		}
+		if profile != "" {
+			return nil, fmt.Errorf("-profile applies to -waveform ofdm; pass -waveform ofdm to use it")
+		}
 		ms, err := ofdmModes()
 		if err != nil {
 			return nil, err
@@ -801,6 +852,9 @@ func benchModems(waveform, mode string) ([]phy.Modem, error) {
 	case "fsk1200", "fsk":
 		if mode != "" {
 			return nil, fmt.Errorf("-mode applies to -waveform ofdm; fsk1200 has one mode")
+		}
+		if profile != "" {
+			return nil, fmt.Errorf("-profile applies to -waveform ofdm; fsk1200 has one profile")
 		}
 		return []phy.Modem{fsk.New()}, nil
 	case "ofdm":
@@ -819,10 +873,14 @@ func cmdBench(args []string) error {
 	asJSON := fs.Bool("json", false, "print the capability record as JSON")
 	waveform := fs.String("waveform", "all", "what to measure: all, fsk1200, or ofdm")
 	mode := fs.String("mode", "", "with -waveform ofdm, measure only this mode (default: every mode)")
+	profile := fs.String("profile", "",
+		"with -waveform ofdm, the carrier profile to measure: "+
+			strings.Join(ofdm.ProfileNames(), ", ")+
+			" (default: narrow, the profile a station runs unless told otherwise)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	modems, err := benchModems(*waveform, *mode)
+	modems, err := benchModems(*waveform, *mode, *profile)
 	if err != nil {
 		return err
 	}

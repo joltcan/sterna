@@ -9,14 +9,24 @@ package ofdm
 //	useful symbol   21.33 ms
 //	cyclic prefix   20 samples = 0.42 ms = 1.95% of the useful symbol
 //	symbol period   1044 samples = 21.75 ms, 45.98 baud
-//	carriers        bins 8..57 => 375.0 .. 2671.9 Hz, 2343.75 Hz occupied
 //	preamble        4 symbols = 87 ms (sync, 2 x reference, header)
+//
+// The carrier range is not in that list, because it is not fixed: it is a
+// property of the audio path and is chosen when the modem is constructed. The
+// narrow profile — bins 8..57, 375.0 to 2671.9 Hz, 2343.75 Hz occupied — is
+// the default everywhere and fits any radio and any band plan. See profile.go.
+//
+// This header used to claim that "widening to the 6-8 kHz profile is the
+// single constant carHi below". It was not: the pilot map was a compile-time
+// array, the receiver's matched-filter template was a package-level cache
+// keyed to one width, the receiver inherited nothing at all from the waveform
+// that made it, and three tests failed on a wider setting for reasons that had
+// nothing to do with arithmetic.
 //
 // The whole modem runs real-valued at 48 kHz. The IFFT is filled with
 // Hermitian symmetry so the time domain is real by construction: no
 // interpolator, no image filter, no complex baseband, and no place for a
-// mixer to introduce error. Widening to the 6-8 kHz profile is the single
-// constant carHi below.
+// mixer to introduce error.
 
 import (
 	"sterna/phy"
@@ -32,9 +42,6 @@ const (
 	fftN       = 1024
 	cpLen      = 20
 	symLen     = fftN + cpLen
-	carLo      = 8  // 375.0 Hz
-	carHi      = 57 // 2671.875 Hz  -- raise for the 6-8 kHz wide profile
-	nCar       = carHi - carLo + 1
 	rampLen    = 192 // 4 ms raised-cosine burst edges
 
 	// txPeak is the int16 peak the burst is scaled to. Deliberately well below
@@ -49,26 +56,12 @@ const (
 // own threshold.
 var clipOverride float64 = -1
 
-// pilotStride puts a pilot on every 7th carrier: 8 pilots, 42 data cells.
+// pilotStride puts a pilot on every 7th carrier, plus the top one: 8 pilots
+// and 42 data cells at the narrow profile, 16 and 90 at the wide one. Which
+// carriers those are is a property of the profile, not of the package — see
+// profile.go, which also records the congruence a carrier range has to satisfy
+// for the spacing to stay uniform.
 const pilotStride = 7
-
-var isPilot [nCar]bool
-var dataCells []int
-
-func init() {
-	for i := 0; i < nCar; i++ {
-		if i%pilotStride == 0 || i == nCar-1 {
-			isPilot[i] = true
-		}
-	}
-	for i := 0; i < nCar; i++ {
-		if !isPilot[i] {
-			dataCells = append(dataCells, i)
-		}
-	}
-}
-
-func nData() int { return len(dataCells) }
 
 // ---- constellations ----
 
@@ -165,11 +158,24 @@ func modeByName(n string) (int, Mode, bool) {
 	return 0, Mode{}, false
 }
 
-// blocksFor picks a payload size that keeps the frame near one second, so
+// BlocksFor picks a payload size that keeps the frame near one second, so
 // every mode carries the same preamble overhead fraction and the throughput
 // column compares like with like.
-func (m Mode) Blocks() int {
-	bitsPerSym := nData() * m.Bits
+//
+// It takes the profile because a mode's payload capacity is not a property of
+// the mode: a wide symbol carries more cells, so the same one second of
+// airtime holds more blocks. This used to be Mode.Blocks(), a method reading a
+// package-global cell count, which made capacity a global function of one
+// compiled width.
+//
+// The 40-block clamp is the frame header's practical limit and it binds
+// earlier as the profile widens: at the wide profile the densest modes reach
+// it and their frames come in under a second, so the equal-overhead invariant
+// above stops holding for them. That is a real cost of the wide profile and
+// not a bug to be fixed here — raising the clamp is a frame-length decision,
+// which belongs to the link layer's -blocks.
+func (m Mode) BlocksFor(p *Profile) int {
+	bitsPerSym := p.nData * m.Bits
 	n := 46 * bitsPerSym / codedBitsPerBlock(m.Rate34)
 	if n < 1 {
 		n = 1
@@ -199,32 +205,6 @@ func (m *mls) next() float64 {
 	return -1
 }
 
-// syncSeq is the Schmidl-Cox symbol: energy on even carriers only, so the
-// 1024-sample symbol is two identical 512-sample halves.
-func syncSeq() []complex128 {
-	fd := make([]complex128, fftN)
-	g := newMLS(0x1234)
-	for i := 0; i < nCar; i++ {
-		k := carLo + i
-		v := g.next()
-		if k%2 != 0 {
-			continue
-		}
-		fd[k] = complex(v*math.Sqrt2, 0)
-	}
-	return fd
-}
-
-// refSeq is the channel-estimation symbol: BPSK on every carrier.
-func refSeq() []complex128 {
-	fd := make([]complex128, fftN)
-	g := newMLS(0x4321)
-	for i := 0; i < nCar; i++ {
-		fd[carLo+i] = complex(g.next(), 0)
-	}
-	return fd
-}
-
 // pilotVal is the BPSK pilot for carrier i of data symbol s. It changes with
 // the symbol index so the pilots do not sum into a set of standing tones.
 func pilotVal(i, s int) float64 {
@@ -250,7 +230,11 @@ func pilotVal(i, s int) float64 {
 var _ phy.Modem = (*Waveform)(nil)
 
 type Waveform struct {
-	mode   Mode
+	mode Mode
+	// prof is the carrier layout, fixed at construction. Every receiver this
+	// waveform makes inherits it, which is the whole mechanism: the profile is
+	// not negotiated and cannot be, so it has to travel with the instance.
+	prof   *Profile
 	plan   *fftPlan
 	blocks int
 	// modeIdx is the current rung on the Modes ladder; ceil is where the
@@ -262,13 +246,33 @@ type Waveform struct {
 	ceil    int
 }
 
-// New builds a modem for one mode of the ladder.
+// NewWaveform builds a modem for one mode of the ladder, on the narrow
+// profile. Narrow is the default everywhere: it is the only carrier range that
+// fits a microphone path, a 12.5 kHz channel, and every band plan in the
+// world. Use NewWaveformProfile to ask for anything else.
 func NewWaveform(modeName string) (*Waveform, error) {
+	return NewWaveformProfile(modeName, Narrow)
+}
+
+// NewWaveformProfile builds a modem for one mode on a given carrier profile.
+//
+// Both ends of a link must be built with the same profile. There is no
+// negotiation and no in-band signalling of it: a receiver of the wrong profile
+// cannot even acquire the burst, let alone reach the header that would tell it
+// so. A nil profile is taken as Narrow rather than refused, so that a caller
+// that has not been taught about profiles keeps the safe default.
+func NewWaveformProfile(modeName string, p *Profile) (*Waveform, error) {
 	mi, m, ok := modeByName(modeName)
 	if !ok {
 		return nil, errors.New("unknown mode " + modeName)
 	}
-	return &Waveform{mode: m, plan: newFFT(fftN), blocks: m.Blocks(), modeIdx: mi, ceil: mi}, nil
+	if p == nil {
+		p = Narrow
+	}
+	return &Waveform{
+		mode: m, prof: p, plan: newFFT(fftN),
+		blocks: m.BlocksFor(p), modeIdx: mi, ceil: mi,
+	}, nil
 }
 
 // SetPayloadBlocks overrides the default frame size, in 32-byte blocks. The
@@ -280,10 +284,31 @@ func (w *Waveform) SetPayloadBlocks(n int) {
 	}
 }
 
-func (w *Waveform) Name() string    { return "sterna-ofdm/" + w.mode.Name }
+// Name identifies the waveform in logs and in the benchmark's capability
+// record. The narrow profile keeps the bare name it has always had, because
+// capability records already in the field are keyed on that exact string and a
+// station's measured real-time factor should not be discarded by a rename. A
+// wide waveform has to say so: two profiles of one mode are different amounts
+// of work per second of airtime, and bench.Summarise keys its map on this, so
+// sharing a name would let the slower measurement stand in for both.
+func (w *Waveform) Name() string {
+	if w.prof != Narrow {
+		return "sterna-ofdm-" + w.prof.name + "/" + w.mode.Name
+	}
+	return "sterna-ofdm/" + w.mode.Name
+}
+
 func (w *Waveform) SampleRate() int { return sampleRate }
 func (w *Waveform) MaxPayload() int { return w.blocks * blockBytes }
 func (w *Waveform) Mode() Mode      { return w.mode }
+
+// Profile reports the carrier layout this waveform was built with. The TNC
+// layer reads it to advertise NARROW or WIDE honestly.
+func (w *Waveform) Profile() *Profile { return w.prof }
+
+// Bandwidth reports the profile as the FM host protocols name it, satisfying
+// the capability interface internal/tnc asserts on the modem.
+func (w *Waveform) Bandwidth() string { return w.prof.bandwidth }
 
 // TxMode, StepDown and StepUp let the link layer walk the mode ladder at
 // runtime. No coordination with the far station is needed: every frame's
@@ -327,7 +352,12 @@ func (w *Waveform) NewReceiver() phy.Receiver { return w.NewRx() }
 
 // NewRx returns the concrete receiver, which exposes the measurement hooks the
 // rate ladder needs (per-carrier MER, clock estimate, per-block status).
-func (w *Waveform) NewRx() *Rx { return newReceiver() }
+//
+// The receiver inherits this waveform's profile, and that is the one thing it
+// has to inherit. This line used to discard w entirely — there was nothing to
+// pass, because the width was a compile-time constant — so it is where the
+// whole refactor lands.
+func (w *Waveform) NewRx() *Rx { return newReceiver(w.prof) }
 
 func (w *Waveform) nSymbolsFor(n int) int {
 	nb := (n + blockBytes - 1) / blockBytes
@@ -335,7 +365,7 @@ func (w *Waveform) nSymbolsFor(n int) int {
 		nb = 1
 	}
 	total := nb * codedBitsPerBlock(w.mode.Rate34)
-	per := nData() * w.mode.Bits
+	per := w.prof.nData * w.mode.Bits
 	return (total + per - 1) / per
 }
 
@@ -349,7 +379,7 @@ func (w *Waveform) FrameDuration(n int) time.Duration {
 // with PAPR-limiting clip-and-refilter applied to the useful part.
 func (w *Waveform) symbolTime(fd []complex128, clipTo float64) []float64 {
 	buf := make([]complex128, fftN)
-	for k := carLo; k <= carHi; k++ {
+	for k := w.prof.carLo; k <= w.prof.carHi; k++ {
 		buf[k] = fd[k]
 		buf[fftN-k] = cmplx.Conj(fd[k])
 	}
@@ -359,7 +389,7 @@ func (w *Waveform) symbolTime(fd []complex128, clipTo float64) []float64 {
 		td[i] = real(buf[i])
 	}
 	if clipTo > 0 {
-		td = clipFilter(w.plan, td, clipTo, 3)
+		td = clipFilter(w.plan, w.prof, td, clipTo, 3)
 	}
 	out := make([]float64, symLen)
 	copy(out, td[fftN-cpLen:])
@@ -371,7 +401,7 @@ func (w *Waveform) symbolTime(fd []complex128, clipTo float64) []float64 {
 // PAPR control that does not need side information. Each pass clips the peaks
 // then throws away the splatter the clipping created, which puts a little of
 // the peak back; three passes gets most of the available reduction.
-func clipFilter(p *fftPlan, td []float64, thr float64, iters int) []float64 {
+func clipFilter(p *fftPlan, prof *Profile, td []float64, thr float64, iters int) []float64 {
 	var rms float64
 	for _, v := range td {
 		rms += v * v
@@ -406,7 +436,7 @@ func clipFilter(p *fftPlan, td []float64, thr float64, iters int) []float64 {
 			if kk > fftN/2 {
 				kk = fftN - kk
 			}
-			if kk < carLo || kk > carHi {
+			if kk < prof.carLo || kk > prof.carHi {
 				buf[k] = 0
 			}
 		}
@@ -451,7 +481,7 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	}
 
 	// --- frame interleaver: write column-wise, read row-wise ---
-	per := nData() * w.mode.Bits
+	per := w.prof.nData * w.mode.Bits
 	nsym := (len(coded) + per - 1) / per
 	slots := nsym * per
 	grid := make([]uint8, slots)
@@ -486,9 +516,8 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	if clipOverride >= 0 {
 		clipThr = clipOverride
 	}
-	out = append(out, w.symbolTime(syncSeq(), clipThr)...)
-	ref := refSeq()
-	rt := w.symbolTime(ref, clipThr)
+	out = append(out, w.symbolTime(w.prof.syncFD, clipThr)...)
+	rt := w.symbolTime(w.prof.refFD, clipThr)
 	out = append(out, rt...)
 	out = append(out, rt...)
 
@@ -502,16 +531,16 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 			fd[i] = 0
 		}
 		di := 0
-		for i := 0; i < nCar; i++ {
-			if isPilot[i] {
-				fd[carLo+i] = complex(pilotVal(i, s), 0)
+		for i := 0; i < w.prof.nCar; i++ {
+			if w.prof.isPilot[i] {
+				fd[w.prof.carLo+i] = complex(pilotVal(i, s), 0)
 				continue
 			}
 			v := 0
 			for b := 0; b < w.mode.Bits; b++ {
 				v = v<<1 | int(grid[s*per+di*w.mode.Bits+b])
 			}
-			fd[carLo+i] = cst.points[v]
+			fd[w.prof.carLo+i] = cst.points[v]
 			di++
 		}
 		out = append(out, w.symbolTime(fd, clipThr)...)
@@ -570,16 +599,21 @@ func (w *Waveform) headerSymbol(length int) []complex128 {
 		info[16+i] = uint8(c>>(15-uint(i))) & 1
 	}
 	coded := convEncode(info) // 76 bits
-	bits := make([]uint8, nCar*2)
+	// QPSK on every carrier of this profile, so the repetition factor rises
+	// with the width: 1.32x narrow, 2.37x wide. The header therefore gets
+	// stronger, never weaker, as the profile widens — but it is unambiguously
+	// keyed to nCar, which is why a foreign-profile receiver cannot read it
+	// even in the impossible case that it acquired the burst.
+	bits := make([]uint8, w.prof.nCar*2)
 	for i := range bits {
 		bits[i] = coded[i%len(coded)] // wrap: the tail repeats, adding margin
 	}
 	scramble(bits, 0x1B3D)
 	fd := make([]complex128, fftN)
 	q := constFor(2)
-	for i := 0; i < nCar; i++ {
+	for i := 0; i < w.prof.nCar; i++ {
 		v := int(bits[2*i])<<1 | int(bits[2*i+1])
-		fd[carLo+i] = q.points[v]
+		fd[w.prof.carLo+i] = q.points[v]
 	}
 	return fd
 }

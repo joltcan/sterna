@@ -177,6 +177,11 @@ func TestSatisfiesThePhyInterfaces(t *testing.T) {
 // FFT plans, constellations and the time-domain sync symbol — each written on
 // first use with no synchronisation. One turned out to be dead code, and the
 // other two are now built eagerly or under a Once. Run with -race.
+//
+// One profile in eight goroutines is not the whole story: the sync-symbol
+// cache was keyed to one carrier width as well as written lazily, so it could
+// be race-free and still hand the wrong template to a receiver of a second
+// profile. TestConcurrentReceiversOfTwoProfilesDoNotRace is that case.
 func TestConcurrentReceiversDoNotRace(t *testing.T) {
 	w, err := NewWaveform("QAM16-3/4")
 	if err != nil {

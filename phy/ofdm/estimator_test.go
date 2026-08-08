@@ -49,17 +49,22 @@ func reportedSNR(t *testing.T, mode string, applied float64, n int) float64 {
 // inBandGap converts channel.Config.SNRdB into the quantity Rx.SNR() reports.
 //
 // They are not the same measurement. applyNoise spreads white noise across the
-// whole 24 kHz sample band; the receiver's FFT keeps the 50 carriers the
-// waveform occupies and throws the other 462 positive bins away. The ratio is
-// fftN/(2*nCar), so the receiver reads 10.10 dB higher than the harness asked
-// for, on every mode and at every level.
+// whole 24 kHz sample band; the receiver's FFT keeps only the carriers the
+// profile occupies — 50 of the 512 positive bins at narrow, 106 at wide — and
+// throws the rest away. The ratio is fftN/(2*nCar), so the receiver reads
+// 10.10 dB higher than the harness asked for at narrow and 6.84 dB at wide, on
+// every mode and at every level.
+//
+// It takes the profile because the gap moves with it. A test that baked the
+// narrow figure in would be measuring the wrong thing on a wide waveform and
+// would say so as an estimator fault.
 //
 // Neither number is wrong and the receiver's is the useful one: on a real FM
 // audio path the noise arrives already band-limited to roughly 300-3000 Hz,
 // where the same gap is 0.6 dB, so an estimator taught to agree with this
 // harness would be 9.5 dB pessimistic on air. The conversion therefore lives
 // in the test, not in rx.go.
-func inBandGap() float64 { return 10 * math.Log10(fftN/(2*float64(nCar))) }
+func inBandGap(p *Profile) float64 { return 10 * math.Log10(fftN/(2*float64(p.nCar))) }
 
 // The reported SNR is a measurement of the path, and this test pins it.
 //
@@ -90,7 +95,7 @@ func inBandGap() float64 { return 10 * math.Log10(fftN/(2*float64(nCar))) }
 // channel again rather than to freeze a decimal.
 func TestReportedSNRTracksTheChannel(t *testing.T) {
 	const frames = 6
-	gap := inBandGap()
+	gap := inBandGap(Narrow)
 
 	// It tracks, and it does not compress: a 24 dB change in the channel has
 	// to move it by 24 dB. That is the assertion the old test inverted.

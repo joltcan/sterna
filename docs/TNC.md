@@ -34,7 +34,7 @@ advertised as one.
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
-| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them. What comes back in `CONNECTED` is the FM token the figure falls into, `NARROW` or `WIDE`. The current waveform offers no choice of bandwidth, so this affects classification only. |
+| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
 
 ### Accepted but not acted on
 

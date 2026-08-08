@@ -44,6 +44,13 @@ type Config struct {
 	// require transmitting are refused outright, so a client is told plainly
 	// rather than watching a session fail to establish.
 	Monitor bool
+	// Bandwidth is the token reported in CONNECTED: NARROW or WIDE. It must
+	// describe the waveform that is actually on the air, so cmd/sterna reads
+	// it from the modem rather than from the operator's flag — a token that
+	// disagrees with the transmission files this station upstream as something
+	// it is not. Empty means NARROW, which is the modem's own default and the
+	// right answer for any waveform that has no wide profile at all.
+	Bandwidth string
 }
 
 // DefaultConfig returns the conventional ports, bound to loopback.
@@ -84,6 +91,13 @@ type Server struct {
 	// Winlink CMS mode numbers, and reporting "2300" from an FM station
 	// mis-classifies it upstream. A node filed under the wrong mode is worse
 	// off than one that is not listed at all.
+	//
+	// It is fixed at construction from Config.Bandwidth and a client cannot
+	// move it. It used to be whatever the last BWnnnn command asked for, which
+	// was defensible only while the waveform offered no choice: now that it
+	// does, a client sending BW2750 at a station transmitting 2.3 kHz would
+	// have advertised WIDE to BPQ32 and the CMS. Asking does not widen a
+	// radio.
 	bandwidth string
 }
 
@@ -98,7 +112,16 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	if cfg.DataPort == 0 {
 		cfg.DataPort = cfg.CommandPort + 1
 	}
-	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bwNarrow, lastBuf: -1}
+	bw := cfg.Bandwidth
+	if bw != bwNarrow && bw != bwWide {
+		// An unset or unrecognised token means narrow. Narrow is the modem's
+		// default profile and the only one that fits every band plan, so it is
+		// also the safe thing to advertise when in doubt: a station filed as
+		// narrow that is in fact narrow is correct, and one filed as wide that
+		// is not is a fault upstream.
+		bw = bwNarrow
+	}
+	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1}
 }
 
 // Run serves until ctx is cancelled.
@@ -392,16 +415,25 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 	default:
 		// Bandwidth commands are spelled BW2300, BW500 and so on, with no
 		// space. They are HF vocabulary and an HF client may still send them,
-		// so they are accepted; what gets reported back in CONNECTED is the FM
-		// token the number falls into. The current waveform offers no choice of
-		// bandwidth, so this only affects how we are classified, not what goes
-		// on the air.
+		// so they are still accepted — but they no longer change what this
+		// station advertises. The profile is chosen when the modem is built,
+		// from the operator's knowledge of which socket on the radio the audio
+		// goes through, and a client cannot widen a radio by asking for more
+		// hertz. A request that agrees with the configured profile is accepted;
+		// one that does not is refused, because answering OK and then
+		// transmitting something else is the dishonest option.
 		if strings.HasPrefix(verb, "BW") {
 			if n, err := strconv.Atoi(strings.TrimPrefix(verb, "BW")); err == nil {
 				s.mu.Lock()
-				s.bandwidth = fmBandwidth(n)
+				have := s.bandwidth
 				s.mu.Unlock()
-				s.reply("OK")
+				if fmBandwidth(n) == have {
+					s.reply("OK")
+					return
+				}
+				s.log.Debug("bandwidth request refused: the profile is set on this station",
+					"asked", n, "profile", have)
+				s.reply("WRONG")
 				return
 			}
 		}
