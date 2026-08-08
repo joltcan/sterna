@@ -43,6 +43,11 @@ BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
 # modem now defaults it on, because a harness that screens modes has to pin
 # the mode it is screening — a ladder that steps down mid-run turns "this
 # mode passed" into "some mode passed", which is not a result.
+# Carrier profile. Both stations must be set the same — the profile is not
+# negotiated and cannot be, so a mismatch is a dead link rather than a slow
+# one, and neither end is told why. That is exactly the failure this harness
+# should never produce by accident, hence one variable driving both ends.
+PROFILE=${PROFILE:-narrow}
 ADAPT=${ADAPT:-0}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
@@ -127,7 +132,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 
 # --- both modems up ----------------------------------------------------------
-rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS $ADAPTFLAG \
+rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
@@ -136,7 +141,7 @@ RX_SSH=$!
 # receiver leaves the more likely failure with no audio to examine. That cost a
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
-rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS $ADAPTFLAG \
+rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!

@@ -35,10 +35,21 @@ sterna run -waveform ofdm -profile wide    # data port only
 ```
 
 Narrow occupies 2.3 kHz of audio and works through any radio's microphone path.
-Wide occupies 4.9 kHz of audio, needs the data port, and carries exactly twice
-the payload rate on a clean path — 18.6 kbps at the top of the ladder against
-9.5. That figure is measured in a simulator against a modelled data port; wide
-has not yet been on the air, so read it as the arithmetic it is.
+Wide occupies 4.9 kHz of audio and needs the data port. At the same mode it
+carries exactly twice the payload rate — 18.6 kbps at the top of the ladder
+against 9.5.
+
+**But that is not free, and on a marginal link it is not a gain at all.**
+Spreading the same transmit power across twice the bandwidth leaves every
+carrier 3 dB weaker, which costs about two rungs of the mode ladder. Measured
+on the bench pair, same cable and same levels: narrow ran QAM16-1/2 cleanly at
+205 B/s, and wide had to drop to QPSK-1/2 to run cleanly — at 200 B/s. Two
+rungs down for twice the cells is a wash.
+
+So wide pays only where the link has signal to spare: where narrow is already
+at the top of its ladder and cannot climb further, the extra bandwidth is the
+only place left to go. On a link that is working near its limit, wide will
+make it slower. Try both and measure; do not assume.
 
 **Check your band plan before you check your radio.** Audio bandwidth is not
 channel bandwidth: a wide signal occupies roughly **20 kHz of RF**, which does
