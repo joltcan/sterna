@@ -209,17 +209,33 @@ is a meter that updates once a second, so you can turn a knob and watch it.
 ./sterna levels
 ```
 
-Read it twice, because on FM the two readings move in opposite directions.
-**With the channel idle** and the squelch open, you are looking at the
-receiver's own hiss — that is the noise floor, and it is what the radio's
-volume control sets. Aim for about **−50 dBFS**. **With a station
-transmitting**, FM capture quiets the hiss and you are looking at the signal;
-aim for a peak of **−15 to −25 dBFS**, and above about −6 dBFS the converter
-is clipping.
+Set it by **peak**, with the squelch open, and aim for about **−15 dBFS** —
+but do not work at it, because the usable range is enormous. Replaying a real
+on-air QAM16-3/4 recording at gains from +12 to −50 dB decoded every frame at
+every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
+all. It first lost a frame at 0 dBFS, where the samples clip, lost three at
+−72, and decoded nothing by −78. Those are the only two numbers here that
+were measured rather than chosen, and they are 62 dB apart.
 
-Two handhelds measured here idled at −13 dBFS, some 45 dB hotter than a
-cabled bench, which left a signal barely 7 dB above the noise and no working
-link. The meter says so in words when it sees it.
+That window is wide on purpose, because **the audio gain cannot change your
+signal-to-noise ratio.** Hiss and signal leave the receiver through the same
+amplifier, so the volume control scales both together — only the RF link sets
+SNR. Nothing in the demodulator depends on absolute level either: the Schmidl
+& Cox timing metric is power-normalised, the reference pair divides out the
+channel's gain, and a constant scale factor cancels in the LLR weighting. The
+knob has exactly two ways to hurt you, and they are both at the ends.
+
+Every on-air recording that has decoded here, up to QAM16-3/4, peaked between
+−13 and −15 dBFS. If you are in that region, stop adjusting and go on air.
+
+**Check the crest column before you trust the level.** It is the peak-to-RMS
+ratio, and it says whether you are measuring the right thing at all: hiss is
+random, so its peak lands **10–13 dB** above its RMS, while a pure tone sits
+at **3.0 dB** and a DC offset at 0. A reading of −50 dBFS at 3 dB crest is
+not a well-set noise floor, it is a tone — usually a closed squelch, which
+mutes the very hiss you were trying to measure. It earns a column because the
+level alone looks exactly right, so there is nothing to notice; `sterna
+levels` refuses to call such a reading idle.
 
 ## Licence and provenance
 
