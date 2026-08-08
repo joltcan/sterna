@@ -39,15 +39,21 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
-ADAPT=${ADAPT:-0}     # 1 turns on retry-driven rate control at BOTH ends; the
-                      # configured mode becomes the ceiling, not the promise
+# Retry-driven rate control at both ends. Default 0 here even though the
+# modem now defaults it on, because a harness that screens modes has to pin
+# the mode it is screening — a ladder that steps down mid-run turns "this
+# mode passed" into "some mode passed", which is not a result.
+ADAPT=${ADAPT:-0}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
 # Every run records under its own name. A fixed /tmp/xfer-rx.wav meant each
 # run destroyed the previous run's evidence, and the recording that would have
 # explained one failed run was overwritten by the run that came after it.
-ADAPTFLAG=""
-[ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt"
+# Always explicit, never absent. Leaving the flag off used to mean "off"
+# and now means "the modem's default", which changed to on: a screen written
+# before that change would have silently stopped measuring what it named.
+ADAPTFLAG="-adapt=false"
+[ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt=true"
 STAMP=$(date +%Y%m%d-%H%M%S)
 RXWAV=/tmp/xfer-rx-$STAMP.wav
 TXWAV=/tmp/xfer-tx-$STAMP.wav
