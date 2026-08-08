@@ -156,9 +156,15 @@ type Config struct {
 	// statistics — stepping down when first-try frame success falls under
 	// the measured ~85-90% crossover or a transmission draws no reply at
 	// all, and probing back up after a clean run. It does nothing on a
-	// Transceiver without a mode ladder. Off by default until it has been
-	// proven on the bench: an adaptation that has only ever been simulated
-	// is a hypothesis, not a feature.
+	// Transceiver without a mode ladder.
+	//
+	// It was off until it had been proven on the bench, because an
+	// adaptation that has only ever been simulated is a hypothesis rather
+	// than a feature. Proven 2026-08-07, five runs at blocks=32: with a
+	// ceiling the channel could carry it cost nothing, and with a ceiling it
+	// could not it roughly doubled goodput — 125 and 142 B/s against 61.
+	// cmd/sterna turns it on by default; this field stays off in the zero
+	// value so a Config built by hand keeps the mode it was given.
 	Adapt bool
 }
 

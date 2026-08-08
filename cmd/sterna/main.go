@@ -167,10 +167,17 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"waveform: fsk1200 (bring-up, ~1200 baud) or ofdm (the real one)")
 	fs.StringVar(&r.ofdmMode, "mode", "QPSK-1/2",
 		"OFDM mode when -waveform ofdm: "+strings.Join(ofdmModeNames(), ", "))
+	// The measured gain from long frames has moved twice, downwards both
+	// times, and the help text should not promise the old figure. It read
+	// ~2x on 2026-08-05, but most of that was long frames amortising the
+	// retransmissions a broken receiver header path was causing; with that
+	// fixed, twelve runs across both directions measure +18%, against ~8%
+	// of pure airtime arithmetic plus fewer acknowledgement exchanges.
 	fs.IntVar(&r.ofdmBlocks, "blocks", 0,
 		"OFDM payload blocks of 32 bytes per frame (0 = the mode's default, ~1 s of airtime). "+
-			"Longer frames amortise the radio turnaround and measure ~37% more goodput, "+
-			"but a lost frame costs more to resend")
+			"Long frames measured ~18% more goodput on a clean cable, and cost more on a "+
+			"bad channel: a lost 2.4 s frame is 2.4 s to resend, and the PTT stays down "+
+			"for the whole group. Leave it at the default unless the link is known good")
 	fs.BoolVar(&r.verbose, "v", false, "verbose logging")
 }
 
@@ -361,10 +368,16 @@ func cmdRun(args []string) error {
 	// capture buffer partway through a long group and loses all of it, so this
 	// has to be reducible without rebuilding.
 	window := fs.Int("window", 0, "frames per transmission before waiting for an acknowledgement (0 = default)")
-	adapt := fs.Bool("adapt", false,
+	// On by default since the bench trial of 2026-08-07. Five runs: with a
+	// ceiling the channel could carry, adapt cost nothing (242 and 119 B/s,
+	// inside the no-adapt variance); with a ceiling it could not, it roughly
+	// doubled goodput (125 and 142 against 61). The failure it prevents is
+	// the expensive one — a mode the far end cannot demodulate loses every
+	// retry having moved no bytes at all.
+	adapt := fs.Bool("adapt", true,
 		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
 			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
-			"-mode remains the ceiling. Experimental until proven on the bench")
+			"-mode is the ceiling, not the promise; -adapt=false pins it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
