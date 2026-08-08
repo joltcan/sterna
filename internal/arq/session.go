@@ -204,7 +204,11 @@ type Session struct {
 	pending  map[uint16][]byte // received out of order, waiting for the gap before them
 	rxSeq    uint16
 	lastIDAt time.Time
-	outbound int
+	// lastHeard is when a frame from the far end last arrived. A connected
+	// station identifies on a timer, so a peer that has gone silent for
+	// several of its own identification intervals is not quiet, it is gone.
+	lastHeard time.Time
+	outbound  int
 }
 
 type request struct {
@@ -360,7 +364,7 @@ func (s *Session) callsigns() []string {
 
 // Run drives the link until ctx is cancelled.
 func (s *Session) Run(ctx context.Context) error {
-	idTicker := time.NewTicker(30 * time.Second)
+	idTicker := time.NewTicker(idCheckInterval)
 	defer idTicker.Stop()
 	defer close(s.events)
 
@@ -387,6 +391,7 @@ func (s *Session) Run(ctx context.Context) error {
 			req.reply <- s.handleRequest(ctx, req)
 
 		case <-idTicker.C:
+			s.dropIfPeerHasGone()
 			s.maybeIdentify(ctx)
 		}
 	}
@@ -513,6 +518,43 @@ func (s *Session) abort() error {
 	return nil
 }
 
+// retryBackoff is the random delay before a retransmission, and it is what
+// stops two stations retrying in lockstep forever.
+//
+// Measured before it existed: two stations that transmit at the same instant
+// collide, both time out, and both retransmit — 40 to 70 ms apart, every
+// single attempt, until both sessions are torn down with nothing delivered.
+// Carrier sense cannot separate them because neither is transmitting when the
+// other checks; the p-persistent draw operates in 20 ms slots and would need
+// about eleven consecutive losing draws to move one station a frame's airtime
+// clear of the other. So two stations that called each other at the same
+// moment, both on the default configuration, simply could not talk.
+//
+// Half an acknowledgement timeout is the span, because that is already
+// expressed in the right unit: AckTimeout covers a frame plus two turnarounds,
+// so half of it is comfortably more than the airtime the two stations have to
+// be separated by. Uniform, not exponential — a collision here is two
+// stations, not a contended Ethernet, and the second attempt should already
+// succeed.
+//
+// The draw is crypto/rand, which is not for secrecy. A generator seeded from
+// the clock is the one source that would fail in this exact case: two stations
+// started together seed alike and draw alike, which is lockstep with extra
+// steps.
+func (s *Session) retryBackoff() time.Duration {
+	span := s.cfg.AckTimeout / 2
+	if span <= 0 {
+		return 0
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Unreachable in practice, and a fixed nudge still beats none.
+		return span / 2
+	}
+	n := binary.BigEndian.Uint64(b[:]) % uint64(span) //nolint:gosec // bounded by span
+	return time.Duration(n)                           //nolint:gosec // bounded by span
+}
+
 func (s *Session) finishSession(peer string, reason wire.Reason) {
 	s.mu.Lock()
 	s.lastID = s.sessID
@@ -635,10 +677,17 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		var replied bool
 		for attempt := 0; attempt <= s.cfg.Retries && !replied; attempt++ {
 			if attempt > 0 {
+				wait := s.retryBackoff()
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
 					"attempt", attempt+1, "of", s.cfg.Retries+1,
-					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch)))
+					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch)),
+					"backoff", wait.Round(time.Millisecond))
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(wait):
+				}
 			}
 			if err := s.sendGroup(ctx, batch); err != nil {
 				return err
@@ -798,12 +847,27 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			}
 			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
 				"seq", f.Seq, "ack", f.Ack, "bytes", len(f.Payload))
+			// Here too, not only in handleIncoming: an acknowledgement is
+			// returned straight to the caller from this loop and never reaches
+			// the dispatcher, so a long transfer whose only inbound traffic is
+			// acknowledgements would have aged out as a silent peer while it
+			// was working perfectly.
+			s.heard()
 			if wanted(f.Type) {
 				return f, nil
 			}
 			s.dispatch(ctx, f)
 		}
 	}
+}
+
+// heard records that the far end is still there. Called from both receive
+// paths — the dispatcher and the acknowledgement wait — because they are
+// separate loops and a frame passes through exactly one of them.
+func (s *Session) heard() {
+	s.mu.Lock()
+	s.lastHeard = time.Now()
+	s.mu.Unlock()
 }
 
 // forMe decides whether a frame is ours to act on.
@@ -861,6 +925,7 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		return
 	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
+	s.heard()
 	s.dispatch(ctx, f)
 }
 
@@ -880,8 +945,40 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// sit connected to a station that has gone away.
 			if f.Session == ours {
 				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+				return
 			}
-			return
+			if f.Src == s.Peer() {
+				// A new session identifier from the station we believe we are
+				// already talking to. It is not a retry — it restarted, or it
+				// tore its side down and we never heard, which is exactly what
+				// happens when its own carrier sense was jammed and its
+				// teardown frame never went out.
+				//
+				// Dropping this was a lockout with no way back: we would sit
+				// connected to a station that had gone, forever, refusing the
+				// only frame it could use to reach us, while it burned its
+				// retry budget on every attempt. Measured, and it did not heal
+				// on its own.
+				//
+				// No new exposure. Anyone who can forge this callsign can
+				// already forge a DISC, which tears the session down with less
+				// effort; the protocol authenticates nothing, deliberately, and
+				// the answer to that is not to refuse the honest case.
+				s.log.Info("peer reconnected under a new session; releasing the old one",
+					"peer", f.Src, "was", ours, "now", f.Session)
+				s.finishSession(f.Src, wire.ReasonNormal)
+				s.mu.Lock()
+				listening = s.listen
+				s.mu.Unlock()
+				// and fall through to the ordinary accept below
+			} else {
+				// Someone else, while we are busy. Say so: an unwilling
+				// station and an absent one are indistinguishable from
+				// silence, and the caller would otherwise spend its whole
+				// retry budget finding out.
+				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
+				return
+			}
 		}
 		if !listening {
 			// Say so rather than staying silent: an unwilling station and an
@@ -1052,6 +1149,53 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 // identify transmits the station's callsign in clear text.
 func (s *Session) identify(ctx context.Context) error {
 	return s.sendFrame(ctx, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+}
+
+// idCheckInterval is how often the session loop looks at its timers. It is
+// also the floor on how often a connected station identifies: a shorter
+// IDInterval does not make beacons more frequent, it only guarantees one at
+// every tick.
+const idCheckInterval = 30 * time.Second
+
+// peerGoneAfter is how long a connected station will wait to hear anything at
+// all from its peer before concluding it has gone. Three of the intervals at
+// which the peer is obliged to transmit, so it is derived rather than chosen:
+// a peer that has missed three of its own identifications is not quiet.
+//
+// The floor matters. Beacons cannot come faster than the tick above however
+// short IDInterval is set, so taking three of a two-second IDInterval would
+// declare a perfectly healthy peer dead before it had a chance to speak —
+// measured, it tore down a session the beacon test was waiting on.
+//
+// This is a backstop, not the mechanism. The peer's own retries fail long
+// before it, and a peer that comes back gets in through the CONNECT path
+// above. It exists for the case with no other exit: this station connected,
+// the far end vanished without a teardown either of us heard, and nothing
+// here ever transmits again to discover it. Before, that state was permanent
+// — and a permanently connected station is one that keeps refusing the peer
+// that is trying to reach it.
+func (s *Session) peerGoneAfter() time.Duration {
+	every := s.cfg.IDInterval
+	if every < idCheckInterval {
+		every = idCheckInterval
+	}
+	return 3 * every
+}
+
+// dropIfPeerHasGone tears down a session whose far end has stopped existing.
+func (s *Session) dropIfPeerHasGone() {
+	s.mu.Lock()
+	state, peer, last := s.state, s.peer, s.lastHeard
+	s.mu.Unlock()
+	if state != StateConnected || last.IsZero() {
+		return
+	}
+	if silence := time.Since(last); silence >= s.peerGoneAfter() {
+		s.log.Warn("no frame from the peer for three identification intervals; "+
+			"treating the session as gone", "peer", peer,
+			"silent_for", silence.Round(time.Second), "limit", s.peerGoneAfter())
+		s.finishSession(peer, wire.ReasonProtocolError)
+	}
 }
 
 // maybeIdentify enforces the identification interval during a long exchange.
