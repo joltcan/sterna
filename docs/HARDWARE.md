@@ -34,7 +34,18 @@ sterna run -waveform ofdm                  # narrow, the default
 sterna run -waveform ofdm -profile wide    # data port only
 ```
 
-Narrow occupies 2.3 kHz of audio and works through any radio's microphone path.
+Narrow occupies 2.3 kHz of audio, from 375 Hz up. It is the right profile for a
+flat path — a cable, or a data port — and **it does not work through a radio's
+microphone path**: measured over the air through two handhelds, it decoded 0
+frames of 4 where the `mic` profile decoded 4. Use `mic` on a microphone path.
+
+The `mic` profile is narrow lifted to start at 1031 Hz instead of 375. A mic
+path high-passes around 300 Hz, and near that corner the group delay runs past
+the waveform's cyclic prefix, so the lowest carriers arrive smeared beyond what
+any equaliser can undo — they come in *louder* than mid-band and measure −2 to
+−4 dB MER against +15 at the top. Lifting the bottom carrier clear of the
+corner costs a quarter of the carriers and buys a working link: over the air it
+ran clean to QAM16-3/4.
 Wide occupies 4.9 kHz of audio and needs the data port. At the same mode it
 carries exactly twice the payload rate — 18.6 kbps at the top of the ladder
 against 9.5.

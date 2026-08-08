@@ -154,6 +154,34 @@ var (
 	// the cells for roughly twice the occupied width; see wideCarHi for why
 	// the top bin is what it is and how to move it.
 	Wide = newProfile("wide", 8, wideCarHi, "WIDE")
+
+	// MicPath is narrow lifted off the bottom of the band, for a radio's
+	// microphone path — which is what an AIOC or a Digirig on a handheld's
+	// speaker/mic jacks actually gives you.
+	//
+	// Measured over the air, two handhelds and two AIOCs, BPSK-1/2: narrow
+	// decoded 0 frames of 4 and this profile decoded 4, in the same session
+	// minutes apart. The ladder then ran clean to QAM16-3/4 and 3 of 4 at
+	// QAM64-1/2.
+	//
+	// The reason is not attenuation, and the measurement says so plainly.
+	// The bottom carriers arrive *hotter* than mid-band — 375 Hz came in
+	// 10 dB up, because the receiving radio de-emphasises — and their MER is
+	// -1.9 and -3.9 dB against +15 at the top. Loud and unusable at once.
+	// That is the mic path's ~300 Hz high-pass: its group delay near the
+	// corner runs past the 20-sample cyclic prefix, so the lowest carriers
+	// are smeared into inter-symbol interference no equaliser can undo. The
+	// channel simulator predicted exactly this in simulation the same day
+	// (channel.PassbandLowHz), before anything was put on the air.
+	//
+	// 1031 Hz clears the corner. carHi stays 57 so that (nCar-1) remains a
+	// multiple of pilotStride and the pilots stay evenly spaced.
+	//
+	// Software pre-emphasis was tried first and does not work, which is
+	// worth recording so nobody tries it again: transmitting a spectrum
+	// tilted 15.8 dB the other way changed the received tilt by 0.2 dB. The
+	// radio's mic path imposes its own response whatever it is fed.
+	MicPath = newProfile("mic", 22, 57, "NARROW")
 )
 
 // newProfile builds a layout and everything derived from it. It panics on an
@@ -255,7 +283,7 @@ func (p *Profile) Bandwidth() string { return p.bandwidth }
 // importer would silently make "-profile narrow" build a wide modem. That is
 // the same class of width-keyed package state this file exists to remove, and
 // leaving one behind in the accessor would have been a poor joke.
-var profiles = []*Profile{Narrow, Wide}
+var profiles = []*Profile{Narrow, MicPath, Wide}
 
 // Profiles lists every profile, narrow first. The slice is a copy; the
 // profiles it points at are immutable after construction.
