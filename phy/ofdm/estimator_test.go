@@ -50,10 +50,14 @@ func reportedSNR(t *testing.T, mode string, applied float64, n int) float64 {
 //
 // They are not the same measurement. applyNoise spreads white noise across the
 // whole 24 kHz sample band; the receiver's FFT keeps only the carriers the
-// profile occupies — 50 of the 512 positive bins at narrow, 106 at wide — and
+// profile occupies — 50 of the 512 positive bins at narrow, 99 at wide — and
 // throws the rest away. The ratio is fftN/(2*nCar), so the receiver reads
-// 10.10 dB higher than the harness asked for at narrow and 6.84 dB at wide, on
-// every mode and at every level.
+// 10.10 dB higher than the harness asked for at narrow, 11.53 at mic and
+// 7.14 at wide, on every mode and at every level.
+//
+// Count carriers, not the top bin index. Wide runs bins 8..106, which is 99
+// carriers and not 106; using the index gives 6.84 dB and is wrong by the
+// 0.30 dB between them.
 //
 // It takes the profile because the gap moves with it. A test that baked the
 // narrow figure in would be measuring the wrong thing on a wide waveform and

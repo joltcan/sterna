@@ -314,7 +314,7 @@ func TestWideCarriesMoreThanNarrow(t *testing.T) {
 // estimator itself does too, on a profile it was never developed against.
 //
 // The applied level is 24 dB rather than the 18 the narrow test uses, because
-// the wide profile takes 3.26 dB less in-band SNR from the same wideband noise
+// the wide profile takes 2.97 dB less in-band SNR from the same wideband noise
 // and 18 dB applied is no longer a level at which the top of the ladder
 // decodes. That is not an estimator fault, it is the conversion doing its job.
 func TestReportedSNRFollowsTheProfile(t *testing.T) {
