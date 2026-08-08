@@ -99,25 +99,22 @@ func TestCarrierSenseGiveUpTearsTheSessionDown(t *testing.T) {
 	waitFor(t, 20*time.Second, "A's channel to go clear again",
 		func() bool { return !a.radio.Busy() }, a.diagnose)
 
-	// What happens next is the zombie's surviving half, and it is why this
-	// test does not end with a successful reconnect.
+	// And A must be able to get back in, which is the zombie's surviving
+	// half and used to be impossible.
 	//
-	// A tore down; B never learned. A's teardown DISC could not go out —
-	// A's own carrier sense was jammed, which is what started all this — so
-	// B is still CONNECTED to a station that has gone. There is no
-	// inactivity timeout, so B stays that way indefinitely, and an incoming
-	// CONNECT carrying a *new* session id is dropped without a reply
-	// (session.go's TypeConnect case answers only when f.Session == ours).
-	// A therefore cannot get back in: it calls, B says nothing, A burns its
-	// retry budget. Measured here, not theorised.
-	//
-	// Asserting the lockout would pin a bug in place, so this only records
-	// it. The fix is a protocol decision — accept a fresh session id from a
-	// connected peer, add an inactivity timeout, or both — and that belongs
-	// to the maintainer.
-	err = a.sess.Connect("TESTB")
-	t.Logf("reconnect after the channel cleared: err=%v, B still believes state=%s",
-		err, b.sess.State())
+	// A tore down; B never learned, because A's teardown DISC could not go
+	// out — A's own carrier sense was jammed, which is what started all
+	// this. B therefore still believes it is CONNECTED to a station that has
+	// gone. It used to drop an incoming CONNECT carrying a *new* session id
+	// without a reply, so A called, B said nothing, A burned its retry
+	// budget, and the two were locked out of each other permanently. A
+	// connected station now recognises its own peer calling again as the
+	// restart it is, releases the old session and answers.
+	if err := a.sess.Connect("TESTB"); err != nil {
+		t.Fatalf("A could not reconnect after the interference cleared: %v\n%s\n%s",
+			err, a.diagnose(), b.diagnose())
+	}
+	a.await(t, arq.EventConnected, 20*time.Second)
 
 	requireQuiet(t, c)
 }

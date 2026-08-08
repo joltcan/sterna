@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
 	"sterna/wire"
 )
 
@@ -214,7 +212,7 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // listening. Whether the protocol should provide that tie-break itself, rather
 // than inheriting it from two operators' configurations, is a maintainer's
 // call and is deliberately not asserted either way.
-func TestSimultaneousTransmitRecoversWithDifferingAckTimers(t *testing.T) {
+func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
 	}
@@ -223,15 +221,14 @@ func TestSimultaneousTransmitRecoversWithDifferingAckTimers(t *testing.T) {
 	evidenceOnFailure(t, c)
 	ctx := testCtx(t)
 
-	// Six frame airtimes against A's derived two-plus-turnarounds. AckTimeout
-	// is documented as having to comfortably exceed one frame and two
-	// turnarounds, not as having to match the far end's, and TXDelay alone
-	// spans an order of magnitude across the interfaces this modem runs on.
-	slowAck := func(_ *radio.Config, l *arq.Config, w *ofdm.Waveform) {
-		l.AckTimeout = 6 * w.FrameDuration(w.MaxPayload())
-	}
+	// Both stations on the identical default configuration, which is the
+	// case that mattered and the case that used to fail. An earlier version
+	// of this test gave B a longer acknowledgement timer, and it passed —
+	// but the tie-break was then a configuration difference rather than
+	// anything the protocol supplied, so two stations out of the box still
+	// could not recover from calling each other at once.
 	a := newStation(t, "TESTA", sessionMode, c.A(), nil, false)
-	b := newStation(t, "TESTB", sessionMode, c.B(), slowAck, false)
+	b := newStation(t, "TESTB", sessionMode, c.B(), nil, false)
 	c.Start(ctx)
 	a.waitClear(t, 10*time.Second)
 	b.waitClear(t, 10*time.Second)
