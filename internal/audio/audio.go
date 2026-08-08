@@ -6,11 +6,23 @@
 // Play must not return early, because the caller drops PTT immediately
 // afterwards and any buffered audio would be truncated mid-transmission.
 //
-// No backend uses cgo. Linux talks to /dev/snd directly and Windows calls
-// winmm through syscall, so `go build` keeps working on a fresh Raspberry Pi
-// with no libraries installed and cross-compiling stays one command. macOS has
-// no native backend and shells out to sox, which is acceptable because macOS
-// is a development platform here, not a station.
+// Linux talks to /dev/snd directly and Windows calls winmm through syscall, so
+// `go build` keeps working on a fresh Raspberry Pi with no libraries installed
+// and cross-compiling stays one command for both.
+//
+// macOS is the exception, and it is a deliberate one. It was treated as a
+// development platform and given the sox backend, but stations run on it, and
+// sox cannot drive the hardware they run on: it selects a device by name, and
+// an AIOC registers two CoreAudio devices sharing the name "AIOC Audio" — one
+// input-only, one output-only — so the first match is always the output and
+// capture is unreachable at any spelling. It also spawns a player process per
+// transmission, 140-240 ms of it inside key-up. So darwin has a native
+// CoreAudio backend, and it is the one place in this tree that uses cgo.
+//
+// That has a cost worth stating: cgo cannot be cross-compiled to darwin
+// without the macOS SDK, so `make dist` builds the darwin targets natively on
+// a Mac and everything else with CGO_ENABLED=0. A darwin binary built with cgo
+// disabled still works — it falls back to sox, and says so.
 //
 // Shelling out was how Linux worked first, and it cost a week: audio piped
 // through arecord loses samples silently, because the only signal a pipe can
@@ -53,8 +65,12 @@ func DefaultBackend() string {
 	case "windows":
 		return "winmm"
 	case "darwin":
-		// No native backend here, and macOS ships no arecord either, so the
-		// honest default is the one that needs `brew install sox`.
+		if coreAudioAvailable {
+			return "coreaudio"
+		}
+		// A CGO_ENABLED=0 build of this binary has no native path, and macOS
+		// ships no arecord either, so the honest fallback is the one that needs
+		// `brew install sox`.
 		return "sox"
 	default:
 		return "alsa"
@@ -65,14 +81,15 @@ func DefaultBackend() string {
 type Config struct {
 	// Backend is "alsa" (Linux, native), "alsa-exec" (Linux, via arecord and
 	// aplay — the fallback for a card the native path cannot negotiate with),
-	// "winmm" (Windows, native), "sox" (portable, dev machines), "wav"
-	// (offline files, used by tests and the channel simulator) or "null".
+	// "winmm" (Windows, native), "coreaudio" (macOS, native, needs cgo),
+	// "sox" (portable, and the macOS fallback without cgo), "wav" (offline
+	// files, used by tests and the channel simulator) or "null".
 	// Empty means DefaultBackend().
 	Backend string
 	// Capture and Playback name the device in whatever form the backend
 	// understands: an ALSA device string such as "plughw:CARD=Device,DEV=0",
-	// a sox device name, a winmm device index or name substring, or a file
-	// path for the wav backend.
+	// a sox device name, a winmm device index or name substring, a CoreAudio
+	// device name or UID, or a file path for the wav backend.
 	Capture  string
 	Playback string
 	// ChunkSamples is the capture granularity. 4800 samples is 100 ms, which
@@ -104,6 +121,8 @@ func Open(cfg Config) (Device, error) {
 		return openExec(cfg, alsaCommands)
 	case "winmm":
 		return openWinMM(cfg)
+	case "coreaudio":
+		return openCoreAudio(cfg)
 	case "sox":
 		return openExec(cfg, soxCommands)
 	case "wav":
@@ -111,8 +130,46 @@ func Open(cfg Config) (Device, error) {
 	case "null":
 		return openNull(cfg), nil
 	default:
-		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, alsa-exec, winmm, sox, wav or null)", cfg.Backend)
+		return nil, fmt.Errorf("audio: unknown backend %q (want alsa, alsa-exec, winmm, coreaudio, sox, wav or null)", cfg.Backend)
 	}
+}
+
+// radioInterfaceHints are substrings of the names sound cards use when they
+// are radio interfaces rather than something a person listens to.
+//
+// This exists because the system default device is almost never the radio. A
+// station started with no -in or -out lands on whatever macOS or ALSA last
+// pointed at — on the machine this was written on, a wireless headset — and
+// then transmits into it, or listens to it, with nothing in the log to say so.
+//
+// A hint is not a decision. Matching one only makes a device eligible to be
+// chosen when it is the *only* candidate, and the choice is always logged; two
+// matches are an error rather than a guess. Getting this wrong silently is the
+// failure this codebase is least willing to ship, so the heuristic is allowed
+// to be helpful and not allowed to be quiet.
+//
+// Verified against an AIOC. The rest are the names these interfaces are
+// documented to enumerate with, and a wrong entry costs a log line rather than
+// a wrong device, because it still has to be the only match.
+var radioInterfaceHints = []string{
+	"aioc",
+	"digirig",
+	"usb pnp sound",
+	"usb audio codec",
+	"cm108",
+}
+
+// looksLikeRadioInterface reports whether a device name suggests a radio
+// interface. Case-insensitive: CoreAudio, ALSA and winmm each capitalise these
+// differently.
+func looksLikeRadioInterface(name string) bool {
+	n := strings.ToLower(name)
+	for _, hint := range radioInterfaceHints {
+		if strings.Contains(n, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 // bytesToSamples reinterprets little-endian S16 bytes as samples.

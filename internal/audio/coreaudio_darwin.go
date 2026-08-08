@@ -1,0 +1,449 @@
+//go:build darwin && cgo
+
+package audio
+
+/*
+#cgo CFLAGS: -Wall -Wno-deprecated-declarations
+#cgo LDFLAGS: -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+#include <stdlib.h>
+#include "coreaudio_darwin.h"
+*/
+import "C"
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"unsafe"
+)
+
+// coreAudioAvailable is what DefaultBackend consults. It is a constant per
+// build rather than a runtime check: the backend either compiled in or it did
+// not.
+const coreAudioAvailable = true
+
+// caDevice is one CoreAudio device as the HAL describes it.
+//
+// Name is not an identifier. An AIOC registers two devices both called "AIOC
+// Audio", one carrying only input channels and one only output, which is why
+// UID exists and why every lookup here is filtered by direction first.
+type caDevice struct {
+	Name string
+	UID  string
+	In   int
+	Out  int
+	Rate float64
+}
+
+func (d caDevice) channels(wantInput bool) int {
+	if wantInput {
+		return d.In
+	}
+	return d.Out
+}
+
+// caDevices enumerates the HAL in its own order, which is the order a
+// name-matching lookup would resolve in. Devices with no channels in either
+// direction are dropped: they are not something a modem can be pointed at.
+func caDevices() []caDevice {
+	n := int(C.ca_device_count())
+	if n <= 0 {
+		return nil
+	}
+	const nameLen, uidLen = 256, 512
+	name := (*C.char)(C.malloc(nameLen))
+	uid := (*C.char)(C.malloc(uidLen))
+	defer C.free(unsafe.Pointer(name))
+	defer C.free(unsafe.Pointer(uid))
+
+	out := make([]caDevice, 0, n)
+	for i := 0; i < n; i++ {
+		var in, outCh C.int
+		var rate C.double
+		if C.ca_device_info(C.int(i), name, nameLen, uid, uidLen, &in, &outCh, &rate) == 0 {
+			continue
+		}
+		d := caDevice{
+			Name: C.GoString(name),
+			UID:  C.GoString(uid),
+			In:   int(in),
+			Out:  int(outCh),
+			Rate: float64(rate),
+		}
+		if d.In == 0 && d.Out == 0 {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func caDefaultUID(wantInput bool) string {
+	const uidLen = 512
+	uid := (*C.char)(C.malloc(uidLen))
+	defer C.free(unsafe.Pointer(uid))
+	want := C.int(0)
+	if wantInput {
+		want = 1
+	}
+	if C.ca_default_uid(want, uid, uidLen) == 0 {
+		return ""
+	}
+	return C.GoString(uid)
+}
+
+// resolveDevice turns what the operator typed into exactly one device.
+//
+// The direction is half the query, and it is the half sox does not have: a
+// name shared by an input-only and an output-only device is ambiguous as a
+// string and completely unambiguous as "the input called that". So the
+// candidate set is filtered by direction before any matching happens, and the
+// duplicate-name case that makes an AIOC unusable through sox never arises.
+//
+// A UID is accepted too, because it is the only spelling guaranteed to be
+// unique, and it is what this backend prints when it has to ask the operator
+// to choose.
+func resolveDevice(spec string, wantInput bool) (caDevice, string, error) {
+	return caPick(caDevices(), caDefaultUID(wantInput), spec, wantInput)
+}
+
+// caPick is resolveDevice's logic with the machine taken out of it, so the
+// duplicate-name case that cost a bring-up session can be tested without an
+// AIOC plugged in.
+//
+// The second return is a note for the log, non-empty only when the choice was
+// made rather than stated. Nothing here picks a device quietly.
+func caPick(all []caDevice, defaultUID, spec string, wantInput bool) (caDevice, string, error) {
+	dir := "playback"
+	if wantInput {
+		dir = "capture"
+	}
+	var usable []caDevice
+	for _, d := range all {
+		if d.channels(wantInput) > 0 {
+			usable = append(usable, d)
+		}
+	}
+	if len(usable) == 0 {
+		return caDevice{}, "", fmt.Errorf("audio: coreaudio: no %s device on this machine", dir)
+	}
+
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		// A radio interface, when there is exactly one, beats the system
+		// default — which on a desktop Mac is a headset or the built-in
+		// speakers, and transmitting into those is a station that does nothing
+		// while appearing to work.
+		var radios []caDevice
+		for _, d := range usable {
+			if looksLikeRadioInterface(d.Name) {
+				radios = append(radios, d)
+			}
+		}
+		switch len(radios) {
+		case 1:
+			return radios[0], fmt.Sprintf(
+				"no -%s given; chose the only attached device that looks like a radio interface", flagFor(wantInput)), nil
+		case 0:
+			// Nothing recognisable. Fall through to the system default, which
+			// is at least what the operator's machine is already set to.
+		default:
+			var names []string
+			for _, d := range radios {
+				names = append(names, fmt.Sprintf("%q", d.Name))
+			}
+			return caDevice{}, "", fmt.Errorf(
+				"audio: coreaudio: %d attached devices look like radio interfaces (%s); "+
+					"name the one to use with -%s rather than leaving it to chance",
+				len(radios), strings.Join(names, ", "), flagFor(wantInput))
+		}
+
+		for _, d := range usable {
+			if d.UID == defaultUID {
+				return d, fmt.Sprintf(
+					"no -%s given and no radio interface recognised; using this machine's default %s device",
+					flagFor(wantInput), dir), nil
+			}
+		}
+		return caDevice{}, "", fmt.Errorf("audio: coreaudio: no default %s device is configured; "+
+			"name one with -%s (%s)", dir, flagFor(wantInput), caNameList(usable))
+	}
+
+	for _, d := range usable {
+		if d.UID == spec {
+			return d, "", nil
+		}
+	}
+
+	var byName []caDevice
+	for _, d := range usable {
+		if strings.EqualFold(d.Name, spec) {
+			byName = append(byName, d)
+		}
+	}
+	switch len(byName) {
+	case 1:
+		return byName[0], "", nil
+	case 0:
+		// Say whether the name exists in the other direction. Pointing -in at a
+		// playback-only device is an easy mistake and an unhelpful error.
+		for _, d := range all {
+			if strings.EqualFold(d.Name, spec) {
+				return caDevice{}, "", fmt.Errorf(
+					"audio: coreaudio: %q has no %s channels (it is %s-only); available: %s",
+					spec, dir, otherDir(wantInput), caNameList(usable))
+			}
+		}
+		return caDevice{}, "", fmt.Errorf("audio: coreaudio: no %s device named %q; available: %s",
+			dir, spec, caNameList(usable))
+	default:
+		var uids []string
+		for _, d := range byName {
+			uids = append(uids, fmt.Sprintf("%q", d.UID))
+		}
+		return caDevice{}, "", fmt.Errorf(
+			"audio: coreaudio: %d %s devices are named %q; pass one of these UIDs to -%s instead: %s",
+			len(byName), dir, spec, flagFor(wantInput), strings.Join(uids, " "))
+	}
+}
+
+func flagFor(wantInput bool) string {
+	if wantInput {
+		return "in"
+	}
+	return "out"
+}
+
+func otherDir(wantInput bool) string {
+	if wantInput {
+		return "playback"
+	}
+	return "capture"
+}
+
+// caNameList renders the choices an operator has, de-duplicated, so an error
+// message doubles as the listing they would otherwise have to go and run.
+func caNameList(devs []caDevice) string {
+	seen := map[string]bool{}
+	var names []string
+	for _, d := range devs {
+		if !seen[d.Name] {
+			seen[d.Name] = true
+			names = append(names, fmt.Sprintf("%q", d.Name))
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+// ListDevices reports the capture and playback devices CoreAudio knows about.
+//
+// A name appearing in both lists is not one device that does both: on this
+// platform it is frequently two, and only one of them will answer a request
+// for a given direction. That is invisible in a flat listing, so the listing
+// is built from the same direction-filtered view the resolver uses.
+func ListDevices() (capture, playback []string, ok bool) {
+	for _, d := range caDevices() {
+		if d.In > 0 {
+			capture = append(capture, d.Name)
+		}
+		if d.Out > 0 {
+			playback = append(playback, d.Name)
+		}
+	}
+	return capture, playback, true
+}
+
+type coreAudioDevice struct {
+	cfg Config
+	in  caDevice
+	out caDevice
+
+	mu       sync.Mutex
+	capture  *C.ca_capture
+	player   *C.ca_player
+	closed   bool
+	overruns uint64
+
+	// Held for a whole transmission, so it cannot be the lock that guards the
+	// fields above — Close has to stay callable while audio is playing.
+	playMu sync.Mutex
+}
+
+func openCoreAudio(cfg Config) (Device, error) {
+	in, inNote, err := resolveDevice(cfg.Capture, true)
+	if err != nil {
+		return nil, err
+	}
+	out, outNote, err := resolveDevice(cfg.Playback, false)
+	if err != nil {
+		return nil, err
+	}
+	// A device this process chose says so at INFO. An operator reading a log
+	// should never have to work out which cable the modem picked.
+	if inNote != "" {
+		cfg.Logger.Info("audio: capture device selected automatically",
+			"device", in.Name, "uid", in.UID, "why", inNote)
+	}
+	if outNote != "" {
+		cfg.Logger.Info("audio: playback device selected automatically",
+			"device", out.Name, "uid", out.UID, "why", outNote)
+	}
+
+	// Opened here rather than at the first transmission. A playback device that
+	// cannot be opened is a station that cannot transmit, and finding that out
+	// mid-session — after carrier sense, after key-up — turns a configuration
+	// error into what looks like a dead link.
+	uid := C.CString(out.UID)
+	defer C.free(unsafe.Pointer(uid))
+	var cerr C.int
+	player := C.ca_player_open(uid, &cerr)
+	if player == nil {
+		return nil, caError("opening playback device "+out.Name, cerr)
+	}
+
+	d := &coreAudioDevice{cfg: cfg, in: in, out: out, player: player}
+	for _, dev := range []caDevice{in, out} {
+		// AudioQueue will resample rather than refuse, so this is a warning and
+		// not a failure — but a modem whose samples are being rate-converted
+		// has a reason for whatever it sees on the air, and that reason should
+		// not have to be guessed at.
+		if dev.Rate != 0 && dev.Rate != SampleRate {
+			cfg.Logger.Warn("audio: device is not natively 48 kHz; CoreAudio will resample",
+				"device", dev.Name, "device_rate", dev.Rate, "modem_rate", SampleRate)
+		}
+	}
+	return d, nil
+}
+
+func (d *coreAudioDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("audio: device closed")
+	}
+	if d.capture != nil {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("audio: already capturing")
+	}
+	uid := C.CString(d.in.UID)
+	defer C.free(unsafe.Pointer(uid))
+	var cerr C.int
+	c := C.ca_capture_open(uid, C.int(d.cfg.ChunkSamples), &cerr)
+	if c == nil {
+		d.mu.Unlock()
+		return nil, caError("opening capture device "+d.in.Name, cerr)
+	}
+	d.capture = c
+	d.mu.Unlock()
+
+	// ca_capture_read blocks in C, so cancellation cannot be a select: the only
+	// thing that wakes it is the device closing underneath it.
+	go func() {
+		<-ctx.Done()
+		d.stopCapture()
+	}()
+
+	out := make(chan []int16, 8)
+	go func() {
+		defer close(out)
+		n := d.cfg.ChunkSamples
+		buf := (*C.int16_t)(C.malloc(C.size_t(n * 2)))
+		defer C.free(unsafe.Pointer(buf))
+		for {
+			got := int(C.ca_capture_read(c, buf, C.int(n)))
+			if got <= 0 {
+				return
+			}
+			chunk := make([]int16, got)
+			copy(chunk, unsafe.Slice((*int16)(unsafe.Pointer(buf)), got))
+			// A card that dropped samples has punched a hole in the received
+			// audio. Unreported, that is indistinguishable from a station that
+			// never transmitted — the lesson this package was built around.
+			if o := uint64(C.ca_capture_overruns(c)); o > d.overruns {
+				d.cfg.Logger.Warn("audio: the sound card dropped samples — expect a corrupted or missing frame",
+					"stream", "capture", "samples", o-d.overruns)
+				d.overruns = o
+			}
+			select {
+			case out <- chunk:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (d *coreAudioDevice) stopCapture() {
+	d.mu.Lock()
+	c := d.capture
+	d.capture = nil
+	d.mu.Unlock()
+	if c != nil {
+		C.ca_capture_close(c)
+	}
+}
+
+func (d *coreAudioDevice) Play(samples []int16) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	d.mu.Lock()
+	if d.closed || d.player == nil {
+		d.mu.Unlock()
+		return fmt.Errorf("audio: device closed")
+	}
+	p := d.player
+	d.mu.Unlock()
+
+	// One transmission at a time. The queue is shared and half-duplex is not a
+	// suggestion here — two overlapping calls would interleave their samples.
+	d.playMu.Lock()
+	defer d.playMu.Unlock()
+	st := C.ca_player_play(p, (*C.int16_t)(unsafe.Pointer(&samples[0])), C.int(len(samples)))
+	return caError("playback", st)
+}
+
+func (d *coreAudioDevice) Close() error {
+	d.stopCapture()
+	d.mu.Lock()
+	p := d.player
+	d.player = nil
+	d.closed = true
+	d.mu.Unlock()
+	if p != nil {
+		C.ca_player_close(p)
+	}
+	return nil
+}
+
+func (d *coreAudioDevice) String() string {
+	return fmt.Sprintf("coreaudio in=%s out=%s @%d Hz", d.in.Name, d.out.Name, SampleRate)
+}
+
+// caError turns an OSStatus into something an operator can act on. CoreAudio
+// reports most failures as four printable characters packed into an integer,
+// which is unreadable as a number and obvious as text.
+func caError(op string, st C.int) error {
+	code := int32(st)
+	if code == 0 {
+		return nil
+	}
+	if s := fourCC(uint32(code)); s != "" {
+		return fmt.Errorf("audio: coreaudio: %s failed: %s (OSStatus %d)", op, s, code)
+	}
+	return fmt.Errorf("audio: coreaudio: %s failed: OSStatus %d", op, code)
+}
+
+func fourCC(v uint32) string {
+	b := [4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+	for _, c := range b {
+		if c < 0x20 || c > 0x7e {
+			return ""
+		}
+	}
+	return "'" + string(b[:]) + "'"
+}

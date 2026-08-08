@@ -2,6 +2,13 @@
 # binary is static and free of cgo — the same property that makes deploying to
 # a Raspberry Pi a single file copy.
 #
+# darwin is the one exception. Its audio backend is native CoreAudio and needs
+# cgo, because sox cannot address a sound card whose input and output share a
+# name — an AIOC, for one. cgo cannot be cross-compiled to darwin without the
+# macOS SDK, so the darwin targets are built with cgo only when this machine is
+# already the right kind of Mac. Built anywhere else they still produce a
+# working binary; it falls back to sox and says so.
+#
 #   make            build for this machine into dist/
 #   make dist       cross-build every target into dist/, with checksums
 #   make check      what the pre-push hook runs
@@ -12,6 +19,11 @@ PKG     := ./cmd/sterna
 DIST    := dist
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
+
+# Which machine is doing the building, so `dist` can tell a native darwin build
+# from a cross-build and enable cgo for exactly the former.
+HOSTOS   := $(shell go env GOHOSTOS)
+HOSTARCH := $(shell go env GOHOSTARCH)
 
 # goos/goarch/goarm, matching the release workflow so a local build and a
 # released one differ only in where they were produced.
@@ -42,9 +54,11 @@ dist:
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=$${rest#*/}; \
 		out="$(DIST)/$(BIN)-$$os-$$arch$${arm:+v$$arm}"; \
 		[ "$$os" = windows ] && out="$$out.exe"; \
-		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=0 \
+		cgo=0; note=""; \
+		if [ "$$os" = darwin ] && [ "$(HOSTOS)" = darwin ] && [ "$$arch" = "$(HOSTARCH)" ]; then cgo=1; note="  (native CoreAudio)"; fi; \
+		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=$$cgo \
 			go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" $(PKG) || exit 1; \
-		echo "  $$out"; \
+		echo "  $$out$$note"; \
 	done
 	@cd $(DIST) && shasum -a 256 $(BIN)-* > SHA256SUMS 2>/dev/null || sha256sum $(BIN)-* > SHA256SUMS
 	@echo "$(DIST)/SHA256SUMS written; version $(VERSION)"

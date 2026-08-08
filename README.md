@@ -52,6 +52,12 @@ Connect the output of one USB sound card to the input of another, then:
 direction at a time. Normal operation is `sterna run`, which listens continuously
 and transmits when there is something to send.
 
+On macOS the backend is CoreAudio and `-audio` can be left off, as can `-in` and
+`-out` when exactly one recognisable radio interface is attached — sterna picks
+it over the system default, which is otherwise whatever the machine is set to
+and almost never the radio. It logs which device it chose and why, and refuses
+to guess when two are plugged in. `sterna devices` lists the names.
+
 ## Actually sending something
 
 `sterna run` is a modem: it serves the host interface and waits for a client.

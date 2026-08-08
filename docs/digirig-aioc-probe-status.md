@@ -24,8 +24,15 @@ lives: enriching the existing `sterna devices` subcommand, or adding a dedicated
 - **Zero external Go modules.** `go.mod` has no `require` block and there is no `go.sum`.
   `CONTRIBUTING.md:49-52` makes this a hard rule. Shell-outs to `ioreg`, `plutil`, `powershell.exe`
   are runtime dependencies, not compile-time ones, and are acceptable.
-- **No cgo anywhere in the tree.** Windows native calls go through
-  `syscall.NewLazyDLL` — see `internal/audio/winmm_windows.go:36-59` for the existing pattern.
+- **No cgo anywhere in the tree, except the macOS audio backend.** Windows native calls go
+  through `syscall.NewLazyDLL` — see `internal/audio/winmm_windows.go:36-59` for the existing
+  pattern — and Linux does ioctls on `/dev/snd`. Neither trick exists on darwin: CoreAudio's
+  HAL is userspace behind private Mach IPC, and Go has no generic C-call trampoline there. So
+  `internal/audio/coreaudio_darwin.{c,h,go}` is cgo, behind `//go:build darwin && cgo`, with
+  the sox backend as the `!cgo` fallback. It was added because sox cannot address an AIOC's
+  input at all: two CoreAudio devices share the name "AIOC Audio" and sox matches on name.
+  `make dist` builds the darwin targets natively on a Mac and everything else with
+  `CGO_ENABLED=0`.
 - **Cross-platform via build tags.** House pattern is `_<os>.go` + `_other.go` where the fallback
   returns an error naming the working alternative. Nine files already do this (list in §3.1).
 - **Correctness over speed.** Fredrik's standing preference for sterna. Prefer marking something
