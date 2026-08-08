@@ -207,3 +207,29 @@ func TestPeakLevelHoldsTheLoudestAndResets(t *testing.T) {
 		t.Errorf("PeakLevel() = %v with nothing heard, want 0", got)
 	}
 }
+
+// A station that has not yet heard the channel must not call it clear. The
+// measured squelch exists so carrier sense cannot be blind, and it answered
+// this correctly from the start — but Busy() read a latch updated only on
+// transitions by the capture goroutine, whose zero value is "clear". For the
+// first captured chunk after Start, a station would therefore have transmitted
+// over anyone already on frequency. Found by the session harness.
+func TestUnmeasuredChannelCountsAsBusy(t *testing.T) {
+	cfg := DefaultConfig()
+	// No BusyThreshold: the floor is to be measured, and nothing has been
+	// captured yet, so nothing is known.
+	r := New(cfg, &recordingDevice{}, &recordingKeyer{}, fsk.New(), nil)
+	if _, _, ready := r.Squelch(); ready {
+		t.Fatal("the squelch claimed to be ready before hearing anything")
+	}
+	if !r.Busy() {
+		t.Error("a channel this station has never listened to was reported clear")
+	}
+
+	// A deliberate override is a decision, not a measurement, and must still
+	// bypass it.
+	cfg.BusyThreshold = 1.0
+	if o := New(cfg, &recordingDevice{}, &recordingKeyer{}, fsk.New(), nil); o.Busy() {
+		t.Error("an explicitly configured threshold was overridden by the guard")
+	}
+}

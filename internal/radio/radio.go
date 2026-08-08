@@ -235,7 +235,25 @@ func (r *Radio) Start(ctx context.Context) error {
 func (r *Radio) Frames() <-chan []byte { return r.frames }
 
 // Busy reports whether the channel currently sounds occupied.
-func (r *Radio) Busy() bool { return r.busy.Load() }
+//
+// A channel this station has never listened to counts as occupied. The latch
+// below is only updated on transitions by the capture goroutine, and its zero
+// value is "clear" — so between Start and the first captured chunk, carrier
+// sense used to report a channel it had heard nothing of as free and would
+// have let a transmission go out over whoever was already there. One chunk is
+// 100 ms, which is small and is not nothing: it is the window right after
+// startup, when a station is most likely to be asked to call someone.
+//
+// The squelch has always answered this correctly for itself; what was missing
+// was that carrier sense read the latch and not the squelch. An explicitly
+// configured BusyThreshold marks the squelch ready, so a deliberate override
+// still bypasses measurement exactly as before.
+func (r *Radio) Busy() bool {
+	if _, _, ready := r.sq.state(); !ready {
+		return true
+	}
+	return r.busy.Load()
+}
 
 // Squelch reports the measured noise floor, the threshold derived from it, and
 // whether enough has been heard to trust them. Worth logging at startup: a
