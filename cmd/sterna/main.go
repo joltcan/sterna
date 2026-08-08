@@ -50,6 +50,7 @@ type command struct {
 var commands = []command{
 	{"run", "run the modem and serve the TNC interface to a client", cmdRun},
 	{"devices", "list the sound devices -in and -out accept", cmdDevices},
+	{"levels", "live receive level meter, for setting a radio's audio by ear and eye", cmdLevels},
 	{"tx", "transmit test frames (bring-up: pair with 'rx' at the other end)", cmdTX},
 	{"rx", "receive and print frames (bring-up: pair with 'tx')", cmdRX},
 	{"connect", "chat or send a file through a running modem, over the TNC interface", cmdConnect},

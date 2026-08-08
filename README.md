@@ -199,6 +199,28 @@ Check your wiring before going on the air, into a dummy load:
 ./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
 ```
 
+### Setting the receive audio level
+
+Get this wrong and nothing else matters: no amount of transmit power recovers
+signal-to-noise that the receive gain has already thrown away. `sterna levels`
+is a meter that updates once a second, so you can turn a knob and watch it.
+
+```bash
+./sterna levels
+```
+
+Read it twice, because on FM the two readings move in opposite directions.
+**With the channel idle** and the squelch open, you are looking at the
+receiver's own hiss — that is the noise floor, and it is what the radio's
+volume control sets. Aim for about **−50 dBFS**. **With a station
+transmitting**, FM capture quiets the hiss and you are looking at the signal;
+aim for a peak of **−15 to −25 dBFS**, and above about −6 dBFS the converter
+is clipping.
+
+Two handhelds measured here idled at −13 dBFS, some 45 dB hotter than a
+cabled bench, which left a signal barely 7 dB above the noise and no working
+link. The meter says so in words when it sees it.
+
 ## Licence and provenance
 
 Code is Apache-2.0. The protocol specification will be published under
