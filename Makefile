@@ -25,6 +25,25 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 HOSTOS   := $(shell go env GOHOSTOS)
 HOSTARCH := $(shell go env GOHOSTARCH)
 
+# macOS: give the binary a bundle identifier and a microphone usage string.
+#
+# -sectcreate is passed to the *external* linker, so it only takes effect when
+# one is used. Two silent failure modes, both verified by building and looking
+# for the section: on a pure-Go package Go's internal linker ignores
+# -extldflags entirely and the build succeeds with no section, and
+# CGO_ENABLED=0 with -linkmode external fails outright. darwin+cgo already
+# links externally, so the flag is enough on its own — and it is applied to
+# exactly the native cgo darwin build, never to a cross-built one.
+PLIST := $(CURDIR)/packaging/darwin/Info.plist
+ifeq ($(HOSTOS),darwin)
+PLISTFLAGS := -extldflags -Wl,-sectcreate,__TEXT,__info_plist,$(PLIST)
+endif
+
+# The identity `make sign` uses. A self-signed code-signing certificate from
+# Keychain Access is enough — TCC cares that the certificate is stable, not
+# that Apple issued it. Override for a Developer ID: make sign SIGN_ID="..."
+SIGN_ID ?= sterna-dev
+
 # goos/goarch/goarm, matching the release workflow so a local build and a
 # released one differ only in where they were produced.
 #
@@ -41,12 +60,36 @@ TARGETS := \
 	darwin/arm64/ \
 	darwin/amd64/
 
-.PHONY: all dist check clean
+.PHONY: all dist check clean sign
 
 all:
 	@mkdir -p $(DIST)
-	go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$(BIN) $(PKG)
+	go build -trimpath -ldflags "$(LDFLAGS) $(PLISTFLAGS)" -o $(DIST)/$(BIN) $(PKG)
 	@echo "$(DIST)/$(BIN)  $(VERSION)"
+
+# Sign the macOS binary so its microphone grant survives a rebuild.
+#
+# The check at the end is the whole point and is not decoration. If the
+# designated requirement still contains a cdhash then the signature is ad-hoc
+# — the certificate was not found, or the plist did not make it in — and TCC
+# will revoke the grant on the next build exactly as it did before. That
+# failure is otherwise invisible: codesign exits 0 either way.
+#
+# Create the identity once, in Keychain Access: Certificate Assistant ->
+# Create a Certificate, name it sterna-dev, type "Code Signing", self-signed
+# root. `security find-identity -v -p codesigning` should then list it.
+sign: all
+	@codesign --force --sign "$(SIGN_ID)" $(DIST)/$(BIN)
+	@codesign -d --verbose=2 $(DIST)/$(BIN) 2>&1 | grep -E '^(Identifier|Signature)' || true
+	@if codesign -d -r- $(DIST)/$(BIN) 2>&1 | grep -q cdhash; then \
+		echo; \
+		echo "FAILED: the designated requirement is still a code hash, so this"; \
+		echo "signature is ad-hoc and the microphone grant will not survive a"; \
+		echo "rebuild. Check that '$(SIGN_ID)' exists:"; \
+		echo "    security find-identity -v -p codesigning"; \
+		exit 1; \
+	fi
+	@echo "signed with $(SIGN_ID); the requirement names the certificate, not the build"
 
 dist:
 	@mkdir -p $(DIST)
@@ -54,10 +97,12 @@ dist:
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=$${rest#*/}; \
 		out="$(DIST)/$(BIN)-$$os-$$arch$${arm:+v$$arm}"; \
 		[ "$$os" = windows ] && out="$$out.exe"; \
-		cgo=0; note=""; \
-		if [ "$$os" = darwin ] && [ "$(HOSTOS)" = darwin ] && [ "$$arch" = "$(HOSTARCH)" ]; then cgo=1; note="  (native CoreAudio)"; fi; \
+		cgo=0; note=""; plist=""; \
+		if [ "$$os" = darwin ] && [ "$(HOSTOS)" = darwin ] && [ "$$arch" = "$(HOSTARCH)" ]; then \
+			cgo=1; note="  (native CoreAudio, com.mekk.sterna)"; plist='$(PLISTFLAGS)'; \
+		fi; \
 		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=$$cgo \
-			go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" $(PKG) || exit 1; \
+			go build -trimpath -ldflags "$(LDFLAGS) $$plist" -o "$$out" $(PKG) || exit 1; \
 		echo "  $$out$$note"; \
 	done
 	@cd $(DIST) && shasum -a 256 $(BIN)-* > SHA256SUMS 2>/dev/null || sha256sum $(BIN)-* > SHA256SUMS

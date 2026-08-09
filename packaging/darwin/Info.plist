@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Embedded into the macOS binary at link time (see the Makefile's PLISTFLAGS).
+
+  A bare command-line tool has no bundle, so without this it signs as "a.out"
+  and carries no usage description. Two things follow from that, both measured
+  rather than assumed:
+
+    - TCC keys a microphone grant to the binary's designated requirement. For
+      an ad-hoc signature — which is what Go's linker applies to every Mach-O
+      on Apple silicon — that requirement IS the code hash, so it changes on
+      every rebuild and the grant is revoked each time. Signing with a stable
+      certificate instead yields a requirement naming this identifier and the
+      certificate, with no code hash in it, and the grant then survives.
+
+    - NSMicrophoneUsageDescription is the sentence macOS shows the operator
+      when it asks. A tool that records the radio should say so in its own
+      words rather than leaving the dialog to explain itself.
+
+  CFBundleShortVersionString is deliberately static: the Makefile's VERSION
+  comes from `git describe` and can read "v0.1.0-3-gabc1234-dirty", which is
+  not a valid version string here and makes codesign reject the plist.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.mekk.sterna</string>
+  <key>CFBundleName</key>
+  <string>sterna</string>
+  <key>CFBundleExecutable</key>
+  <string>sterna</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>sterna listens to your radio's receive audio in order to demodulate data frames from it.</string>
+</dict>
+</plist>
