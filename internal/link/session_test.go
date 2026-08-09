@@ -139,9 +139,18 @@ func TestSessionOverTheCable(t *testing.T) {
 	// a protocol failure: the ordering claim is made when the tap saw both
 	// frames, and a tap that lost one is a harness datum worth a line in the
 	// log. Recorded as an open harness question rather than papered over.
+	// One snapshot, and every question answered from it. Reading Frames() and
+	// then Count() asks a tap that is still recording two different questions
+	// at two different instants: an ID arriving between the calls satisfied
+	// heardID while being absent from the list the failure message printed,
+	// and the test then reported "A sent data before identifying" against a
+	// story with no ID in it at all. Seen once under whole-package load.
+	// A false alarm about identification is worse than most: it is a licence
+	// obligation, so it sends somebody hunting a compliance bug that is not
+	// there.
 	frames := c.Tap(AtoB).Frames()
-	heardID := c.Tap(AtoB).Count(wire.TypeID) > 0
-	heardData := c.Tap(AtoB).Count(wire.TypeData) > 0
+	heardID := countIn(frames, wire.TypeID) > 0
+	heardData := countIn(frames, wire.TypeData) > 0
 	switch {
 	case heardID && heardData && !sawBefore(frames, wire.TypeID, wire.TypeData):
 		t.Errorf("A sent data before identifying; heard: %s", frameStory(frames))
@@ -151,7 +160,7 @@ func TestSessionOverTheCable(t *testing.T) {
 			heardID, heardData, frameStory(frames))
 	}
 	for _, want := range []wire.Type{wire.TypeConnect, wire.TypeDisc} {
-		if c.Tap(AtoB).Count(want) == 0 {
+		if countIn(frames, want) == 0 {
 			t.Errorf("no %v frame from A on the cable; heard: %s", want, frameStory(frames))
 		}
 	}
@@ -199,6 +208,18 @@ func sawBefore(frames []TapFrame, first, second wire.Type) bool {
 		}
 	}
 	return false
+}
+
+// countIn counts one frame type within a snapshot, so a claim and the evidence
+// printed beside it always describe the same instant.
+func countIn(frames []TapFrame, want wire.Type) int {
+	n := 0
+	for _, f := range frames {
+		if f.Frame.Type == want {
+			n++
+		}
+	}
+	return n
 }
 
 func frameStory(frames []TapFrame) string {

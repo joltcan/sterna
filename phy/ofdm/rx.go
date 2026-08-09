@@ -65,6 +65,9 @@ type Rx struct {
 	// cannot acquire a burst at all — see the note on Profile — so this is not
 	// a hint, it is the whole contract.
 	prof *Profile
+	// hp removes sub-audible energy the radio adds under the signal; see
+	// newHighpass.
+	hp   *highpass
 	plan *fftPlan
 	win  []complex128 // FFT scratch, reused per symbol
 	buf  []float64
@@ -90,9 +93,10 @@ type Rx struct {
 
 func newReceiver(p *Profile) *Rx {
 	if p == nil {
-		p = Narrow
+		p = DataPort
 	}
-	return &Rx{prof: p, plan: newFFT(fftN), win: make([]complex128, fftN)}
+	return &Rx{prof: p, hp: newHighpass(HighpassCornerFor(p)), plan: newFFT(fftN),
+		win: make([]complex128, fftN)}
 }
 
 // Level satisfies the phy.Receiver interface.
@@ -102,7 +106,11 @@ func (r *Rx) Level() float64 { return r.level }
 func (r *Rx) Profile() *Profile { return r.prof }
 
 // Reset discards partial state.
-func (r *Rx) Reset() { r.buf = nil; r.done = 0 }
+func (r *Rx) Reset() {
+	r.buf = nil
+	r.done = 0
+	r.hp = newHighpass(HighpassCornerFor(r.prof))
+}
 
 // MER returns per-carrier modulation error ratio in dB for the last frame.
 // This is what actually landed on the cells — channel noise plus the
@@ -158,12 +166,11 @@ func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 
 // Process consumes samples and returns any frames that completed.
 func (r *Rx) Process(samples []int16) [][]byte {
-	for _, s := range samples {
-		r.buf = append(r.buf, float64(s))
-	}
 	var pk float64
 	for _, s := range samples {
-		if a := math.Abs(float64(s)); a > pk {
+		v := r.hp.step(float64(s))
+		r.buf = append(r.buf, v)
+		if a := math.Abs(v); a > pk {
 			pk = a
 		}
 	}

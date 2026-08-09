@@ -201,7 +201,7 @@ func mustOFDM(t *testing.T, mode string) phy.Modem {
 }
 
 // The profile flag has to reach the waveform, and it has to default to narrow.
-// Narrow is not a preference: it is the only carrier range that fits a
+// DataPort is not a preference: it is the only carrier range that fits a
 // microphone path and a 12.5 kHz channel, so an operator who has not chosen
 // must get it.
 func TestProfileFlagReachesTheWaveform(t *testing.T) {
@@ -213,9 +213,9 @@ func TestProfileFlagReachesTheWaveform(t *testing.T) {
 		flag string
 		want string
 	}{
-		{ofdm.Narrow.Name(), "NARROW"},
-		{"wide", "WIDE"},
-		{"WIDE", "WIDE"}, // the operator should not have to match the case
+		{ofdm.DataPort.Name(), "NARROW"},
+		{"dataport-wide", "WIDE"},
+		{"DATAPORT-WIDE", "WIDE"}, // the operator should not have to match the case
 	} {
 		m, err := build(tc.flag)
 		if err != nil {

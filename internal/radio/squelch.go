@@ -38,6 +38,9 @@ type squelch struct {
 	threshold float64 // floor * marginDB, in linear terms
 	ready     bool
 	learnedAt time.Time
+	// awayRun counts consecutive readings far from the floor, in either
+	// direction. See squelchRebaseline.
+	awayRun int
 
 	marginDB float64
 	minFloor float64
@@ -64,6 +67,30 @@ const (
 	// enough not to latch onto a single anomalously quiet reading.
 	squelchFloorPercentile = 0.10
 
+	// squelchRebaseline is how many consecutive readings far from the current
+	// floor mean the channel itself has changed, rather than something passing
+	// through it. Thirty readings is about three seconds.
+	//
+	// The reservoir alone recovers from a step, but only after the whole
+	// window has rolled over — a minute — and a connect attempt gives up in
+	// thirty seconds. Measured on the air: a station heard several
+	// transmissions, its floor followed them down to -47 dBFS, and it then
+	// read its own unchanged -22.8 dBFS hiss as a busy channel and refused to
+	// transmit until the reservoir aged out. The call failed with "channel
+	// busy for 30s" having never keyed.
+	squelchRebaseline = 30
+
+	// squelchAwayRatio is how far from the floor counts as "not the floor" for
+	// that purpose: a factor of four in amplitude, 12 dB, well outside the
+	// floor's own variation in either direction.
+	//
+	// In either direction, and that is the part worth pausing on. A signal
+	// arriving on an FM receiver with the squelch open makes the channel
+	// QUIETER, because capture replaces the hiss — so the level departs
+	// downward, not upward, and a floor that follows it is learning a signal
+	// and calling it silence.
+	squelchAwayRatio = 4.0
+
 	// squelchAbsoluteMin keeps a digitally silent input — a disconnected card,
 	// or a backend that returns zeros — from producing a threshold of zero,
 	// which would read as permanently busy.
@@ -85,6 +112,19 @@ func (s *squelch) observe(level float64) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A sustained departure in either direction is the channel changing, not
+	// traffic crossing it, and the reservoir is then describing a radio that
+	// no longer exists. Start again from what is actually arriving.
+	if s.ready && (level > s.floor*squelchAwayRatio || level < s.floor/squelchAwayRatio) {
+		s.awayRun++
+		if s.awayRun >= squelchRebaseline {
+			s.samples = s.samples[:0]
+			s.awayRun = 0
+		}
+	} else {
+		s.awayRun = 0
+	}
 
 	s.samples = append(s.samples, level)
 	if len(s.samples) > s.cap {

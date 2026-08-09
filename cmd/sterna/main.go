@@ -157,7 +157,25 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"receive only: transmission is disabled outright and the PTT device is never opened. "+
 			"Use when another program owns this radio's PTT line")
 	fs.BoolVar(&r.rigStrict, "rig-strict", false, "refuse to start if the radio is not ready (wrong mode, unreadable)")
-	fs.DurationVar(&r.txDelay, "txdelay", 150*time.Millisecond, "delay between keying and sending audio")
+	// Long enough for a cheap handheld to actually be transmitting before the
+	// preamble starts.
+	//
+	// 150 ms was measured against an Anytone and works there. A Baofeng is
+	// slower to key, and at 150 ms it took the front off every burst: the
+	// receiving station heard carrier, decoded nothing at all — not even a
+	// header, which is the robust part — and rate control walked the ladder to
+	// the bottom looking for a fault that was not in the modulation. At 600 ms
+	// the same link decoded. Baofengs are the commonest radio there is, so the
+	// default has to clear them.
+	//
+	// It is not free: it is dead airtime on every key-up, about 9% on a
+	// four-frame group. A station that knows its radio should trim it. Paying
+	// that by default is the same trade as the anyradio profile — a default
+	// that works everywhere beats a faster one that silently does not.
+	fs.DurationVar(&r.txDelay, "txdelay", 500*time.Millisecond,
+		"delay between keying the transmitter and sending audio. Cheap handhelds "+
+			"need several hundred milliseconds; too little takes the front off every "+
+			"burst and nothing decodes at all")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
 		"longest single transmission; frame groups are trimmed to fit it. "+
 			"0 disables the software cap and trusts the radio's own time-out timer. "+
@@ -165,23 +183,68 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"not minutes of continuous data at full power")
 	fs.StringVar(&r.record, "record", "",
 		"save all captured audio to this WAV file on exit, for offline analysis of test runs")
-	fs.StringVar(&r.waveform, "waveform", "fsk1200",
-		"waveform: fsk1200 (bring-up, ~1200 baud) or ofdm (the real one)")
-	fs.StringVar(&r.ofdmMode, "mode", "QPSK-1/2",
-		"OFDM mode when -waveform ofdm: "+strings.Join(ofdmModeNames(), ", "))
-	// Narrow is the default and has to stay the default. It is the only
-	// profile that fits a microphone path, a 12.5 kHz channel and every band
-	// plan there is; wide is a data-port-only option that the operator has to
-	// ask for, having checked their radio and their band plan first.
-	fs.StringVar(&r.ofdmProfile, "profile", ofdm.Narrow.Name(),
+	// OFDM, on the profile a handheld can actually carry. Both defaults are
+	// chosen for the same reason: the commonest station is somebody's HT with
+	// a USB interface on its speaker and microphone jacks, and a modem that
+	// needs two flags before it works on that is a modem most people will
+	// conclude does not work.
+	//
+	// fsk1200 was the default while it was the only waveform that had been on
+	// the air. It is a bring-up tool at roughly a tenth the throughput and
+	// keeping it as the default meant every operator who did not read the
+	// flags got the slow one.
+	fs.StringVar(&r.waveform, "waveform", "ofdm",
+		"waveform: ofdm (the real one) or fsk1200 (bring-up, ~1200 baud)")
+	// A ceiling, not a promise: -adapt walks down from here and back up, and
+	// this is the highest rung a station will ever transmit at.
+	//
+	// It was QPSK-1/2, which capped a narrow link at 1.5 kbit/s however good
+	// the channel — five of the ladder's eight rungs unreachable out of the
+	// box. Raising it used to lose, because a step down kept the frame's size
+	// in bytes and multiplied its airtime, so the walk-down cost more than the
+	// higher rung earned. Now that frames follow the ladder it wins: measured
+	// over -3 to 15 dB on the simulated channel, four transfers per point,
+	// mean goodput was 592 bit/s at a QPSK-1/2 ceiling, 819 at QPSK-3/4 and
+	// 1350 at both QAM16-3/4 and QAM64-3/4, with nothing failing at any point.
+	//
+	// QAM16-3/4 rather than QAM64-3/4 on a tie: it took three of the five
+	// points outright, it is the rung the radios here actually reached over
+	// the air, and it leaves a shorter way down when a path turns bad. A
+	// station that wants the top of the ladder can still ask for it.
+	fs.StringVar(&r.ofdmMode, "mode", "QAM16-3/4",
+		"OFDM mode when -waveform ofdm, as a ceiling that -adapt walks down from: "+
+			strings.Join(ofdmModeNames(), ", "))
+	// The microphone profile, because a profile is not negotiated and a
+	// mismatch costs the whole link rather than some throughput: a receiver
+	// matched-filters a sync symbol built from its own carriers and cannot
+	// reach a foreign profile's header at all. So the default has to be the
+	// one profile that works on every kind of hardware, and dataport is not it.
+	//
+	// DataPort held this position on the argument that it fits a microphone
+	// path. Measured, it does not. Over the air on two handhelds it decoded 0
+	// frames of 4 where this profile decoded 4, and in the simulator through a
+	// modelled microphone path at both ends it decodes 0 of 8 at QAM16-1/2
+	// while this one decodes 8. The cause is dispersion rather than
+	// attenuation — a coupling network's high-pass corner spreads group delay
+	// past the cyclic prefix — so it is not something a stronger signal fixes.
+	//
+	// It costs 16% against the dataport profile on hardware that could have
+	// carried it, which is the price of a default that works everywhere. A
+	// station with a data port can still ask for dataport or dataport-wide.
+	fs.StringVar(&r.ofdmProfile, "profile", ofdm.AnyRadio.Name(),
 		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
-			"narrow occupies 2.3 kHz of audio and works through a radio's microphone path. "+
-			"wide occupies 4.9 kHz and needs the data port (the 9600 pin on the six-pin "+
-			"mini-DIN) — roughly twice the speed, but the transmitted signal is about 20 kHz "+
-			"wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
+			"anyradio spans 1.0-3.0 kHz and is the default because it is the one that works "+
+			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
+			"spans 0.4-2.7 kHz "+
+			"and is about 16% faster, but only on a data port: on a microphone path its "+
+			"lowest carriers sit where the coupling network disperses them past the cyclic "+
+			"prefix, and it decoded 0 frames of 4 over the air where anyradio decoded 4. "+
+			"dataport-wide spans 0.4-5.3 kHz and needs the data port (the 9600 pin on the six-pin "+
+			"mini-DIN) — roughly twice dataport's speed, but the transmitted signal is about "+
+			"20 kHz wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
 			"Both ends must be set the same: the profile is not negotiated, and a station "+
-			"running narrow cannot hear a wide transmission at all, so a mismatch is a dead "+
-			"link rather than a slow one")
+			"cannot hear a foreign profile at all, so a mismatch is a dead link rather than "+
+			"a slow one")
 	// The measured gain from long frames has moved twice, downwards both
 	// times, and the help text should not promise the old figure. It read
 	// ~2x on 2026-08-05, but most of that was long frames amortising the
@@ -382,7 +445,14 @@ func cmdRun(args []string) error {
 	mycall := fs.String("mycall", "", "your callsign (required)")
 	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
 	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
-	listen := fs.Bool("listen", false, "answer incoming connections at startup")
+	// Answering by default, because a modem that cannot be called is not doing
+	// anything. Not listening was a silent state with no feedback: the caller
+	// hears a refusal it cannot distinguish from a dead radio, and the station
+	// itself looks perfectly healthy. A client that wants the other behaviour
+	// says LISTEN OFF, which is the dialect's own way of saying it, and the
+	// station still identifies and still obeys carrier sense either way.
+	listen := fs.Bool("listen", true, "answer incoming connections at startup; "+
+		"-listen=false stays quiet until a client sends LISTEN ON")
 	// A window is only free if the far end can demodulate the whole group as
 	// fast as it arrives. A station with little decode headroom overruns its
 	// capture buffer partway through a long group and loses all of it, so this
@@ -806,7 +876,7 @@ func cmdRig(args []string) error {
 // run to file a figure most stations will never use. An operator who has a
 // data port names it here, the same way they name it on `run`.
 func benchModems(waveform, mode, profile string) ([]phy.Modem, error) {
-	profiles := []*ofdm.Profile{ofdm.Narrow}
+	profiles := []*ofdm.Profile{ofdm.DataPort}
 	if profile != "" {
 		p, ok := ofdm.ProfileByName(profile)
 		if !ok {

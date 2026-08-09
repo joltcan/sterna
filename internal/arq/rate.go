@@ -47,7 +47,55 @@ const (
 	// long session on a stable channel still re-probes occasionally rather
 	// than never.
 	rateProbeCap = 128
+	// staleBeforeStepDown is how many already-delivered frames must arrive
+	// before an answering station concludes that its own transmissions are
+	// not getting through.
+	//
+	// One is not evidence: a sender's retry can cross our acknowledgement in
+	// flight, and treating that as a failure would step a healthy link down
+	// for nothing. Two in a row without an intervening new frame is, because
+	// the second means our reply and the retry that followed it both went
+	// unheard.
+	staleBeforeStepDown = 2
 )
+
+// Why an answering station needs its own failure signal at all.
+//
+// Everything above observes outcomes of frames *we* sent as bulk data. A
+// station that is only receiving never sends any, so its rater never observes
+// anything and it transmits its acknowledgements at the ceiling its operator
+// configured, forever, however deaf that leaves the far end. Measured on the
+// simulated channel: with both stations at a QAM64-3/4 ceiling a call at -3 dB
+// failed outright, and moving only the *answering* station to QPSK-1/2 carried
+// the same transfer at 1519 bit/s. The caller's own ladder walking down could
+// not fix it, because what was unheard was the answer.
+//
+// The signal it needs is already in the receive path and already understood
+// there: a data frame we have delivered before, or a repeated CONNECT for a
+// session we are already in, means the far end never heard our reply. Both
+// sites named that cause in a comment long before anything acted on it. So an
+// answering station steps its own ladder down on repetition, which keeps rate
+// control exactly what the note at the top of this file says it is -- each
+// station observing its own outcomes, never being commanded by the other.
+
+// Slow start was tried here and removed, which is worth a note so it is not
+// tried again the same way.
+//
+// The two directions genuinely do not cost the same: a rung too high is only
+// found by a group that fails, costing its retries and their timeouts, while a
+// rung too low costs the rate difference over a few frames. That argues for
+// opening a session low and climbing fast. It does not work yet, for a reason
+// outside rate control: the block count is fixed when the waveform is built,
+// so a step down keeps the frame's size in bytes and multiplies its airtime by
+// the ratio of bits per cell. Opening at the bottom made every frame nine
+// times longer, and 2048 bytes became two enormous slow frames — 21 s at both
+// -3 dB and 3 dB, identical, because there was nothing left to climb with.
+//
+// With sessions therefore opening at the ceiling, StepUp refuses at once and
+// the climb path is unreachable: an aggressive initial cadence was measurably
+// nothing, which is the only honest reason to take code back out. Frames have
+// to follow the ladder first — resizing blocks on each step, which also moves
+// MaxPayload and so is a session-config change, not a rate-control one.
 
 // rater walks the mode ladder on retry statistics alone.
 type rater struct {

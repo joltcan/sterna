@@ -82,7 +82,7 @@ func TestVerdictRefusesToCallAToneAFloor(t *testing.T) {
 	amp := 32768 * math.Pow(10, -50.0/20) * math.Sqrt2
 	peak, rms := measure(sine(48000, amp, 700))
 
-	got := verdict(peak, rms, rms)
+	got := verdict(peak, peak, rms, rms)
 	if !strings.Contains(got, "tone") {
 		t.Errorf("verdict for a -50 dBFS tone = %q, want it to say this is a tone", got)
 	}
@@ -103,7 +103,7 @@ func TestVerdictDoesNotFaultALevelThatDecodesOnAir(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -22.5/20)
 	peak, rms := measure(noise(48000, sigma, 7))
 
-	got := verdict(peak, rms, rms)
+	got := verdict(peak, peak, rms, rms)
 	for _, bad := range []string{"very hot", "turn the radio's volume down"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("verdict for the radio that decoded on air = %q, must not say %q", got, bad)
@@ -119,7 +119,7 @@ func TestVerdictCallsAGoodLevelGood(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -27.0/20) // peaks near -15 dBFS
 	peak, rms := measure(noise(48000, sigma, 3))
 
-	if got := verdict(peak, rms, rms); !strings.Contains(got, "good") {
+	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "good") {
 		t.Errorf("verdict for hiss peaking near -15 dBFS = %q, want it to approve", got)
 	}
 }
@@ -132,7 +132,7 @@ func TestVerdictCallsOutAnUnusablyQuietLevel(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -85.0/20) // peaks near -73 dBFS
 	peak, rms := measure(noise(48000, sigma, 13))
 
-	if got := verdict(peak, rms, rms); !strings.Contains(got, "too quiet") {
+	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "too quiet") {
 		t.Errorf("verdict for hiss peaking near -73 dBFS = %q, want it to say this is too quiet", got)
 	}
 }
@@ -147,7 +147,7 @@ func TestVerdictApprovesAnythingInsideTheMeasuredWindow(t *testing.T) {
 	for _, target := range []float64{-20, -30, -40, -50, -60} {
 		sigma := 32768 * math.Pow(10, target/20)
 		peak, rms := measure(noise(48000, sigma, 5))
-		got := verdict(peak, rms, rms)
+		got := verdict(peak, peak, rms, rms)
 		if !strings.Contains(got, "good") {
 			t.Errorf("verdict for hiss at %.0f dBFS RMS (peak %.0f) = %q, want approval: "+
 				"this recording decoded 7/7 anywhere from -1 to -63 dBFS peak",
@@ -206,7 +206,7 @@ func TestFloorRebaselinesWhenTheLevelItselfChanges(t *testing.T) {
 // meter that renders that as "-inf dB, idle" invites the operator to spend an
 // evening adjusting a radio that was never being listened to.
 func TestVerdictNamesDigitalSilence(t *testing.T) {
-	got := verdict(0, 0, 0)
+	got := verdict(0, 0, 0, 0)
 	if !strings.Contains(got, "silence") {
 		t.Errorf("verdict for all-zero audio = %q, want it to name the silence", got)
 	}
@@ -227,7 +227,91 @@ func TestVerdictReportsClippingFirst(t *testing.T) {
 		}
 	}
 	peak, rms := measure(sq)
-	if got := verdict(peak, rms, rms); !strings.Contains(got, "CLIPPING") {
+	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "CLIPPING") {
 		t.Errorf("verdict for a full-scale square = %q, want CLIPPING", got)
+	}
+}
+
+// The reading that cost an afternoon on the air.
+//
+// A handheld delivered 96% of its audio power below 100 Hz — rumble no carrier
+// of ours occupies — and the meter, measuring the converter, reported -21 dBFS
+// and called it healthy. The modem was seeing -54. Every symptom that followed
+// looked like a weak link, and the level was the one thing that appeared fine.
+func TestVerdictSaysWhenTheLevelIsMostlyRumble(t *testing.T) {
+	// Converter sees a strong signal; almost none of it is in the band.
+	raw := 32768 * math.Pow(10, -21.0/20)
+	inBand := 32768 * math.Pow(10, -54.0/20)
+
+	got := verdict(raw, inBand, inBand, inBand)
+	if !strings.Contains(got, "rumble") {
+		t.Errorf("verdict for -21 dBFS at the converter and -54 in the band = %q; "+
+			"it must say the level is not where the modem can use it", got)
+	}
+	if strings.Contains(got, "good") {
+		t.Errorf("verdict = %q, which approves a level the demodulator cannot use", got)
+	}
+}
+
+// ...and the ordinary case, where the two agree, must not be flagged.
+func TestVerdictIsQuietWhenThereIsNoRumble(t *testing.T) {
+	sigma := 32768 * math.Pow(10, -27.0/20)
+	peak, rms := measure(noise(48000, sigma, 3))
+	if got := verdict(peak, peak, rms, rms); strings.Contains(got, "rumble") {
+		t.Errorf("clean hiss was reported as rumble: %q", got)
+	}
+}
+
+// Clipping is a property of the converter, so it must be judged there. An
+// in-band figure is measured after filtering and cannot see the peaks that
+// destroy samples: a real radio read peak -6.7 dBFS with in-band -8.1 and was
+// told "good — leave it here", a few dB from losing frames outright.
+func TestNearClippingIsJudgedOnTheConverterNotTheBand(t *testing.T) {
+	raw := 32768 * math.Pow(10, -3.0/20)
+	inBand := 32768 * math.Pow(10, -20.0/20) // comfortable, on its own
+
+	got := verdict(raw, inBand, inBand, inBand)
+	if strings.Contains(got, "good") {
+		t.Errorf("verdict = %q for a converter 3 dB from full scale; the in-band "+
+			"level looks fine and the samples are nearly being destroyed", got)
+	}
+	if !strings.Contains(got, "clipping") {
+		t.Errorf("verdict = %q, want it to name the clipping risk", got)
+	}
+}
+
+// The gauge's middle is the level to aim for and both its ends are failures,
+// so "centre the marker" is the whole instruction. That shape matters on a
+// handheld whose volume control crosses the entire usable range in a
+// millimetre of travel: a scale that spends most of its width on levels nobody
+// will see makes the marker appear to teleport between verdicts.
+func TestGaugeCentresOnTheLevelToAimFor(t *testing.T) {
+	ideal := gauge(gaugeIdeal, gaugeIdeal, gaugeIdeal)
+	i := strings.Index(ideal, "#")
+	body := ideal[strings.Index(ideal, "[")+1 : strings.Index(ideal, "]")]
+	centre := strings.Index(ideal, "[") + 1 + len(body)/2
+	if i != centre {
+		t.Errorf("the ideal level marks cell %d of a line whose centre is %d: %s",
+			i, centre, ideal)
+	}
+
+	// Too quiet goes left, near clipping goes right, and neither is centred.
+	quiet := strings.Index(gauge(-54, -54, -54), "#")
+	hot := strings.Index(gauge(-7, -7, -7), "#")
+	if !(quiet < centre && centre < hot) {
+		t.Errorf("quiet at %d, ideal at %d, hot at %d: the line must run quiet "+
+			"to clipping left to right", quiet, centre, hot)
+	}
+}
+
+// A knob being turned reads as a span, not as a number that will not settle.
+func TestGaugeShowsRecentMovementAsASpan(t *testing.T) {
+	still := gauge(-30, -30, -30)
+	moving := gauge(-30, -48, -12)
+	if strings.Contains(still, "=") {
+		t.Errorf("a steady level drew a movement span: %s", still)
+	}
+	if !strings.Contains(moving, "=") {
+		t.Errorf("a level that moved 36 dB in the last few seconds drew no span: %s", moving)
 	}
 }

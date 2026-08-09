@@ -114,6 +114,25 @@ type Config struct {
 	// A real FM transmitter limits deviation, which is precisely a hard clip.
 	ClipLevel float64
 
+	// RumbleDB is sub-audible noise the *receiver* adds under the signal, in
+	// decibels relative to the signal's own power. Positive means louder than
+	// the signal, which is not a typo: measured off a Baofeng handheld through
+	// an AIOC, 96.1% of the received power sat below 100 Hz against 0.3% in
+	// the profile's own band — some 25 dB of rumble over signal, peaking at
+	// -1.7 dBFS while the wanted carriers were down at -54.
+	//
+	// It matters because it is not modelled by anything else here. The band
+	// limit describes what a path does TO a signal; this is what a receiver
+	// adds UNDER one, and it costs converter headroom and, far worse, swamps
+	// the time-domain acquisition correlation long before the FFT gets a
+	// chance to separate it by frequency. A profile whose lowest carrier
+	// leaves room for a high-pass shrugs it off; one that does not, cannot.
+	//
+	// Added after the channel's own noise and before the clock offset, because
+	// it belongs to the receiving station's audio chain rather than to the
+	// path.
+	RumbleDB float64
+
 	// BurstProb is the probability per sample of a noise burst starting;
 	// BurstLen is its length in samples and BurstAmp its amplitude relative to
 	// full scale. Models ignition noise and switching supplies.
@@ -240,6 +259,9 @@ type Channel struct {
 	cfg        Config
 	rng        *rand.Rand
 	sampleRate int
+	// rumbleLP shapes the sub-audible noise, kept across chunks so it has no
+	// per-chunk transient of its own. See applyRumble.
+	rumbleLP []biquad
 
 	phase     float64 // carrier offset phase accumulator
 	pnState   float64 // phase-noise low-pass state
@@ -278,6 +300,10 @@ func New(cfg Config, sampleRate int) *Channel {
 		rng:        rand.New(rand.NewSource(cfg.Seed)), //nolint:gosec // reproducible noise, not a secret
 		sampleRate: sampleRate,
 		band:       buildBandLimit(cfg, sampleRate),
+		rumbleLP: []biquad{
+			lowpassSection(60, 0.541, sampleRate),
+			lowpassSection(60, 1.307, sampleRate),
+		},
 	}
 }
 
@@ -351,6 +377,9 @@ func (c *Channel) Apply(in []int16) []int16 {
 	}
 	if !c.cfg.NoNoise && c.cfg.SNRdB != 0 {
 		c.applyNoise(work)
+	}
+	if c.cfg.RumbleDB != 0 {
+		c.applyRumble(work)
 	}
 	if c.cfg.BurstProb > 0 {
 		c.applyBursts(work)
@@ -596,6 +625,75 @@ func (c *Channel) applyNoise(x []float64) {
 	}
 }
 
+// applyRumble adds low-frequency noise under the signal. See RumbleDB.
+//
+// Two poles of low-pass at 60 Hz, which is where the measured energy sat: an
+// octave below the gentlest corner any profile could high-pass at, so a
+// receiver with room to filter removes essentially all of it and one without
+// room keeps essentially all of it. That difference is the point.
+func (c *Channel) applyRumble(x []float64) {
+	var power float64
+	for _, v := range x {
+		power += v * v
+	}
+	if len(x) == 0 || power == 0 {
+		return
+	}
+	power /= float64(len(x))
+	want := power * math.Pow(10, c.cfg.RumbleDB/10)
+
+	// White noise, then shaped down to the sub-audible.
+	raw := make([]float64, len(x))
+	for i := range raw {
+		raw[i] = c.rng.NormFloat64()
+	}
+	// c.rumbleLP is built once and carries its state between chunks. Building
+	// it here instead reset it ten times a second, and every reset was a step
+	// discontinuity — a broadband click, with energy right across the band it
+	// was supposed to keep out. That made 6 dB of "sub-audible" rumble enough
+	// to stop every profile decoding, against 25 dB survived on the air, and
+	// the error looked exactly like a receiver too fragile to filter.
+	for i := range c.rumbleLP {
+		c.rumbleLP[i].run(raw)
+	}
+	var got float64
+	for _, v := range raw {
+		got += v * v
+	}
+	if got == 0 {
+		return
+	}
+	scale := math.Sqrt(want / (got / float64(len(raw))))
+	for i := range x {
+		x[i] += raw[i] * scale
+	}
+
+	// Then fit the sum back inside the converter, which is what the operator's
+	// level control does and what makes this impairment expensive: the rumble
+	// takes headroom, and the wanted signal shrinks by however much it took.
+	// Skipping this step models something that cannot happen — a sum past full
+	// scale — and the hard clip that follows destroys the signal nonlinearly,
+	// so no amount of filtering afterwards recovers it. Measured on the air the
+	// sum sat at -1.7 dBFS, just inside.
+	var pk float64
+	for _, v := range x {
+		if a := math.Abs(v); a > pk {
+			pk = a
+		}
+	}
+	// Full scale here is 32767, as everywhere else in this file — ClipLevel and
+	// BurstAmp are both fractions of it. Writing this as a bare 0.82 scaled the
+	// signal down by thirty thousand and produced digital silence, which the
+	// decode tests reported as "rumble defeats every profile at 6 dB".
+	const headroom = 0.82 * 32767 // about -1.7 dBFS
+	if pk > headroom {
+		k := headroom / pk
+		for i := range x {
+			x[i] *= k
+		}
+	}
+}
+
 // applyDistortion imposes a floor on achievable error-vector magnitude.
 //
 // Modelled as additive noise proportional to the *instantaneous* signal rather
@@ -837,4 +935,28 @@ var (
 	// Hopeless should not decode. A waveform that claims frames here is
 	// reporting false positives, which is worse than reporting nothing.
 	Hopeless = Config{SNRdB: -12, ClockPPM: 200, EVMFloorDB: 20, Seed: 5}
+
+	// HandheldMic is a strong FM signal arriving through a handheld's speaker
+	// and microphone jacks — an AIOC or a Digirig on an HT, which is what most
+	// operators will actually have.
+	//
+	// It exists because every other preset above is effectively a data port:
+	// none of them sets a passband at all, so none reproduces the one property
+	// that decides whether a waveform works on the commonest hardware there is.
+	// A microphone path is coupling capacitors at the bottom and a voice filter
+	// at the top, and the bottom is what matters — a second-order high-pass
+	// peaks near 36 samples of group delay just above its corner, and a
+	// 300-3000 Hz path spreads 24 samples across the occupied band against the
+	// narrow profile's 20-sample cyclic prefix. Dispersion past the prefix is
+	// inter-symbol interference, and no amount of signal fixes it.
+	//
+	// The signal is deliberately strong, because the point is that this channel
+	// defeats a profile by its shape rather than by its noise. That is what was
+	// measured over the air in August 2026: two handhelds, two AIOCs, BPSK-1/2,
+	// narrow decoded 0 frames of 4 and the mic profile decoded 4, with the
+	// bottom carriers arriving 10 dB *hotter* than mid-band.
+	HandheldMic = Config{
+		SNRdB: 25, ClockPPM: 150, EVMFloorDB: 28, FreqOffsetHz: 3,
+		ClipLevel: 0.95, PassbandLowHz: 300, PassbandHighHz: 3000, Seed: 6,
+	}
 )

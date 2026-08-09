@@ -1,0 +1,423 @@
+package link
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"sterna/channel"
+	"sterna/internal/arq"
+	"sterna/internal/radio"
+	"sterna/phy/ofdm"
+)
+
+// Measuring rate control, rather than asserting that it exists.
+//
+// internal/arq's own tests drive the rater directly and prove its state
+// machine: it steps down under the crossover, probes up after a clean run,
+// backs off. What they cannot show is whether walking the ladder actually
+// moves more bytes than standing still, because that depends on airtime,
+// turnaround, retries and the channel, none of which a unit test has.
+//
+// This file runs whole sessions over the simulated channel at a chosen SNR
+// and reports goodput, which is the only number that settles the question.
+// The sweep is opt-in (STERNA_ADAPT_SWEEP=1) because each transfer runs in
+// real time and a full grid takes minutes; what runs by default is the one
+// behavioural claim worth guarding, that a clean channel is climbed.
+
+// transferResult is one measured transfer.
+type transferResult struct {
+	snrDB     float64
+	adapt     bool
+	startMode string
+	finalMode string
+	bytes     int
+	elapsed   time.Duration
+	completed bool
+	failure   string // why it did not complete, never discarded
+}
+
+func (r transferResult) goodput() float64 {
+	if !r.completed || r.elapsed <= 0 {
+		return 0
+	}
+	return float64(r.bytes) * 8 / r.elapsed.Seconds()
+}
+
+func (r transferResult) String() string {
+	mode := r.finalMode
+	if r.adapt && r.finalMode != r.startMode {
+		mode = fmt.Sprintf("%s->%s", r.startMode, r.finalMode)
+	}
+	if !r.completed {
+		return fmt.Sprintf("%5.1f dB  %-6s %-22s      FAILED after %v — %s",
+			r.snrDB, adaptLabel(r.adapt), mode, r.elapsed.Round(time.Second), r.failure)
+	}
+	return fmt.Sprintf("%5.1f dB  %-6s %-22s %6.0f bit/s  in %v",
+		r.snrDB, adaptLabel(r.adapt), mode, r.goodput(), r.elapsed.Round(time.Second))
+}
+
+func adaptLabel(on bool) string {
+	if on {
+		return "adapt"
+	}
+	return "fixed"
+}
+
+// transfer runs one file transfer end to end and times it. A transfer that
+// does not finish inside the deadline is reported as a failure rather than
+// failing the test: at a low enough SNR with a high enough fixed mode that is
+// the correct and interesting outcome, and it is precisely what rate control
+// exists to avoid.
+func transfer(t *testing.T, snrDB float64, adapt bool, startMode string, payload int, deadline time.Duration) transferResult {
+	t.Helper()
+	return transferAsym(t, snrDB, adapt, startMode, startMode, payload, deadline)
+}
+
+// transferAsym gives the two stations different ceilings. The answering
+// station's transmit mode is not something the caller can influence, so a
+// mismatch here is the only way to see whose ceiling a failure belongs to.
+// msgSize is how much host data goes in one Send. A chat line is far smaller
+// and a file transfer arrives in socket-sized reads; either way a session is
+// many messages, not one.
+const msgSize = 256
+
+func transferAsym(t *testing.T, snrDB float64, adapt bool, modeA, modeB string, payload int, deadline time.Duration) transferResult {
+	t.Helper()
+	return transferTunedAsym(t, snrDB, adapt, modeA, modeB, payload, deadline, nil)
+}
+
+// transferTuned reaches the waveform, for comparisons that need one station
+// configured differently from the default.
+func transferTuned(t *testing.T, snrDB float64, adapt bool, mode string, payload int,
+	deadline time.Duration, tuneModem func(*ofdm.Waveform)) transferResult {
+	t.Helper()
+	return transferTunedAsym(t, snrDB, adapt, mode, mode, payload, deadline, tuneModem)
+}
+
+func transferTunedAsym(t *testing.T, snrDB float64, adapt bool, modeA, modeB string,
+	payload int, deadline time.Duration, tuneModem func(*ofdm.Waveform)) transferResult {
+	t.Helper()
+	return transferOver(t, func(cfg *Config) {
+		cfg.AtoB.SNRdB = snrDB
+		cfg.BtoA.SNRdB = snrDB
+	}, snrDB, adapt, modeA, modeB, payload, deadline, tuneModem)
+}
+
+func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
+	modeA, modeB string, payload int, deadline time.Duration,
+	tuneModem func(*ofdm.Waveform)) transferResult {
+	t.Helper()
+
+	c := benchCable(t, wires)
+	ctx := testCtx(t)
+
+	tune := func(_ *radio.Config, a *arq.Config, w *ofdm.Waveform) {
+		a.Adapt = adapt
+		if tuneModem != nil {
+			tuneModem(w)
+		}
+	}
+	a := newStation(t, "TESTA", modeA, c.A(), tune, false)
+	b := newStation(t, "TESTB", modeB, c.B(), tune, false)
+	c.Start(ctx)
+	a.waitClear(t, 10*time.Second)
+	b.waitClear(t, 10*time.Second)
+
+	res := transferResult{snrDB: snrDB, adapt: adapt, startMode: modeA, bytes: payload}
+
+	b.sess.SetListen(true)
+	if err := a.sess.Connect("TESTB"); err != nil {
+		res.finalMode = a.modem.TxMode()
+		res.failure = "connect: " + err.Error()
+		return res
+	}
+
+	// Sent as a series of messages rather than one, because that is what a
+	// station does: a chat line, or a socket-sized read of a file. It also
+	// matters for what is being measured — chunk size is decided once per
+	// Send, so a single enormous message is cut before rate control has
+	// learned anything and can never show the effect of frames that follow
+	// the ladder.
+	data := payloadOf(payload, 'X')
+	started := time.Now()
+	go func() {
+		for off := 0; off < len(data); off += msgSize {
+			end := min(off+msgSize, len(data))
+			if err := a.sess.Send(data[off:end]); err != nil {
+				return
+			}
+		}
+	}()
+
+	for time.Since(started) < deadline {
+		if len(b.events.received()) >= payload {
+			res.completed = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	res.elapsed = time.Since(started)
+	res.finalMode = a.modem.TxMode()
+	if !res.completed {
+		res.failure = fmt.Sprintf("delivered %d of %d bytes before the deadline",
+			len(b.events.received()), payload)
+	}
+	return res
+}
+
+// The configured mode is a ceiling, never a floor: StepUp refuses to pass the
+// mode the waveform was built with (ofdm.go, "the operator's -mode is a
+// ceiling, not a suggestion"). Rate control therefore only ever descends from
+// it and climbs back toward it, which makes the operator's choice of ceiling
+// the thing that sets the link's best case. Written down as a test because
+// the first version of this file assumed the opposite, started a session at
+// BPSK-1/2 expecting it to find its own level, and measured 460 bit/s on a
+// pristine 25 dB channel while concluding the controller was broken.
+func TestConfiguredModeIsACeilingRateControlCannotExceed(t *testing.T) {
+	requireRealtime(t, "BPSK-1/2", 0)
+
+	res := transfer(t, 25, true, "BPSK-1/2", 1024, 120*time.Second)
+	t.Log(res)
+
+	if res.finalMode != "BPSK-1/2" {
+		t.Errorf("rate control reached %s from a BPSK-1/2 ceiling on a 25 dB channel; "+
+			"the ceiling is what keeps a station inside the mode its operator chose",
+			res.finalMode)
+	}
+}
+
+// The value rate control actually delivers: a ceiling too high for the
+// channel must not kill the session. Set QAM16-3/4 against a channel that
+// cannot carry it and the transfer still has to complete, having walked down
+// to something that works.
+func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
+	requireRealtime(t, "QAM16-3/4", 0)
+
+	res := transfer(t, 0, true, "QAM16-3/4", 2048, 180*time.Second)
+	t.Log(res)
+
+	if !res.completed {
+		t.Fatalf("rate control failed to deliver 2048 bytes from a QAM16-3/4 ceiling "+
+			"on a 0 dB channel: %s — falling back is the entire point of the feature", res)
+	}
+	if res.finalMode == res.startMode {
+		t.Logf("note: the channel carried the ceiling mode outright, so nothing was " +
+			"exercised here; lower the SNR if this becomes the usual outcome")
+	}
+}
+
+// Establishment has to survive a ceiling the channel cannot carry, because it
+// is the one exchange where guessing wrong is fatal rather than merely slow:
+// no session, no rate control, no later rung to find.
+//
+// This took three attempts and the first two are the reason the third is what
+// it is. The rate controller was consulted only while sending data, so all
+// five calls went out at the ceiling; making an unanswered call step down
+// helped and did not fix it. The answering station was still replying at its
+// own ceiling, having no failure of its own to observe; giving it one helped
+// and did not fix it either. Both ends were then descending one rung per
+// attempt inside a single shared budget of five, which from index 6 does not
+// reach the bottom. So the search was removed rather than tuned: the handshake
+// goes out at the bottom rung and data resumes at the ceiling.
+//
+// The channel here disperses rather than merely being quiet, and that is
+// deliberate. The first version ran at -3 dB, where noise alone made the
+// ceiling unreachable — and where every run is a coin toss, because that point
+// sits on a cliff whose throughput varies fivefold between runs. It failed
+// about one run in three for reasons that had nothing to do with what it was
+// testing. A band-limited cable at a comfortable signal-to-noise ratio kills
+// the high modes every time, through the same group-delay mechanism that kills
+// them on a real microphone path, and leaves the bottom rung solid.
+func TestConnectWalksDownFromATooHighCeiling(t *testing.T) {
+	requireRealtime(t, "QAM64-3/4", 0)
+
+	res := transferOver(t, func(cfg *Config) {
+		for _, w := range []*channel.Config{&cfg.AtoB, &cfg.BtoA} {
+			w.SNRdB = 15
+			w.PassbandLowHz, w.PassbandHighHz = 300, 3000
+		}
+	}, 15, true, "QAM64-3/4", "QAM64-3/4", 1024, 180*time.Second, nil)
+	t.Log(res)
+
+	if !res.completed {
+		t.Fatalf("a QAM64-3/4 ceiling could not open a session on a channel that "+
+			"carries QPSK-3/4 at 1223 bit/s: %s", res)
+	}
+	if res.finalMode == res.startMode {
+		t.Errorf("the session ran at the %s ceiling on a -3 dB channel, which "+
+			"earlier measurement says it cannot carry — suspect the transfer "+
+			"succeeded for some other reason", res.finalMode)
+	}
+}
+
+// The sweep. Opt-in, and it prints rather than asserts: the point is the
+// table, and a threshold baked in here would only encode today's numbers.
+func TestAdaptGoodputSweep(t *testing.T) {
+	if os.Getenv("STERNA_ADAPT_SWEEP") == "" {
+		t.Skip("set STERNA_ADAPT_SWEEP=1 to run the goodput sweep (minutes, real time)")
+	}
+	requireRealtime(t, "QAM16-3/4", 0)
+
+	const payload = 2048
+	// Chosen low because the channel's SNR is measured full-band while the
+	// signal occupies a fraction of it: the narrow profile's in-band gap is
+	// +10.1 dB, so a nominal 0 dB channel presents about 10 dB to the
+	// demodulator and carries QAM16-3/4 outright. These four bracket the
+	// interesting region, where the ladder has to work for a living.
+	snrs := []float64{-15, -9, -3, 3}
+	// The ceiling under test, and the fixed modes it is judged against. The
+	// question is whether one adaptive setting beats having to guess the
+	// right fixed mode for a channel you cannot see.
+	const ceiling = "QAM64-3/4"
+	fixed := []string{"QPSK-1/2", "QPSK-3/4", "QAM16-3/4", "QAM64-3/4"}
+
+	var out []string
+	for _, snr := range snrs {
+		r := transfer(t, snr, true, ceiling, payload, 240*time.Second)
+		t.Log(r)
+		out = append(out, r.String())
+		for _, m := range fixed {
+			r := transfer(t, snr, false, m, payload, 240*time.Second)
+			t.Log(r)
+			out = append(out, r.String())
+		}
+	}
+	t.Log("\n--- goodput sweep ---\n" + joinLines(out))
+}
+
+func joinLines(s []string) string {
+	out := ""
+	for _, l := range s {
+		out += l + "\n"
+	}
+	return out
+}
+
+// This began as a diagnostic: holding the caller high and moving only the
+// answering station separated whose ceiling a failed call belonged to, and the
+// answer was decisive — at -3 dB, caller and answerer both at QAM64-3/4 could
+// not connect at all, while moving only the answerer to QPSK-1/2 carried the
+// same transfer at 1519 bit/s.
+//
+// That asymmetry is gone, so what this guards now is the property rather than
+// the fault: a call must open whatever ceiling the answering station happens
+// to be configured with, because the caller cannot see it and cannot influence
+// it. Run at 0 dB rather than the -3 dB the diagnosis used — that point sits on
+// the cliff where a run either flies or dies, which is what you want when
+// isolating a cause and the last thing you want in a regression test.
+func TestACallOpensWhateverTheAnswerersCeiling(t *testing.T) {
+	requireRealtime(t, "QAM64-3/4", 0)
+
+	for _, answerer := range []string{"QAM64-3/4", "QPSK-1/2", "BPSK-1/2"} {
+		res := transferAsym(t, 0, true, "QAM64-3/4", answerer, 512, 150*time.Second)
+		t.Logf("answerer %-10s %s", answerer, res)
+		if !res.completed {
+			t.Errorf("a call from a QAM64-3/4 ceiling to a station answering at %s "+
+				"failed: %s", answerer, res)
+		}
+	}
+}
+
+// The data-phase half of the same problem, and the one the answering
+// station's own step-down is meant to fix.
+//
+// Baseline at 3 dB with both ends at a QAM64-3/4 ceiling: the caller walked
+// its ladder down correctly and the transfer still died after 62 seconds with
+// "no acknowledgement for frame 1, link lost". Nothing was wrong with the
+// caller's mode by then — what was unheard were the acknowledgements coming
+// back, sent at a ceiling the answering station had no reason to leave.
+func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
+	requireRealtime(t, "QAM64-3/4", 0)
+
+	// 1024 bytes and a generous deadline. This runs in real time against a
+	// simulated cable, so under whole-package load the capture side can stall
+	// — "capture chunk dropped, consumer stalled" in the log — and a stalled
+	// chunk is a hole in the audio that costs retries. Seen once at 2048
+	// bytes: 256 delivered in 150 s, where the same test alone finishes in 20.
+	// Shortening it keeps the claim and takes the machine out of it.
+	res := transfer(t, 3, true, "QAM64-3/4", 1024, 240*time.Second)
+	t.Log(res)
+
+	if !res.completed {
+		t.Fatalf("still losing the acknowledgements: %s", res)
+	}
+}
+
+// Which ceiling should a station ship with?
+//
+// The ceiling is not free in either direction and the trade is not obvious.
+// Too low and the ladder's upper rungs are unreachable however good the
+// channel — the shipped default of QPSK-1/2 caps a narrow link at 1.5 kbit/s.
+// Too high and every session pays to walk down from it: the handshake goes out
+// at the bottom rung, data resumes at the ceiling, and each rung it has to
+// descend costs a failed group and its retries before rate control learns.
+// Measured at -3 dB, a QAM64-3/4 ceiling moved 419 bit/s where a pinned
+// QPSK-1/2 moved 920 — the ladder arrived at the right rung having spent more
+// than it saved.
+//
+// So the default is chosen by measurement, over the SNRs a station actually
+// meets rather than the ones that make a point.
+func TestWhichCeilingShouldBeTheDefault(t *testing.T) {
+	if os.Getenv("STERNA_CEILING_SWEEP") == "" {
+		t.Skip("set STERNA_CEILING_SWEEP=1 to choose the default ceiling by measurement")
+	}
+	requireRealtime(t, "QAM64-3/4", 0)
+
+	const payload = 2048
+	snrs := []float64{-3, 0, 3, 9, 15}
+	ceilings := []string{"QPSK-1/2", "QPSK-3/4", "QAM16-3/4", "QAM64-3/4"}
+
+	totals := map[string]float64{}
+	failures := map[string]int{}
+	var out []string
+	for _, snr := range snrs {
+		for _, ceil := range ceilings {
+			r := transferAsym(t, snr, true, ceil, ceil, payload, 240*time.Second)
+			t.Logf("ceiling %-10s %s", ceil, r)
+			out = append(out, fmt.Sprintf("ceiling %-10s %s", ceil, r))
+			totals[ceil] += r.goodput()
+			if !r.completed {
+				failures[ceil]++
+			}
+		}
+	}
+	t.Log("\n--- ceiling sweep ---\n" + joinLines(out))
+	for _, c := range ceilings {
+		t.Logf("%-10s mean %6.0f bit/s over %d points, %d failed",
+			c, totals[c]/float64(len(snrs)), len(snrs), failures[c])
+	}
+}
+
+// Frames that follow the ladder, measured against frames that do not, on one
+// harness and in one run.
+//
+// The A/B needs no build flag: setting the block count explicitly is exactly
+// what tells the waveform an operator has chosen a frame size, so its
+// preference stops moving and the session goes back to cutting every frame for
+// the rung it started at. That is the old behaviour, reproduced through a
+// supported path rather than a special case.
+func TestFramesFollowingTheLadderBeatFixedSizing(t *testing.T) {
+	if os.Getenv("STERNA_ADAPT_SWEEP") == "" {
+		t.Skip("set STERNA_ADAPT_SWEEP=1 to re-measure frame sizing")
+	}
+	requireRealtime(t, "QAM64-3/4", 0)
+
+	const runs = 3
+	for _, snr := range []float64{-3, 3} {
+		var follow, fixed float64
+		for i := 0; i < runs; i++ {
+			a := transfer(t, snr, true, "QAM64-3/4", 2048, 240*time.Second)
+			t.Logf("follows the ladder: %s", a)
+			follow += a.goodput()
+
+			b := transferTuned(t, snr, true, "QAM64-3/4", 2048, 240*time.Second,
+				func(w *ofdm.Waveform) { w.SetPayloadBlocks(31) })
+			t.Logf("fixed at 31 blocks: %s", b)
+			fixed += b.goodput()
+		}
+		t.Logf("=== %.0f dB: following the ladder %.0f bit/s, fixed %.0f bit/s over %d runs each",
+			snr, follow/runs, fixed/runs, runs)
+	}
+}

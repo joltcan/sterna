@@ -55,7 +55,7 @@ func reportedSNR(t *testing.T, mode string, applied float64, n int) float64 {
 // 10.10 dB higher than the harness asked for at narrow, 11.53 at mic and
 // 7.14 at wide, on every mode and at every level.
 //
-// Count carriers, not the top bin index. Wide runs bins 8..106, which is 99
+// Count carriers, not the top bin index. DataPortWide runs bins 8..106, which is 99
 // carriers and not 106; using the index gives 6.84 dB and is wrong by the
 // 0.30 dB between them.
 //
@@ -99,7 +99,7 @@ func inBandGap(p *Profile) float64 { return 10 * math.Log10(fftN/(2*float64(p.nC
 // channel again rather than to freeze a decimal.
 func TestReportedSNRTracksTheChannel(t *testing.T) {
 	const frames = 6
-	gap := inBandGap(Narrow)
+	gap := inBandGap(DataPort)
 
 	// It tracks, and it does not compress: a 24 dB change in the channel has
 	// to move it by 24 dB. That is the assertion the old test inverted.

@@ -237,6 +237,9 @@ type Waveform struct {
 	prof   *Profile
 	plan   *fftPlan
 	blocks int
+	// blocksSet records that an operator chose the block count, so the mode
+	// ladder does not quietly overrule them.
+	blocksSet bool
 	// modeIdx is the current rung on the Modes ladder; ceil is where the
 	// waveform was constructed, and stepping never goes above it — the
 	// operator's -mode is a ceiling, not a suggestion, because the operator
@@ -247,11 +250,11 @@ type Waveform struct {
 }
 
 // NewWaveform builds a modem for one mode of the ladder, on the narrow
-// profile. Narrow is the default everywhere: it is the only carrier range that
+// profile. DataPort is the default everywhere: it is the only carrier range that
 // fits a microphone path, a 12.5 kHz channel, and every band plan in the
 // world. Use NewWaveformProfile to ask for anything else.
 func NewWaveform(modeName string) (*Waveform, error) {
-	return NewWaveformProfile(modeName, Narrow)
+	return NewWaveformProfile(modeName, DataPort)
 }
 
 // NewWaveformProfile builds a modem for one mode on a given carrier profile.
@@ -259,7 +262,7 @@ func NewWaveform(modeName string) (*Waveform, error) {
 // Both ends of a link must be built with the same profile. There is no
 // negotiation and no in-band signalling of it: a receiver of the wrong profile
 // cannot even acquire the burst, let alone reach the header that would tell it
-// so. A nil profile is taken as Narrow rather than refused, so that a caller
+// so. A nil profile is taken as DataPort rather than refused, so that a caller
 // that has not been taught about profiles keeps the safe default.
 func NewWaveformProfile(modeName string, p *Profile) (*Waveform, error) {
 	mi, m, ok := modeByName(modeName)
@@ -267,7 +270,7 @@ func NewWaveformProfile(modeName string, p *Profile) (*Waveform, error) {
 		return nil, errors.New("unknown mode " + modeName)
 	}
 	if p == nil {
-		p = Narrow
+		p = DataPort
 	}
 	return &Waveform{
 		mode: m, prof: p, plan: newFFT(fftN),
@@ -281,7 +284,48 @@ func NewWaveformProfile(modeName string, p *Profile) (*Waveform, error) {
 func (w *Waveform) SetPayloadBlocks(n int) {
 	if n > 0 && n <= 127 {
 		w.blocks = n
+		w.blocksSet = true
 	}
+}
+
+// PayloadHint reports the payload size this waveform would *prefer* at its
+// current rung, alongside the largest one it will accept.
+//
+// The two differ because the block count is fixed when the waveform is built
+// and the mode is not. Blocks are chosen so a frame at the constructed mode
+// lasts about a second; step the mode down and the frame keeps its size in
+// bytes while its airtime multiplies by the ratio of bits per cell. Measured
+// on the narrow profile from a QAM64-3/4 ceiling: one frame is 1.1 s at the
+// ceiling, 1.6 s at QAM16-3/4, 3.1 s at QPSK-3/4 and 9.0 s at BPSK-1/2. A
+// nine-second frame is a long time to be wrong about a channel, and on a
+// handheld it is most of what the PA is rated for.
+//
+// Sizing every frame for the bottom rung instead would fix that and cost far
+// too much at the top — measured as -35% at QAM16-3/4, -48% at QAM64-3/4 and
+// -56% at QAM256-3/4, because the preamble is a fixed cost and a short frame
+// pays a larger share of it.
+//
+// So the maximum stays where it was, and only the preference moves. A sender
+// that chunks new messages against the preference keeps frames near the length
+// they were designed for, while every chunk it has already numbered stays
+// legal — which matters because the sequence space is reserved up front and a
+// retransmission must never be renumbered.
+//
+// An operator who set -blocks explicitly gets no second-guessing: preference
+// and maximum are the same, and the number they chose is the number used.
+func (w *Waveform) PayloadHint() (preferred, maximum int) {
+	maximum = w.MaxPayload()
+	if w.blocksSet {
+		return maximum, maximum
+	}
+	preferred = w.mode.BlocksFor(w.prof) * blockBytes
+	if preferred > maximum {
+		preferred = maximum
+	}
+	if preferred < blockBytes {
+		preferred = blockBytes
+	}
+	return preferred, maximum
 }
 
 // Name identifies the waveform in logs and in the benchmark's capability
@@ -292,10 +336,44 @@ func (w *Waveform) SetPayloadBlocks(n int) {
 // of work per second of airtime, and bench.Summarise keys its map on this, so
 // sharing a name would let the slower measurement stand in for both.
 func (w *Waveform) Name() string {
-	if w.prof != Narrow {
+	if w.prof != DataPort {
 		return "sterna-ofdm-" + w.prof.name + "/" + w.mode.Name
 	}
 	return "sterna-ofdm/" + w.mode.Name
+}
+
+// ForeignProfileProbes returns a receiver for every profile except this one.
+//
+// A profile is not negotiated and cannot be: the receiver finds frames by
+// matched-filtering against a sync symbol built from its own carriers, so a
+// foreign profile's sync never correlates and its header — and anything a
+// sender might have put in that header to announce itself — is behind a door
+// that never opens. Two stations set differently do not exchange a slow link;
+// they exchange nothing at all, and neither of them is told why.
+//
+// What does work is asking the other question. Run the audio past a receiver
+// built for each *other* profile and see whether one of them acquires. That
+// costs nothing until it is needed, and when it is needed it names the profile
+// the other station is actually using rather than guessing from where the
+// energy sits — anyradio and dataport overlap too much for a spectrum to
+// separate them reliably.
+//
+// The mode does not matter here. A frame's header is sent at a fixed rate
+// across every carrier of its profile and names its own mode, so a receiver of
+// the right profile reads any mode's header.
+func (w *Waveform) ForeignProfileProbes() map[string]phy.Receiver {
+	out := make(map[string]phy.Receiver, len(profiles)-1)
+	for _, p := range profiles {
+		if p == w.prof {
+			continue
+		}
+		alt, err := NewWaveformProfile(w.mode.Name, p)
+		if err != nil {
+			continue
+		}
+		out[p.Name()] = alt.NewRx()
+	}
+	return out
 }
 
 func (w *Waveform) SampleRate() int { return sampleRate }

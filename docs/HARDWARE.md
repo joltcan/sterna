@@ -30,9 +30,14 @@ licensing. It is slow because there is physically less room to work in.
 ## Choosing one
 
 ```bash
-sterna run -waveform ofdm                  # narrow, the default
-sterna run -waveform ofdm -profile wide    # data port only
+sterna run                                   # ofdm on the anyradio profile, the default
+sterna run -profile dataport                 # data port: about 16% faster
+sterna run -profile dataport-wide            # data port only, roughly twice dataport
 ```
+
+The default is the microphone profile, because a profile is not negotiated and
+a mismatch costs the whole link rather than some throughput — so the default
+has to be the one that works on every kind of hardware. That is `anyradio`, not `dataport`.
 
 Narrow occupies 2.3 kHz of audio, from 375 Hz up. It is the right profile for a
 flat path — a cable, or a data port — and **it does not work through a radio's
@@ -89,9 +94,30 @@ be settled by measuring.
 about 20 kHz. IARU Region 1 — Europe — builds 2 m on 12.5 kHz channels, so wide
 does not fit there at all; 70 cm has room. In the United States the constraint
 is regulatory rather than planned: data emissions on 2 m are capped at 20 kHz,
-which a wide signal only just meets. This is why sterna's **narrow profile is
-the default everywhere**: it is not a compromise, it is the only profile that is
-both legal and plannable worldwide.
+which a wide signal only just meets. This is why **sterna never defaults to
+`dataport-wide`**: the default is a narrow-bandwidth profile everywhere,
+because that is the only choice that is both legal and plannable worldwide.
+
+What sets the emitted width is not the profile's *span* but its **highest
+audio frequency**, because an FM signal occupies roughly
+`2 x (deviation + highest audio frequency)`. By that measure:
+
+| profile | top carrier | at ±2.5 kHz (12.5 kHz channels) | at ±5 kHz (25 kHz channels) |
+|---|---|---|---|
+| `anyradio` (default) | 3000 Hz | ~11.0 kHz | ~16.0 kHz |
+| `dataport` | 2672 Hz | ~10.3 kHz | ~15.3 kHz |
+| `dataport-wide` | 4969 Hz | ~14.9 kHz | ~19.9 kHz |
+
+Note the ordering. `anyradio` occupies *less* audio bandwidth than `dataport`
+— 1.97 kHz against 2.30 — because it starts higher up, but it emits a
+*slightly wider* signal, because it also ends higher up. Both fit a 12.5 kHz
+channel; `anyradio` does so with about 1.5 kHz of margin rather than 2.2.
+
+**Deviation is a property of your radio and of how hard you drive it**, not of
+sterna. Feed a mic input too much audio and the deviation rises with it, and
+the emitted signal widens past these figures — which is a licence matter and
+not only a quality one. The figures above assume the radio is set for the
+channel spacing it is being used on.
 
 **Licensed non-amateur services follow their own authorisation.** If you operate
 outside the amateur allocations, channel width is a term of your licence rather

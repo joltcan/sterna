@@ -9,7 +9,7 @@ import (
 	"sterna/channel"
 )
 
-// Narrow is the default and has to stay the default, in the constructor as
+// DataPort is the default and has to stay the default, in the constructor as
 // well as in the flags. Everything above this waveform — every existing
 // capability record, every band plan, every radio without a data port —
 // depends on an unqualified NewWaveform meaning narrow.
@@ -18,11 +18,11 @@ func TestNarrowIsTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Profile() != Narrow {
+	if w.Profile() != DataPort {
 		t.Fatalf("NewWaveform built the %s profile; narrow is the only safe default",
 			w.Profile().Name())
 	}
-	if got := w.NewRx().Profile(); got != Narrow {
+	if got := w.NewRx().Profile(); got != DataPort {
 		t.Fatalf("the receiver inherited the %s profile from a narrow waveform", got.Name())
 	}
 	// A nil profile is the same defaulting decision, taken one layer down.
@@ -30,10 +30,10 @@ func TestNarrowIsTheDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2.Profile() != Narrow {
+	if w2.Profile() != DataPort {
 		t.Fatalf("a nil profile built %s; it must fall back to narrow", w2.Profile().Name())
 	}
-	if newReceiver(nil).Profile() != Narrow {
+	if newReceiver(nil).Profile() != DataPort {
 		t.Fatal("a receiver built with no profile must fall back to narrow")
 	}
 }
@@ -43,22 +43,22 @@ func TestNarrowIsTheDefault(t *testing.T) {
 // while making the width configurable would be the exact accident this test
 // exists to prevent.
 func TestNarrowNumerologyIsUnchanged(t *testing.T) {
-	lo, hi, n := Narrow.Carriers()
+	lo, hi, n := DataPort.Carriers()
 	if lo != 8 || hi != 57 || n != 50 {
 		t.Errorf("narrow occupies bins %d..%d (%d carriers), want 8..57 (50)", lo, hi, n)
 	}
-	if Narrow.nData != 42 {
-		t.Errorf("narrow has %d data cells, want 42 (50 carriers less 8 pilots)", Narrow.nData)
+	if DataPort.nData != 42 {
+		t.Errorf("narrow has %d data cells, want 42 (50 carriers less 8 pilots)", DataPort.nData)
 	}
-	if got := Narrow.TopHz(); math.Abs(got-2671.875) > 0.001 {
+	if got := DataPort.TopHz(); math.Abs(got-2671.875) > 0.001 {
 		t.Errorf("narrow's top carrier is %.3f Hz, want 2671.875", got)
 	}
-	if got := Narrow.Bandwidth(); got != "NARROW" {
+	if got := DataPort.Bandwidth(); got != "NARROW" {
 		t.Errorf("narrow advertises %q", got)
 	}
 	// The 40-block clamp must not have started biting at narrow.
 	for _, m := range Modes {
-		if b := m.BlocksFor(Narrow); b < 1 {
+		if b := m.BlocksFor(DataPort); b < 1 {
 			t.Errorf("%s: %d blocks", m.Name, b)
 		}
 	}
@@ -284,7 +284,7 @@ func TestConcurrentReceiversOfTwoProfilesDoNotRace(t *testing.T) {
 // What the wide profile buys and what it costs, recorded rather than asserted
 // loosely: the ladder's payload capacity and airtime at both widths.
 //
-// The one hard assertion is the direction. Wide has to carry meaningfully more
+// The one hard assertion is the direction. DataPortWide has to carry meaningfully more
 // per second or there is no reason to accept 20 kHz of channel for it.
 func TestWideCarriesMoreThanNarrow(t *testing.T) {
 	rate := func(p *Profile, m Mode) (int, float64, float64) {
@@ -297,8 +297,8 @@ func TestWideCarriesMoreThanNarrow(t *testing.T) {
 		return n, d, float64(n*8) / d
 	}
 	for _, m := range Modes {
-		nn, nd, nbps := rate(Narrow, m)
-		wn, wd, wbps := rate(Wide, m)
+		nn, nd, nbps := rate(DataPort, m)
+		wn, wd, wbps := rate(DataPortWide, m)
 		t.Logf("%-11s narrow %4d B %.3f s %6.0f bps   wide %4d B %.3f s %6.0f bps   x%.2f",
 			m.Name, nn, nd, nbps, wn, wd, wbps, wbps/nbps)
 		if wbps <= nbps*1.2 {
@@ -319,9 +319,9 @@ func TestWideCarriesMoreThanNarrow(t *testing.T) {
 // decodes. That is not an estimator fault, it is the conversion doing its job.
 func TestReportedSNRFollowsTheProfile(t *testing.T) {
 	const applied = 24
-	gap := inBandGap(Wide)
+	gap := inBandGap(DataPortWide)
 	for _, mode := range []string{"BPSK-1/2", "QAM16-1/2"} {
-		w, err := NewWaveformProfile(mode, Wide)
+		w, err := NewWaveformProfile(mode, DataPortWide)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -354,7 +354,7 @@ func TestReportedSNRFollowsTheProfile(t *testing.T) {
 			t.Errorf("wide/%s reported %.2f dB against %.2f dB in-band — off by %.2f. "+
 				"The conversion is 10*log10(fftN/(2*nCar)) and nCar moves with the profile; "+
 				"a %.2f dB error is the narrow value (%.2f) baked in somewhere",
-				mode, mean, applied+gap, d, inBandGap(Narrow)-gap, inBandGap(Narrow))
+				mode, mean, applied+gap, d, inBandGap(DataPort)-gap, inBandGap(DataPort))
 		}
 	}
 }

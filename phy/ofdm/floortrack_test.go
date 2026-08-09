@@ -20,7 +20,7 @@ import (
 // A buffer that is nearly all burst must not raise the floor, however many
 // times it is observed, as long as any genuinely quiet blocks remain in it.
 func TestFloorIgnoresTheBurstHoweverLongItGrows(t *testing.T) {
-	r := newReceiver(Narrow)
+	r := newReceiver(DataPort)
 
 	quiet := make([]float64, 100)
 	for i := range quiet {
@@ -54,7 +54,7 @@ func TestFloorIgnoresTheBurstHoweverLongItGrows(t *testing.T) {
 // hiss, a gain change — leaves nothing below threshold ever again, and the
 // tracker has to notice and follow, or the receiver is deaf until restart.
 func TestFloorFollowsAGenuineStepUp(t *testing.T) {
-	r := newReceiver(Narrow)
+	r := newReceiver(DataPort)
 
 	quiet := make([]float64, 100)
 	for i := range quiet {

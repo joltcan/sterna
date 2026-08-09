@@ -60,6 +60,19 @@ type BatchTransceiver interface {
 	SendBatch(ctx context.Context, frames [][]byte) error
 }
 
+// PayloadHinter is an optional capability: a transceiver whose preferred frame
+// size moves as it walks a mode ladder, while the size it will still accept
+// does not.
+//
+// The session chunks new messages against the preference and keeps every chunk
+// it has already numbered legal against the maximum. Without this a station
+// that had stepped down to the bottom rung went on cutting frames sized for
+// the top, and each one took nine times as long on the air as the length it
+// was designed for.
+type PayloadHinter interface {
+	PayloadHint() (preferred, maximum int)
+}
+
 // BatchBudget is an optional capability: a radio that enforces a
 // transmit-time limit says how many of the next frames fit inside one
 // transmission, so the session groups by airtime as well as by count.
@@ -219,6 +232,7 @@ type Session struct {
 	txSeq    uint16
 	pending  map[uint16][]byte // received out of order, waiting for the gap before them
 	rxSeq    uint16
+	stale    int // consecutive already-delivered frames; see staleBeforeStepDown
 	lastIDAt time.Time
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
@@ -498,12 +512,28 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	}
 
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
-		if err := s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil); err != nil {
+		err := s.atTheMostRobustRung(func() error {
+			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
+		})
+		if err != nil {
 			s.setState(StateIdle, "")
 			return err
 		}
 		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
 		if err != nil || reply == nil {
+			// A call that draws no reply is exactly the failure silence()
+			// exists for, and establishment is its most expensive instance:
+			// every rung the controller might later have found is unreachable
+			// if the session never opens at all. Until this was here the rate
+			// controller was consulted only while sending data, so all five
+			// attempts went out at the ceiling, and a ceiling the far end
+			// could not demodulate failed the call outright — measured on the
+			// simulated channel at -3 dB, where a QAM64-3/4 ceiling could not
+			// connect while fixed QPSK-3/4 moved 1223 bit/s over the same
+			// cable in the same second.
+			if s.rate != nil {
+				s.rate.silence(s.log)
+			}
 			continue
 		}
 		if reply.Reason != wire.ReasonNormal {
@@ -519,6 +549,65 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	s.setState(StateIdle, "")
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
+
+// atTheMostRobustRung runs fn with the modem stepped to the bottom of its
+// ladder, restoring the rung it started on afterwards.
+//
+// Establishment is the one exchange where a mode the far end cannot
+// demodulate is fatal rather than merely slow: there is no session yet, so
+// there is nothing for rate control to converge on and no later rung to find.
+// Walking down one rung per retry cannot cross a large gap inside the retry
+// budget — measured, from a QAM64-3/4 ceiling at index 6 five attempts reach
+// only index 2, and the answering station is descending from its own ceiling
+// at the same time, so both ends must arrive somewhere workable inside one
+// shared budget of five. From the top of the ladder they cannot.
+//
+// Starting the handshake at the bottom removes the search rather than tuning
+// it. A call is a few dozen bytes, so the extra airtime at BPSK-1/2 is a
+// fraction of a second, and in exchange the session opens wherever the
+// waveform works at all. Data resumes at the ceiling the moment the handshake
+// is done, which is where the two-sided step-down does its work.
+//
+// Only when rate control is on: -adapt=false means the operator pinned a mode
+// and meant it.
+func (s *Session) atTheMostRobustRung(fn func() error) error {
+	st, ok := s.tx.(ModeStepper)
+	if s.rate == nil || !ok || st.TxMode() == "" {
+		return fn()
+	}
+	steps := 0
+	for st.StepDown() {
+		steps++
+	}
+	defer func() {
+		for i := 0; i < steps; i++ {
+			st.StepUp()
+		}
+	}()
+	return fn()
+}
+
+// Why a session does NOT begin at the bottom rung, though climbing is cheaper
+// than descending and it was tried.
+//
+// The mode ladder changes bits per cell; it does not change the block count,
+// which phy/ofdm fixes when the waveform is built (Mode.BlocksFor, sized so a
+// frame at the *constructed* mode lasts about a second). MaxPayload is
+// blocks*blockBytes and therefore constant down the ladder, so a step down
+// keeps the frame the same size in bytes and multiplies its airtime by the
+// ratio of bits per cell — from QAM64-3/4 to BPSK-1/2 that is nine times, and
+// a one-second frame becomes a nine-second one.
+//
+// Measured: opening at the bottom rung moved 2048 bytes in 21 s, the same at
+// -3 dB and at 3 dB, because the transfer was two enormous slow frames and two
+// groups is no room to climb at all. Starting at the ceiling and descending
+// keeps frames near the length they were sized for.
+//
+// Making frames follow the ladder means resizing blocks on every step, and
+// MaxPayload is fixed in the session's config at startup, so the two would
+// have to change together. That is worth doing and is not a rate-control
+// change. Until then the ceiling start is correct, and slow start earns its
+// keep on the way back up after a step-down rather than on the way out.
 
 // cqDestination is the pseudo-callsign a general call is addressed to.
 //
@@ -693,8 +782,9 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	// numbers have to be reserved before the first transmission rather than
 	// handed out as frames go, or a retransmission would be renumbered.
 	var chunks [][]byte
+	limit := s.chunkLimit()
 	for off := 0; off < len(data); {
-		end := min(off+s.cfg.MaxPayload, len(data))
+		end := min(off+limit, len(data))
 		chunks = append(chunks, data[off:end])
 		off = end
 	}
@@ -854,6 +944,29 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 	}
 	return nil
+}
+
+// chunkLimit is how much host data goes in one frame, now.
+//
+// Config.MaxPayload is the modem's capacity at startup less this layer's own
+// header, and it stays the ceiling. What moves is the modem's preference as it
+// walks its ladder, so the limit is reduced by however far the preference has
+// fallen below the capacity — which keeps the header allowance intact without
+// this layer needing to know its size.
+func (s *Session) chunkLimit() int {
+	h, ok := s.tx.(PayloadHinter)
+	if !ok {
+		return s.cfg.MaxPayload
+	}
+	preferred, maximum := h.PayloadHint()
+	if preferred >= maximum || maximum <= 0 {
+		return s.cfg.MaxPayload
+	}
+	n := s.cfg.MaxPayload - (maximum - preferred)
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // applyAck folds one acknowledgement into what the sender knows.
@@ -1112,6 +1225,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// again rather than staying silent, or the caller gives up while we
 			// sit connected to a station that has gone away.
 			if f.Session == ours {
+				// Our answer was lost, so send the next one lower. Without
+				// this the caller can walk its whole ladder down and still
+				// never hear us, because nothing it does changes the mode we
+				// answer in.
+				if s.rate != nil {
+					s.rate.silence(s.log)
+				}
 				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
 				return
 			}
@@ -1178,6 +1298,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		deliver := s.accept(f)
 		for _, p := range deliver {
 			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: p})
+		}
+		// Before replying, not after: the point is that this acknowledgement
+		// goes out at the lower rung, since the previous one at the higher
+		// rung is what was missed.
+		if s.rate != nil && s.replyUnheard() {
+			s.rate.silence(s.log)
 		}
 		// Reply once per group, after the frame that asked for one. A sender
 		// that never sets Poll — the old stop-and-wait behaviour — still gets
@@ -1247,8 +1373,13 @@ func (s *Session) accept(f *wire.Frame) [][]byte {
 	defer s.mu.Unlock()
 
 	if seqLE(f.Seq, s.rxSeq) {
-		return nil // already delivered; the far end did not hear our reply
+		// Already delivered, so the far end did not hear our reply. That is
+		// the one failure signal an answering station ever gets about its own
+		// transmit mode, and replyUnheard turns a run of them into a step.
+		s.stale++
+		return nil
 	}
+	s.stale = 0
 	if s.pending == nil {
 		s.pending = map[uint16][]byte{}
 	}
@@ -1273,6 +1404,19 @@ func (s *Session) accept(f *wire.Frame) [][]byte {
 		}
 	}
 	return out
+}
+
+// replyUnheard reports whether enough already-delivered frames have arrived in
+// a row to conclude that our acknowledgements are not reaching the far end,
+// clearing the run when it says yes so one burst produces one step.
+func (s *Session) replyUnheard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stale < staleBeforeStepDown {
+		return false
+	}
+	s.stale = 0
+	return true
 }
 
 // sendAckOrSREJ answers a group: a plain acknowledgement when everything up to

@@ -138,3 +138,81 @@ func TestDBFS(t *testing.T) {
 		t.Error("silence should be negative infinity")
 	}
 }
+
+// The floor must not follow a signal downward and stay there.
+//
+// On an FM receiver with the squelch open a signal makes the channel QUIETER —
+// capture replaces the hiss — so the level departs downward and a floor taken
+// as the quiet end of the distribution learns the signal and calls it silence.
+// Measured on the air: a station heard several transmissions, its floor
+// followed them to -47 dBFS, and it then read its own unchanged -22.8 dBFS
+// hiss as busy and refused to key. The call failed with "channel busy for 30s"
+// having never transmitted.
+func TestFloorRecoversAfterCaptureQuietensTheChannel(t *testing.T) {
+	s := newSquelch()
+	const hiss = 0.072 // about -22.8 dBFS
+
+	for i := 0; i < squelchWindow; i++ {
+		s.observe(hiss)
+	}
+	if s.busy(hiss) {
+		t.Fatal("an idle channel reads busy against its own hiss")
+	}
+
+	// A run of captured signal: much quieter than the hiss it replaced.
+	const captured = 0.005 // about -46 dBFS
+	for i := 0; i < 80; i++ {
+		s.observe(captured)
+	}
+	// ...and then the hiss returns, and stays. Recovery takes the
+	// re-baseline run — about three seconds — rather than the full minute the
+	// reservoir would need to age out on its own, which is the whole point:
+	// a connect attempt gives up in thirty.
+	for i := 0; i < squelchRebaseline+squelchMinSamples+5; i++ {
+		s.observe(hiss)
+	}
+
+	if s.busy(hiss) {
+		floor, threshold, _ := s.state()
+		t.Errorf("after capture the floor is %.5f and the threshold %.5f, so the "+
+			"station's own idle hiss of %.5f still reads busy: it will refuse to "+
+			"transmit until the reservoir ages out", floor, threshold, hiss)
+	}
+}
+
+// ...and the same in the other direction, because a level that rises and stays
+// is also the channel changing rather than traffic crossing it.
+func TestFloorRecoversAfterTheLevelIsTurnedUp(t *testing.T) {
+	s := newSquelch()
+	const quiet = 0.005
+	for i := 0; i < squelchWindow; i++ {
+		s.observe(quiet)
+	}
+	const louder = 0.072
+	for i := 0; i < squelchRebaseline+squelchMinSamples+5; i++ {
+		s.observe(louder)
+	}
+	if s.busy(louder) {
+		t.Errorf("a channel whose level was turned up still reads permanently busy " +
+			"against its own new floor")
+	}
+}
+
+// The guard that matters: traffic crossing the channel must still register as
+// busy. A re-baseline that fired on every passing signal would leave carrier
+// sense deaf, which is how a new mode becomes unwelcome on a shared channel.
+func TestBriefTrafficStillReadsBusy(t *testing.T) {
+	s := newSquelch()
+	const quiet = 0.005
+	for i := 0; i < squelchWindow; i++ {
+		s.observe(quiet)
+	}
+	loud := quiet * 20
+	for i := 0; i < squelchRebaseline/3; i++ {
+		if !s.busy(loud) {
+			t.Fatalf("a signal %0.f dB over the floor did not read busy on reading %d",
+				20*math.Log10(20.0), i)
+		}
+		s.observe(loud)
+	}
+}

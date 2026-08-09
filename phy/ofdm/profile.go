@@ -10,7 +10,7 @@ package ofdm
 // path, not of the modem, and it has to be chosen when the modem is built.
 // docs/HARDWARE.md is the operator-facing version of this.
 //
-// Narrow is the default everywhere and must stay so, for two reasons that are
+// DataPort is the default everywhere and must stay so, for two reasons that are
 // independent of each other. A wide signal occupies about 20 kHz of channel,
 // which does not fit IARU Region 1's 12.5 kHz 2 m plan at all. And a station
 // on a microphone path cannot usefully receive one: measured through a
@@ -143,19 +143,19 @@ type Profile struct {
 	chanSmooth int
 }
 
-// The two profiles. Narrow is the default in every constructor, every flag and
+// The two profiles. DataPort is the default in every constructor, every flag and
 // every default configuration.
 var (
-	// Narrow occupies bins 8..57, 375.0 to 2671.9 Hz — 2343.8 Hz, which fits
+	// DataPort occupies bins 8..57, 375.0 to 2671.9 Hz — 2343.8 Hz, which fits
 	// the microphone path of any FM radio and any band plan in the world.
-	Narrow = newProfile("narrow", 8, 57, "NARROW")
+	DataPort = newProfile("dataport", 8, 57, "NARROW")
 
-	// Wide occupies bins 8..wideCarHi, for a radio's data port. Roughly twice
+	// DataPortWide occupies bins 8..wideCarHi, for a radio's data port. Roughly twice
 	// the cells for roughly twice the occupied width; see wideCarHi for why
 	// the top bin is what it is and how to move it.
-	Wide = newProfile("wide", 8, wideCarHi, "WIDE")
+	DataPortWide = newProfile("dataport-wide", 8, wideCarHi, "WIDE")
 
-	// MicPath is narrow lifted off the bottom of the band, for a radio's
+	// AnyRadio is narrow lifted off the bottom of the band, for a radio's
 	// microphone path — which is what an AIOC or a Digirig on a handheld's
 	// speaker/mic jacks actually gives you.
 	//
@@ -174,14 +174,30 @@ var (
 	// channel simulator predicted exactly this in simulation the same day
 	// (channel.PassbandLowHz), before anything was put on the air.
 	//
-	// 1031 Hz clears the corner. carHi stays 57 so that (nCar-1) remains a
-	// multiple of pilotStride and the pilots stay evenly spaced.
+	// 1031 Hz clears the corner at the bottom.
+	//
+	// The top is 3000 Hz, which is a voice path's own upper corner rather
+	// than an inheritance. It was 2672 Hz at first for no better reason than
+	// that narrow stops there, and since this is the default profile that
+	// borrowed number was costing every station 19% of its carriers. The
+	// pilot congruence allows 57, 64 and 71 above carLo 22; measured through
+	// a modelled microphone path at both ends, 64 decodes 8 of 8 at every
+	// mode tried and on a data port too, while 71 falls to 6 of 8 at
+	// QAM64-3/4. 64 also holds 8 of 8 with the path's top corner pulled down
+	// to 2600 Hz, and only slips at 2400 on the topmost mode, where rate
+	// control steps down anyway.
+	//
+	// 43 carriers against narrow's 50 leaves the default 16% behind narrow
+	// rather than 31%, while still occupying less audio bandwidth than narrow
+	// does — 1.97 kHz against 2.30. The in-band signal-to-noise advantage
+	// falls from 11.53 to 10.76 dB, which is the honest price of the extra
+	// seven carriers.
 	//
 	// Software pre-emphasis was tried first and does not work, which is
 	// worth recording so nobody tries it again: transmitting a spectrum
 	// tilted 15.8 dB the other way changed the received tilt by 0.2 dB. The
 	// radio's mic path imposes its own response whatever it is fed.
-	MicPath = newProfile("mic", 22, 57, "NARROW")
+	AnyRadio = newProfile("anyradio", 22, 64, "NARROW")
 )
 
 // newProfile builds a layout and everything derived from it. It panics on an
@@ -255,7 +271,7 @@ func (p *Profile) shortestFrameSymbols() int {
 	return 4 + fewest
 }
 
-// Name identifies the profile: "narrow" or "wide".
+// Name identifies the profile: "anyradio", "dataport" or "dataport-wide".
 func (p *Profile) Name() string { return p.name }
 
 // Carriers reports the occupied bin range and how many carriers it holds.
@@ -279,11 +295,11 @@ func (p *Profile) Bandwidth() string { return p.bandwidth }
 
 // profiles is the table, narrow first, so help text follows it rather than a
 // copy of it. Unexported and reached only through Profiles below: an exported
-// slice is a mutable global, and `ofdm.Profiles[0] = ofdm.Wide` from any
+// slice is a mutable global, and `ofdm.Profiles[0] = ofdm.DataPortWide` from any
 // importer would silently make "-profile narrow" build a wide modem. That is
 // the same class of width-keyed package state this file exists to remove, and
 // leaving one behind in the accessor would have been a poor joke.
-var profiles = []*Profile{Narrow, MicPath, Wide}
+var profiles = []*Profile{AnyRadio, DataPort, DataPortWide}
 
 // Profiles lists every profile, narrow first. The slice is a copy; the
 // profiles it points at are immutable after construction.

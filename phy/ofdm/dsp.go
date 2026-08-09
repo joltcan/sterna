@@ -177,3 +177,93 @@ func (h *hilbert) process(x []float64) (re, im []float64) {
 	copy(h.hist, buf[len(buf)-len(h.hist):])
 	return re, im
 }
+
+// A high-pass on the way in, below the lowest carrier.
+//
+// Some radios deliver enormous sub-audible energy. Measured off a Baofeng
+// handheld through an AIOC: 96.1% of the received power sat below 100 Hz,
+// peaking at -1.7 dBFS while the profile's own band held 0.3% of it. Nothing
+// in the band was wrong — the converter's headroom was simply being spent on
+// rumble, and acquisition is a time-domain correlation, so a component that
+// large swamps the sync peak long before the FFT gets a chance to separate it.
+//
+// Filtering the same recording at 300 Hz took it from 1 frame decoded to 4 of
+// 4. This is not the channel simulator's band limit under another name: that
+// one models what a radio does TO a signal, and this undoes what a radio adds
+// UNDER it.
+//
+// The corner sits at half the lowest carrier, so it is well clear of anything
+// the profile uses while still removing the rumble: 515 Hz for anyradio, 187
+// for dataport. Two poles is enough — the offending energy is an octave or
+// more below the corner, where even a gentle slope has taken it out.
+// highpassCornerFor picks the corner, or zero for profiles that must not have
+// one at all.
+//
+// This is the catch, and it is the same physics the mic path taught us: a
+// two-pole high-pass has its own group delay, peaking near the corner at about
+// Q/(pi*fc) — some 22 samples at 500 Hz against a cyclic prefix of 20. Put the
+// corner far enough below a profile's lowest carrier and that peak lands
+// harmlessly below the band; put it close and the filter disperses the very
+// carriers it was meant to protect, which is precisely the fault it is here to
+// undo.
+//
+// So it is applied only where there is room. anyradio starts at 1031 Hz, so a
+// 500 Hz corner sits an octave below its lowest carrier and the delay has
+// fallen away by the time the band starts. dataport starts at 375 Hz and has
+// no such room: any corner steep enough to remove sub-audible rumble would
+// smear its bottom carriers, so it gets nothing and keeps its low end intact.
+// Four decoder tests failed on exactly that before this function existed.
+//
+// One more reason the default profile is the one that starts high up.
+func HighpassCornerFor(p *Profile) float64 {
+	lo, _, _ := p.Carriers()
+	lowest := float64(lo) * sampleRate / fftN
+	if lowest < 1000 {
+		return 0
+	}
+	return lowest / 2
+}
+
+// ReceiveFilter conditions captured audio the way this profile's demodulator
+// does. Exported so a level meter can measure what the modem actually sees
+// rather than what the converter received — the two differed by 33 dB on a
+// handheld whose audio was almost entirely sub-audible rumble, and a meter
+// reporting the converter's figure called that a healthy signal.
+type ReceiveFilter = highpass
+
+// NewReceiveFilter returns the conditioning for a profile, or one that passes
+// samples through unchanged where a filter would do more harm than good.
+func NewReceiveFilter(p *Profile) *ReceiveFilter { return newHighpass(HighpassCornerFor(p)) }
+
+// Step filters one sample.
+func (h *highpass) Step(x float64) float64 { return h.step(x) }
+
+type highpass struct{ b0, b1, b2, a1, a2, x1, x2, y1, y2 float64 }
+
+func newHighpass(cornerHz float64) *highpass {
+	if cornerHz <= 0 {
+		return nil // no filtering; step passes samples through
+	}
+	// Butterworth biquad, Q = 1/sqrt(2), by the bilinear transform.
+	w := 2 * math.Pi * cornerHz / sampleRate
+	cw, sw := math.Cos(w), math.Sin(w)
+	alpha := sw / math.Sqrt2
+	a0 := 1 + alpha
+	return &highpass{
+		b0: (1 + cw) / 2 / a0,
+		b1: -(1 + cw) / a0,
+		b2: (1 + cw) / 2 / a0,
+		a1: -2 * cw / a0,
+		a2: (1 - alpha) / a0,
+	}
+}
+
+func (h *highpass) step(x float64) float64 {
+	if h == nil {
+		return x
+	}
+	y := h.b0*x + h.b1*h.x1 + h.b2*h.x2 - h.a1*h.y1 - h.a2*h.y2
+	h.x2, h.x1 = h.x1, x
+	h.y2, h.y1 = h.y1, y
+	return y
+}

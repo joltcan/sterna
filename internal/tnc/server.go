@@ -119,7 +119,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	}
 	bw := cfg.Bandwidth
 	if bw != bwNarrow && bw != bwWide {
-		// An unset or unrecognised token means narrow. Narrow is the modem's
+		// An unset or unrecognised token means narrow. DataPort is the modem's
 		// default profile and the only one that fits every band plan, so it is
 		// also the safe thing to advertise when in doubt: a station filed as
 		// narrow that is in fact narrow is correct, and one filed as wide that
@@ -730,7 +730,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				bw, ok := parseBandwidth(ev.Bandwidth)
 				if !ok {
 					// The link layer sets this empty when it could not vouch
-					// for the token. Narrow is the safe answer to be wrong
+					// for the token. DataPort is the safe answer to be wrong
 					// about, but it is still a guess standing in for a
 					// known-unknown, so it is logged rather than silent.
 					s.log.Info("heard a CQ with an unusable bandwidth token; reporting narrow",

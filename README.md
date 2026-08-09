@@ -237,6 +237,44 @@ mutes the very hiss you were trying to measure. It earns a column because the
 level alone looks exactly right, so there is nothing to notice; `sterna
 levels` refuses to call such a reading idle.
 
+### Signing the macOS build
+
+Skip this unless you run sterna from a LaunchAgent or a cron job. Launched
+from a terminal you need none of it: macOS attributes microphone access to the
+*responsible process*, which for a command-line tool is the terminal that
+spawned it, so the grant you gave Terminal covers every binary you run from it
+and survives every rebuild.
+
+A LaunchAgent has no such parent — launchd disclaims responsibility, so the
+job is its own responsible process and TCC judges the binary itself. It judges
+it by the signature's **designated requirement**, and for the ad-hoc signature
+Go's linker applies to every Mach-O on Apple silicon, that requirement *is* the
+code hash. Every rebuild is a different binary, so every rebuild revokes the
+grant. Verified: two builds differing by one string produced
+
+```
+t1  designated => cdhash H"dc999b069a632608ce958a53daed7c0c220bfe5b"
+t2  designated => cdhash H"b36198680890948bc659c75a3baebe90f175b872"
+```
+
+Signing with a *stable* certificate replaces that with a requirement naming the
+bundle identifier and the certificate, with no code hash in it, and the grant
+then survives rebuilds. Any self-signed code-signing certificate will do — TCC
+cares that the certificate is stable, not that Apple issued it. Create one in
+Keychain Access (*Certificate Assistant → Create a Certificate*, type **Code
+Signing**, self-signed root), name it `sterna-dev`, then:
+
+```bash
+make sign
+```
+
+That embeds `packaging/darwin/Info.plist` — which is what gives the binary the
+identifier `com.mekk.sterna` and the microphone usage string, instead of it
+signing as `a.out` — and then checks the result. The check matters: `codesign`
+exits 0 whether or not it found your certificate, so `make sign` fails loudly
+if the requirement still contains a `cdhash`. Use `make sign SIGN_ID="Developer
+ID Application: ..."` for a real Apple identity.
+
 ## Licence and provenance
 
 Code is Apache-2.0. The protocol specification will be published under

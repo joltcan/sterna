@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,6 +177,18 @@ func (r *Radio) Start(ctx context.Context) error {
 	}
 	counter, _ := r.rx.(undecodedCounter)
 	undecoded := 0
+	// A rolling window of recent audio, kept at all times rather than started
+	// when the channel goes busy: a transmission is detected one chunk after
+	// it begins, and by then its preamble has gone past. A foreign-profile
+	// receiver needs that preamble to acquire exactly as ours does, so
+	// buffering from the busy edge hands the probe a recording it cannot read
+	// either — which is a false negative that looks just like agreement.
+	var heard []int16
+	var busySamples, framesWhileBusy, undecodedAtBusyStart int
+	probed := false
+	// A run of frames whose header decoded and whose payload did not, with no
+	// successful frame in between. See payloadDeathsBeforeHint.
+	deadRun, hinted := 0, false
 	go func() {
 		defer close(r.frames)
 		for chunk := range stream {
@@ -191,13 +205,34 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.rx.Reset()
 			}
 			frames := r.rx.Process(chunk)
+			if len(frames) > 0 {
+				deadRun = 0
+			}
 			if counter != nil {
 				// One log line per death, not per tick: the bench harness
 				// counts lines, and three frames dying between two ticks are
 				// three losses, not one.
 				for n := counter.Undecoded(); undecoded < n; undecoded++ {
 					r.log.Info("heard an undecodable frame", "stage", "payload")
+					deadRun++
 				}
+				if !hinted && deadRun >= payloadDeathsBeforeHint && r.narrowBand() {
+					hinted = true
+					r.log.Warn("frames keep decoding their header and not their payload — "+
+						"the header goes out at a fixed robust rate and the payload at the "+
+						"selected mode, so the band is arriving and something is dispersing "+
+						"it rather than burying it. Through a handheld's speaker and "+
+						"microphone jacks that is the usual cause: try -profile mic",
+						"in_a_row", deadRun, "waveform", r.modem.Name())
+				}
+			}
+			framesWhileBusy += len(frames)
+			heard = append(heard, chunk...)
+			if len(heard) > probeBufferMax {
+				heard = append(heard[:0], heard[len(heard)-probeBufferMax:]...)
+			}
+			if r.busy.Load() {
+				busySamples += len(chunk)
 			}
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
@@ -210,6 +245,22 @@ func (r *Radio) Start(ctx context.Context) error {
 			// transmitting, so a missing clear leaves them blocked forever.
 			if was, now := r.busy.Load(), r.sq.busy(lvl); was != now {
 				r.busy.Store(now)
+				if now {
+					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded
+				} else {
+					if !probed && framesWhileBusy == 0 && undecoded == undecodedAtBusyStart &&
+						busySamples >= probeAfterSilentBusy {
+						if name, found := r.probeForeignProfiles(heard); found {
+							probed = true
+							r.log.Warn("heard a station this receiver cannot read at all, "+
+								"and a receiver for another profile read it: the two ends "+
+								"are on different profiles, which is not negotiated and is "+
+								"a dead link rather than a slow one",
+								"heard_profile", name, "ours", r.modem.Name(),
+								"seconds", busySamples/48000)
+						}
+					}
+				}
 				if r.onBusy != nil {
 					r.onBusy(now)
 				}
@@ -382,6 +433,23 @@ func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
 
 // modeLadder is the optional modem capability behind TxMode/StepDown/StepUp.
 // Structural rather than imported: the modem package owes this file nothing.
+// payloadHinter is an optional Modem capability: a waveform whose preferred
+// frame size moves with its mode even though its hard limit does not.
+type payloadHinter interface {
+	PayloadHint() (preferred, maximum int)
+}
+
+// PayloadHint reports what the modem would prefer to carry in one frame and
+// the most it will accept. A modem without a mode ladder answers the same
+// number twice, which is exactly right for it.
+func (r *Radio) PayloadHint() (preferred, maximum int) {
+	if h, ok := r.modem.(payloadHinter); ok {
+		return h.PayloadHint()
+	}
+	m := r.modem.MaxPayload()
+	return m, m
+}
+
 type modeLadder interface {
 	TxMode() string
 	StepDown() bool
@@ -392,6 +460,102 @@ type modeLadder interface {
 // decoded but whose payload did not. Without it those deaths are silence —
 // Process returns nothing and nothing counts — and silence on a bench reads
 // as "no frame was ever sent" when the truth is "every frame died".
+// payloadDeathsBeforeHint is how many consecutive header-good, payload-dead
+// frames it takes before the radio volunteers a diagnosis.
+//
+// This exact signature cost a day on the air in August 2026 and was read as a
+// level problem, which it was not: the bottom carriers were arriving 10 dB
+// *hotter* than mid-band. A microphone path's high-pass corner spreads group
+// delay past the cyclic prefix, and the resulting inter-symbol interference
+// kills a payload while leaving the header — which is sent at a fixed robust
+// rate across every carrier — perfectly readable. DataPort decoded 0 frames of 4
+// that day and the mic profile decoded 4.
+//
+// Four in a row with nothing succeeding in between, because that is what was
+// measured, and because an occasional dead payload on a marginal channel is
+// ordinary and should not produce advice.
+const payloadDeathsBeforeHint = 4
+
+// narrowBand reports whether the modem is running a profile that reaches below
+// a microphone path's corner, which is the only case where the advice applies.
+// A station already on the mic profile has taken it.
+func (r *Radio) narrowBand() bool {
+	n := r.modem.Name()
+	return strings.HasPrefix(n, "sterna-ofdm/") || strings.HasPrefix(n, "sterna-ofdm-wide/")
+}
+
+// A profile mismatch is the one failure with no feedback at all.
+//
+// The profile is not negotiated and cannot be: a receiver finds frames by
+// matched-filtering a sync symbol built from its own carriers, so a foreign
+// profile's sync never correlates and its header is unreachable. Nothing the
+// sender could put in that header would help, because the header is never
+// read. Two stations set differently hear each other's carrier, decode
+// nothing, and are told nothing.
+//
+// The question that can be answered is the other one: run the audio past a
+// receiver built for each *other* profile and see whether one of them
+// acquires. That names the profile in use rather than guessing from where the
+// energy sits, which would not separate anyradio from dataport — they overlap
+// across most of their range.
+//
+// Gated hard, because it is only ever interesting after a failure. It runs
+// once per session, at the end of a busy period that produced no frames *and*
+// no undecodable ones. That last condition is what distinguishes a mismatch
+// from a bad channel: a frame of our own profile whose payload dies still
+// decodes its header and still counts as undecodable, so if any of those
+// arrived we were talking to somebody compatible and the mic-path advice
+// above is the relevant one instead.
+type foreignProfileProber interface {
+	ForeignProfileProbes() map[string]phy.Receiver
+}
+
+const (
+	// probeAfterSilentBusy is how much unexplained carrier it takes before the
+	// question is worth asking: shorter than a frame and there was never
+	// anything to decode. One and a half seconds at 48 kHz.
+	probeAfterSilentBusy = 72000
+	// probeBufferMax caps what is retained, at five seconds. A frame is one to
+	// three, so this holds one comfortably without following a long
+	// transmission into memory.
+	probeBufferMax = 240000
+)
+
+// probeForeignProfiles reports which other profile, if any, can read audio
+// that this one could not.
+func (r *Radio) probeForeignProfiles(buf []int16) (string, bool) {
+	prober, ok := r.modem.(foreignProfileProber)
+	if !ok {
+		return "", false
+	}
+	probes := prober.ForeignProfileProbes()
+	names := make([]string, 0, len(probes))
+	for name := range probes {
+		names = append(names, name)
+	}
+	// Sorted, so a recording that two profiles could somehow both read names
+	// the same one every time rather than whichever the map yielded first.
+	sort.Strings(names)
+	// A receiver emits a frame only once it has seen past the end of it, so a
+	// recording that stops at the last symbol yields nothing — including from
+	// a receiver of exactly the right profile, which is how this was first
+	// found. Feed silence afterwards to flush.
+	flush := make([]int16, 4800)
+	for _, name := range names {
+		rx, got := probes[name], 0
+		for off := 0; off < len(buf); off += 4800 {
+			got += len(rx.Process(buf[off:min(off+4800, len(buf))]))
+		}
+		for i := 0; i < 3 && got == 0; i++ {
+			got += len(rx.Process(flush))
+		}
+		if got > 0 {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 type undecodedCounter interface {
 	Undecoded() int
 }
