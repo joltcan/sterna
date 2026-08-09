@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -9,8 +10,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"sterna/wire"
 )
 
 // A client for sterna's own host interface.
@@ -35,7 +39,10 @@ func cmdConnect(args []string) error {
 	target := fs.String("target", "", "callsign to call; leave empty to wait for a call instead")
 	send := fs.String("send", "", "send this file once connected, then hang up")
 	recv := fs.String("recv", "", "write received data to this file instead of to the terminal")
-	wait := fs.Duration("wait", 5*time.Minute, "give up if no session is established in this long")
+	wait := fs.Duration("wait", 5*time.Minute,
+		"when calling, give up if no session is established in this long. "+
+			"Ignored when listening: a station waiting for a call waits until "+
+			"you stop it")
 	verbose := fs.Bool("v", false, "show PTT, busy and buffer notifications as they arrive")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -63,27 +70,55 @@ func cmdConnect(args []string) error {
 	go sess.readCommands()
 
 	sess.send("MYCALL " + strings.ToUpper(*mycall))
-	if *target == "" {
-		sess.send("LISTEN ON")
-		fmt.Printf("Listening as %s. Waiting for a call...\n", strings.ToUpper(*mycall))
-	} else {
-		sess.send("CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target))
-		fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
-	}
+	listening := *target == ""
 
-	select {
-	case who := <-sess.connected:
+	// A listening station goes back to listening when a session ends, and
+	// waits without a deadline. It used to share the caller's -wait and stop
+	// after five minutes, which is the wrong shape entirely: a caller has
+	// somewhere to give up to, and a station left monitoring a frequency does
+	// not. Leaving it running overnight is the normal way to be reachable.
+	for {
+		if listening {
+			sess.send("LISTEN ON")
+			fmt.Printf("Listening as %s. Waiting for a call — Ctrl-C to stop.\n",
+				strings.ToUpper(*mycall))
+		} else {
+			sess.send("CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target))
+			fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
+		}
+
+		var who string
+		var giveUp <-chan time.Time
+		if !listening {
+			giveUp = time.After(*wait)
+		}
+		select {
+		case who = <-sess.connected:
+		case <-sess.done():
+			// A call that ends before it opens. For a caller that is the
+			// answer; for a listener it is just an unanswered ring, and the
+			// station carries on monitoring.
+			if !listening {
+				return fmt.Errorf("the call was not answered")
+			}
+			sess.rearm()
+			continue
+		case <-giveUp:
+			return fmt.Errorf("no session after %s; giving up", *wait)
+		}
 		fmt.Printf("Connected: %s\n", who)
-	case <-sess.disconnected:
-		return fmt.Errorf("the call was not answered")
-	case <-time.After(*wait):
-		return fmt.Errorf("no session after %s; giving up", *wait)
-	}
 
-	if *send != "" {
-		return sess.sendFile(data, *send)
+		if *send != "" {
+			return sess.sendFile(data, *send)
+		}
+		if err := sess.interactive(data, *recv, *mycall, *target, who); err != nil {
+			return err
+		}
+		if !listening {
+			return nil
+		}
+		sess.rearm()
 	}
-	return sess.interactive(data, *recv)
 }
 
 type tncClient struct {
@@ -93,7 +128,17 @@ type tncClient struct {
 	connected    chan string
 	disconnected chan struct{}
 	closeOnce    bool
-	buffered     atomic.Int64 // last BUFFER value, -1 until one arrives
+	// mu guards disconnected and closeOnce, which a listening station replaces
+	// between calls while the command reader may be closing them.
+	mu sync.Mutex
+	// stdinOnce keeps a single reader on the terminal across successive
+	// sessions. Starting a second would leave two goroutines racing for the
+	// operator's typing, and a line would go to whichever won.
+	stdinOnce sync.Once
+	// chat is the transcript for the session in progress, swapped in by
+	// interactive and read by the single terminal reader.
+	chat     atomic.Value
+	buffered atomic.Int64 // last BUFFER value, -1 until one arrives
 	// bufSeq counts BUFFER notifications. The value alone cannot say whether a
 	// transfer has drained: the modem reports BUFFER 0 while idle too, so a
 	// wait for "zero" is satisfied before the first byte is even sent. Waiting
@@ -147,10 +192,29 @@ func (c *tncClient) readCommands() {
 }
 
 func (c *tncClient) finish() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if !c.closeOnce {
 		c.closeOnce = true
 		close(c.disconnected)
 	}
+}
+
+// done is the channel closed when the current session ends. Read through a
+// method because a listening station gets a fresh one per call, and the
+// command reader closes it from its own goroutine.
+func (c *tncClient) done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.disconnected
+}
+
+// rearm readies the client for the next call.
+func (c *tncClient) rearm() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.disconnected = make(chan struct{})
+	c.closeOnce = false
 }
 
 // sendFile writes a file to the data socket and waits for the far end to
@@ -226,8 +290,9 @@ func (c *tncClient) waitDrained(before int64, progress bool) error {
 // interactive copies the terminal to the radio and back, which is a chat
 // session. With -recv it writes what arrives to a file instead, which is how
 // the receiving end of a file transfer is run.
-func (c *tncClient) interactive(data net.Conn, recvPath string) error {
-	out := io.Writer(os.Stdout)
+func (c *tncClient) interactive(data net.Conn, recvPath, mycall, target, who string) error {
+	var out io.Writer
+	var log *chatLog
 	if recvPath != "" {
 		f, err := os.Create(recvPath)
 		if err != nil {
@@ -237,6 +302,8 @@ func (c *tncClient) interactive(data net.Conn, recvPath string) error {
 		out = f
 		fmt.Printf("Writing everything received to %s. Ctrl-C when the transfer is finished.\n", recvPath)
 	} else {
+		log = newChatLog(who, mycall, target)
+		c.chat.Store(log)
 		fmt.Println("Chat: type a line and press enter. Ctrl-C to hang up.")
 	}
 
@@ -247,7 +314,9 @@ func (c *tncClient) interactive(data net.Conn, recvPath string) error {
 			n, err := data.Read(buf)
 			if n > 0 {
 				got.Add(int64(n))
-				if _, werr := out.Write(buf[:n]); werr != nil {
+				if log != nil {
+					log.Received(buf[:n])
+				} else if _, werr := out.Write(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -259,24 +328,136 @@ func (c *tncClient) interactive(data net.Conn, recvPath string) error {
 	}()
 
 	if recvPath == "" {
-		go func() {
-			in := bufio.NewScanner(os.Stdin)
-			before := c.bufSeq.Load()
-			for in.Scan() {
-				before = c.bufSeq.Load()
-				if _, err := data.Write([]byte(in.Text() + "\n")); err != nil {
-					return
-				}
-			}
-			// Standard input ended, so the operator is done talking — but the
-			// last line is still somewhere between here and the other station's
-			// screen, and DISCONNECT does not wait for it.
-			_ = c.waitDrained(before, false)
-			c.send("DISCONNECT")
-		}()
+		c.stdinOnce.Do(func() { go c.readTyping(data) })
 	}
 
-	<-c.disconnected
+	<-c.done()
+	if log != nil {
+		log.Close()
+	}
 	fmt.Printf("\nSession ended. %d bytes received.\n", got.Load())
 	return nil
+}
+
+// readTyping owns the terminal for the life of the process, so a station that
+// returns to listening after a QSO does not accumulate one reader per call.
+func (c *tncClient) readTyping(data net.Conn) error {
+	in := bufio.NewScanner(os.Stdin)
+	before := c.bufSeq.Load()
+	for in.Scan() {
+		before = c.bufSeq.Load()
+		text := in.Text()
+		if _, err := data.Write([]byte(text + "\n")); err != nil {
+			return err
+		}
+		if log, _ := c.chat.Load().(*chatLog); log != nil {
+			log.Sent(text)
+		}
+	}
+	// Standard input ended, so the operator is done talking — but the
+	// last line is still somewhere between here and the other station's
+	// screen, and DISCONNECT does not wait for it.
+	_ = c.waitDrained(before, false)
+	c.send("DISCONNECT")
+	return nil
+}
+
+// chatLog renders a QSO the way a chat client should: who said it, when, and
+// in what order.
+//
+// The plain byte stream this replaces was unreadable as soon as both stations
+// were talking — the operator's own lines and the far end's arrived in one
+// undifferentiated column, and a message that took twenty seconds to cross
+// appeared with nothing to say it was late. Callsign and clock fix both.
+//
+// The numbers are local, and deliberately not sent. What an operator wants
+// from them is the assurance that nothing was missed, and on this link that
+// assurance already exists lower down: the ARQ layer holds an out-of-order
+// frame until the gap before it is filled and only then releases it, so a line
+// cannot arrive early and a lost line cannot be skipped past. When repair
+// fails the session ends and says so. Numbering the air would therefore spend
+// airtime restating a guarantee the transport already makes; numbering the
+// transcript costs nothing and still gives two operators a way to say "say 14
+// again".
+type chatLog struct {
+	mu     sync.Mutex
+	w      io.Writer
+	n      int
+	mine   string
+	theirs string
+	tty    bool
+	rest   []byte // an incoming line that arrived in pieces
+	now    func() time.Time
+}
+
+func newChatLog(who, mycall, target string) *chatLog {
+	mine := strings.ToUpper(mycall)
+	theirs := strings.ToUpper(target)
+	// CONNECTED names both stations in call order, so which field is the far
+	// end depends on who called. Take whichever one is not us.
+	for _, f := range strings.Fields(who) {
+		if u := strings.ToUpper(f); u != mine && wire.ValidCallsign(u) == nil {
+			theirs = u
+			break
+		}
+	}
+	if theirs == "" {
+		theirs = "PEER"
+	}
+	st, err := os.Stdout.Stat()
+	return &chatLog{w: os.Stdout, now: time.Now, mine: mine, theirs: theirs,
+		tty: err == nil && st.Mode()&os.ModeCharDevice != 0}
+}
+
+// line renders one entry. Held under the mutex so a message arriving while the
+// operator is mid-sentence cannot interleave with their own echoed line.
+func (c *chatLog) line(who, text string) {
+	c.n++
+	fmt.Fprintf(c.w, "%4d  %s  %-12s %s\n", c.n, c.now().Format("15:04:05"), "<"+who+">", text)
+}
+
+// Sent redraws the line the terminal has just echoed, so the operator's own
+// words appear in the same shape as everyone else's rather than as a bare
+// string above them. Without a terminal there is nothing to redraw and the
+// line is simply added.
+func (c *chatLog) Sent(text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tty {
+		fmt.Fprint(c.w, "\033[1A\033[2K\r")
+	}
+	c.line(c.mine, text)
+}
+
+// Received folds a chunk of the incoming byte stream into whole lines. A
+// message split across two reads is held rather than printed as two, which
+// otherwise happens exactly when the channel is worst and the transcript is
+// most worth trusting.
+func (c *chatLog) Received(b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rest = append(c.rest, b...)
+	for {
+		i := bytes.IndexByte(c.rest, '\n')
+		if i < 0 {
+			return
+		}
+		text := strings.TrimRight(string(c.rest[:i]), "\r")
+		c.rest = c.rest[i+1:]
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		c.line(c.theirs, text)
+	}
+}
+
+// Close prints anything the far end sent without a final newline, which is
+// otherwise silently dropped at the end of a session.
+func (c *chatLog) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if text := strings.TrimRight(string(c.rest), "\r\n"); strings.TrimSpace(text) != "" {
+		c.line(c.theirs, text)
+	}
+	c.rest = nil
 }
