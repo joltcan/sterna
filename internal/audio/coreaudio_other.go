@@ -14,3 +14,6 @@ func openCoreAudio(_ Config) (Device, error) {
 		"this binary was built without it — use -audio sox here (macOS: brew install sox), " +
 		"or build on a Mac with CGO_ENABLED=1")
 }
+
+// DeviceVolumes has no per-device volume to report without CoreAudio.
+func DeviceVolumes(_ string) (in, out float64, ok bool) { return 0, 0, false }

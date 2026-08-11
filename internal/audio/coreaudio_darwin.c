@@ -28,6 +28,9 @@
 #include "coreaudio_darwin.h"
 
 #include <AudioToolbox/AudioToolbox.h>
+#include <AudioUnit/AudioUnit.h>
+#include <unistd.h>
+#include <stdio.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
@@ -122,6 +125,79 @@ static int ca_channels(AudioObjectID dev, AudioObjectPropertyScope scope) {
 	return total;
 }
 
+// ca_find_by_uid resolves a device UID to its AudioObjectID, or
+// kAudioObjectUnknown. UIDs rather than names throughout, for the same reason
+// as everywhere else in this file: two AIOC devices share one name.
+static AudioObjectID ca_find_by_uid(const char *uid) {
+	AudioObjectID *ids = NULL;
+	int n = ca_devices(&ids);
+	AudioObjectID found = kAudioObjectUnknown;
+	for (int i = 0; i < n && found == kAudioObjectUnknown; i++) {
+		AudioObjectPropertyAddress a = {kAudioDevicePropertyDeviceUID,
+		                                kAudioObjectPropertyScopeGlobal, CA_ELEM};
+		CFStringRef s = NULL;
+		UInt32 size = sizeof(s);
+		if (AudioObjectGetPropertyData(ids[i], &a, 0, NULL, &size, &s) == noErr) {
+			char buf[256];
+			ca_cfstring(s, buf, sizeof(buf));
+			CFRelease(s);
+			if (strcmp(buf, uid) == 0) {
+				found = ids[i];
+			}
+		}
+	}
+	free(ids);
+	return found;
+}
+
+// ca_volume reads a device's volume in the given scope (input or output) as
+// 0..1, or -1 when it has no such control — which many interfaces genuinely
+// do not, and which is not an error: a device without a fader cannot be turned
+// down by one.
+//
+// Master element first, then channel 1: USB audio class devices commonly
+// expose the control only per-channel. Everything here addresses the device by
+// UID, so it never touches, needs, or changes the machine's default device.
+static float ca_volume(const char *uid, AudioObjectPropertyScope scope) {
+	AudioObjectID dev = ca_find_by_uid(uid);
+	if (dev == kAudioObjectUnknown) {
+		return -1;
+	}
+	Float32 vol = 0;
+	UInt32 size = sizeof(vol);
+	AudioObjectPropertyAddress a = {kAudioDevicePropertyVolumeScalar, scope, CA_ELEM};
+	if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &vol) == noErr) {
+		return vol;
+	}
+	a.mElement = 1;
+	size = sizeof(vol);
+	if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &vol) == noErr) {
+		return vol;
+	}
+	return -1;
+}
+
+static int ca_set_volume(const char *uid, AudioObjectPropertyScope scope, float vol) {
+	AudioObjectID dev = ca_find_by_uid(uid);
+	if (dev == kAudioObjectUnknown) {
+		return 0;
+	}
+	AudioObjectPropertyAddress a = {kAudioDevicePropertyVolumeScalar, scope, CA_ELEM};
+	if (AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof(vol), &vol) == noErr) {
+		return 1;
+	}
+	a.mElement = 1;
+	if (AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof(vol), &vol) == noErr) {
+		return 1;
+	}
+	return 0;
+}
+
+float ca_output_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeOutput); }
+float ca_input_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeInput); }
+int ca_set_output_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeOutput, vol); }
+int ca_set_input_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeInput, vol); }
+
 int ca_device_count(void) {
 	AudioObjectID *ids = NULL;
 	int n = ca_devices(&ids);
@@ -206,7 +282,32 @@ static OSStatus ca_set_device(AudioQueueRef q, const char *uid) {
 	}
 	OSStatus st = AudioQueueSetProperty(q, kAudioQueueProperty_CurrentDevice, &s, sizeof(s));
 	CFRelease(s);
-	return st;
+	if (st != noErr) {
+		return st;
+	}
+
+	// Read the binding back and compare. Setting the device can "succeed" and
+	// still leave the queue on the system default — a stale UID from an
+	// interface that was re-plugged does exactly that — and a modem that
+	// falls back silently transmits nothing while playing its frames through
+	// whatever the default is: somebody's headphones, a conference call. The
+	// operator hears a chirp; the far station hears an unmodulated carrier;
+	// every level meter reads normal. That failure was chased across two
+	// machines for a day, as an RF problem, which it was not.
+	CFStringRef got = NULL;
+	UInt32 size = sizeof(got);
+	st = AudioQueueGetProperty(q, kAudioQueueProperty_CurrentDevice, &got, &size);
+	if (st != noErr) {
+		return st;
+	}
+	char buf[256] = {0};
+	int ok = 0;
+	if (got != NULL) {
+		ca_cfstring(got, buf, sizeof(buf));
+		ok = strcmp(buf, uid) == 0;
+		CFRelease(got);
+	}
+	return ok ? noErr : kAudioQueueErr_InvalidDevice;
 }
 
 // -------------------------------------------------------------------- capture
@@ -372,63 +473,58 @@ void ca_capture_close(ca_capture *c) {
 
 // ------------------------------------------------------------------- playback
 
+// The player runs on an AUHAL output unit, not an AudioQueue, and the reason
+// is severe enough to spell out. AudioQueue accepts
+// kAudioQueueProperty_CurrentDevice, reports it back on request, and on this
+// macOS then renders on the system default device anyway. The property reads
+// as bound while the audio comes out of the operator's headphones — or their
+// laptop speakers, or a conference call — and the radio transmits an
+// unmodulated carrier. Every level meter reads normal, the far station
+// decodes nothing, and it looks exactly like an RF fault; it was chased as
+// one across two machines for a day. AUHAL's
+// kAudioOutputUnitProperty_CurrentDevice binds for real, and is verified by
+// being the mechanism rather than a request attached to one.
+//
+// Capture stays on AudioQueue, whose input binding does work.
 struct ca_player {
-	AudioQueueRef q;
-	AudioQueueBufferRef bufs[CA_PLAY_BUFFERS];
+	AudioComponentInstance unit;
+	int started; // the unit is rendering (possibly silence between frames)
 
 	int16_t *src; // malloc'd copy, never a Go pointer
 	int n;
 	int pos;
-	int stopping;
 	int done;
 	pthread_mutex_t mu;
 	pthread_cond_t cv;
 };
 
-// Refills one buffer from the pending transmission. When the source runs out
-// it asks for an asynchronous stop, which plays out what is already queued
-// rather than truncating it — Play must not return before the audio has left
-// the card, because PTT drops the moment it does.
-static void ca_play_cb(void *ud, AudioQueueRef q, AudioQueueBufferRef buf) {
+// ca_render feeds the output unit. Past the end of the transmission it
+// renders silence and flags done — the unit keeps running between
+// transmissions, which also means the device never restarts and the first
+// frame of the next transmission cannot lose its front to a spin-up.
+static OSStatus ca_render(void *ud, AudioUnitRenderActionFlags *flags,
+                          const AudioTimeStamp *ts, UInt32 bus, UInt32 nFrames,
+                          AudioBufferList *data) {
 	ca_player *p = (ca_player *)ud;
+	int16_t *out = (int16_t *)data->mBuffers[0].mData;
+	UInt32 want = nFrames;
+
 	pthread_mutex_lock(&p->mu);
 	int remain = p->n - p->pos;
-	int cap = (int)(buf->mAudioDataBytesCapacity / 2);
-	int take = remain < cap ? remain : cap;
+	int take = remain < (int)want ? remain : (int)want;
 	if (take > 0) {
-		memcpy(buf->mAudioData, p->src + p->pos, (size_t)take * 2);
-		buf->mAudioDataByteSize = (UInt32)(take * 2);
+		memcpy(out, p->src + p->pos, (size_t)take * 2);
 		p->pos += take;
-		pthread_mutex_unlock(&p->mu);
-		AudioQueueEnqueueBuffer(q, buf, 0, NULL);
-		return;
 	}
-	int stop = !p->stopping;
-	p->stopping = 1;
+	if (take < (int)want) {
+		memset(out + take, 0, ((size_t)want - (size_t)take) * 2);
+	}
+	if (p->src != NULL && p->pos >= p->n && !p->done) {
+		p->done = 1;
+		pthread_cond_broadcast(&p->cv);
+	}
 	pthread_mutex_unlock(&p->mu);
-	if (stop) {
-		AudioQueueStop(q, false);
-	}
-}
-
-// IsRunning goes false only after the hardware has finished with the last
-// buffer, which is the honest "it has been played" signal. Counting completed
-// buffers is not: a buffer the queue has consumed is still in front of the
-// converter and the card.
-static void ca_play_running_cb(void *ud, AudioQueueRef q, AudioQueuePropertyID id) {
-	ca_player *p = (ca_player *)ud;
-	UInt32 running = 0;
-	UInt32 size = sizeof(running);
-	if (AudioQueueGetProperty(q, id, &running, &size) != noErr) {
-		running = 0;
-	}
-	if (running) {
-		return;
-	}
-	pthread_mutex_lock(&p->mu);
-	p->done = 1;
-	pthread_cond_broadcast(&p->cv);
-	pthread_mutex_unlock(&p->mu);
+	return noErr;
 }
 
 ca_player *ca_player_open(const char *uid, int *err) {
@@ -441,32 +537,62 @@ ca_player *ca_player_open(const char *uid, int *err) {
 	pthread_mutex_init(&p->mu, NULL);
 	pthread_cond_init(&p->cv, NULL);
 
-	AudioStreamBasicDescription asbd;
-	ca_asbd(&asbd);
-	OSStatus st = AudioQueueNewOutput(&asbd, ca_play_cb, p, NULL, NULL, 0, &p->q);
+	AudioComponentDescription desc = {
+	    .componentType = kAudioUnitType_Output,
+	    .componentSubType = kAudioUnitSubType_HALOutput,
+	    .componentManufacturer = kAudioUnitManufacturer_Apple,
+	};
+	OSStatus st = noErr;
+	AudioComponent comp = AudioComponentFindNext(NULL, &desc);
+	if (comp == NULL) {
+		st = kAudio_UnimplementedError;
+		goto fail;
+	}
+	st = AudioComponentInstanceNew(comp, &p->unit);
 	if (st != noErr) {
 		goto fail;
 	}
-	st = ca_set_device(p->q, uid);
-	if (st != noErr) {
-		goto fail;
-	}
-	st = AudioQueueAddPropertyListener(p->q, kAudioQueueProperty_IsRunning, ca_play_running_cb, p);
-	if (st != noErr) {
-		goto fail;
-	}
-	for (int i = 0; i < CA_PLAY_BUFFERS; i++) {
-		st = AudioQueueAllocateBuffer(p->q, (UInt32)(CA_PLAY_FRAMES * 2), &p->bufs[i]);
+
+	// Bind the device before anything else is configured. Unlike the queue
+	// property this is load-bearing: a wrong or stale ID errors here instead
+	// of silently rendering somewhere else.
+	if (uid != NULL && uid[0] != '\0') {
+		AudioObjectID dev = ca_find_by_uid(uid);
+		if (dev == kAudioObjectUnknown) {
+			st = kAudioQueueErr_InvalidDevice;
+			goto fail;
+		}
+		st = AudioUnitSetProperty(p->unit, kAudioOutputUnitProperty_CurrentDevice,
+		                          kAudioUnitScope_Global, 0, &dev, sizeof(dev));
 		if (st != noErr) {
 			goto fail;
 		}
+	}
+
+	AudioStreamBasicDescription asbd;
+	ca_asbd(&asbd);
+	st = AudioUnitSetProperty(p->unit, kAudioUnitProperty_StreamFormat,
+	                          kAudioUnitScope_Input, 0, &asbd, sizeof(asbd));
+	if (st != noErr) {
+		goto fail;
+	}
+
+	AURenderCallbackStruct cb = {.inputProc = ca_render, .inputProcRefCon = p};
+	st = AudioUnitSetProperty(p->unit, kAudioUnitProperty_SetRenderCallback,
+	                          kAudioUnitScope_Input, 0, &cb, sizeof(cb));
+	if (st != noErr) {
+		goto fail;
+	}
+	st = AudioUnitInitialize(p->unit);
+	if (st != noErr) {
+		goto fail;
 	}
 	return p;
 
 fail:
 	*err = (int)st;
-	if (p->q != NULL) {
-		AudioQueueDispose(p->q, true);
+	if (p->unit != NULL) {
+		AudioComponentInstanceDispose(p->unit);
 	}
 	pthread_mutex_destroy(&p->mu);
 	pthread_cond_destroy(&p->cv);
@@ -478,9 +604,9 @@ int ca_player_play(ca_player *p, const int16_t *samples, int n) {
 	if (n <= 0) {
 		return 0;
 	}
-	// Copied out of Go's heap for the duration of the transmission. The audio
-	// thread reads this from a callback, and a Go pointer held in C memory
-	// across a call is exactly what the cgo rules forbid.
+	// Copied out of Go's heap for the duration of the transmission. The
+	// render callback reads it from the audio thread, and a Go pointer held
+	// in C memory across a call is exactly what the cgo rules forbid.
 	int16_t *copy = malloc((size_t)n * sizeof(int16_t));
 	if (copy == NULL) {
 		return kAudio_MemFullError;
@@ -491,55 +617,29 @@ int ca_player_play(ca_player *p, const int16_t *samples, int n) {
 	p->src = copy;
 	p->n = n;
 	p->pos = 0;
-	p->stopping = 0;
 	p->done = 0;
 	pthread_mutex_unlock(&p->mu);
 
-	// One status for the whole function. Declaring it inside the priming loop
-	// let `goto done` skip past the outer declaration, so an enqueue that
-	// failed returned whatever was on the stack — a transmission reported as
-	// successful having never been queued. The compiler caught it; the radio
-	// would not have.
 	OSStatus st = noErr;
-
-	// Prime by hand rather than waiting to be asked: a queue started with no
-	// data in it can reach the end of its first buffer before the callback has
-	// filled anything, and the transmission opens with a click of silence.
-	int primed = 0;
-	for (int i = 0; i < CA_PLAY_BUFFERS; i++) {
-		pthread_mutex_lock(&p->mu);
-		int remain = p->n - p->pos;
-		int room = (int)(p->bufs[i]->mAudioDataBytesCapacity / 2);
-		int take = remain < room ? remain : room;
-		if (take > 0) {
-			memcpy(p->bufs[i]->mAudioData, p->src + p->pos, (size_t)take * 2);
-			p->bufs[i]->mAudioDataByteSize = (UInt32)(take * 2);
-			p->pos += take;
-		}
-		pthread_mutex_unlock(&p->mu);
-		if (take <= 0) {
-			break;
-		}
-		st = AudioQueueEnqueueBuffer(p->q, p->bufs[i], 0, NULL);
+	if (!p->started) {
+		st = AudioOutputUnitStart(p->unit);
 		if (st != noErr) {
 			goto done;
 		}
-		primed++;
-	}
-	// Nothing to play is not a failure; it is a caller that asked for silence.
-	if (primed == 0) {
-		goto done;
+		p->started = 1;
+
 	}
 
-	st = AudioQueueStart(p->q, NULL);
-	if (st != noErr) {
-		goto done;
-	}
+	// Wait until the render callback has consumed the last sample, then a
+	// little longer for the device's own latency: done means the unit has
+	// read our buffer, not that the cone has stopped moving. PTT drops when
+	// this returns, so the tail matters.
 	pthread_mutex_lock(&p->mu);
 	while (!p->done) {
 		pthread_cond_wait(&p->cv, &p->mu);
 	}
 	pthread_mutex_unlock(&p->mu);
+	usleep(30000);
 
 done:
 	pthread_mutex_lock(&p->mu);
@@ -555,11 +655,13 @@ void ca_player_close(ca_player *p) {
 	if (p == NULL) {
 		return;
 	}
-	if (p->q != NULL) {
-		AudioQueueRemovePropertyListener(p->q, kAudioQueueProperty_IsRunning, ca_play_running_cb, p);
-		AudioQueueStop(p->q, true);
-		AudioQueueDispose(p->q, true);
-		p->q = NULL;
+	if (p->unit != NULL) {
+		if (p->started) {
+			AudioOutputUnitStop(p->unit);
+		}
+		AudioUnitUninitialize(p->unit);
+		AudioComponentInstanceDispose(p->unit);
+		p->unit = NULL;
 	}
 	pthread_mutex_destroy(&p->mu);
 	pthread_cond_destroy(&p->cv);

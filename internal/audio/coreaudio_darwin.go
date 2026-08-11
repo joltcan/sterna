@@ -244,6 +244,37 @@ func caNameList(devs []caDevice) string {
 // platform it is frequently two, and only one of them will answer a request
 // for a given direction. That is invisible in a flat listing, so the listing
 // is built from the same direction-filtered view the resolver uses.
+// DeviceVolumes reports a device's input and output volume as 0..1, addressed
+// by name and never by default: reading the AIOC's levels here does not make it
+// the machine's default device or touch whichever device is. A value of -1
+// means that direction has no software volume control, which many interfaces
+// genuinely do not — that is not an error, it is a fixed-gain device.
+func DeviceVolumes(name string) (in, out float64, ok bool) {
+	in, out = -1, -1
+	// One name, possibly two devices. An AIOC presents its capture and its
+	// playback as separate CoreAudio devices that share the name "AIOC Audio",
+	// so the input volume lives on the one with input channels and the output
+	// volume on the one with output channels. Matching by name alone and
+	// asking a single device for both directions reads the wrong scope on the
+	// wrong device — which reported the input as having no control at all,
+	// while Audio MIDI Setup plainly had a slider for it.
+	for _, d := range caDevices() {
+		if d.Name != name {
+			continue
+		}
+		uid := C.CString(d.UID)
+		if d.In > 0 {
+			in = float64(C.ca_input_volume(uid))
+		}
+		if d.Out > 0 {
+			out = float64(C.ca_output_volume(uid))
+		}
+		C.free(unsafe.Pointer(uid))
+		ok = true
+	}
+	return in, out, ok
+}
+
 func ListDevices() (capture, playback []string, ok bool) {
 	for _, d := range caDevices() {
 		if d.In > 0 {
@@ -292,6 +323,8 @@ func openCoreAudio(cfg Config) (Device, error) {
 			"device", out.Name, "uid", out.UID, "why", outNote)
 	}
 
+	cfg.Logger.Info("audio: playback will bind", "name", out.Name, "uid", out.UID,
+		"out_channels", out.Out)
 	// Opened here rather than at the first transmission. A playback device that
 	// cannot be opened is a station that cannot transmit, and finding that out
 	// mid-session — after carrier sense, after key-up — turns a configuration
@@ -302,6 +335,32 @@ func openCoreAudio(cfg Config) (Device, error) {
 	player := C.ca_player_open(uid, &cerr)
 	if player == nil {
 		return nil, caError("opening playback device "+out.Name, cerr)
+	}
+
+	// The playback device's own volume control, checked at open. This is the
+	// transmit-side blind spot that cost two separate days: macOS keeps a
+	// per-device output volume, Sound settings only shows the *default*
+	// device's, and a modem playing into a muted interface keys the radio and
+	// transmits silence. Nothing downstream can see it — the samples left the
+	// process at full amplitude — so the symptom is a carrier with no
+	// modulation and a far station that decodes nothing, which reads as an RF
+	// fault. Both machines here have now presented exactly that, one from a
+	// muted default output, one from this.
+	//
+	// Raised rather than merely reported, because there is no correct reason
+	// for a radio interface to sit at 3%: it is not a monitor anybody
+	// listens to, and the transmit level into the radio is set by the
+	// interface's own attenuation and the radio's gain, not by this fader.
+	// A device with no volume control at all reads -1 and is left alone.
+	if vol := float32(C.ca_output_volume(uid)); vol >= 0 && vol < 0.99 {
+		if C.ca_set_output_volume(uid, 1.0) == 1 {
+			cfg.Logger.Warn("audio: playback device volume was turned down; raised to full",
+				"device", out.Name, "was", fmt.Sprintf("%.0f%%", vol*100))
+		} else {
+			cfg.Logger.Warn("audio: playback device volume is turned down and could not "+
+				"be raised — the radio will be keyed with little or no audio",
+				"device", out.Name, "at", fmt.Sprintf("%.0f%%", vol*100))
+		}
 	}
 
 	d := &coreAudioDevice{cfg: cfg, in: in, out: out, player: player}

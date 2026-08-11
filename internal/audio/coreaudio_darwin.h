@@ -9,6 +9,10 @@
 // called "AIOC Audio" — so the UID is the only safe handle, and the channel
 // counts are what tell the two apart.
 int ca_device_count(void);
+float ca_output_volume(const char *uid);
+float ca_input_volume(const char *uid);
+int ca_set_output_volume(const char *uid, float vol);
+int ca_set_input_volume(const char *uid, float vol);
 int ca_device_info(int idx, char *name, int name_len, char *uid, int uid_len,
                    int *in_ch, int *out_ch, double *rate);
 int ca_default_uid(int want_input, char *uid, int uid_len);
