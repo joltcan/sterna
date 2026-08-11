@@ -48,6 +48,16 @@ type Transceiver interface {
 	Busy() bool
 }
 
+// ReplyTransceiver is an optional capability: a transmission that answers a
+// frame just decoded may skip carrier sense, because the far station's
+// transmission ending is what created the frame being answered — the channel
+// has this moment gone quiet, and the answering station's own carrier sense
+// is at its least trustworthy right then (see radio.SendReply). Used for
+// acknowledgements and connection answers, never for data or calls.
+type ReplyTransceiver interface {
+	SendReply(ctx context.Context, frame []byte) error
+}
+
 // BatchTransceiver is an optional capability: putting several frames on the
 // air in one transmission, with one key-up between them all rather than one
 // each.
@@ -221,6 +231,9 @@ type Session struct {
 	requests chan request
 	log      *slog.Logger
 	rate     *rater // nil unless Config.Adapt found a mode ladder to walk
+	// heardLog registers every station a decoded frame has named as its
+	// source, ours excluded. It guards itself — see heard.go.
+	heardLog heardLog
 
 	mu       sync.Mutex
 	state    State
@@ -505,14 +518,17 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
 
-	// Identify before the first transmission of a session, not only on a timer.
-	if err := s.identify(ctx); err != nil {
+	// Identify before the first transmission of a session, not only on a
+	// timer — and at the calling rung, because identification sent in a mode
+	// the far end cannot demodulate identifies nobody. The same goes for the
+	// call itself below.
+	if err := s.atTheCallingRung(func() error { return s.identify(ctx) }); err != nil {
 		s.setState(StateIdle, "")
 		return err
 	}
 
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
-		err := s.atTheMostRobustRung(func() error {
+		err := s.atTheCallingRung(func() error {
 			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
 		})
 		if err != nil {
@@ -550,8 +566,8 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
 
-// atTheMostRobustRung runs fn with the modem stepped to the bottom of its
-// ladder, restoring the rung it started on afterwards.
+// atTheCallingRung runs fn with the modem on the rung a call should use,
+// restoring the rung it started on afterwards.
 //
 // Establishment is the one exchange where a mode the far end cannot
 // demodulate is fatal rather than merely slow: there is no session yet, so
@@ -570,7 +586,7 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 //
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
-func (s *Session) atTheMostRobustRung(fn func() error) error {
+func (s *Session) atTheCallingRung(fn func() error) error {
 	st, ok := s.tx.(ModeStepper)
 	if s.rate == nil || !ok || st.TxMode() == "" {
 		return fn()
@@ -578,6 +594,17 @@ func (s *Session) atTheMostRobustRung(fn func() error) error {
 	steps := 0
 	for st.StepDown() {
 		steps++
+	}
+	// One rung back up, where the ladder allows it. The bottom rung is the
+	// most robust *modulation* and not the most robust *frame*: its symbols
+	// carry the fewest bits, so the same bytes take the longest airtime, and
+	// a longer frame accumulates more sample-clock drift and more exposure to
+	// everything else. Measured both offline and on the air — the eval grid
+	// delivers 0.50 at BPSK-1/2 where QPSK-1/2 delivers 1.00 at the same
+	// 12 dB, and a bring-up test decoded 6 of 6 at QPSK-1/2 over a real path
+	// where session calls at BPSK-1/2 decoded 1 of 18.
+	if steps > 0 && st.StepUp() {
+		steps--
 	}
 	defer func() {
 		for i := 0; i < steps; i++ {
@@ -1063,6 +1090,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 					"want", want, "bytes", len(raw), "err", err)
 				continue
 			}
+			s.noteHeard(f)
 			if !s.forMe(f) {
 				s.log.Debug("heard a frame for another station while waiting",
 					"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
@@ -1180,6 +1208,7 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
+	s.noteHeard(f)
 	if !s.forMe(f) {
 		// The most common way to see this is a callsign mismatch between the
 		// two stations' configurations, so name names.
@@ -1225,14 +1254,10 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// again rather than staying silent, or the caller gives up while we
 			// sit connected to a station that has gone away.
 			if f.Session == ours {
-				// Our answer was lost, so send the next one lower. Without
-				// this the caller can walk its whole ladder down and still
-				// never hear us, because nothing it does changes the mode we
-				// answer in.
-				if s.rate != nil {
-					s.rate.silence(s.log)
-				}
-				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+				// Our answer was lost; answer again, robustly and at once.
+				_ = s.atTheCallingRung(func() error {
+					return s.sendReplyFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+				})
 				return
 			}
 			if f.Src == s.Peer() {
@@ -1283,7 +1308,14 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.calledAs = called
 		s.mu.Unlock()
-		if err := s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil); err != nil {
+		// The answer goes out at the calling rung, not at this station's
+		// ceiling. A caller who has never heard us has no session to adapt
+		// with, and an acknowledgement at QAM64-3/4 to a station that called
+		// at QPSK-1/2 was measured arriving as exactly one undecodable frame.
+		// Data adapts once the session is up; the handshake must simply work.
+		if err := s.atTheCallingRung(func() error {
+			return s.sendReplyFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+		}); err != nil {
 			s.emit(Event{Kind: EventCancelPending, Peer: f.Src})
 			return
 		}
@@ -1327,6 +1359,28 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
 		}
 	}
+}
+
+// sendReplyFrame is sendFrame for immediate answers: the same frame, sent
+// through the reply path when the transceiver has one, so it does not wait
+// out a carrier-sense phantom while the caller's timeout runs.
+func (s *Session) sendReplyFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
+	rt, ok := s.tx.(ReplyTransceiver)
+	if !ok {
+		return s.sendFrame(ctx, t, dst, reason, payload)
+	}
+	s.mu.Lock()
+	sess := s.sessID
+	s.mu.Unlock()
+	f := &wire.Frame{
+		Type: t, Session: sess, Reason: reason,
+		Src: s.myCall(), Dst: dst, Payload: payload,
+	}
+	raw, err := f.Encode()
+	if err != nil {
+		return err
+	}
+	return rt.SendReply(ctx, raw)
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
@@ -1454,6 +1508,11 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	raw, err := f.Encode()
 	if err != nil {
 		return err
+	}
+	// An acknowledgement is the canonical immediate answer: the data that
+	// asked for it stopped arriving milliseconds ago. See ReplyTransceiver.
+	if rt, ok := s.tx.(ReplyTransceiver); ok {
+		return rt.SendReply(ctx, raw)
 	}
 	return s.tx.Send(ctx, raw)
 }

@@ -126,6 +126,13 @@ func TestSessionOverTheCable(t *testing.T) {
 	a.await(t, arq.EventDisconnected, 20*time.Second)
 	b.await(t, arq.EventDisconnected, 20*time.Second)
 
+	// A starved run voids the tap assertions below, not only the data ones
+	// above: a dropped capture chunk is a hole in the audio, and a frame
+	// missing from that hole says nothing about the protocol. Seen live: 13
+	// chunks dropped under whole-machine load and the CONNECT assertion
+	// blamed the session.
+	requireQuiet(t, c)
+
 	// What a third receiver clipped onto the cable heard. Identification is
 	// not optional and is not a courtesy: it must precede the first data
 	// frame this station ever transmits.

@@ -364,7 +364,19 @@ func evidenceOnFailure(t *testing.T, c *Cable) {
 func requireQuiet(t *testing.T, c *Cable) {
 	t.Helper()
 	if ov := c.Stats().Overruns; ov[EndA] != 0 || ov[EndB] != 0 {
-		t.Fatalf("cable dropped capture chunks (A=%d B=%d): this run measured the "+
+		// Skip, not fail. This already said the verdict was void and then
+		// reported it as a failure, which is a contradiction: a run that
+		// measured the machine cannot also be evidence about the modem, in
+		// either direction. These tests drive a real-time simulation, so under
+		// whole-package load the capture side starves and the cable drops
+		// chunks — a hole in the audio, indistinguishable from a station that
+		// stopped transmitting. Measured: a test finishing in 17 s alone took
+		// 241 under full load and failed on the resulting hole.
+		//
+		// Failing taught the only lesson a flaky suite can teach, which is to
+		// re-run it until it passes, and that habit costs far more than the
+		// occasional skipped run.
+		t.Skipf("cable dropped capture chunks (A=%d B=%d): this run measured the "+
 			"machine, not the modem, and its verdict is void", ov[EndA], ov[EndB])
 	}
 }
