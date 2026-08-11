@@ -82,7 +82,7 @@ func TestVerdictRefusesToCallAToneAFloor(t *testing.T) {
 	amp := 32768 * math.Pow(10, -50.0/20) * math.Sqrt2
 	peak, rms := measure(sine(48000, amp, 700))
 
-	got := verdict(peak, peak, rms, rms)
+	got := verdict(peak, peak, rms, rms, 0)
 	if !strings.Contains(got, "tone") {
 		t.Errorf("verdict for a -50 dBFS tone = %q, want it to say this is a tone", got)
 	}
@@ -103,7 +103,7 @@ func TestVerdictDoesNotFaultALevelThatDecodesOnAir(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -22.5/20)
 	peak, rms := measure(noise(48000, sigma, 7))
 
-	got := verdict(peak, peak, rms, rms)
+	got := verdict(peak, peak, rms, rms, 0)
 	for _, bad := range []string{"very hot", "turn the radio's volume down"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("verdict for the radio that decoded on air = %q, must not say %q", got, bad)
@@ -114,13 +114,26 @@ func TestVerdictDoesNotFaultALevelThatDecodesOnAir(t *testing.T) {
 	}
 }
 
+// faulted reports whether a verdict is telling the operator to change
+// something. Tests assert on this rather than on the exact words, so wording
+// can be shortened without rewriting them — and because "does it fault a
+// working level" is the property, while "does it say good" is a phrasing.
+func faulted(v string) bool {
+	for _, bad := range []string{"turn", "too quiet", "CLIPPING", "clipping", "tone", "silence"} {
+		if strings.Contains(v, bad) {
+			return true
+		}
+	}
+	return false
+}
+
 // The middle of the window is unambiguous.
 func TestVerdictCallsAGoodLevelGood(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -27.0/20) // peaks near -15 dBFS
 	peak, rms := measure(noise(48000, sigma, 3))
 
-	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "good") {
-		t.Errorf("verdict for hiss peaking near -15 dBFS = %q, want it to approve", got)
+	if got := verdict(peak, peak, rms, rms, 0); faulted(got) {
+		t.Errorf("verdict for hiss peaking near -15 dBFS = %q, want no fault", got)
 	}
 }
 
@@ -132,7 +145,7 @@ func TestVerdictCallsOutAnUnusablyQuietLevel(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -85.0/20) // peaks near -73 dBFS
 	peak, rms := measure(noise(48000, sigma, 13))
 
-	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "too quiet") {
+	if got := verdict(peak, peak, rms, rms, 0); !strings.Contains(got, "too quiet") {
 		t.Errorf("verdict for hiss peaking near -73 dBFS = %q, want it to say this is too quiet", got)
 	}
 }
@@ -147,9 +160,9 @@ func TestVerdictApprovesAnythingInsideTheMeasuredWindow(t *testing.T) {
 	for _, target := range []float64{-20, -30, -40, -50, -60} {
 		sigma := 32768 * math.Pow(10, target/20)
 		peak, rms := measure(noise(48000, sigma, 5))
-		got := verdict(peak, peak, rms, rms)
-		if !strings.Contains(got, "good") {
-			t.Errorf("verdict for hiss at %.0f dBFS RMS (peak %.0f) = %q, want approval: "+
+		got := verdict(peak, peak, rms, rms, 0)
+		if faulted(got) {
+			t.Errorf("verdict for hiss at %.0f dBFS RMS (peak %.0f) = %q, want no fault: "+
 				"this recording decoded 7/7 anywhere from -1 to -63 dBFS peak",
 				target, 20*math.Log10(peak/32768), got)
 		}
@@ -206,7 +219,7 @@ func TestFloorRebaselinesWhenTheLevelItselfChanges(t *testing.T) {
 // meter that renders that as "-inf dB, idle" invites the operator to spend an
 // evening adjusting a radio that was never being listened to.
 func TestVerdictNamesDigitalSilence(t *testing.T) {
-	got := verdict(0, 0, 0, 0)
+	got := verdict(0, 0, 0, 0, 0)
 	if !strings.Contains(got, "silence") {
 		t.Errorf("verdict for all-zero audio = %q, want it to name the silence", got)
 	}
@@ -227,7 +240,7 @@ func TestVerdictReportsClippingFirst(t *testing.T) {
 		}
 	}
 	peak, rms := measure(sq)
-	if got := verdict(peak, peak, rms, rms); !strings.Contains(got, "CLIPPING") {
+	if got := verdict(peak, peak, rms, rms, 0); !strings.Contains(got, "CLIPPING") {
 		t.Errorf("verdict for a full-scale square = %q, want CLIPPING", got)
 	}
 }
@@ -243,7 +256,7 @@ func TestVerdictSaysWhenTheLevelIsMostlyRumble(t *testing.T) {
 	raw := 32768 * math.Pow(10, -21.0/20)
 	inBand := 32768 * math.Pow(10, -54.0/20)
 
-	got := verdict(raw, inBand, inBand, inBand)
+	got := verdict(raw, inBand, inBand, inBand, 0)
 	if !strings.Contains(got, "rumble") {
 		t.Errorf("verdict for -21 dBFS at the converter and -54 in the band = %q; "+
 			"it must say the level is not where the modem can use it", got)
@@ -257,7 +270,7 @@ func TestVerdictSaysWhenTheLevelIsMostlyRumble(t *testing.T) {
 func TestVerdictIsQuietWhenThereIsNoRumble(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -27.0/20)
 	peak, rms := measure(noise(48000, sigma, 3))
-	if got := verdict(peak, peak, rms, rms); strings.Contains(got, "rumble") {
+	if got := verdict(peak, peak, rms, rms, 0); strings.Contains(got, "rumble") {
 		t.Errorf("clean hiss was reported as rumble: %q", got)
 	}
 }
@@ -270,7 +283,7 @@ func TestNearClippingIsJudgedOnTheConverterNotTheBand(t *testing.T) {
 	raw := 32768 * math.Pow(10, -3.0/20)
 	inBand := 32768 * math.Pow(10, -20.0/20) // comfortable, on its own
 
-	got := verdict(raw, inBand, inBand, inBand)
+	got := verdict(raw, inBand, inBand, inBand, 0)
 	if strings.Contains(got, "good") {
 		t.Errorf("verdict = %q for a converter 3 dB from full scale; the in-band "+
 			"level looks fine and the samples are nearly being destroyed", got)
@@ -286,7 +299,7 @@ func TestNearClippingIsJudgedOnTheConverterNotTheBand(t *testing.T) {
 // millimetre of travel: a scale that spends most of its width on levels nobody
 // will see makes the marker appear to teleport between verdicts.
 func TestGaugeCentresOnTheLevelToAimFor(t *testing.T) {
-	ideal := gauge(gaugeIdeal, gaugeIdeal, gaugeIdeal)
+	ideal := gauge(gaugeIdeal, gaugeIdeal)
 	i := strings.Index(ideal, "#")
 	body := ideal[strings.Index(ideal, "[")+1 : strings.Index(ideal, "]")]
 	centre := strings.Index(ideal, "[") + 1 + len(body)/2
@@ -296,22 +309,109 @@ func TestGaugeCentresOnTheLevelToAimFor(t *testing.T) {
 	}
 
 	// Too quiet goes left, near clipping goes right, and neither is centred.
-	quiet := strings.Index(gauge(-54, -54, -54), "#")
-	hot := strings.Index(gauge(-7, -7, -7), "#")
+	quiet := strings.Index(gauge(-54, gaugeIdeal), "#")
+	hot := strings.Index(gauge(-7, gaugeIdeal), "#")
 	if !(quiet < centre && centre < hot) {
 		t.Errorf("quiet at %d, ideal at %d, hot at %d: the line must run quiet "+
 			"to clipping left to right", quiet, centre, hot)
 	}
 }
 
-// A knob being turned reads as a span, not as a number that will not settle.
-func TestGaugeShowsRecentMovementAsASpan(t *testing.T) {
-	still := gauge(-30, -30, -30)
-	moving := gauge(-30, -48, -12)
-	if strings.Contains(still, "=") {
-		t.Errorf("a steady level drew a movement span: %s", still)
+// The middle of the line is a zone, not a point.
+//
+// The acceptable range is 49 dB wide, and a volume control that crosses ten
+// decibels in a millimetre of travel makes a single-cell target look like
+// something being missed rather than something that does not need hitting.
+func TestGaugeDrawsTheMiddleAsAZone(t *testing.T) {
+	g := gauge(gaugeIdeal, gaugeIdeal)
+	if n := strings.Count(g, "="); n < 5 {
+		t.Errorf("the zone is %d cells wide: %s\nit has to read as somewhere to "+
+			"land, not something to balance on", n, g)
 	}
-	if !strings.Contains(moving, "=") {
-		t.Errorf("a level that moved 36 dB in the last few seconds drew no span: %s", moving)
+	// Symmetric, because the two halves of the line are not the same scale and
+	// a band drawn in decibels comes out visibly lopsided.
+	body := g[strings.Index(g, "[")+1 : strings.Index(g, "]")]
+	first, last := strings.Index(body, "="), strings.LastIndex(body, "=")
+	mid := len(body) / 2
+	if lo, hi := mid-first, last-mid; lo != hi {
+		t.Errorf("zone runs %d cells below centre and %d above: %s", lo, hi, g)
+	}
+}
+
+// Setting a level against hiss alone is how a station ends up ten decibels too
+// hot. On these radios a received signal is louder than the hiss it replaces —
+// measured, hiss peaking at -13.4 dBFS and a signal at -0.7 on the same
+// receiver — so the number that has to clear the converter is the signal's,
+// and the meter has to say so once it has heard one.
+func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
+	// Hiss peaking near -23, so a signal at -15 is clearly above it. A signal
+	// arriving at the same level as the hiss cannot be told from it, and does
+	// not need to be: judging either gives the same answer.
+	sigma := 32768 * math.Pow(10, -35.0/20)
+	peak, rms := measure(noise(48000, sigma, 3))
+
+	// Nothing heard yet: approve the hiss, but say a signal will land higher.
+	quiet := verdict(peak, peak, rms, rms, 0)
+	if !strings.Contains(quiet, "signal will land higher") {
+		t.Errorf("with only hiss seen the verdict was %q; it must not let an "+
+			"operator believe the job is finished", quiet)
+	}
+
+	// A signal arrived at -1 dBFS, nearly full scale.
+	hot := verdict(peak, peak, rms, rms, 32768*math.Pow(10, -1.0/20))
+	if !strings.Contains(hot, "turn down") {
+		t.Errorf("a signal peaking at -1 dBFS drew %q, while the hiss it was set "+
+			"against looks perfectly fine", hot)
+	}
+
+	// ...and one that landed where it should.
+	good := verdict(peak, peak, rms, rms, 32768*math.Pow(10, -15.0/20))
+	if !strings.Contains(good, "good") {
+		t.Errorf("a signal peaking at -15 dBFS drew %q, want approval", good)
+	}
+}
+
+// "Centre the marker" has to be true of whatever the meter is showing.
+//
+// The centre is where a received signal belongs, -15 dBFS, but a signal lands
+// about 10 dB above the hiss it replaces — so an operator setting levels
+// against hiss should be aiming at -25, and a line centred on -15 leaves them
+// reading a marker that is correctly off-centre and asking why. That question
+// was asked, which is how this was found. The target moves to whichever of the
+// two is being looked at.
+func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
+	centreOf := func(g string) int {
+		body := g[strings.Index(g, "[")+1 : strings.Index(g, "]")]
+		return strings.Index(g, "[") + 1 + len(body)/2
+	}
+
+	// Hiss at its own target is centred...
+	hiss := gauge(hissTarget, hissTarget)
+	if got := strings.Index(hiss, "#"); got != centreOf(hiss) {
+		t.Errorf("hiss at its target %.0f dBFS sits at %d, not the centre %d: %s",
+			hissTarget, got, centreOf(hiss), hiss)
+	}
+	// ...and so is a signal at its own, which is 10 dB louder.
+	sig := gauge(gaugeIdeal, gaugeIdeal)
+	if got := strings.Index(sig, "#"); got != centreOf(sig) {
+		t.Errorf("a signal at its target %.0f dBFS is not centred: %s", gaugeIdeal, sig)
+	}
+	if hissTarget >= gaugeIdeal {
+		t.Errorf("hiss target %.0f is not below the signal target %.0f; a signal "+
+			"arrives above the hiss it replaces", hissTarget, gaugeIdeal)
+	}
+}
+
+// And the switch between the two only happens for something actually louder
+// than the hiss, not for the hiss's own variation.
+func TestSignalHeardNeedsMoreThanHissVariation(t *testing.T) {
+	sigma := 32768 * math.Pow(10, -35.0/20)
+	peak, rms := measure(noise(48000, sigma, 3))
+	if signalHeard(peak, peak, rms) {
+		t.Error("hiss was mistaken for a signal against itself")
+	}
+	loud := 32768 * math.Pow(10, -15.0/20)
+	if !signalHeard(loud, peak, rms) {
+		t.Error("a signal 20 dB over the floor was not recognised")
 	}
 }

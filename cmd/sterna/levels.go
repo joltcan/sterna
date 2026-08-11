@@ -73,6 +73,9 @@ func cmdLevels(args []string) error {
 	in := fs.String("in", "", "capture device (default: the one that looks like a radio)")
 	every := fs.Duration("interval", time.Second, "how often to print a reading")
 	plain := fs.Bool("plain", false, "one line per reading instead of a redrawn meter, for logging")
+	detail := fs.Bool("detail", false,
+		"show the converter peak, the noise floor and the crest factor as well. "+
+			"Useful when something is wrong and the verdict alone does not explain it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -99,11 +102,10 @@ func cmdLevels(args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "%s — judge by the in-band column, which is what the modem "+
-		"sees; peak is the whole converter. Aim for in-band near -15 dBFS, though "+
-		"anything from -6 to -55 decodes the same — that is the dashed part of the "+
-		"gauge, and landing anywhere in it is the whole job. Crest reads 10-13 dB "+
-		"for hiss and near 3 dB for a tone. Ctrl-C to stop.\n", dev)
+	fmt.Fprintf(os.Stderr, "%s — turn the radio's volume until the marker is centred. "+
+		"The number is what the modem hears, in dBFS. -detail adds the converter "+
+		"peak, floor and crest factor. The centre is where hiss belongs until a "+
+		"signal is heard, then where the signal belongs. Ctrl-C to stop.\n", dev)
 
 	tick := time.NewTicker(*every)
 	defer tick.Stop()
@@ -117,6 +119,11 @@ func cmdLevels(args []string) error {
 	// The last few seconds of in-band peaks, so a knob mid-turn reads as a
 	// spread on the gauge instead of a number that will not settle.
 	var recent []float64
+	// The loudest in-band peak in the last minute. A received signal is louder
+	// than the hiss it replaces on these radios, so this is the number that
+	// actually has to clear the converter — and setting levels against hiss
+	// alone is how a station ends up ten decibels too hot without being told.
+	var loudest []float64
 	// A rolling floor over recent intervals, so the quietest moments stand
 	// out from a channel that is busy part of the time -- and so that a knob
 	// turned mid-session does not leave the meter comparing against a radio
@@ -162,15 +169,43 @@ func cmdLevels(args []string) error {
 			if len(recent) > gaugeSpanIntervals {
 				recent = recent[1:]
 			}
+			loudest = append(loudest, bandPeak)
+			if len(loudest) > loudestWindow {
+				loudest = loudest[1:]
+			}
+			var heardPeak float64
+			for _, v := range loudest {
+				heardPeak = math.Max(heardPeak, v)
+			}
 			spanLo, spanHi := recent[0], recent[0]
 			for _, v := range recent {
 				spanLo, spanHi = math.Min(spanLo, v), math.Max(spanHi, v)
 			}
 
-			line := fmt.Sprintf("peak %s  in-band %s  floor %s dBFS  crest %s  %s  %s",
-				meterDB(peak), meterDB(bandPeak), meterDB(floor), crestDB(bandPeak, bandRMS),
-				gauge(dbfsOf(bandPeak), dbfsOf(spanLo), dbfsOf(spanHi)),
-				verdict(peak, bandPeak, floor, bandRMS))
+			// One number, one picture, one instruction. Everything else is
+			// diagnosis and lives behind -detail: an operator turning a knob
+			// needs to know where they are and which way to go, and a line
+			// with five figures on it makes them hunt for that. The figures
+			// that were there — converter peak, floor, crest — matter when
+			// something is wrong, and the verdict says so in words when it is.
+			// Point the gauge at whichever thing is being set. With a signal
+			// heard, the marker is that signal and the centre is where a
+			// signal belongs; with only hiss, both move down by the offset a
+			// signal will add.
+			mark, ideal := smoothed(recent), hissTarget
+			if signalHeard(heardPeak, bandPeak, floor) {
+				mark, ideal = heardPeak, gaugeIdeal
+			}
+			g := gauge(dbfsOf(mark), ideal)
+
+			line := fmt.Sprintf("%s dBFS  %s | %s", meterDB(mark), g,
+				verdict(peak, bandPeak, floor, bandRMS, heardPeak))
+			if *detail {
+				line = fmt.Sprintf("%s dBFS  peak %s  floor %s  crest %s  %s | %s",
+					meterDB(mark), meterDB(peak), meterDB(floor),
+					crestDB(bandPeak, bandRMS), g,
+					verdict(peak, bandPeak, floor, bandRMS, heardPeak))
+			}
 			if *plain {
 				fmt.Println(line)
 			} else {
@@ -254,9 +289,43 @@ func (f *floorTracker) observe(rms float64) float64 {
 // crestDB is the peak-to-RMS ratio, in dB. It is scale-free, which is the
 // point: it says what kind of waveform this is regardless of how loud it is,
 // and so it catches the case where the level is right but the source is wrong.
+// smoothed is the median of the last few readings, so the marker settles
+// rather than twitching. The reading itself is honest to its own interval;
+// what is smoothed is only where the marker is drawn, because a display that
+// jumps while a knob is being turned is harder to aim than one that lags
+// slightly.
+func smoothed(recent []float64) float64 {
+	if len(recent) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), recent...)
+	sort.Float64s(sorted)
+	return sorted[len(sorted)/2]
+}
+
+// signalHeard reports whether the loudest recent peak is something arriving
+// rather than the hiss's own variation.
+func signalHeard(heardPeak, bandPeak, floor float64) bool {
+	if heardPeak <= 0 || floor <= 0 {
+		return false
+	}
+	hd, pd, fd := dbfsOf(heardPeak), dbfsOf(bandPeak), dbfsOf(floor)
+	return hd > pd+3 && hd-fd > signalOverHiss
+}
+
 // gaugeSpanIntervals is how many readings the gauge's span remembers: long
 // enough to show a knob being turned, short enough to settle once it stops.
 const gaugeSpanIntervals = 5
+
+// loudestWindow is how far back the meter looks for the loudest thing it has
+// heard — a minute, so a transmission that went past while the operator was
+// reaching for the knob still counts.
+const loudestWindow = 60
+
+// signalOverHiss is how far above the floor a peak must sit to be a signal
+// rather than the hiss's own variation. Hiss peaks about 10-13 dB above its
+// own RMS, so anything beyond that is something else arriving.
+const signalOverHiss = 16.0
 
 // dbfsOf is the plain number, for callers that do their own formatting.
 func dbfsOf(v float64) float64 {
@@ -292,17 +361,17 @@ func crestDB(peak, rms float64) string {
 // room below the ideal and 9 above it — and that is deliberate. The scale
 // shows how much margin remains in each direction, not how many decibels have
 // been travelled, because margin is the thing being set.
-func gauge(now, recentLo, recentHi float64) string {
+func gauge(now, ideal float64) string {
 	const cells = 41 // odd, so there is a true centre
 	half := (cells - 1) / 2
 
 	at := func(db float64) int {
 		var i int
 		switch {
-		case db <= gaugeIdeal:
-			i = int(math.Round((db - gaugeWorksFrom) / (gaugeIdeal - gaugeWorksFrom) * float64(half)))
+		case db <= ideal:
+			i = int(math.Round((db - gaugeWorksFrom) / (ideal - gaugeWorksFrom) * float64(half)))
 		default:
-			i = half + int(math.Round((db-gaugeIdeal)/(gaugeWorksTo-gaugeIdeal)*float64(half)))
+			i = half + int(math.Round((db-ideal)/(gaugeWorksTo-ideal)*float64(half)))
 		}
 		return min(max(i, 0), cells-1)
 	}
@@ -311,12 +380,21 @@ func gauge(now, recentLo, recentHi float64) string {
 	for i := range out {
 		out[i] = '-'
 	}
-	out[half] = '|' // the ideal, visible even when the marker is elsewhere
-	if recentHi-recentLo > 1 {
-		for i := at(recentLo); i <= at(recentHi); i++ {
-			out[i] = '='
-		}
+	// A band, not a point. The acceptable range is 49 dB wide and the middle
+	// is not a target to balance on, so the cells within gaugeBandDB of the
+	// ideal are drawn as the zone they are. Without this a volume control that
+	// crosses ten decibels in a millimetre of travel looks like it is failing
+	// to hit something, when in fact anywhere in here is right.
+	//
+	// Symmetric in cells rather than in decibels, deliberately. The two halves
+	// of this line are not the same scale — there is 40 dB of room below the
+	// ideal and 9 above it — so a band drawn at a fixed number of decibels
+	// comes out three cells wide on one side and thirteen on the other, which
+	// reads as a mistake rather than as the asymmetry it is.
+	for i := max(half-gaugeBandCells, 0); i <= min(half+gaugeBandCells, cells-1); i++ {
+		out[i] = '='
 	}
+	out[half] = '|' // the ideal itself, visible even when the marker is elsewhere
 	out[at(now)] = '#'
 	return "quiet [" + string(out) + "] clip"
 }
@@ -328,9 +406,29 @@ const (
 	// everything by -78. The ends sit inside that with margin.
 	gaugeWorksFrom = -55.0
 	gaugeWorksTo   = -6.0
-	// gaugeIdeal is the middle of the line: comfortably clear of the
-	// converter and far above the point where resolution starts to matter.
+	// gaugeBandCells is how wide the "this is right" zone is drawn, either
+	// side of centre. Four cells is roughly 5 dB below the ideal and 2 above,
+	// both well inside the measured 49 dB window — wide enough that an
+	// operator stops chasing a single cell, narrow enough to still mean
+	// something.
+	gaugeBandCells = 4
+	// gaugeIdeal is where a received *signal* should land: comfortably clear
+	// of the converter and far above where resolution starts to matter.
 	gaugeIdeal = -15.0
+	// hissTarget is where idle hiss should sit so that a signal lands on
+	// gaugeIdeal. A signal arrives above the hiss it replaces — measured on
+	// one radio at 9.8 dB, hiss peaking at -13.4 dBFS and a signal at -0.7 —
+	// so aiming the hiss at the signal's target puts every signal ten
+	// decibels too hot.
+	//
+	// The centre of the line moves to whichever of the two the meter is
+	// currently looking at, so that "centre the marker" is literally the
+	// instruction in both cases rather than something to adjust by hand. An
+	// operator reading -25 against a line centred on -15 has to know the
+	// offset and apply it, which is exactly the arithmetic this display exists
+	// to remove — and they asked why -25 was not in the middle, which is how
+	// it was found.
+	hissTarget = gaugeIdeal - signalOverHiss
 )
 
 // verdict names what the numbers mean, because "-13 dBFS" is only actionable
@@ -347,7 +445,7 @@ const (
 // the audio gain cannot change signal-to-noise. Judging on peak also keeps the
 // advice honest about the only two things the knob can actually break, which
 // are clipping at the top and lost resolution at the bottom.
-func verdict(raw, peak, floor, rms float64) string {
+func verdict(raw, peak, floor, rms, heardPeak float64) string {
 	pd, fd, rawd := -99.0, -99.0, -99.0
 	if peak > 0 {
 		pd = 20 * math.Log10(peak/32768)
@@ -362,11 +460,15 @@ func verdict(raw, peak, floor, rms float64) string {
 	if peak > 0 && rms > 0 {
 		crest = 20 * math.Log10(peak/rms)
 	}
+	hd := -99.0
+	if heardPeak > 0 {
+		hd = 20 * math.Log10(heardPeak/32768)
+	}
 	switch {
 	case raw <= 0:
-		return "digital silence — wrong device, or the OS is denying microphone access"
+		return "digital silence — wrong device, or microphone access denied"
 	case rawd > -1:
-		return "CLIPPING — the one setting that actually costs frames"
+		return "CLIPPING — turn down"
 	case rawd > -6:
 		// Judged on the converter, not the band, and ahead of the rumble note:
 		// clipping happens at the converter before any filtering, so an
@@ -374,21 +476,33 @@ func verdict(raw, peak, floor, rms float64) string {
 		// explanation of where the level went. A reading of peak -6.7 with
 		// in-band -8.1 was called "good" until this used the right one of the
 		// two.
-		return "close to clipping — a few dB down for safety"
+		return "close to clipping — a few dB down"
 	case rawd-pd > 12:
-		return fmt.Sprintf("%.0f dB of this is rumble below the band — the modem only "+
-			"sees %.0f dBFS", rawd-pd, pd)
+		return fmt.Sprintf("%.0f dB of this is rumble below the band", rawd-pd)
 	case peak <= 0:
-		return "nothing in the band at all, though the converter is hearing something"
+		return "nothing in the band, though the converter hears something"
 	case crest < 6:
-		return "a tone, not hiss — open the squelch; this level means nothing yet"
+		return "a tone, not hiss — open the squelch"
 	case pd-fd > 20:
 		return fmt.Sprintf("signal %.0f dB over the floor", pd-fd)
+	case hd > pd+3 && hd-fd > signalOverHiss:
+		// Something louder than hiss has been heard in the last minute, and
+		// that is the level that has to clear the converter. Judge on it.
+		switch {
+		case hd > -6:
+			return fmt.Sprintf("signal peaked %.0f dBFS — turn down %.0f dB",
+				hd, hd-gaugeIdeal)
+		case hd < -45:
+			return fmt.Sprintf("signal peaked %.0f dBFS — turn up %.0f dB",
+				hd, gaugeIdeal-hd)
+		default:
+			return fmt.Sprintf("good — signal peaked %.0f dBFS", hd)
+		}
 	case pd > -55:
-		return "good — leave it here"
+		return "hiss only — a signal will land higher"
 	case pd > -70:
-		return "quiet, and still decoding, but nearly out of room"
+		return "quiet, but still decoding"
 	default:
-		return "too quiet — turn the radio up, or check it is connected"
+		return "too quiet — turn up"
 	}
 }
