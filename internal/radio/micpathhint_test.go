@@ -100,3 +100,97 @@ func TestRepeatedPayloadDeathsSuggestTheMicProfile(t *testing.T) {
 		}
 	}
 }
+
+// A device that starts but never delivers a chunk is a wedged interface, not a
+// quiet channel, and the read loop cannot tell them apart — it blocks forever.
+// The watchdog turns that silence into a message an operator can act on. Seen
+// on the bench when a hard-killed process left an AIOC stuck until it was
+// physically re-plugged; without this the station sat at "radio ready" with no
+// further output and no clue why.
+func TestSilentCaptureIsReportedNotHungForever(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	m := &namedModem{name: "sterna-ofdm-anyradio/QPSK-1/2", rx: &deafRx{}}
+	cfg := DefaultConfig()
+	cfg.BusyThreshold = 1
+	// silentDevice never sends a chunk, which is exactly the wedged case.
+	r := New(cfg, silentDevice{}, &recordingKeyer{}, m, nil)
+	r.SetLogger(log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(captureDeadline + 3*time.Second)
+	for !bytes.Contains(buf.Bytes(), []byte("not delivering samples")) &&
+		!bytes.Contains(buf.Bytes(), []byte("no audio from the capture device")) &&
+		time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	_ = r.Close()
+
+	if !bytes.Contains(buf.Bytes(), []byte("no audio from the capture device")) {
+		t.Errorf("a capture that delivered nothing was not reported within %v; "+
+			"the station would sit silent forever\nlog: %s",
+			captureDeadline+3*time.Second, buf.String())
+	}
+}
+
+// silentDevice opens cleanly and then delivers nothing, ever.
+type silentDevice struct{}
+
+func (silentDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	ch := make(chan []int16)
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch, nil
+}
+func (silentDevice) Play([]int16) error { return nil }
+func (silentDevice) Close() error       { return nil }
+func (silentDevice) String() string     { return "silent" }
+
+// A reply must transmit into the gap its own trigger created, not wait for
+// carrier sense to agree the gap exists.
+//
+// The busy channel is constructed from the squelch's own safety rule: before
+// the floor has been measured, Busy() is true — the deliberate fail-closed
+// direction — and a device that never delivers audio keeps it that way for
+// the whole test. Send must refuse to transmit into it; SendReply must go
+// anyway, because the frame it answers is itself proof the channel just went
+// quiet.
+func TestSendReplySkipsCarrierSenseAndSendWaits(t *testing.T) {
+	// The exemption is opt-in until the interleaved on-air rerun settles
+	// whether it helps; this test covers the mechanism, so opt in.
+	t.Setenv("STERNA_REPLY_CS", "go")
+	m := &namedModem{name: "sterna-ofdm-anyradio/QPSK-1/2", rx: &deafRx{}}
+	dev := &recordingDevice{}
+	r := New(DefaultConfig(), dev, &recordingKeyer{}, m, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close() //nolint:errcheck
+
+	if !r.Busy() {
+		t.Fatal("an unmeasured channel must read busy; the interlock fails open")
+	}
+
+	sctx, scancel := context.WithTimeout(ctx, 700*time.Millisecond)
+	defer scancel()
+	if err := r.Send(sctx, []byte("data")); err == nil {
+		t.Fatal("Send transmitted into a busy channel; carrier sense is the interlock")
+	}
+	if got := dev.plays.Load(); got != 0 {
+		t.Fatalf("Send played %d transmissions while busy", got)
+	}
+	if err := r.SendReply(ctx, []byte("ack")); err != nil {
+		t.Fatalf("SendReply on a busy channel: %v — a reply answers a transmission "+
+			"that just ended and must not wait", err)
+	}
+	if got := dev.plays.Load(); got != 1 {
+		t.Fatalf("SendReply produced %d transmissions, want exactly 1", got)
+	}
+}

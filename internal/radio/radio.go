@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,14 @@ type Config struct {
 	TXDelay time.Duration
 	// TXTail is a short delay after the audio ends, before unkeying.
 	TXTail time.Duration
+	// TXGainDB scales the transmitted audio, in decibels. Zero is the
+	// waveform's own conservative amplitude, -8 dBFS peak, chosen so the test
+	// harness's mixers never clip. A real radio's microphone input has its own
+	// limiter and typically wants more drive than that — and on narrow FM,
+	// where deviation is halved, the difference between "conservative" and
+	// "decodable at the far end" was measured to be the whole link. Positive
+	// values are clamped where they would clip the samples themselves.
+	TXGainDB float64
 	// InterFrameGap separates frames sent in one transmission.
 	//
 	// It has to clear two different things, and the second is much the larger.
@@ -189,9 +198,41 @@ func (r *Radio) Start(ctx context.Context) error {
 	// A run of frames whose header decoded and whose payload did not, with no
 	// successful frame in between. See payloadDeathsBeforeHint.
 	deadRun, hinted := 0, false
+
+	// A capture that never delivers a chunk is a wedged device, not a quiet
+	// channel, and the two are indistinguishable from inside the read loop —
+	// which simply blocks forever. It happens: an audio interface left
+	// half-open by a killed process accepts AudioQueueStart, returns no error,
+	// and then never fires a callback, so the modem sits at "radio ready" and
+	// never reaches "modem running". Seen on the bench after a hard-killed
+	// process left an AIOC stuck until it was physically re-plugged.
+	//
+	// So: if nothing has arrived within captureDeadline of starting, say so
+	// loudly and once. The station is dead either way; the difference is
+	// whether the operator is told to re-seat the interface or left watching a
+	// log that stopped.
+	firstChunk := make(chan struct{})
+	go func() {
+		select {
+		case <-firstChunk:
+		case <-ctx.Done():
+		case <-time.After(captureDeadline):
+			r.log.Error("no audio from the capture device within "+
+				captureDeadline.String()+" of starting — the interface is not "+
+				"delivering samples. It is usually a device left half-open by a "+
+				"previous process; re-seat the USB interface or restart the machine",
+				"device", r.dev.String())
+		}
+	}()
+
 	go func() {
 		defer close(r.frames)
+		gotFirst := false
 		for chunk := range stream {
+			if !gotFirst {
+				gotFirst = true
+				close(firstChunk)
+			}
 			// Ignore audio captured while we are transmitting: on many
 			// interfaces our own signal leaks back into the capture side, and
 			// decoding our own frames would confuse the link layer.
@@ -364,6 +405,45 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 // gap read as one long burst and only the first is decoded; a gap comfortably
 // longer than the demodulator's own gap-closing window keeps them separate.
 func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
+	return r.sendBatch(ctx, payloads, false)
+}
+
+// SendReply transmits a frame that answers one we just decoded, skipping
+// carrier sense.
+//
+// This is the reply-slot rule half-duplex protocols have always had (AX.25
+// answers inside the poll slot for the same reason): the far station's
+// transmission just ended, so the channel has demonstrably this moment gone
+// quiet, and no third station's carrier sense would have admitted them into
+// that gap either. Meanwhile our own receiver is at its least trustworthy —
+// FM capture just quieted its hiss, the measured floor is mid-recovery, and
+// waiting on it was measured to hold answers past the caller's 4-second
+// acknowledgement timeout, turning every session into a retry storm between
+// two stations each politely yielding to a phantom.
+//
+// Every other interlock still applies: monitor mode, the transmit-time cap,
+// the PTT guard. Only the carrier-sense wait is exempt, and only a frame
+// that is genuinely an immediate answer may come through here.
+func (r *Radio) SendReply(ctx context.Context, payload []byte) error {
+	if r.cfg.Monitor {
+		return ErrMonitorOnly
+	}
+	// Off unless asked for. The first on-air A/B (three runs per arm,
+	// 2026-08-10) measured the exemption completing transfers at a sixth of
+	// the control's rate — plausibly answering before the far radio finishes
+	// its own TX-to-RX turnaround, trading a phantom wait for real retries —
+	// but the arms ran sequentially while the far station's transmit audio
+	// was quietly failing — its carrier arrived unmodulated from mid-matrix
+	// on — so config was confounded with time. Until an interleaved rerun
+	// separates them,
+	// the historical behaviour stays the default and the exemption is opt-in.
+	if os.Getenv("STERNA_REPLY_CS") == "go" {
+		return r.sendBatch(ctx, [][]byte{payload}, true)
+	}
+	return r.sendBatch(ctx, [][]byte{payload}, false)
+}
+
+func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) error {
 	if len(payloads) == 0 {
 		return nil
 	}
@@ -392,8 +472,10 @@ func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
 			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
-	if err := r.waitForClearChannel(ctx); err != nil {
-		return err
+	if !reply {
+		if err := r.waitForClearChannel(ctx); err != nil {
+			return err
+		}
 	}
 
 	r.mu.Lock()
@@ -428,7 +510,30 @@ func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
 	}
 	r.log.Debug("transmitting", "frames", len(payloads), "bytes", total,
 		"airtime", d.Round(time.Millisecond))
-	return r.dev.Play(samples)
+	return r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
+}
+
+// applyTXGain scales samples by a decibel figure, saturating rather than
+// wrapping: a sample pushed past full scale becomes full scale, which on a
+// transmit path feeding an FM limiter is the honest behaviour — the limiter
+// was going to do the same thing with worse manners.
+func applyTXGain(samples []int16, db float64) []int16 {
+	if db == 0 {
+		return samples
+	}
+	g := math.Pow(10, db/20)
+	out := make([]int16, len(samples))
+	for i, s := range samples {
+		v := float64(s) * g
+		switch {
+		case v > 32767:
+			v = 32767
+		case v < -32768:
+			v = -32768
+		}
+		out[i] = int16(v)
+	}
+	return out
 }
 
 // modeLadder is the optional modem capability behind TxMode/StepDown/StepUp.
@@ -460,6 +565,12 @@ type modeLadder interface {
 // decoded but whose payload did not. Without it those deaths are silence —
 // Process returns nothing and nothing counts — and silence on a bench reads
 // as "no frame was ever sent" when the truth is "every frame died".
+// captureDeadline is how long a started capture may deliver nothing before it
+// is declared wedged. Long enough that a slow device is not maligned, short
+// enough that an operator is not left guessing — a healthy card delivers its
+// first chunk in one ChunkSamples' worth of time, about 100 ms.
+const captureDeadline = 5 * time.Second
+
 // payloadDeathsBeforeHint is how many consecutive header-good, payload-dead
 // frames it takes before the radio volunteers a diagnosis.
 //
@@ -626,6 +737,18 @@ func (r *Radio) MaxBatch(sizes []int) int {
 // shared channel, so this is deliberately not optional.
 func (r *Radio) waitForClearChannel(ctx context.Context) error {
 	deadline := time.Now().Add(30 * time.Second)
+	started := time.Now()
+	defer func() {
+		// A held transmission is invisible in the log and looks like anything
+		// else — a slow device, a wedged driver, a dead radio. A day was spent
+		// on exactly those theories while every "stall" was this loop politely
+		// waiting out a channel it believed was busy. Waits worth noticing get
+		// a line saying what they were.
+		if d := time.Since(started); d > time.Second {
+			r.log.Info("carrier sense held this transmission",
+				"waited", d.Round(100*time.Millisecond))
+		}
+	}()
 	for {
 		if !r.Busy() {
 			// This draw only randomises a backoff so two stations do not collide
