@@ -56,6 +56,7 @@ var commands = []command{
 	{"connect", "chat or send a file through a running modem, over the TNC interface", cmdConnect},
 	{"ptt-test", "key the transmitter briefly to verify PTT wiring", cmdPTTTest},
 	{"rig", "read frequency, mode and signal level from rigctld", cmdRig},
+	{"eval", "measure the modem against the simulated channel and ratchet against a baseline", cmdEval},
 	{"bench", "measure decode performance on this machine, no hardware needed", cmdBench},
 	{"selftest", "modulate and demodulate in software, no hardware needed", cmdSelftest},
 	{"version", "print the version", cmdVersion},
@@ -137,6 +138,7 @@ type radioFlags struct {
 	rigAddr     string
 	rigStrict   bool
 	txDelay     time.Duration
+	txGainDB    float64
 	maxTransmit time.Duration
 	record      string
 	waveform    string
@@ -172,6 +174,12 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// four-frame group. A station that knows its radio should trim it. Paying
 	// that by default is the same trade as the anyradio profile — a default
 	// that works everywhere beats a faster one that silently does not.
+	fs.Float64Var(&r.txGainDB, "txgain", 0,
+		"transmit audio gain in dB. 0 is a conservative -8 dBFS peak; a radio's "+
+			"microphone input has its own limiter and often wants +6 or more, "+
+			"especially on narrow FM where deviation is halved. Too much engages "+
+			"the radio's limiter and distorts — if raising this stops helping, "+
+			"come back down")
 	fs.DurationVar(&r.txDelay, "txdelay", 500*time.Millisecond,
 		"delay between keying the transmitter and sending audio. Cheap handhelds "+
 			"need several hundred milliseconds; too little takes the front off every "+
@@ -228,15 +236,15 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// attenuation — a coupling network's high-pass corner spreads group delay
 	// past the cyclic prefix — so it is not something a stronger signal fixes.
 	//
-	// It costs 16% against the dataport profile on hardware that could have
+	// It costs 31% against the dataport profile on hardware that could have
 	// carried it, which is the price of a default that works everywhere. A
 	// station with a data port can still ask for dataport or dataport-wide.
 	fs.StringVar(&r.ofdmProfile, "profile", ofdm.AnyRadio.Name(),
 		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
-			"anyradio spans 1.0-3.0 kHz and is the default because it is the one that works "+
+			"anyradio spans 1.0-2.7 kHz and is the default because it is the one that works "+
 			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
 			"spans 0.4-2.7 kHz "+
-			"and is about 16% faster, but only on a data port: on a microphone path its "+
+			"and is about 39% faster, but only on a data port: on a microphone path its "+
 			"lowest carriers sit where the coupling network disperses them past the cyclic "+
 			"prefix, and it decoded 0 frames of 4 over the air where anyradio decoded 4. "+
 			"dataport-wide spans 0.4-5.3 kHz and needs the data port (the 9600 pin on the six-pin "+
@@ -388,6 +396,7 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 
 	cfg := radio.DefaultConfig()
 	cfg.TXDelay = r.txDelay
+	cfg.TXGainDB = r.txGainDB
 	cfg.MaxTransmit = r.maxTransmit
 	cfg.Monitor = r.monitor
 	if r.monitor {
@@ -616,6 +625,25 @@ func reportLevel(ctx context.Context, logger *slog.Logger, r *radio.Radio) {
 
 // cmdDevices answers "what do I type after -in and -out" without making the
 // operator provoke a startup error to find out.
+// deviceVolume annotates a device line with its own volume, addressed by name
+// and never by making it the default. Input is the receive gain, output the
+// transmit gain. Silent when the platform cannot report it or the device has
+// no software control — a fixed-gain interface is common and not worth a note.
+func deviceVolume(name, kind string) string {
+	in, out, ok := audio.DeviceVolumes(name)
+	if !ok {
+		return ""
+	}
+	v := out
+	if kind == "capture" {
+		v = in
+	}
+	if v < 0 {
+		return "   (no software volume control)"
+	}
+	return fmt.Sprintf("   volume %.0f%%", v*100)
+}
+
 func cmdDevices(args []string) error {
 	fs := flag.NewFlagSet("devices", flag.ExitOnError)
 	if err := fs.Parse(args); err != nil {
@@ -629,7 +657,7 @@ func cmdDevices(args []string) error {
 				return
 			}
 			for i, n := range names {
-				fmt.Printf("  %d  %s\n", i, n)
+				fmt.Printf("  %d  %s%s\n", i, n, deviceVolume(n, kind))
 			}
 		}
 		printDevices("capture", "-in", capture)

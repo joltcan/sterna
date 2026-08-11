@@ -115,6 +115,51 @@ is how you confirm a build that arrived on a USB stick is the one you meant:
 ./sterna version
 ```
 
+## What a default station runs
+
+`sterna run` needs a callsign and a PTT setting. Everything else defaults to
+what works on the commonest hardware there is — somebody's handheld with a USB
+interface on its speaker and microphone jacks.
+
+| Flag | Default | Why |
+|---|---|---|
+| `-waveform` | `ofdm` | The real waveform. `fsk1200` is a bring-up tool at roughly a tenth the throughput, and defaulting to it meant everyone who did not read the flags got the slow one. |
+| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. |
+| `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Chosen by measurement: mean goodput 592 bit/s at the old `QPSK-1/2` ceiling against 1350 here. |
+| `-adapt` | on | Walks the mode ladder on retry statistics. |
+| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. |
+| `-txdelay` | `500ms` | Cheap handhelds are slow to key. Too little takes the front off every burst and *nothing* decodes — not even the header. Trim it if you know your radio. |
+
+**Both ends must run the same profile.** It is not negotiated and cannot be: a
+receiver matched-filters a sync symbol built from its own carriers, so it
+cannot reach a foreign profile's header at all. A mismatch is a dead link
+rather than a slow one — though a station that hears one will now say so, and
+name the profile it heard.
+
+### Measuring a change
+
+The waveform is expected to change and there is no fixed performance target, so
+the rule is a ratchet rather than a threshold: **nothing may get worse without
+somebody saying so.**
+
+```bash
+sterna eval -check
+```
+
+runs the modem against the simulated channel — no sound card, no radio,
+deterministic given a seed — sweeps signal-to-noise across the mode ladder, and
+compares the result against `eval/baselines.json`, exiting non-zero on a
+regression. `-accept` records a new baseline once a change has been shown to
+improve things; `-note` says what was being tried, and lands in the saved
+results next to the numbers.
+
+Every point is run across several seeds and the **median** is compared, because
+a single sample cannot tell a change from noise. That lesson was learned the
+expensive way on the air, where the same configuration measured anywhere from
+18 to 67 bytes per second with nothing altered between runs.
+
+`docs/DEAD-ENDS.md` records what has already been tried and did not work.
+
 ## Hardware
 
 PTT is configured with one flag. The right value depends on the interface:
