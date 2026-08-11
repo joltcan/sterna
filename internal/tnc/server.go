@@ -72,6 +72,9 @@ type Session interface {
 	Outbound() int
 	State() arq.State
 	Events() <-chan arq.Event
+	// Heard reports the stations the receiver has decoded frames from, most
+	// recently heard first. Purely observational — see the HEARD command.
+	Heard() []arq.HeardStation
 }
 
 // Server exposes a Session over the TNC dialect.
@@ -201,6 +204,20 @@ func parseBandwidth(tok string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// formatAge renders how long ago something happened, for the HEARD reply.
+// Whole seconds only — sub-second precision on a channel where one frame
+// lasts longer than a second would be false precision — and Go's own duration
+// spelling ("1m30s"), because it is compact and contains no whitespace, which
+// matters on a socket whose clients split fields on it.
+func formatAge(d time.Duration) string {
+	if d < 0 {
+		// A clock stepped backwards between recording and reporting. "Heard
+		// in the future" helps nobody; "just now" is the honest rounding.
+		d = 0
+	}
+	return d.Truncate(time.Second).String()
 }
 
 // tuneKeepAlive asks the kernel to notice a peer that vanished without closing
@@ -531,6 +548,25 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 
 	case "BUFFER":
 		s.reply(fmt.Sprintf("BUFFER %d", s.sess.Outbound()))
+
+	case "HEARD":
+		// A sterna extension: no VARA modem answers it, so no existing client
+		// sends it and nothing breaks by it existing. It is a query in the
+		// BUFFER mould — a count line first, then one line per station — so a
+		// reader always knows how many entry lines follow even with
+		// notifications interleaved between them. Times are rendered as ages,
+		// not timestamps: the dialect has no date vocabulary, and an age is
+		// true regardless of whose clock or timezone reads it.
+		stations := s.sess.Heard()
+		now := time.Now()
+		s.reply(fmt.Sprintf("HEARD %d", len(stations)))
+		for _, st := range stations {
+			// The callsign came off the air, but wire.Decode has already
+			// refused whitespace and control characters in it — the same
+			// guarantee the CQFRAME notification relies on.
+			s.reply(fmt.Sprintf("HEARD %s %s %s %d",
+				st.Call, formatAge(now.Sub(st.Last)), formatAge(now.Sub(st.First)), st.Frames))
+		}
 
 	default:
 		// Bandwidth commands are spelled BW2300, BW500 and so on, with no

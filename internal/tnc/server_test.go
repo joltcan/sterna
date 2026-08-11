@@ -29,6 +29,7 @@ type fakeSession struct {
 	state       arq.State
 	events      chan arq.Event
 	cqHold      chan struct{}
+	heard       []arq.HeardStation
 }
 
 func newFakeSession() *fakeSession {
@@ -108,6 +109,18 @@ func (f *fakeSession) holdCQ(on bool) {
 // emit pushes an event as the link layer would.
 func (f *fakeSession) emit(ev arq.Event) { f.events <- ev }
 func (f *fakeSession) Outbound() int     { return 0 }
+func (f *fakeSession) Heard() []arq.HeardStation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]arq.HeardStation(nil), f.heard...)
+}
+
+// setHeard primes what the fake link layer claims to have heard.
+func (f *fakeSession) setHeard(stations []arq.HeardStation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.heard = stations
+}
 func (f *fakeSession) State() arq.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()

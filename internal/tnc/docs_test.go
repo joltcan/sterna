@@ -14,7 +14,7 @@ import (
 // the tests below can check the claim from both directions.
 var SupportedCommands = []string{
 	"MYCALL", "LISTEN", "CONNECT", "DISCONNECT", "ABORT",
-	"BUFFER", "VERSION", "CLEANTXBUFFER",
+	"BUFFER", "VERSION", "CLEANTXBUFFER", "HEARD",
 	"PUBLIC", "CHAT", "CWID", "CQFRAME", "COMPRESSION",
 	"P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD",
 	"BW500", "BW2300", "BW2750",

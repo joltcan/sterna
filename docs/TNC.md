@@ -33,6 +33,7 @@ advertised as one.
 | `DISCONNECT` | Close the session, letting queued data drain first. |
 | `ABORT` | Drop the session immediately — queue discarded, nothing transmitted, far end left to time out. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
+| `HEARD` | Query, and a **sterna extension** — not part of the VARA dialect, so no existing client sends it. Replies `HEARD <n>`, then one line per station heard: see [the heard list](#the-heard-list-sterna-extension). |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
@@ -77,6 +78,48 @@ implemented in both directions.
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
 
 Hearing another station's call produces the `CQFRAME` notification below.
+
+### The heard list (sterna extension)
+
+`HEARD` is not VARA dialect: no VARA modem answers it and no existing client
+sends it, which is exactly why it is safe to add. It queries a passive
+registry of every station the receiver has decoded a frame from — including
+frames addressed to other stations, and bare identification frames that name
+nobody — so an operator can ask "who is on this channel" without transmitting
+anything to find out.
+
+The reply is a count line, then one line per station, most recently heard
+first:
+
+- `HEARD <n>` — how many entry lines follow. An empty list answers `HEARD 0`
+  and nothing else.
+- `HEARD <call> <last> <first> <frames>` — the callsign, how long ago its
+  last frame was decoded, how long ago its first was, and how many of its
+  frames have been decoded in total. For example, `HEARD SM0XYZ 1m30s 12m0s 47`
+  is a station heard ninety seconds ago, first heard twelve minutes ago, with
+  47 frames decoded since. Times are **ages, not timestamps**: the dialect has
+  no date vocabulary, and an age is true regardless of whose clock reads it.
+
+What the list deliberately does not contain:
+
+- **This station's own callsigns.** The registry observes the receive path
+  only; hearing yourself means audio is leaking back into the capture device,
+  which is a fault to fix, not a contact to list.
+- **Frames that failed to decode.** A bad decode must be silent, never wrong;
+  undecodable traffic raises `BUSY`, nothing more.
+- **Attribution guessed from session state.** Data and acknowledgement frames
+  carry no callsign on the wire and are not counted against the current peer —
+  the peer's connect, identification and teardown frames put it in the list
+  regardless, so the count understates an active peer rather than ever
+  guessing.
+
+The registry holds the **64 most recently heard stations** and evicts the
+least recently heard: callsigns arrive off the air, chosen by other stations,
+so an unbounded list would be memory anyone on frequency can allocate. It
+lives in memory only and starts empty on every run.
+
+`HEARD` transmits nothing and is answered in monitor mode on the same terms as
+any other query.
 
 ### Accepted but not acted on
 
