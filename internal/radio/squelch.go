@@ -2,6 +2,7 @@ package radio
 
 import (
 	"math"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -44,6 +45,10 @@ type squelch struct {
 
 	marginDB float64
 	minFloor float64
+	// freezeOnQuieting keeps FM-capture quieting out of the floor estimate.
+	// A toggle only while the on-air A/B decides whether it earns its keep;
+	// the off position is the historical behaviour.
+	freezeOnQuieting bool
 }
 
 const (
@@ -102,6 +107,10 @@ func newSquelch() *squelch {
 		cap:      squelchWindow,
 		marginDB: squelchMarginDB,
 		minFloor: squelchAbsoluteMin,
+		// Off unless asked for, same reasoning and same confounded A/B as the
+		// reply exemption in radio.go: the freeze-on arms completed nothing,
+		// but they also ran last on the weakest batteries.
+		freezeOnQuieting: os.Getenv("STERNA_FLOOR_FREEZE") == "on",
 	}
 }
 
@@ -124,6 +133,23 @@ func (s *squelch) observe(level float64) {
 		}
 	} else {
 		s.awayRun = 0
+	}
+
+	// A reading far BELOW the floor is FM capture quieting: a station is
+	// transmitting and the receiver has swapped its hiss for their carrier's
+	// silence. It says nothing about what this channel's quiet sounds like,
+	// and feeding it to a floor computed as a low percentile drags the floor
+	// down for the whole window — after which the returning hiss reads as a
+	// busy channel, and every transmission this station wants to make waits
+	// out a phantom. Measured live: seven carrier-sense holds up to 4.4 s on
+	// a caller whose partner was transmitting nothing at all.
+	//
+	// So quieting is kept out of the reservoir. The re-baseline above still
+	// runs — a channel that genuinely goes quiet and stays quiet is adopted
+	// after squelchRebaseline readings — so a real drop in the floor is
+	// followed, just not a transient one.
+	if s.freezeOnQuieting && s.ready && level < s.floor/squelchAwayRatio {
+		return
 	}
 
 	s.samples = append(s.samples, level)
