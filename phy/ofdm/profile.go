@@ -174,30 +174,29 @@ var (
 	// channel simulator predicted exactly this in simulation the same day
 	// (channel.PassbandLowHz), before anything was put on the air.
 	//
-	// 1031 Hz clears the corner at the bottom.
+	// 1031 Hz clears the corner at the bottom, and 2672 Hz is where it stops
+	// at the top — which was tried the other way and measured.
 	//
-	// The top is 3000 Hz, which is a voice path's own upper corner rather
-	// than an inheritance. It was 2672 Hz at first for no better reason than
-	// that narrow stops there, and since this is the default profile that
-	// borrowed number was costing every station 19% of its carriers. The
-	// pilot congruence allows 57, 64 and 71 above carLo 22; measured through
-	// a modelled microphone path at both ends, 64 decodes 8 of 8 at every
-	// mode tried and on a data port too, while 71 falls to 6 of 8 at
-	// QAM64-3/4. 64 also holds 8 of 8 with the path's top corner pulled down
-	// to 2600 Hz, and only slips at 2400 on the topmost mode, where rate
-	// control steps down anyway.
+	// The pilot congruence allows 57, 64 and 71 above carLo 22, and 64 puts the
+	// top carrier at exactly 3000 Hz, a voice path's own upper corner. In the
+	// simulator that looked free: through a modelled microphone path at both
+	// ends, 64 decoded 8 of 8 at every mode and held 8 of 8 with the path's top
+	// pulled down to 2600 Hz. It promised 43 carriers against 36, a fifth more
+	// throughput, and the default profile is the one that most wants it.
 	//
-	// 43 carriers against narrow's 50 leaves the default 16% behind narrow
-	// rather than 31%, while still occupying less audio bandwidth than narrow
-	// does — 1.97 kHz against 2.30. The in-band signal-to-noise advantage
-	// falls from 11.53 to 10.76 dB, which is the honest price of the extra
-	// seven carriers.
+	// On the air it cost half the link. Two handhelds both set to narrow FM —
+	// which is what a 12.5 kHz channel plan requires and therefore what most
+	// of Region 1 will run — moved 18 bytes/s with the top at 3000 Hz and 33
+	// with it back at 2672. Narrow FM filters the audio at both ends, on
+	// transmit and again on receive, and the carriers above about 2.7 kHz do
+	// not survive four passes of it.
 	//
-	// Software pre-emphasis was tried first and does not work, which is
-	// worth recording so nobody tries it again: transmitting a spectrum
-	// tilted 15.8 dB the other way changed the received tilt by 0.2 dB. The
-	// radio's mic path imposes its own response whatever it is fed.
-	AnyRadio = newProfile("anyradio", 22, 64, "NARROW")
+	// The simulator was not wrong about dispersion, it was silent about
+	// narrowband FM's own audio filtering, which it does not model at either
+	// end. Worth remembering the next time it says a widening is free: it has
+	// now understated severity twice, once for the microphone path and once
+	// here.
+	AnyRadio = newProfile("anyradio", 22, 57, "NARROW")
 )
 
 // newProfile builds a layout and everything derived from it. It panics on an
