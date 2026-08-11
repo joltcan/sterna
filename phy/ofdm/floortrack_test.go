@@ -129,3 +129,64 @@ func TestLongFrameAfterShortQuietDecodes(t *testing.T) {
 		"none byte-exact; the floor tracker has learned from the burst again",
 		len(burst), lead, len(frames))
 }
+
+// A genuinely quieter channel is still believed fast — but per call the fall
+// is capped, so a couple of glitch blocks that survive the plausibility
+// screen dent the floor 6 dB instead of collapsing it. The dent heals in
+// seconds; the collapse took the deaf-recovery path a minute and a half.
+func TestFloorFallsQuicklyButNotInOneStep(t *testing.T) {
+	r := newReceiver(DataPort)
+	r.learned = true
+	r.floor = 300.0
+
+	// Twenty plausible near-silent blocks among ordinary noise: enough to
+	// put the quiet percentile inside them.
+	mixed := make([]float64, 45)
+	for i := range mixed {
+		if i < 20 {
+			mixed[i] = 1.0
+		} else {
+			mixed[i] = 341.0
+		}
+	}
+	r.trackFloor(mixed)
+	if want := 300.0 / floorFallMax; r.floor != want {
+		t.Fatalf("one call dropped the floor from 300 to %g, want the fall capped at %g", r.floor, want)
+	}
+	for i := 0; i < 6; i++ {
+		r.trackFloor(mixed)
+	}
+	if r.floor > 1.01 {
+		t.Fatalf("after seven calls of genuine quiet the floor is %g; capping the fall must not stop it from arriving", r.floor)
+	}
+}
+
+// Glitch blocks that persist in the window — a frozen scan point retains
+// them for as long as a pending burst grows — must not walk the floor down
+// call after call. The fall cap alone only slows that walk; refusing to
+// learn from implausibly quiet blocks stops it. One 100 ms dropout is
+// eighteen such blocks, and the floor collapse it caused on the bench turned
+// the channel's own noise into an eternal pending burst.
+func TestPersistentGlitchBlocksCannotWalkTheFloorDown(t *testing.T) {
+	r := newReceiver(DataPort)
+	r.learned = true
+	r.floor = 300.0
+
+	// Eighteen retained ringing blocks far below any physical capture floor,
+	// among ordinary channel noise — sorted, as trackFloor receives it.
+	mixed := make([]float64, 45)
+	for i := range mixed {
+		if i < 18 {
+			mixed[i] = 0.001
+		} else {
+			mixed[i] = 341.0
+		}
+	}
+	for call := 0; call < 40; call++ {
+		r.trackFloor(mixed)
+	}
+	if r.floor < 100 {
+		t.Fatalf("forty windows of retained glitch blocks walked the floor from 300 to %g; "+
+			"the tracker is learning from blocks nothing physical can produce", r.floor)
+	}
+}

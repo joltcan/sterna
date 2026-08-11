@@ -81,6 +81,7 @@ type Rx struct {
 	mer       []float64 // per-carrier MER in dB
 	snrDB     float64
 	floor     float64 // tracked noise floor, deliberately surviving Reset
+	learned   bool    // floor has measured a real channel, not just held a default
 	ppm       float64
 	ppmCoarse float64
 	amHz      float64
@@ -223,14 +224,46 @@ func (r *Rx) Process(samples []int16) [][]byte {
 // the noise floor. Deliberately not reset by Reset(): the floor survives our
 // own transmissions, which is the case that broke.
 func (r *Rx) trackFloor(sorted []float64) float64 {
-	// The 5th percentile rather than the true minimum: one dead block from a
-	// dropout or a sample glitch should not redefine the channel.
-	if r.floor <= 0 {
-		obs := sorted[len(sorted)/20]
-		if obs <= 0 {
-			obs = 1e-9
+	// Blocks quieter than floorObsMin are dropouts, mutes, or the highpass
+	// ringing down after one — measurements of a glitch in the capture
+	// chain, never of the channel — and the floor must not learn from them.
+	// They still count as below-threshold for everything else: they are
+	// certainly not bursts, and on a path with genuine digital silence
+	// (an offline WAV, a perfect simulated cable) they are the quiet that
+	// proves the channel is not uniformly loud.
+	//
+	// This distinction became load-bearing when the buffer became bounded.
+	// The old unbounded buffer made the 5th percentile robust by sheer
+	// population; over a window of ~46 blocks, one 100 ms USB dropout put
+	// eighteen ringing blocks below the percentile index, the fall branch
+	// believed the quietest of them, and the floor collapsed by 180 orders
+	// of magnitude in one call — turning the channel's own noise into an
+	// eternal pending burst and the receiver deaf for the ~97 s the cap
+	// and the deaf-recovery path needed to dig it out.
+	plausible := sorted[sort.SearchFloat64s(sorted, floorObsMin):]
+
+	if !r.learned {
+		switch {
+		case len(plausible) == 0:
+			// Nothing observable yet — a capture still delivering interface
+			// silence. Hold at the plausibility limit, and keep waiting for
+			// the channel: zeros read as quiet against it, anything real
+			// reads as a burst, and nothing has been learned that a first
+			// real measurement should have to fight.
+			r.floor = floorObsMin
+		case sorted[0] < floorObsMin:
+			// The window holds genuine digital silence alongside energy: a
+			// silence-gapped path. The silence is the channel's floor for
+			// gating purposes, and its true value is below what can be
+			// measured, so the plausibility limit stands in for it.
+			r.floor = floorObsMin
+			r.learned = true
+		default:
+			// The 5th percentile rather than the true minimum: one dead
+			// block from a sample glitch should not redefine the channel.
+			r.floor = plausible[len(plausible)/20]
+			r.learned = true
 		}
-		r.floor = obs // first measurement, nothing to blend with
 		return r.floor
 	}
 
@@ -262,23 +295,34 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// all-loud calls to rule out any legitimate transmission's leading
 		// edge, believe the buffer again.
 		r.allLoud++
-		if r.allLoud >= floorDeafAfter {
-			obs := sorted[len(sorted)/20]
-			if obs <= 0 {
-				obs = 1e-9
-			}
-			r.floor += 0.02 * (obs - r.floor)
+		if r.allLoud >= floorDeafAfter && len(plausible) > 0 {
+			r.floor += 0.02 * (plausible[len(plausible)/20] - r.floor)
 		}
 		return r.floor
 	}
 	r.allLoud = 0
 
-	obs := sorted[quiet/20] // 5th percentile of the quiet blocks only
-	if obs <= 0 {
-		obs = 1e-9
+	pq := sort.SearchFloat64s(plausible, thr)
+	if pq == 0 {
+		// Quiet exists but none of it is channel — a dropout or mute window.
+		// Hold: the channel is unobservable right now, which is not the same
+		// as quiet.
+		return r.floor
 	}
+
+	obs := plausible[pq/20] // 5th percentile of the plausible quiet blocks
 	if obs < r.floor {
-		r.floor = obs // quieter than we thought: believe it immediately
+		// Quieter than we thought: believe it quickly, but not in one step.
+		// Falling is capped at a factor of floorFallMax per call — about
+		// 60 dB/s at the scan cadence, faster than any genuine quieting
+		// needs — because the one-call fall is how a couple of glitch blocks
+		// that survive the plausibility screen used to collapse the floor,
+		// and a wrong 6 dB dent heals in seconds where a wrong 180 dB
+		// collapse took the deaf-recovery path a minute and a half.
+		if lim := r.floor / floorFallMax; obs < lim {
+			obs = lim
+		}
+		r.floor = obs
 	} else {
 		// Rise at 2% per call, and never toward anything above threshold, so
 		// a genuinely noisier channel is followed within a few seconds while
@@ -287,6 +331,17 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 	}
 	return r.floor
 }
+
+// floorObsMin is the quietest block power that can be a measurement of the
+// channel at all, in the mean-square units of pw: (half a least significant
+// bit)². No physical capture chain idles below a bit of its own noise — a
+// block under this is an all-zero dropout chunk, a muted device, or the
+// receive highpass ringing down after one, and what it measures is the
+// glitch, not the channel.
+const floorObsMin = 0.25
+
+// floorFallMax caps how far the floor may fall in a single trackFloor call.
+const floorFallMax = 4.0
 
 // floorDeafAfter is how many consecutive all-loud buffers the floor tracker
 // tolerates before it concludes the channel itself got louder and starts
@@ -378,7 +433,17 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	floor := r.trackFloor(sorted)
 	thr := floor * burstThreshold
 	if mx := sorted[len(sorted)-1]; mx < thr {
-		return 0, 0, false // nothing here stands above the noise
+		// Nothing here stands above the noise — and quiet that has been
+		// scanned can be released. Every return on this page that concludes
+		// "no burst yet" must advance r.done past the quiet it scanned,
+		// because the trim in Process only runs when done moves: without
+		// that, a station listening to a quiet channel — the normal state of
+		// a listening station — retained every sample it ever captured, as
+		// float64. Measured on the bench pair: 365 MB in nine minutes, 2.5 GB
+		// in a quarter of an hour, plus the cost of re-scanning and
+		// re-sorting the whole history every chunk.
+		r.releaseQuiet(np * step)
+		return 0, 0, false
 	}
 
 	on := make([]bool, np)
@@ -406,6 +471,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 		i++
 	}
 	if i >= np {
+		r.releaseQuiet(np * step) // all quiet after done; see above
 		return 0, 0, false
 	}
 	j := i
@@ -416,8 +482,30 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	// received, not a burst to decode. Consuming it would fail on a fragment
 	// and then advance past it, losing a frame that was merely incomplete —
 	// which on a stream is every frame, because audio always arrives split.
-	// Wait for the quiet that proves the transmission ended.
+	// Wait for the quiet that proves the transmission ended — but release the
+	// quiet *before* the burst, keeping the same two-block margin the decode
+	// path takes below, so an arbitrarily long carrier bounds the buffer at
+	// the carrier's own length rather than the session's.
 	if j >= np {
+		if (np-i)*step > pendingBurstMax {
+			// A "burst" that has been arriving for a minute and a half is not
+			// a transmission, it is the channel changing state under a pinned
+			// floor. Measured live: a receiver that booted into a few chunks
+			// of interface silence learned its floor from them, the radio's
+			// squelch then opened onto steady hiss 40 dB above that floor,
+			// and the hiss became one eternal pending burst — the release
+			// above kept the poisoned silence as the retained tail, the floor
+			// tracker kept learning from it, and the station leaked at the
+			// capture rate with the "quiet channel" fix in place. Release the
+			// lot, retained tail included: the next window is then all-loud,
+			// the deaf-recovery path finally runs, and the floor climbs to
+			// the channel that actually exists. Nothing decodable is lost —
+			// the transmit path caps a transmission at 60 seconds, and a
+			// region this long has already failed to end for half again that.
+			r.releaseQuiet(np * step)
+			return 0, 0, false
+		}
+		r.releaseQuiet((i - 2) * step)
 		return 0, 0, false
 	}
 	lo := i * step
@@ -429,6 +517,21 @@ func (r *Rx) nextBurst() (int, int, bool) {
 		r.done = hi
 		return r.nextBurst()
 	}
+	if hi-lo > completedBurstMax {
+		// The same judgement as the pending-path cap, on the completed side:
+		// a gap-terminated region this long is not a transmission either,
+		// and decoding it is not merely futile but expensive — the decode
+		// path builds region-sized analytic signals and correlations, a
+		// transient of hundreds of megabytes against the 35 MB the caps
+		// exist to enforce, and seconds of stall on a Pi-class host.
+		// Release it unread and keep scanning. This bound is deliberately
+		// tighter than pendingBurstMax: a region can only complete under the
+		// pending cap, so a completed-side bound at the same value would
+		// never fire — the expensive case is exactly the gap that arrives in
+		// the eighty-somethingth second.
+		r.releaseQuiet(hi)
+		return r.nextBurst()
+	}
 	lo -= 2 * step
 	if lo < 0 {
 		lo = 0
@@ -438,6 +541,36 @@ func (r *Rx) nextBurst() (int, int, bool) {
 		hi = n
 	}
 	return lo, hi, true
+}
+
+// pendingBurstMax is how long a still-arriving burst may grow before it is
+// judged not to be a transmission at all and released unread. The transmit
+// path caps a single transmission — batching included — at 60 seconds, and
+// no handheld's timeout timer keys longer than that either, so 90 seconds is
+// past anything a cooperating station can produce. What does exceed it is a
+// channel state change under a mislearned floor, and the cost of releasing a
+// real transmission that long would be one lost frame group on a channel
+// that has bigger problems.
+const pendingBurstMax = 90 * 48000
+
+// completedBurstMax is the longest gap-terminated region worth handing to
+// the decoder. The transmit path caps a transmission — batching included —
+// at 60 seconds, so 75 is past anything a cooperating station completes,
+// with headroom for an operator who raised -max-transmit a little. It must
+// sit below pendingBurstMax, or it can never fire at all.
+const completedBurstMax = 75 * 48000
+
+// releaseQuiet advances the scan point past audio that has been examined and
+// found quiet, so the trim in Process can discard it. Monotonic: a caller
+// computing its release point from a block index may land before a previous
+// advance, and the scan point never moves backward. The trim keeps two
+// symbols of history behind the scan point, which preserves both the leading
+// margin decodeBurst takes and a run of sub-threshold blocks for the floor
+// tracker to keep learning from.
+func (r *Rx) releaseQuiet(upTo int) {
+	if upTo > r.done {
+		r.done = upTo
+	}
 }
 
 // scMetric is the Schmidl & Cox timing metric over a region: the squared
