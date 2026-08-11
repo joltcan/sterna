@@ -1,0 +1,186 @@
+# Field test: data-port radios
+
+A night with radios that have a real data port answers questions a handheld
+cannot. This is the running order, what to record, and why each step is there.
+It is kept up to date as findings change — check the date at the bottom before
+relying on a number in it.
+
+The single most useful thing you can bring back is **recordings**. A `.wav` of
+what arrived can be re-analysed indefinitely; a remembered impression cannot.
+Every step below says what to record.
+
+## What to bring
+
+- Two stations, each: a computer running `sterna`, a USB audio interface, a PTT
+  cable. Two radios **with data ports** — the 9600-baud pin on a six-pin
+  mini-DIN, or an accessory connector that bypasses the microphone amplifier.
+- A handheld pair as well, if you have them. Several steps compare data port
+  against microphone path, and that comparison is the point of the night.
+- Something to attenuate with, if you have it: a dummy load, or simply distance.
+  Half the questions below are about behaviour as a link degrades, and a
+  too-perfect path answers none of them.
+
+## Before anything goes on the air
+
+Work through these in order. Every one of them has silently wasted an evening
+at least once.
+
+1. **Battery save OFF on every radio.** Handhelds duty-cycle their receiver
+   to save power — "SAVE 4:1" means it is asleep four fifths of the time,
+   waking briefly to sniff for carrier. A voice caller never notices the
+   missed half-second; a modem loses the preamble of most transmissions and
+   decodes perhaps one frame in ten, varying run to run. It is the single
+   most data-hostile default a handheld ships with, and it looks exactly like
+   a marginal RF path. Check the mic-gain setting while you are in the menu —
+   a low one transmits near-silence from an interface's line level.
+2. **Transmit power LOW, and radios apart.** Two handhelds on one desk at
+   full power overload each other's receiving front ends, and an overloaded
+   front end produces the most misleading failure in this document: the
+   carrier arrives loud, every level meter reads healthy, and almost nothing
+   decodes — one frame in twenty, varying run to run. It reads exactly like a
+   modem bug, survives every software fix, and follows the radios between
+   computers. Low power for bench work, always; metres of separation help
+   further. (A transmission can also disrupt the computers' own WiFi at these
+   distances, which eats SSH sessions and remote test output — detach long
+   runs and collect their logs afterwards.)
+3. **Both radios on the same channel, and prove it.** Key one by hand and hear
+   the other open. Do not skip this because it is obvious — an evening ended
+   with "no RF at all" that turned out to be exactly this.
+4. **Same bandwidth setting on both**, W or N. A mismatch is a large silent
+   penalty: wide into narrow over-deviates and distorts, narrow into wide
+   arrives 6 dB down. Note which you used; it belongs in every result.
+5. **Tail tone elimination off on both**, until we know whether it matters. It
+   puts energy on the channel exactly where the last symbols and the turnaround
+   live. Untested either way, and worth an A/B of its own if there is time.
+6. **Time-out timer longer than the longest transmission.** Two minutes is
+   plenty; sterna's own guard cuts at 65 s.
+7. **Levels, using `sterna levels` at both ends.** Judge by the **in-band**
+   column, not the peak — they differ by however much sub-audible rumble the
+   radio adds, and on one handheld that was 33 dB. Aim for a *received signal*
+   near −15 dBFS. The meter will tell you when it has heard one; until then it
+   is showing you hiss, and a signal lands higher than hiss.
+8. **Same profile and mode ceiling at both ends.** A profile is not negotiated:
+   a receiver cannot decode a foreign profile at all, so a mismatch is a dead
+   link rather than a slow one.
+9. **`-txdelay` long enough for the radio.** 500 ms is the default and clears a
+   Baofeng; a data-port radio keyed by CAT or a proper PTT line may be far
+   quicker. Worth finding the shortest value that still works, because it is
+   dead airtime on every transmission — see step 5 of the measurements.
+10. **Prove each direction carries *modulation*, not just carrier — and
+    re-prove it whenever results change character.** Transmit from each end
+    while watching the far end's level line: a healthy transmission arrives
+    *loud*, near −15 dBFS; a keyed transmitter with a dead audio path arrives
+    as the opposite — the far radio's hiss goes *quiet* (FM capture effect),
+    which reads as a dip toward −60 dBFS and below. On a Kenwood-style
+    K-connector this failure keeps PTT working, because PTT is DC on the very
+    same mic line the audio rides on, so "it keys, therefore the cable is
+    fine" proves nothing about audio. This cost four measurement arms in one
+    night: the fault arrived spontaneously mid-session, every call was
+    "answered" by a silent carrier, and it looked exactly like a protocol
+    regression until the far meter showed quieting instead of signal.
+
+## What to measure
+
+Run each with `-record`, keep the `.wav`, and note bandwidth setting, profile,
+mode ceiling, and both in-band levels alongside every number.
+
+**Every measurement needs at least three runs.** On-air throughput on a
+marginal path has been seen to span 18 to 67 bytes/s with nothing changed
+between runs, and total failure in the same session. A single sample cannot
+distinguish a change from noise, and a night of single samples produces a night
+of wrong conclusions. This is the discipline that matters most.
+
+### 1. Does the data port beat the microphone path, and by how much
+
+The core question. Same radios, same everything, only the cable moves.
+
+    sterna run -profile dataport      # data port
+    sterna run -profile anyradio      # microphone path
+
+Expected from the bench: `dataport` about 39% faster than `anyradio`, because
+it uses 50 carriers against 36. **Expected is not measured** — the reason
+`anyradio` exists is that `dataport` decoded 0 frames of 4 over a microphone
+path where `anyradio` decoded 4, and nobody has confirmed the reverse case on
+real hardware.
+
+Record: transfer time for a fixed file, three runs each, and the `.wav`.
+
+### 2. How high does the mode ladder actually climb
+
+With `-adapt` on and a `QAM64-3/4` ceiling, watch where rate control settles on
+a good path. The bench says a data port should carry QAM64-3/4 at 6.6 kbit/s
+and QAM256-3/4 at 9.3. On air over FM the distortion floor usually stops it
+lower, and where it stops is the number that decides how much of the ladder is
+real.
+
+Record: the final mode from the log, and the goodput.
+
+### 3. Does `dataport-wide` work at all
+
+This cannot be tested on a handheld and is the main reason for the night. It
+needs about 6 kHz of flat audio response and emits roughly 20 kHz of RF, so it
+does not fit a 12.5 kHz channel plan — **check your band plan and your licence
+before transmitting it**, and prefer 70 cm where there is room.
+
+    sterna run -profile dataport-wide -mode QAM64-3/4
+
+Record: whether it decodes at all, the mode reached, and the goodput. The bench
+says 13.3 kbit/s at QAM64-3/4.
+
+### 4. Where the link breaks as it degrades
+
+Add attenuation or distance until the ladder starts stepping down, and keep
+going until the session fails. This is the measurement the simulator most needs
+calibrating against, and the one nobody has.
+
+Record: goodput and settled mode at three or four levels of degradation, plus a
+`.wav` at each. The recordings matter more than the numbers here.
+
+### 5. The shortest `-txdelay` that works
+
+Start at 500 ms and come down in 100 ms steps until frames stop decoding. Dead
+airtime on every key-up, so on a fast-keying radio this is free throughput.
+
+Record: the value at which it breaks, per radio.
+
+### 6. Longer transmissions
+
+`-window` sets frames per key-up. More frames amortise the PTT delay and
+turnaround — measured at about +18% on a clean cable — at the cost of a longer
+retransmission when one is lost, and PTT held down longer.
+
+Record: goodput at the default and at a larger window, three runs each.
+
+## Open questions this night could settle
+
+- **Is the cyclic prefix too short?** We abandon 375–1031 Hz because a
+  microphone path's group delay near its corner exceeds the 20-sample prefix.
+  VARA FM narrow uses 300–3000 Hz over the same physical path and reaches
+  12,750 bps, so it evidently tolerates what we do not. A data port has no such
+  corner, so comparing `dataport` (which uses those low carriers) against
+  `anyradio` on a data port isolates the question: if the low carriers work
+  fine there, the prefix is the reason we cannot use them on a microphone path.
+- **Does narrow FM cost throughput, and how much?** One handheld run suggested
+  it did and the variance made it unprovable. With three runs per setting this
+  is answerable.
+- **What does the transmit side actually put on the air?** Every failure so far
+  has traced back to not being able to see it. One station recording while the
+  other sends a known signal is the measurement; the analysis is offline.
+
+## After the night
+
+Bring back the `.wav` files above all. They can be replayed through the
+receiver with no radio at all:
+
+```bash
+sterna rx -audio wav -in recording.wav -waveform ofdm -profile dataport -mode QAM16-3/4
+```
+
+That is how the microphone-path fault was eventually understood, months after
+the recording was made.
+
+---
+
+*Last updated 2026-08-09. Figures quoted as "the bench says" are simulated or
+measured over a cable, not on the air; treat them as expectations to be
+falsified rather than results.*
