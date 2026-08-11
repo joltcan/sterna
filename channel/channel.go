@@ -231,6 +231,24 @@ type Config struct {
 	PassbandLowHz  float64
 	PassbandHighHz float64
 
+	// RxPassbandLowHz and RxPassbandHighHz are the *receiving* radio's audio
+	// response, applied after the noise because that is where it sits: the
+	// pair above is the transmitter's microphone amplifier, and this pair is
+	// the far radio's discriminator output and audio stages.
+	//
+	// Modelling only one end understates a real link by half, and that error
+	// has been paid for twice. The microphone-path profile was adopted after
+	// simulation that filtered once, and the same single-ended model then said
+	// widening the profile to 3000 Hz was free — on the air, with two
+	// handhelds both set to narrow FM, that widening measured worse. A voice
+	// path filters on transmit and again on receive, so a carrier near the
+	// corner passes through the roll-off twice and its group delay twice.
+	//
+	// Left at zero the receiver is flat, which is right for a data port and
+	// for a cable.
+	RxPassbandLowHz  float64
+	RxPassbandHighHz float64
+
 	// PhaseNoiseDegRMS is random carrier phase jitter, in degrees RMS, as
 	// distinct from the deterministic FreqOffsetHz and FreqDriftHzPerSec.
 	//
@@ -259,6 +277,9 @@ type Channel struct {
 	cfg        Config
 	rng        *rand.Rand
 	sampleRate int
+	// rxBand is the receiving radio's audio response; band is the
+	// transmitter's. See RxPassbandLowHz.
+	rxBand []biquad
 	// rumbleLP shapes the sub-audible noise, kept across chunks so it has no
 	// per-chunk transient of its own. See applyRumble.
 	rumbleLP []biquad
@@ -300,6 +321,10 @@ func New(cfg Config, sampleRate int) *Channel {
 		rng:        rand.New(rand.NewSource(cfg.Seed)), //nolint:gosec // reproducible noise, not a secret
 		sampleRate: sampleRate,
 		band:       buildBandLimit(cfg, sampleRate),
+		rxBand: buildBandLimit(Config{
+			PassbandLowHz:  cfg.RxPassbandLowHz,
+			PassbandHighHz: cfg.RxPassbandHighHz,
+		}, sampleRate),
 		rumbleLP: []biquad{
 			lowpassSection(60, 0.541, sampleRate),
 			lowpassSection(60, 1.307, sampleRate),
@@ -377,6 +402,10 @@ func (c *Channel) Apply(in []int16) []int16 {
 	}
 	if !c.cfg.NoNoise && c.cfg.SNRdB != 0 {
 		c.applyNoise(work)
+	}
+	// The receiving radio's own audio response, after the noise it added.
+	for i := range c.rxBand {
+		c.rxBand[i].run(work)
 	}
 	if c.cfg.RumbleDB != 0 {
 		c.applyRumble(work)
@@ -955,6 +984,24 @@ var (
 	// measured over the air in August 2026: two handhelds, two AIOCs, BPSK-1/2,
 	// narrow decoded 0 frames of 4 and the mic profile decoded 4, with the
 	// bottom carriers arriving 10 dB *hotter* than mid-band.
+	// NarrowFM is two ordinary handhelds on a 12.5 kHz channel: a microphone
+	// path at each end, and the tighter audio response narrow-channel FM
+	// brings with it.
+	//
+	// It is the configuration most of Region 1 will actually run, because
+	// 12.5 kHz channels are what the 2 m band plan is built on, and it is the
+	// harshest of these presets for a reason that only shows up when both ends
+	// are modelled: a carrier near 2.7 kHz meets the roll-off on transmit and
+	// again on receive. Single-ended simulation said carriers out to 3000 Hz
+	// were free here and an on-air trial disagreed.
+	NarrowFM = Config{
+		SNRdB: 22, ClockPPM: 150, EVMFloorDB: 26, FreqOffsetHz: 5,
+		ClipLevel:     0.9,
+		PassbandLowHz: 300, PassbandHighHz: 2800,
+		RxPassbandLowHz: 300, RxPassbandHighHz: 2800,
+		Seed: 7,
+	}
+
 	HandheldMic = Config{
 		SNRdB: 25, ClockPPM: 150, EVMFloorDB: 28, FreqOffsetHz: 3,
 		ClipLevel: 0.95, PassbandLowHz: 300, PassbandHighHz: 3000, Seed: 6,
