@@ -250,6 +250,21 @@ func TestOversizedFrameRefused(t *testing.T) {
 	}
 }
 
+// MaxPDU binds the receiver too: its comment promises a rejection rather than
+// an allocation, and Encode alone cannot keep that promise for a frame built
+// by somebody else's encoder. The frame here is well-formed in every other
+// respect — length field agreeing, known type, current version — so the only
+// ground for refusal is the size itself.
+func TestOversizedFrameRefusedOnDecode(t *testing.T) {
+	raw := make([]byte, MaxPDU+1)
+	raw[0] = uint8(TypeData)
+	raw[1] = Version
+	raw[2], raw[3] = byte(len(raw)>>8), byte(len(raw)) // length field agrees with the frame
+	if _, err := Decode(raw); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("an over-limit frame must be refused at decode, got %v", err)
+	}
+}
+
 // Long identifiers must cost airtime only when a session is set up.
 func TestSessionFramesStayCompact(t *testing.T) {
 	long := strings.Repeat("L", 40)

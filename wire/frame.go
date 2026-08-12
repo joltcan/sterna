@@ -268,8 +268,10 @@ type Frame struct {
 	Src string
 	Dst string
 
-	// Seq numbers this frame; Ack cumulatively acknowledges everything below
-	// it, which lets one acknowledgement confirm a run of frames and lets an
+	// Seq numbers this frame. Ack is cumulative and inclusive: it
+	// acknowledges the frame numbered Ack and every frame before it in
+	// serial-number order, and a SREJ's bitmap starts at Ack+1. That is what
+	// lets one acknowledgement confirm a run of frames and lets an
 	// acknowledgement ride along on data flowing the other way.
 	Seq uint16
 	Ack uint16
@@ -434,6 +436,17 @@ func PeekVersion(b []byte) (uint8, bool) {
 func Decode(b []byte) (*Frame, error) {
 	if len(b) < HeaderLen {
 		return nil, fmt.Errorf("%w: %d octets", ErrShort, len(b))
+	}
+	if len(b) > MaxPDU {
+		// MaxPDU binds the receiver, not only the encoder: the constant
+		// exists to make an oversized claim a rejection rather than an
+		// allocation, and only this path can keep that promise for received
+		// frames. Checked before any field is copied out. Today every
+		// waveform in the tree caps a burst at 4095 octets, so nothing this
+		// large arrives from the air and the check is belt-and-braces — but
+		// the wire layer must not depend on every future waveform staying
+		// under its limit.
+		return nil, fmt.Errorf("%w: %d octets exceeds the %d maximum", ErrMalformed, len(b), MaxPDU)
 	}
 	length := int(binary.BigEndian.Uint16(b[2:4]))
 	if length != len(b) {
