@@ -63,7 +63,8 @@ func cmdConnect(args []string) error {
 	defer data.Close()
 
 	sess := &tncClient{cmd: cmd, verbose: *verbose,
-		connected: make(chan string, 1), disconnected: make(chan struct{})}
+		connected: make(chan string, 1), disconnected: make(chan struct{}),
+		lost: make(chan struct{})}
 	// Set before the reader starts, or the drain wait races it and reads the
 	// zero value as "nothing outstanding" the instant a file is written.
 	sess.buffered.Store(-1)
@@ -94,6 +95,15 @@ func cmdConnect(args []string) error {
 		}
 		select {
 		case who = <-sess.connected:
+		case <-sess.lost:
+			// The command socket itself died, which is a different ending
+			// from a session closing: no CONNECTED can ever arrive again,
+			// and no channel here has a writer left. A listener that kept
+			// waiting anyway was this client's one deadlock — the modem
+			// restarted under it, the reader goroutine exited, and the
+			// select below line 95 slept on channels nobody held until the
+			// runtime called it: "all goroutines are asleep".
+			return fmt.Errorf("lost the connection to the modem; is 'sterna run' still up?")
 		case <-sess.done():
 			// A call that ends before it opens. For a caller that is the
 			// answer; for a listener it is just an unanswered ring, and the
@@ -127,7 +137,12 @@ type tncClient struct {
 
 	connected    chan string
 	disconnected chan struct{}
-	closeOnce    bool
+	// lost is closed when the command socket dies. disconnected ends one
+	// session; lost ends them all — a listener re-arms after the former and
+	// must exit on the latter, because the goroutine that feeds every other
+	// channel here is gone.
+	lost      chan struct{}
+	closeOnce bool
 	// mu guards disconnected and closeOnce, which a listening station replaces
 	// between calls while the command reader may be closing them.
 	mu sync.Mutex
@@ -135,6 +150,22 @@ type tncClient struct {
 	// sessions. Starting a second would leave two goroutines racing for the
 	// operator's typing, and a line would go to whichever won.
 	stdinOnce sync.Once
+	// dataOnce keeps a single reader on the data socket for the same reason,
+	// learned the same way: a reader per session never exits, so the leaked
+	// reader from session N steals the first read of session N+1 and writes
+	// it into a file that is already closed. Measured: a listening receiver's
+	// second and later sessions each arrived exactly one read-chunk short,
+	// missing their first 204 bytes.
+	dataOnce sync.Once
+	// sinkMu orders the single data reader against session changeover. The
+	// reader delivers to the current session's sink when one is installed,
+	// and otherwise into idle — a modem that starts forwarding the moment it
+	// says CONNECTED can land the first bytes before the client has opened
+	// the session's file, and those bytes belong to the session, not the
+	// floor. Discarding them was this fix's own first bug.
+	sinkMu sync.Mutex
+	cur    *dataSink
+	idle   []byte
 	// chat is the transcript for the session in progress, swapped in by
 	// interactive and read by the single terminal reader.
 	chat     atomic.Value
@@ -156,6 +187,9 @@ func (c *tncClient) send(line string) {
 // readCommands consumes the command socket forever, turning notifications into
 // channel sends. Everything on that socket is CR-delimited in both directions.
 func (c *tncClient) readCommands() {
+	// Closed on the way out: this goroutine is the sole writer of every
+	// signal the client waits on, so its exit must itself be a signal.
+	defer close(c.lost)
 	rd := bufio.NewReader(c.cmd)
 	for {
 		line, err := rd.ReadString('\r')
@@ -307,36 +341,76 @@ func (c *tncClient) interactive(data net.Conn, recvPath, mycall, target, who str
 		fmt.Println("Chat: type a line and press enter. Ctrl-C to hang up.")
 	}
 
-	var got atomic.Int64
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := data.Read(buf)
-			if n > 0 {
-				got.Add(int64(n))
-				if log != nil {
-					log.Received(buf[:n])
-				} else if _, werr := out.Write(buf[:n]); werr != nil {
-					return
-				}
-			}
-			if err != nil {
-				c.finish()
-				return
-			}
-		}
-	}()
+	sk := &dataSink{out: out, log: log}
+	c.sinkMu.Lock()
+	if len(c.idle) > 0 {
+		sk.deliver(c.idle)
+		c.idle = nil
+	}
+	c.cur = sk
+	c.sinkMu.Unlock()
+	c.dataOnce.Do(func() { go c.readData(data) })
 
 	if recvPath == "" {
 		c.stdinOnce.Do(func() { go c.readTyping(data) })
 	}
 
 	<-c.done()
+	// Retire this session's sink before its file closes; bytes arriving in
+	// the changeover gap collect in idle for the next session to claim.
+	c.sinkMu.Lock()
+	c.cur = nil
+	c.sinkMu.Unlock()
 	if log != nil {
 		log.Close()
 	}
-	fmt.Printf("\nSession ended. %d bytes received.\n", got.Load())
+	fmt.Printf("\nSession ended. %d bytes received.\n", sk.got.Load())
 	return nil
+}
+
+// dataSink is one session's destination for received bytes.
+type dataSink struct {
+	out io.Writer
+	log *chatLog
+	got atomic.Int64
+}
+
+func (sk *dataSink) deliver(b []byte) {
+	sk.got.Add(int64(len(b)))
+	switch {
+	case sk.log != nil:
+		sk.log.Received(b)
+	case sk.out != nil:
+		_, _ = sk.out.Write(b)
+	}
+}
+
+// idleCap bounds what the changeover buffer will hold. A megabyte is hours
+// of this link's traffic; anything past it means no session is coming to
+// claim the bytes, and holding more would just be the leak chapter again.
+const idleCap = 1 << 20
+
+// readData owns the data socket for the life of the process, delivering to
+// whichever session's sink is current — one reader, many sessions, no
+// goroutine leaked per call and no stolen first read.
+func (c *tncClient) readData(data net.Conn) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := data.Read(buf)
+		if n > 0 {
+			c.sinkMu.Lock()
+			if c.cur != nil {
+				c.cur.deliver(buf[:n])
+			} else if len(c.idle)+n <= idleCap {
+				c.idle = append(c.idle, buf[:n]...)
+			}
+			c.sinkMu.Unlock()
+		}
+		if err != nil {
+			c.finish()
+			return
+		}
+	}
 }
 
 // readTyping owns the terminal for the life of the process, so a station that
