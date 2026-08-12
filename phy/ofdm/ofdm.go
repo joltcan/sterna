@@ -57,7 +57,7 @@ const (
 var clipOverride float64 = -1
 
 // pilotStride puts a pilot on every 7th carrier, plus the top one: 8 pilots
-// and 42 data cells at the narrow profile, 16 and 90 at the wide one. Which
+// and 42 data cells at the narrow profile, 15 and 84 at the wide one. Which
 // carriers those are is a property of the profile, not of the package — see
 // profile.go, which also records the congruence a carrier range has to satisfy
 // for the spacing to stay uniform.

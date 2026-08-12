@@ -11,8 +11,12 @@ import "sterna/phy"
 //
 // Why not the polar list decoder aicodix uses: polar codes want one long
 // codeword to pay off, which is exactly the structure constraint 3 rules out.
-// At 278 information bits a K=7 convolutional code is within ~0.5 dB of a
-// short polar code and is a tenth of the work. Documented as a known
+// The cost of that choice is larger than this comment used to claim: "within
+// ~0.5 dB of a short polar code" is a k≈64–128 fact that does not survive at
+// these block lengths. Measured at k≈272, the K=7 code sits 1.9–2.3 dB above
+// literature short-code performance at the 1e-4 tail, less at 1e-2 — d_free
+// saturates while the error coefficient grows with n (LDPC scoping decision
+// D7, 2026-08-11). Still a tenth of the work. Documented as a known
 // limitation rather than pretended away.
 
 const (

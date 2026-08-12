@@ -129,8 +129,11 @@ func (r *Rx) MER() []float64 { return r.mer }
 //
 // A simulator that spreads its noise over the whole 24 kHz sample band is
 // stating a different quantity, lower by 10*log10(fftN/(2*nCar)) — which is a
-// property of the profile, not a constant: 10.10 dB narrow, 6.84 dB wide.
-// Anything that converts must read nCar from the profile in use.
+// property of the profile, not a constant: 10.10 dB narrow, 7.14 dB wide.
+// Anything that converts must read nCar from the profile in use — nCar counts
+// carriers (99 at wide), not the top bin index (106), which gives 6.84 dB and
+// is wrong by the 0.30 dB between them. estimator_test.go's inBandGap pins
+// these figures.
 // On a real FM audio path the noise arrives already band-limited to roughly
 // 300-3000 Hz and the two conventions differ by well under a decibel, so this
 // is the definition worth reporting to the far end. Anything that compares
