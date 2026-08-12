@@ -25,6 +25,7 @@ package ofdm
 //  8. block FEC      - soft Viterbi per block, each with its own CRC
 
 import (
+	"slices"
 	"sort"
 
 	"sterna/phy"
@@ -78,18 +79,19 @@ type Rx struct {
 	allLoud int
 
 	// measurements from the most recent frame attempt
-	mer       []float64 // per-carrier MER in dB
-	snrDB     float64
-	floor     float64 // tracked noise floor, deliberately surviving Reset
-	learned   bool    // floor has measured a real channel, not just held a default
-	ppm       float64
-	ppmCoarse float64
-	amHz      float64
-	cfoHz     float64
-	blocks    BlockStatus
-	level     float64
-	frames    int
-	hdr       int // frames whose header decoded, whether or not the payload followed
+	mer         []float64 // per-carrier MER in dB
+	snrDB       float64
+	floor       float64 // tracked noise floor, deliberately surviving Reset
+	learned     bool    // floor has measured a real channel, not just held a default
+	frameEndRel int     // end of the last demodulated frame, region-relative; see decodeBurst
+	ppm         float64
+	ppmCoarse   float64
+	amHz        float64
+	cfoHz       float64
+	blocks      BlockStatus
+	level       float64
+	frames      int
+	hdr         int // frames whose header decoded, whether or not the payload followed
 }
 
 func newReceiver(p *Profile) *Rx {
@@ -183,8 +185,24 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		if !ok {
 			break
 		}
-		if p := r.decodeBurst(lo, hi); p != nil {
+		p, end := r.decodeBurst(lo, hi)
+		if p != nil {
 			out = append(out, p)
+			// A key-up may carry a whole window of frames, and on a receiver
+			// whose floor is silence the batch arrives as ONE region: the
+			// radio's quieted-carrier residual in the 250 ms inter-frame gaps
+			// sits above a threshold anchored 13 dB over silence, so the gaps
+			// never split the mask. Consuming the region after one decode
+			// threw away three of every four batched frames — measured live
+			// both directions the day the radios' squelches were first
+			// closed, and never before, because open-squelch hiss had been
+			// raising the floor and splitting the batch by accident. Advance
+			// past the decoded frame instead, and take another pass at the
+			// remainder.
+			if end > r.done && end < hi {
+				r.done = end
+				continue
+			}
 		}
 		r.done = hi
 	}
@@ -608,47 +626,62 @@ func scMetric(x []float64) []float64 {
 	return out
 }
 
-func (r *Rx) decodeBurst(lo, hi int) []byte {
+// decodeBurst decodes the first decodable frame in buf[lo:hi] and reports the
+// buf index just past that frame, so the caller can come back for the rest of
+// a region that holds several. A failed region reports 0.
+func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	region := r.buf[lo:hi]
 	// Take the frequency offset out before anything tries to find the timing:
 	// the real-valued correlators used below lose 13 dB at 20 Hz and lock onto
 	// the wrong lag.
 	region, coarse := precorrectCFO(region)
-	start := r.acquire(region)
-	if start < 0 {
-		return nil
-	}
 
-	// Take the carrier frequency offset out before demodulating. Timing comes
-	// first because the estimate is read off the two reference symbols, and
-	// they have to be located before they can be compared; Schmidl & Cox is
-	// insensitive enough to an offset for that ordering to work. The
-	// correction is sample-aligned, so the start index stays valid.
-	// Two stages, wide then narrow. The sync symbol's half-symbol correlation
-	// reaches +/-46.9 Hz but is noisy; the reference symbols are precise but
-	// wrap beyond +/-23 Hz. Coarse first puts the residual near zero, where the
-	// fine estimator is both accurate and unambiguous.
-	total := coarse
-	if f, ok := r.estimateCFO(region, start); ok && math.Abs(f) > cfoDeadband {
-		total += f
-		region = derotate(region, -f)
+	// Candidates are tried in position order, earliest first, and the block
+	// CRCs arbitrate. The matched filter still refines each candidate's
+	// timing and still rejects the noise peaks the Schmidl & Cox metric
+	// invents — but letting it pick ONE winner for the whole region silently
+	// assumed a region holds one frame. A fused batch region holds four, all
+	// with legitimate sync symbols, and the global winner was whichever
+	// happened to correlate best: the trace that found this read
+	// candidates=[4] and decoded exactly the third. Front-to-back attempts
+	// cost at most syncCandidateCount demod tries, and a spurious candidate
+	// that wins an attempt still dies at the header or block CRC — silent,
+	// never wrong, exactly as before.
+	for _, start := range r.acquireStarts(region) {
+		// Take the carrier frequency offset out before demodulating. Timing
+		// comes first because the estimate is read off the two reference
+		// symbols, and they have to be located before they can be compared;
+		// Schmidl & Cox is insensitive enough to an offset for that ordering
+		// to work. The correction is sample-aligned, so the start index stays
+		// valid. Two stages, wide then narrow: the sync symbol's half-symbol
+		// correlation reaches +/-46.9 Hz but is noisy; the reference symbols
+		// are precise but wrap beyond +/-23 Hz.
+		attempt := region
+		total := coarse
+		if f, ok := r.estimateCFO(region, start); ok && math.Abs(f) > cfoDeadband {
+			total += f
+			attempt = derotate(region, -f)
+		}
+		if rxDebug {
+			fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
+		}
+		if p := r.demod(attempt, start); p != nil {
+			r.cfoHz = total
+			return p, lo + r.frameEndRel
+		}
 	}
-	if rxDebug {
-		fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
-	}
-	r.cfoHz = total
-
-	return r.demod(region, start)
+	return nil, 0
 }
 
-// acquire finds the first sample of the sync symbol's cyclic prefix, or -1.
-func (r *Rx) acquire(region []float64) int {
+// acquireStarts finds the sync-prefix start of every distinct frame
+// candidate in the region, earliest first. Empty when nothing acquires.
+func (r *Rx) acquireStarts(region []float64) []int {
 	x := region
 
 	// --- coarse timing ---
 	m := scMetric(x)
 	if m == nil {
-		return -1
+		return nil
 	}
 	// Search the whole region: an ignition burst in the silence before the
 	// frame can drag the energy gate's start back, so the sync symbol is not
@@ -675,7 +708,7 @@ func (r *Rx) acquire(region []float64) int {
 		fmt.Printf("  [dbg] region=%d candidates=%v\n", len(region), cands)
 	}
 	if len(cands) == 0 {
-		return -1
+		return nil
 	}
 
 	// --- fine timing: matched filter against the known sync symbol ---
@@ -696,24 +729,47 @@ func (r *Rx) acquire(region []float64) int {
 	// and every receiver of the other profile would have correlated against
 	// carriers it does not use and never acquired anything.
 	ref := r.prof.syncTD
-	bc, bi, bd := 0.0, -1, -1
+	type hit struct {
+		start int
+		score float64
+	}
+	var hits []hit
 	for _, d := range cands {
-		if v, at := matchSync(region, ref, d); v > bc {
-			bc, bi, bd = v, at, d
+		v, at := matchSync(region, ref, d)
+		if v <= 0 {
+			continue
 		}
+		if rxDebug {
+			fmt.Printf("  [dbg] mf cand=%.1f at %d (coarse %d)\n", v, at, d)
+		}
+		// symStart is the first sample of the sync symbol's cyclic prefix
+		symStart := at - cpLen
+		if symStart < 0 {
+			symStart = 0
+		}
+		hits = append(hits, hit{symStart, v})
 	}
-	if bi < 0 {
-		return -1
+	slices.SortFunc(hits, func(a, b hit) int { return a.start - b.start })
+	// Candidates refined onto the same sync symbol are one frame, not two —
+	// and within such a cluster the matched-filter score still chooses, as
+	// it always did, because a lower-scoring refinement a few samples off
+	// puts the FFT window outside the prefix and loses the frame. Position
+	// order applies BETWEEN clusters: one attempt per distinct sync symbol,
+	// earliest frame first.
+	var out []int
+	for i := 0; i < len(hits); {
+		best := hits[i]
+		j := i + 1
+		for j < len(hits) && hits[j].start-hits[j-1].start < symLen {
+			if hits[j].score > best.score {
+				best = hits[j]
+			}
+			j++
+		}
+		out = append(out, best.start)
+		i = j
 	}
-	if rxDebug {
-		fmt.Printf("  [dbg] mf peak=%.1f at %d (coarse %d)\n", bc, bi, bd)
-	}
-	// symStart is the first sample of the sync symbol's cyclic prefix
-	symStart := bi - cpLen
-	if symStart < 0 {
-		symStart = 0
-	}
-	return symStart
+	return out
 }
 
 // syncCandidateCount is how many timing candidates the matched filter judges.
@@ -946,6 +1002,11 @@ func (r *Rx) demod(x []float64, start int) []byte {
 	if start+(4+nsym)*symLen > len(x)+symLen {
 		return nil
 	}
+	// Where this frame's audio ends, region-relative: sync, two references,
+	// the header, then nsym data symbols. Read by decodeBurst only when the
+	// decode below succeeds, so the scan can advance frame by frame through
+	// a region that holds several.
+	r.frameEndRel = start + (4+nsym)*symLen
 
 	// --- data symbols, two passes ---
 	//
