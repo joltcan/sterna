@@ -1415,6 +1415,19 @@ func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 	return f.Encode()
 }
 
+// recvMarginWindows sizes the receive window's reassembly bound, in units of
+// Config.Window. A conforming sender never has more than one window
+// outstanding past the last cumulative acknowledgement, but the peer's window
+// is its own configuration and nothing obliges it to equal ours, so the bound
+// is several windows rather than one. The asymmetry decides how many: a
+// legitimate frame dropped at the margin costs one retransmission, which the
+// sender already owes the moment its window reopens, while a frame held past
+// it costs memory for as long as the session lives. Eight of the default
+// window is 32 frames — far beyond any reordering selective repeat can
+// produce, and at most a few hundred kilobytes of pending payload even at the
+// wide profile's frame size.
+const recvMarginWindows = 8
+
 // accept files one received data frame and returns whatever has become
 // deliverable as a result.
 //
@@ -1431,6 +1444,17 @@ func (s *Session) accept(f *wire.Frame) [][]byte {
 		// the one failure signal an answering station ever gets about its own
 		// transmit mode, and replyUnheard turns a run of them into a step.
 		s.stale++
+		return nil
+	}
+	// The pending map is the one buffer in this layer whose size the far end
+	// controls: every out-of-order frame adds an entry, and until this check
+	// a peer that numbered frames far past anything deliverable — broken, or
+	// hostile — grew it without limit. A frame beyond the margin is ignored
+	// silently, like any frame the protocol cannot yet use: the sender
+	// retransmits it when the window opens. See recvMarginWindows for how
+	// the bound is sized. After the seqLE check above the distance ahead is
+	// 1..32768, so the uint16 difference compares without a wrap hazard.
+	if int(f.Seq-s.rxSeq) > recvMarginWindows*max(1, s.cfg.Window) {
 		return nil
 	}
 	s.stale = 0

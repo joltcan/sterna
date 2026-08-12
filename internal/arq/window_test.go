@@ -186,6 +186,48 @@ func TestOutOfOrderFramesAreDeliveredInOrder(t *testing.T) {
 	}
 }
 
+// The pending map is the receiver's reassembly buffer, and its size must be
+// this station's decision rather than the sender's: a frame numbered far past
+// anything deliverable cannot be used until thousands of predecessors arrive,
+// so holding it hands memory to whichever peer — broken, or hostile — chooses
+// to number that far ahead. It is ignored instead, and the sender retransmits
+// once its window opens. The margin itself must stay generous, or selective
+// repeat loses the held frames it exists for — both edges are pinned here.
+func TestFarFutureFramesAreNotBuffered(t *testing.T) {
+	s := &Session{cfg: DefaultConfig()}
+	margin := uint16(recvMarginWindows * s.cfg.Window) //nolint:gosec // small constant
+
+	// Far beyond the margin: neither delivered nor held.
+	if out := s.accept(&wire.Frame{Type: wire.TypeData, Seq: 20000, Payload: []byte("x")}); out != nil {
+		t.Fatalf("a far-future frame was delivered: %q", out)
+	}
+	if len(s.pending) != 0 {
+		t.Fatalf("a far-future frame was buffered; pending holds %d frames", len(s.pending))
+	}
+
+	// Exactly at the margin: held, so no legitimate reordering is dropped.
+	if out := s.accept(&wire.Frame{Type: wire.TypeData, Seq: margin, Payload: []byte("m")}); out != nil {
+		t.Fatalf("an out-of-order frame at the margin was delivered early: %q", out)
+	}
+	if len(s.pending) != 1 {
+		t.Fatalf("the frame at the margin was not held; pending holds %d frames", len(s.pending))
+	}
+	// One past it: refused, which pins the bound rather than its neighbourhood.
+	if s.accept(&wire.Frame{Type: wire.TypeData, Seq: margin + 1, Payload: []byte("n")}); len(s.pending) != 1 {
+		t.Fatalf("a frame one past the margin was buffered; pending holds %d frames", len(s.pending))
+	}
+
+	// Ordinary reassembly still works under the bound: frame 2 is held, frame
+	// 1 fills the gap, and both come out in order.
+	if s.accept(&wire.Frame{Type: wire.TypeData, Seq: 2, Payload: []byte("b")}); len(s.pending) != 2 {
+		t.Fatalf("an in-window out-of-order frame was not held; pending holds %d frames", len(s.pending))
+	}
+	out := s.accept(&wire.Frame{Type: wire.TypeData, Seq: 1, Payload: []byte("a")})
+	if len(out) != 2 || string(out[0]) != "a" || string(out[1]) != "b" {
+		t.Fatalf("reassembly under the bound delivered %q, want [a b]", out)
+	}
+}
+
 // newStationWindow is newStation with the window set before the session
 // starts. Setting it afterwards would be a data race on cfg, which -race would
 // rightly object to.
