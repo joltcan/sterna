@@ -7,7 +7,8 @@ import (
 
 // Carrier frequency offset estimation and removal.
 //
-// This receiver had none, and the reason is worth recording: `am.go` carries
+// This receiver had none, and the reason is worth recording. The prototype's
+// am.go — deleted in the port, along with the AM artefact it chased — carried
 // the comment "A conventional CFO estimator cannot help: there is no phase to
 // rotate back." That was a true observation about the channel simulator it was
 // developed against, which multiplied by a real cosine and so produced

@@ -8,7 +8,8 @@
 //
 // # Invariants
 //
-// Four fields may never change position or meaning, in any future version.
+// Three fields, four octets, may never change position or meaning, in any
+// future version.
 // They are what lets a station parse enough of a frame from a version it does
 // not understand to log the sender, skip the frame cleanly, and tell the peer
 // so:
@@ -330,6 +331,14 @@ func (f *Frame) Encode() ([]byte, error) {
 	}
 	if f.Flags&^knownFlags != 0 {
 		return nil, fmt.Errorf("%w: flags 0x%02x include undefined bits", ErrMalformed, f.Flags)
+	}
+	// FlagReserved is in knownFlags because Decode has to recognise it well
+	// enough to reject it, which left the encoder willing to emit a frame no
+	// conforming decoder — this one included — will accept. An encoder that
+	// can build a frame only the air will carry and nothing will read is a
+	// dead end with a compiler's blessing; refuse it here instead.
+	if f.Flags&FlagReserved != 0 {
+		return nil, fmt.Errorf("%w: FlagReserved must be zero in v1", ErrMalformed)
 	}
 
 	src, dst := f.Src, f.Dst

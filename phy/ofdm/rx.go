@@ -6,23 +6,21 @@ package ofdm
 //
 //  1. burst gate     - find the energetic region, so the envelope estimator is
 //                      not confused by silence
-//  2. envelope       - undo the real AM this channel imposes (see am.go);
-//                      nothing downstream works until this is done
-//  3. Schmidl & Cox  - a symbol with two identical halves gives a
+//  2. Schmidl & Cox  - a symbol with two identical halves gives a
 //                      power-normalised timing metric that does not care about
 //                      level or channel; the technique is aicodix's, the
 //                      numerology is not
-//  4. matched filter - refine timing to the sample against the known sync
+//  3. matched filter - refine timing to the sample against the known sync
 //                      symbol
-//  5. reference pair - two identical symbols give the channel estimate and,
+//  4. reference pair - two identical symbols give the channel estimate and,
 //                      via a Theil-Sen fit of their phase difference against
 //                      carrier index, a first sample-clock estimate
-//  6. header         - mode and length, CRC-16 protected: this is the gate
+//  5. header         - mode and length, CRC-16 protected: this is the gate
 //                      that keeps noise from being reported as a frame
-//  7. data           - per-symbol pilot tracking of gain, common phase and
+//  6. data           - per-symbol pilot tracking of gain, common phase and
 //                      timing slope; integer window nudging keeps the FFT
 //                      inside the cyclic prefix as the clocks diverge
-//  8. block FEC      - soft Viterbi per block, each with its own CRC
+//  7. block FEC      - soft Viterbi per block, each with its own CRC
 
 import (
 	"slices"

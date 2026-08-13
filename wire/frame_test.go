@@ -319,3 +319,19 @@ func TestUnknownCriticalFlagsAreStillRefused(t *testing.T) {
 		t.Error("a reserved critical flag was accepted")
 	}
 }
+
+// The encoder must refuse what the decoder rejects. FlagReserved sits in
+// knownFlags because Decode has to recognise it well enough to reject it,
+// which left Encode willing to build a frame no conforming station — this one
+// included — will accept: airtime spent on a burst that cannot be read by
+// construction.
+func TestEncodeRefusesReservedFlag(t *testing.T) {
+	f := &Frame{Type: TypeID, Version: 1, Src: "SM0ABC", Flags: FlagReserved}
+	if _, err := f.Encode(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Encode with FlagReserved set returned %v; want ErrMalformed — the decoder rejects this frame, so nothing may emit it", err)
+	}
+	f.Flags = 0
+	if _, err := f.Encode(); err != nil {
+		t.Fatalf("the same frame without the reserved bit must encode: %v", err)
+	}
+}

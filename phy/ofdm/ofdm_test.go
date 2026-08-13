@@ -272,3 +272,19 @@ func TestUndecodedCountsHeaderOnlyDeaths(t *testing.T) {
 		t.Fatalf("Undecoded() = %d after a header-only death; want 1", n)
 	}
 }
+
+// A zero-length payload encodes header length 0, which every receiver rejects
+// at the header gate. Modulating it would key the transmitter, spend the
+// airtime and put a burst on the air that cannot be decoded by construction.
+func TestModulateRefusesTheEmptyPayload(t *testing.T) {
+	w, err := NewWaveform("QPSK-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Modulate(nil); err == nil {
+		t.Fatal("Modulate accepted an empty payload; every receiver rejects length 0, so this is airtime spent on an undecodable burst")
+	}
+	if _, err := w.Modulate([]byte{0x01}); err != nil {
+		t.Fatalf("a one-byte payload must still modulate: %v", err)
+	}
+}

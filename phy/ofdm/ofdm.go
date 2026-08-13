@@ -544,6 +544,13 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	if len(payload) > 4095 {
 		return nil, errors.New("payload exceeds header length field")
 	}
+	// A zero-length payload encodes header length 0, which every receiver
+	// rejects out of hand — the transmitter would key up, spend the airtime
+	// and produce a burst that cannot be decoded by construction. Refuse at
+	// the source rather than on the air.
+	if len(payload) == 0 {
+		return nil, errors.New("empty payload: no receiver accepts a zero-length frame")
+	}
 	nb := (len(payload) + blockBytes - 1) / blockBytes
 	if nb == 0 {
 		nb = 1
