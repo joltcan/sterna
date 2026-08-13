@@ -18,6 +18,10 @@ var SupportedCommands = []string{
 	"PUBLIC", "CHAT", "CWID", "CQFRAME", "COMPRESSION",
 	"P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD",
 	"BW500", "BW2300", "BW2750",
+	// PATH stays last: it answers with several lines, and the acceptance
+	// sweep below reads exactly one reply per command, so anything after it
+	// would read PATH's remaining lines as its own reply.
+	"SN", "BITRATE", "PATH",
 }
 
 // Documentation drift is invisible to the compiler and expensive on the air: a

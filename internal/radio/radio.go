@@ -24,8 +24,10 @@ import (
 	"time"
 
 	"sterna/internal/audio"
+	"sterna/internal/path"
 	"sterna/internal/ptt"
 	"sterna/phy"
+	"sterna/phy/ofdm"
 )
 
 // Config describes the local station's radio interface.
@@ -144,6 +146,14 @@ type Radio struct {
 	onPTT  func(bool)
 	onBusy func(bool)
 	log    *slog.Logger
+
+	// soundings carries the receiver's per-frame measurements out of the
+	// capture goroutine; pathAcc is the bounded, RAM-only window LatestPath
+	// analyses. pathMu guards pathAcc because the TNC reads it from another
+	// goroutine. Nothing here is persisted and nothing here is transmitted.
+	soundings chan phy.Sounding
+	pathMu    sync.Mutex
+	pathAcc   *path.Accumulator
 }
 
 // SetLogger routes the radio's diagnostics to l. Debug level records every
@@ -171,6 +181,11 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		rng:    rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // backoff jitter only; session ids use crypto/rand
 		onPTT:  onPTT,
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// Small and dropped-on-full rather than deep: a sounding is a
+		// slowly-changing station property, and a consumer that falls behind
+		// wants the latest, not a backlog. See Soundings.
+		soundings: make(chan phy.Sounding, 8),
+		pathAcc:   path.NewAccumulator(),
 	}
 	if cfg.BusyThreshold > 0 {
 		r.sq.override(cfg.BusyThreshold)
@@ -186,6 +201,10 @@ func (r *Radio) Start(ctx context.Context) error {
 	}
 	counter, _ := r.rx.(undecodedCounter)
 	undecoded := 0
+	// Structural, like undecodedCounter above: a waveform without
+	// measurements owes this file nothing.
+	sounder, _ := r.rx.(phy.Sounder)
+	var lastSounding uint64
 	// A rolling window of recent audio, kept at all times rather than started
 	// when the channel goes busy: a transmission is detected one chunk after
 	// it begins, and by then its preamble has gone past. A foreign-profile
@@ -267,6 +286,25 @@ func (r *Radio) Start(ctx context.Context) error {
 						"in_a_row", deadRun, "waveform", r.modem.Name())
 				}
 			}
+			// The sounding hook lives here, inside the receive loop, and not on
+			// the frames channel: the frames that fail never reach the frames
+			// channel, and the failures are exactly the soundings that matter
+			// most. Same reasoning as the Undecoded edge-counting above.
+			if sounder != nil {
+				if snd, ok := sounder.Sounding(); ok && snd.Serial != lastSounding {
+					lastSounding = snd.Serial
+					select {
+					case r.soundings <- snd:
+					default:
+						// Dropping is correct, not merely tolerable: both
+						// consumers want the latest measurement, and the
+						// accumulator below has already taken this one.
+					}
+					r.pathMu.Lock()
+					r.pathAcc.Add(snd)
+					r.pathMu.Unlock()
+				}
+			}
 			framesWhileBusy += len(frames)
 			heard = append(heard, chunk...)
 			if len(heard) > probeBufferMax {
@@ -325,6 +363,67 @@ func (r *Radio) Start(ctx context.Context) error {
 
 // Frames returns received frames.
 func (r *Radio) Frames() <-chan []byte { return r.frames }
+
+// Soundings returns the receiver's per-frame measurements, including the
+// frames whose payloads died — those never reach Frames and are the
+// measurements that matter most.
+//
+// A separate channel with a non-blocking, drop-on-full send, deliberately not
+// a widened Frames: a sounding is a slowly-changing station property, both of
+// its Stage-A consumers (the CLI report and the TNC's PATH/SN) want *latest*
+// rather than *each*, and widening the frames channel would ripple into
+// arq.Transceiver and its tests for no benefit today. Stage C — a measurement
+// travelling with the specific frame it describes, on acknowledgements — will
+// need frame-and-sounding together, and this choice is expected to be
+// revisited then rather than defended.
+func (r *Radio) Soundings() <-chan phy.Sounding { return r.soundings }
+
+// LatestPath analyses the accumulated sounding window into a path report.
+// The bool is false until a validated sounding has ever arrived: zero frames
+// is reported as zero frames, and no number is derived from noise to fill a
+// field. The report carries timestamps, not ages — staleness is judged by the
+// consumer against path.MaxAge, because a five-minute-old measurement
+// reported as current is worse than none.
+func (r *Radio) LatestPath() (path.Report, bool) {
+	r.pathMu.Lock()
+	defer r.pathMu.Unlock()
+	if r.pathAcc.Frames() == 0 {
+		return path.Report{}, false
+	}
+	return r.pathAcc.Report(pathCatalogue()), true
+}
+
+// pathCatalogue hands the analyser the profile table as plain data, which is
+// what keeps internal/path importing nothing from the modem. Rebuilt per call:
+// three entries, and a cached copy would be one more thing that could go
+// stale if the catalogue ever became dynamic.
+func pathCatalogue() []path.Profile {
+	var out []path.Profile
+	for _, p := range ofdm.Profiles() {
+		lo, hi, n := p.Carriers()
+		out = append(out, path.Profile{
+			Name: p.Name(), CarLo: lo, CarHi: hi,
+			Carriers: n, DataCells: p.DataCarriers(),
+		})
+	}
+	return out
+}
+
+// Bitrate reports the transmit mode and its nominal payload rate over one
+// frame's airtime — what the TNC dialect's BITRATE means. The mode ladder
+// sources it; a modem without a ladder reports under its waveform name.
+func (r *Radio) Bitrate() (mode string, bps int, ok bool) {
+	mode = r.TxMode()
+	if mode == "" {
+		mode = r.modem.Name()
+	}
+	n := r.modem.MaxPayload()
+	d := r.modem.FrameDuration(n)
+	if n <= 0 || d <= 0 {
+		return "", 0, false
+	}
+	return mode, int(float64(n*8) / d.Seconds()), true
+}
 
 // Busy reports whether the channel currently sounds occupied.
 //

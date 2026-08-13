@@ -27,7 +27,20 @@ import (
 	"time"
 
 	"sterna/internal/arq"
+	"sterna/internal/path"
 )
+
+// PathSource is the receiver-side instrument behind SN, BITRATE and PATH: a
+// direct read of the radio's accumulated measurements, deliberately not a
+// round trip through the session. Optional — a server without one answers
+// WRONG, exactly as it did before the commands existed.
+type PathSource interface {
+	// LatestPath reports the analysed sounding window; false means no
+	// validated sounding has ever arrived.
+	LatestPath() (path.Report, bool)
+	// Bitrate names the transmit mode and its nominal payload rate.
+	Bitrate() (mode string, bps int, ok bool)
+}
 
 // Config configures the host interface.
 type Config struct {
@@ -107,7 +120,20 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
+
+	pathSrc PathSource
+	// Unsolicited SN state: the last wideband value observed and when one was
+	// last sent, for the ~1 dB hysteresis plus minimum interval that keeps a
+	// changing channel from flooding the socket. snSeen distinguishes "never
+	// observed" from a genuine 0.0 dB.
+	snLast   float64
+	snSeen   bool
+	snSentAt time.Time
 }
+
+// SetPathSource wires the diagnostic queries to the radio. Called once at
+// startup, before Run; without it SN, BITRATE and PATH answer WRONG.
+func (s *Server) SetPathSource(p PathSource) { s.pathSrc = p }
 
 // New creates a server bound to a session.
 func New(cfg Config, sess Session, logger *slog.Logger) *Server {
@@ -549,6 +575,61 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 	case "BUFFER":
 		s.reply(fmt.Sprintf("BUFFER %d", s.sess.Outbound()))
 
+	case "SN":
+		// Mercury's wording: SN\r answers SN <value>\r. The value is the
+		// WIDEBAND figure — in-band minus 10*log10(fftN/(2*nCar)) — because
+		// that is what every other modem's SN means and what a client
+		// displays next to them; the in-band number would read ~10 dB
+		// optimistic.
+		//
+		// Staleness is correctness, not polish: the receiver's scalar SNR is
+		// written only on success and survives its Reset, so without the age
+		// gate a five-minute-old reading would be reported as current.
+		// WRONG-before-first-measurement is dialect-correct; whether Pat,
+		// VarAC and BPQ32 tolerate it is to be tested against real clients on
+		// real hardware, not reasoned about (maintainer decision item 9).
+		if v, ok := s.freshSN(); ok {
+			s.reply(fmt.Sprintf("SN %.1f", v))
+		} else {
+			s.reply("WRONG")
+		}
+
+	case "BITRATE":
+		// Mercury's wording: BITRATE (<speed_level>) <bps> BPS. The mode
+		// ladder sources it — the nominal payload rate of the mode this
+		// station would transmit at, not a promise about the channel.
+		if s.pathSrc != nil {
+			if mode, bps, ok := s.pathSrc.Bitrate(); ok {
+				s.reply(fmt.Sprintf("BITRATE (%s) %d BPS", mode, bps))
+				return
+			}
+		}
+		s.reply("WRONG")
+
+	case "PATH":
+		// A sterna extension, and a pure query: it never transmits, which is
+		// what makes it safe on a socket that can otherwise key a
+		// transmitter. Every line is token-prefixed because the dialect has
+		// no versioning — a VARA-era client splits on \r, switches on the
+		// first word and drops what it does not know, so an unprefixed
+		// multi-line reply could desynchronise it.
+		//
+		// Every field is a number this station computed or a token from a
+		// closed set; nothing that arrived off the air reaches this socket.
+		if s.pathSrc == nil {
+			s.reply("WRONG")
+			return
+		}
+		rep, ok := s.pathSrc.LatestPath()
+		if !ok {
+			// Zero frames is reported as zero frames: no VERDICT, no
+			// SUGGEST, no number derived from noise to fill a field.
+			s.reply("PATH FRAMES 0 AGE -1")
+			s.reply("PATH END")
+			return
+		}
+		s.replyPath(rep)
+
 	case "HEARD":
 		// A sterna extension: no VARA modem answers it, so no existing client
 		// sends it and nothing breaks by it existing. It is a query in the
@@ -597,6 +678,97 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.reply("WRONG")
 	}
 }
+
+// freshSN returns the wideband SNR figure, or false when there is no
+// measurement younger than path.MaxAge. The conversion constant is a property
+// of the profile (10.10 dB at 50 carriers, 11.53 at 36, 7.14 at 99) and rides
+// in the report rather than being recomputed here.
+func (s *Server) freshSN() (float64, bool) {
+	if s.pathSrc == nil {
+		return 0, false
+	}
+	rep, ok := s.pathSrc.LatestPath()
+	if !ok || !rep.SNRValid || time.Since(rep.SNRAt) > path.MaxAge {
+		return 0, false
+	}
+	return rep.SNRdB - rep.WidebandGapDB, true
+}
+
+// replyPath renders one report as token-prefixed lines. Closed-set tokens
+// only: the verdict token comes from a compiled-in switch, the profile name
+// from this station's own catalogue, and every other field is a number.
+func (s *Server) replyPath(rep path.Report) {
+	s.reply(fmt.Sprintf("PATH PROFILE %s %.0f %.0f %d",
+		strings.ToUpper(rep.ProfName), path.Hz(rep.CarLo), path.Hz(rep.CarHi),
+		rep.CarHi-rep.CarLo+1))
+	s.reply(fmt.Sprintf("PATH FRAMES %d AGE %d", rep.Frames,
+		int(time.Since(rep.LastAt).Seconds())))
+	if rep.SNRValid && time.Since(rep.SNRAt) <= path.MaxAge {
+		s.reply(fmt.Sprintf("PATH SNR %.1f %.1f", rep.SNRdB, rep.SNRdB-rep.WidebandGapDB))
+	}
+	if rep.Verdict != path.VerdictNone {
+		conf := "HIGH"
+		if !rep.ConfHigh {
+			conf = "LOW"
+		}
+		s.reply(fmt.Sprintf("PATH VERDICT %s %.0f %.0f CONF %s",
+			rep.Verdict.Token(), rep.BandLoHz, rep.BandHiHz, conf))
+	}
+	if rep.Suggest != nil {
+		s.reply(fmt.Sprintf("PATH SUGGEST %s %.0f %.0f CELLS %d %d",
+			strings.ToUpper(rep.Suggest.Prof.Name),
+			path.Hz(rep.Suggest.Prof.CarLo), path.Hz(rep.Suggest.Prof.CarHi),
+			rep.Suggest.CellsKept, rep.Suggest.CellsNow))
+	}
+	for _, c := range rep.Carriers {
+		// P marks the pilot carriers, whose quality figure is decision-free,
+		// so a host that cares can see which entries to trust hardest. Both
+		// columns are relative dB, exactly as in the operator chart: no level
+		// ever travels without the quality figure beside it.
+		pd := "D"
+		if c.Pilot {
+			pd = "P"
+		}
+		s.reply(fmt.Sprintf("PATH CARRIER %.0f %+.1f %+.1f %s", c.Hz, c.LevelDB, c.MERdB, pd))
+	}
+	s.reply("PATH END")
+}
+
+// maybeNotifySN sends the unsolicited SN notification on a change of at least
+// snHysteresisDB, at most once per snMinInterval. The first observation is
+// recorded silently rather than announced: a value is only "a change" against
+// one previously seen, and announcing on connect would make a static channel
+// chatty.
+func (s *Server) maybeNotifySN() {
+	v, ok := s.freshSN()
+	if !ok {
+		return
+	}
+	if !s.snSeen {
+		s.snLast, s.snSeen = v, true
+		return
+	}
+	if v == s.snLast {
+		return
+	}
+	if diff := v - s.snLast; diff < snHysteresisDB && diff > -snHysteresisDB {
+		return
+	}
+	if time.Since(s.snSentAt) < snMinInterval {
+		return
+	}
+	s.snLast = v
+	s.snSentAt = time.Now()
+	s.reply(fmt.Sprintf("SN %.1f", v))
+}
+
+// The unsolicited-SN damping, on the BUSY/BUFFER precedent of suppressing
+// repeated identical values: ~1 dB of hysteresis, and never more than one
+// notification per interval however fast the channel moves.
+const (
+	snHysteresisDB = 1.0
+	snMinInterval  = 10 * time.Second
+)
 
 // hostGone releases everything the departed client was holding.
 //
@@ -699,6 +871,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			s.reply("IAMALIVE")
 
 		case <-bufTicker.C:
+			s.maybeNotifySN()
 			// Clients poll progress through BUFFER; report it when it changes.
 			n := s.sess.Outbound()
 			s.mu.Lock()

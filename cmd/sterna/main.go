@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"sterna/internal/arq"
 	"sterna/internal/audio"
 	"sterna/internal/bench"
+	"sterna/internal/path"
 	"sterna/internal/ptt"
 	"sterna/internal/radio"
 	"sterna/internal/rig"
@@ -560,6 +562,9 @@ func cmdRun(args []string) error {
 		tcfg.Bandwidth = bw.Bandwidth()
 	}
 	server = tnc.New(tcfg, sess, logger)
+	// SN, BITRATE and PATH read the radio's own measurements directly rather
+	// than taking a round trip through the session.
+	server.SetPathSource(r)
 
 	go func() {
 		if err := server.Run(ctx); err != nil {
@@ -580,47 +585,133 @@ func cmdRun(args []string) error {
 	}
 
 	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen)
-	// The same periodic level report `rx` prints. A station left running is
-	// where a gain problem actually bites, and until now the one command an
-	// operator leaves up all day was the one that said nothing about its own
-	// receive path. It is also what a test harness waits on: the squelch treats
-	// an unmeasured floor as busy, so a script that transmits before this line
-	// appears is blocked by its own carrier sense.
-	go reportLevel(ctx, logger, r)
-	return sess.Run(ctx)
+	// The same path report `rx` prints. A station left running is where a
+	// receive-path problem actually bites, and the one command an operator
+	// leaves up all day must say something truthful about its own path.
+	go reportPath(ctx, logger, r, nil)
+	err = sess.Run(ctx)
+	printPathChart(r, nil) // once more on the way out, per the design
+	return err
 }
 
-// reportLevel logs the receive level every 5 seconds until the context ends.
-func reportLevel(ctx context.Context, logger *slog.Logger, r *radio.Radio) {
+// reportPath is the sounding-aware replacement for the old periodic level
+// report, in both `rx` and `run`. Replaced, not supplemented: a level report
+// left standing beside a quality report is a level report the operator reads
+// first, and on the 2026-08-08 fault — bottom carriers 10 dB hot and unusable
+// — it is the display that points the wrong way. Level questions that remain
+// (clipping, dead audio) belong to `sterna levels`, which is scoped to
+// exactly those claims.
+//
+// Two lines survive from the old report, both load-bearing for the test
+// harness (see contrib/bench-link.sh): while the squelch is learning, the
+// "receive level ... still learning" line, and one final "receive level" line
+// when it becomes ready — the squelch treats an unmeasured floor as busy, so
+// a script that transmits before that line appears is blocked by its own
+// carrier sense. After that the periodic line is the path heartbeat, and no
+// per-carrier or per-band level is ever printed without the quality figure
+// beside it.
+func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from func() string) {
+	const chartEvery = 10 // frames between unprompted full charts
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	ready := false
+	frames, chartedAt := 0, 0
+	lastVerdict := path.VerdictNone
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case snd := <-r.Soundings():
+			if snd.Stage == phy.StageAcquired {
+				// Level only, nothing validated by any CRC: not worth a line,
+				// and never worth a number that could be read as a measurement.
+				continue
+			}
+			frames++
+			logger.Info("frame quality", soundingFields(frames, snd)...)
+			rep, ok := r.LatestPath()
+			if !ok {
+				continue
+			}
+			// The full chart appears on a verdict change, every chartEvery
+			// frames, and once on the way out — not per frame, because fifty
+			// carrier rows per frame would bury the log they diagnose.
+			if rep.Verdict != lastVerdict || frames-chartedAt >= chartEvery {
+				lastVerdict, chartedAt = rep.Verdict, frames
+				printPathChart(r, from)
+			}
 		case <-ticker.C:
-			// Peak first, and deliberately: it is the number to set gain by.
-			// The instantaneous level is a smoothed RMS caught at whatever
-			// moment the tick landed, which on a quiet channel is almost always
-			// between frames — reading that as the signal understates it by
-			// tens of dB and sends you adjusting the wrong end.
-			peak := r.PeakLevel()
-			floor, threshold, ready := r.Squelch()
 			if !ready {
+				peak := r.PeakLevel()
+				floor, threshold, ok := r.Squelch()
+				if !ok {
+					logger.Info("receive level",
+						"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+						"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
+						"note", "still learning the noise floor; treating the channel as busy")
+					continue
+				}
+				ready = true
 				logger.Info("receive level",
 					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
 					"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
-					"note", "still learning the noise floor; treating the channel as busy")
+					"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
+					"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
+					"busy", r.Busy())
 				continue
 			}
-			logger.Info("receive level",
-				"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
-				"now", fmt.Sprintf("%.1f dBFS", dbfs(r.Level())),
-				"noise_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)),
-				"busy_above", fmt.Sprintf("%.1f dBFS", dbfs(threshold)),
-				"busy", r.Busy())
+			// The heartbeat. Zero frames is reported as zero frames — no
+			// number here is ever derived from noise to fill a field.
+			rep, ok := r.LatestPath()
+			if !ok {
+				logger.Info("path", "frames", 0, "age", -1)
+				continue
+			}
+			logger.Info("path", "frames", rep.Frames,
+				"age", fmt.Sprintf("%ds", int(time.Since(rep.LastAt).Seconds())),
+				"verdict", rep.Verdict.Token())
 		}
 	}
+}
+
+// soundingFields renders the one-line-per-frame report: mode, quality and the
+// block count together, never a level without them.
+func soundingFields(n int, snd phy.Sounding) []any {
+	snr := "-"
+	if snd.SNRValid {
+		snr = fmt.Sprintf("%.1f dB in-band / %.1f dB wideband",
+			snd.SNRdB, snd.SNRdB-path.WidebandGapDB(snd.CarHi-snd.CarLo+1))
+	}
+	blocks := "-"
+	if snd.Blocks.Total > 0 {
+		ok := 0
+		for _, b := range snd.Blocks.OK {
+			if b {
+				ok++
+			}
+		}
+		blocks = fmt.Sprintf("%d/%d", ok, snd.Blocks.Total)
+	}
+	return []any{
+		"n", n, "profile", snd.ProfName, "mode", snd.ModeName,
+		"snr", snr, "blocks", blocks,
+		"cfo", fmt.Sprintf("%+.1f Hz", snd.CFOHz),
+	}
+}
+
+// printPathChart writes the full operator chart to stderr. from, when set,
+// supplies a station label this process decoded locally from wire headers —
+// never a string echoed raw off the air.
+func printPathChart(r *radio.Radio, from func() string) {
+	rep, ok := r.LatestPath()
+	if !ok {
+		return
+	}
+	label := ""
+	if from != nil {
+		label = from()
+	}
+	fmt.Fprint(os.Stderr, "\n"+path.Render(rep, label, time.Since(rep.LastAt))+"\n")
 }
 
 // cmdDevices answers "what do I type after -in and -out" without making the
@@ -759,13 +850,22 @@ func cmdRX(args []string) error {
 	}
 
 	logger.Info("listening; press Ctrl-C to stop")
-	// A periodic level report makes setting the receive gain possible without
-	// guessing, which is most of what goes wrong when bringing a station up.
-	go reportLevel(ctx, logger, r)
+	// The path report replaces the old periodic level meter here too: bring-up
+	// is exactly when "loud" and "usable" must appear on the same line, and
+	// `sterna levels` remains the instrument for clipping and dead audio.
+	//
+	// The station label on the chart comes from wire headers this process
+	// decoded itself; `tx` test frames are not wire frames, so it often stays
+	// empty here, which the renderer treats as "unknown".
+	var fromMu sync.Mutex
+	lastFrom := ""
+	from := func() string { fromMu.Lock(); defer fromMu.Unlock(); return lastFrom }
+	go reportPath(ctx, logger, r, from)
 	n := 0
 	for {
 		select {
 		case <-ctx.Done():
+			printPathChart(r, from) // once more on the way out
 			logger.Info("stopped", "frames", n)
 			return nil
 		case f, ok := <-r.Frames():
@@ -774,6 +874,11 @@ func cmdRX(args []string) error {
 			}
 			n++
 			logger.Info("frame", "n", n, "bytes", len(f), "text", printable(f))
+			if wf, err := wire.Decode(f); err == nil && wf.Src != "" {
+				fromMu.Lock()
+				lastFrom = wf.Src
+				fromMu.Unlock()
+			}
 		}
 	}
 }

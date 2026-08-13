@@ -153,6 +153,14 @@ func start(t *testing.T, sess Session, monitor bool) int {
 }
 
 func startWithBandwidth(t *testing.T, sess Session, monitor bool, bandwidth string) int {
+	// Every stock test server carries a fresh, healthy path source, so the
+	// acceptance sweep in docs_test.go can prove SN, BITRATE and PATH are
+	// recognised. Tests about staleness and absence build their own source
+	// with startWithPath.
+	return startWithPath(t, sess, monitor, bandwidth, freshFakePath())
+}
+
+func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource) int {
 	t.Helper()
 	// Find a free port pair by binding and releasing.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -167,6 +175,9 @@ func startWithBandwidth(t *testing.T, sess Session, monitor bool, bandwidth stri
 	cfg.Monitor = monitor
 	cfg.Bandwidth = bandwidth
 	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if ps != nil {
+		srv.SetPathSource(ps)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

@@ -33,6 +33,9 @@ advertised as one.
 | `DISCONNECT` | Close the session, letting queued data drain first. |
 | `ABORT` | Drop the session immediately — queue discarded, nothing transmitted, far end left to time out. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
+| `SN` | Query: replies `SN <value>` — the last measured signal-to-noise ratio, in dB over the **whole sample band** (the figure other soundcard modems report), not the in-band figure, which would read about 10 dB higher. Answers `WRONG` before the first measurement and whenever the newest measurement is older than 60 seconds: the alternative is reporting a five-minute-old number as current, which is worse than none. |
+| `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
+| `PATH` | Query, and a **sterna extension**: the receive-path health report. Replies a series of `PATH`-prefixed lines ending in `PATH END`: see [the path report](#the-path-report-sterna-extension). Never transmits. |
 | `HEARD` | Query, and a **sterna extension** — not part of the VARA dialect, so no existing client sends it. Replies `HEARD <n>`, then one line per station heard: see [the heard list](#the-heard-list-sterna-extension). |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
@@ -121,6 +124,53 @@ lives in memory only and starts empty on every run.
 `HEARD` transmits nothing and is answered in monitor mode on the same terms as
 any other query.
 
+### The path report (sterna extension)
+
+`PATH` queries the passive path analyser: every decoded frame — including the
+frames whose payloads failed, which are the measurements that matter most — is
+a 50-tone measurement of the receive path, and the modem accumulates a bounded,
+memory-only window of them. `PATH` never transmits, which is what makes it safe
+on a socket that can otherwise key a transmitter.
+
+Every reply line begins with the word `PATH`, because the dialect has no
+versioning: a client that does not know the word drops the line instead of
+desynchronising. Every field is a number this station computed or a token from
+a closed set — nothing that arrived off the air is echoed to this socket.
+
+```
+PATH PROFILE DATAPORT 375 2672 50
+PATH FRAMES 14 AGE 12
+PATH SNR 21.4 11.3
+PATH VERDICT GROUPDELAY 375 703 CONF HIGH
+PATH SUGGEST ANYRADIO 1031 2672 CELLS 30 42
+PATH CARRIER 375 +9.8 -14.2 D
+PATH CARRIER 422 +9.1 -11.0 P
+...
+PATH END
+```
+
+- `PATH PROFILE`: the carrier profile in use, its band edges in hertz, and its
+  carrier count.
+- `PATH FRAMES <n> AGE <seconds>`: how many measurable frames have been heard
+  and how old the newest is. **Zero frames is reported as zero frames** —
+  `PATH FRAMES 0 AGE -1`, then `PATH END`, with no verdict and no suggestion,
+  because no number is ever derived from noise to fill a field.
+- `PATH SNR <in-band> <wideband>`: the one absolute line, omitted when the
+  newest measurement is older than the 60-second staleness window.
+- `PATH VERDICT <class> <lo> <hi> CONF <HIGH or LOW>`: the fault class (one of
+  GROUPDELAY, ROLLOFF, DISTORTION, WEAK), the band it names in hertz, and
+  whether the block-CRC map corroborates it. Verdicts name a band and a
+  profile, never a component of anyone's station.
+- `PATH SUGGEST <profile> <lo> <hi> CELLS <kept> <had>`: the widest catalogue
+  profile whose carriers all measured usable. It can only ever be narrower
+  than the profile in use — there is no evidence about carriers nobody
+  transmitted on. **Nothing is applied automatically, ever**: both ends must
+  be rebuilt together, and the report only advises.
+- `PATH CARRIER <hz> <level> <mer> <P or D>`: one line per carrier. Both
+  figures are dB **relative to this station's own mid-band** — level never
+  appears anywhere without the quality figure beside it. P marks pilot
+  carriers, whose quality figure is decision-free.
+
 ### Accepted but not acted on
 
 These are accepted with `OK` so clients initialise cleanly, and are listed here
@@ -147,13 +197,14 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | Notification | Meaning |
 |---|---|
 | `PENDING` | A call addressed to us has been decoded, **or** a general call of ours has started transmitting. Hosts pause channel scanning on this. |
-| `CANCELPENDING <call>` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. For a general call the callsign is our own, since the operation was ours. |
+| `CANCELPENDING` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> <bw>` | Session established. Callsigns are in **call order**: caller first. The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 maps that token onto Winlink CMS mode numbers, so a number here files an FM station upstream as something it is not. |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. |
+| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. |
 | `IAMALIVE` | Periodic sign of life on an idle socket. |
 
 ## The data socket
@@ -170,7 +221,7 @@ nobody answers.
 
 **Incoming session:** `PENDING` when a call addressed to us is decoded →
 `CONNECTED <caller> <the callsign they called> <bw>`. If the handshake fails,
-`CANCELPENDING <caller>` and no `DISCONNECTED`.
+`CANCELPENDING` (bare, as always) and no `DISCONNECTED`.
 
 **Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`.
 
