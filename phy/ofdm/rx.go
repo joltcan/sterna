@@ -86,7 +86,6 @@ type Rx struct {
 	frameEndRel int     // end of the last demodulated frame, region-relative; see decodeBurst
 	ppm         float64
 	ppmCoarse   float64
-	amHz        float64
 	cfoHz       float64
 	blocks      BlockStatus
 	level       float64
@@ -157,9 +156,6 @@ func (r *Rx) ClockPPMCoarse() float64 { return r.ppmCoarse }
 
 // CFOHz returns the carrier frequency offset measured on the last frame.
 func (r *Rx) CFOHz() float64 { return r.cfoHz }
-
-// EnvelopeHz returns the detected AM (real-mixer frequency offset) rate.
-func (r *Rx) EnvelopeHz() float64 { return r.amHz }
 
 // Blocks returns per-block CRC status of the last frame attempt.
 func (r *Rx) Blocks() BlockStatus { return r.blocks }
