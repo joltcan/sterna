@@ -27,6 +27,7 @@ package ofdm
 import (
 	"slices"
 	"sort"
+	"time"
 
 	"sterna/phy"
 
@@ -51,11 +52,11 @@ const burstThreshold = 20.0
 const nvFloor = 1e-6
 
 // BlockStatus reports which blocks of the last frame verified, which is what a
-// selective-repeat ARQ needs.
-type BlockStatus struct {
-	Total int
-	OK    []bool
-}
+// selective-repeat ARQ needs. An alias rather than a local type since
+// phy.Sounding started carrying it: ofdm imports phy, not the other way round,
+// so the type has to live below this package, and an alias keeps every
+// existing caller compiling unchanged.
+type BlockStatus = phy.BlockStatus
 
 // Rx is the demodulator.
 var _ phy.Receiver = (*Rx)(nil)
@@ -91,6 +92,17 @@ type Rx struct {
 	level       float64
 	frames      int
 	hdr         int // frames whose header decoded, whether or not the payload followed
+
+	// sounding is the whole-frame snapshot of the accessors above, emitted by
+	// value inside demod so that no caller can compose a report from fields of
+	// different frames. serial survives Reset — it is what tells a consumer
+	// "new measurement" — while haveSounding does not: a reset receiver holds
+	// no measurement, which is precisely the guarantee r.snrDB never gave.
+	sounding     phy.Sounding
+	haveSounding bool
+	serial       uint64
+	pass         uint64 // Process call counter; see emitSounding
+	soundingPass uint64 // pass the published sounding was emitted in
 }
 
 func newReceiver(p *Profile) *Rx {
@@ -107,11 +119,17 @@ func (r *Rx) Level() float64 { return r.level }
 // Profile reports the carrier layout this receiver demodulates.
 func (r *Rx) Profile() *Profile { return r.prof }
 
-// Reset discards partial state.
+// Reset discards partial state — including the last sounding. The scalar
+// accessors below survive a reset (r.snrDB always has), which is exactly why a
+// consumer that needs "current" rather than "last ever" must read Sounding()
+// and honour the bool: after our own transmission there is no current
+// measurement, and a five-minute-old SNR reported as current is worse than
+// none.
 func (r *Rx) Reset() {
 	r.buf = nil
 	r.done = 0
 	r.hp = newHighpass(HighpassCornerFor(r.prof))
+	r.haveSounding = false
 }
 
 // MER returns per-carrier modulation error ratio in dB for the last frame.
@@ -160,6 +178,41 @@ func (r *Rx) CFOHz() float64 { return r.cfoHz }
 // Blocks returns per-block CRC status of the last frame attempt.
 func (r *Rx) Blocks() BlockStatus { return r.blocks }
 
+// Sounding returns the last frame attempt's measurements as one atomic value,
+// satisfying phy.Sounder. The individual accessors above stay for the tests
+// that use them; nothing new should read them, because sampled one at a time
+// they can compose a report drawn from different frames.
+//
+// Owned by the same goroutine that calls Process — the radio's capture loop —
+// like every other piece of demodulator state; it is not safe to call from
+// elsewhere.
+func (r *Rx) Sounding() (phy.Sounding, bool) { return r.sounding, r.haveSounding }
+
+// emitSounding stamps and publishes one snapshot. Serial is monotone per
+// receiver and deliberately survives Reset: it answers "is this a measurement
+// I have not seen", and reusing serials after a reset would make an old
+// measurement look new.
+//
+// A StageAcquired snapshot never displaces a validated one from the same
+// Process call. Acquisition tries several sync candidates per burst, earliest
+// first, so a real frame whose payload died — a StageHeader sounding, the
+// measurement that matters most — is followed by attempts on the spurious
+// candidates, each of which dies at the header CRC and would otherwise
+// publish last and win. Validated stages always publish: two real frames in
+// one call resolve to the newer, which is the latest-not-each contract.
+func (r *Rx) emitSounding(s *phy.Sounding) {
+	if s.Stage == phy.StageAcquired && r.haveSounding &&
+		r.sounding.Stage != phy.StageAcquired && r.soundingPass == r.pass {
+		return
+	}
+	r.serial++
+	s.Serial = r.serial
+	s.At = time.Now()
+	r.sounding = *s
+	r.haveSounding = true
+	r.soundingPass = r.pass
+}
+
 // Undecoded counts frames whose header decoded and whose payload did not.
 // These deaths are otherwise pure silence: Process returns nothing and no
 // counter moves — and on the bench that silence read as "no frame was ever
@@ -168,6 +221,7 @@ func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 
 // Process consumes samples and returns any frames that completed.
 func (r *Rx) Process(samples []int16) [][]byte {
+	r.pass++
 	var pk float64
 	for _, s := range samples {
 		v := r.hp.step(float64(s))
@@ -664,7 +718,7 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 		if rxDebug {
 			fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
 		}
-		if p := r.demod(attempt, start); p != nil {
+		if p := r.demod(attempt, start, total); p != nil {
 			r.cfoHz = total
 			return p, lo + r.frameEndRel
 		}
@@ -892,7 +946,10 @@ func (r *Rx) fftAt(x []float64, p int) []complex128 {
 	return out
 }
 
-func (r *Rx) demod(x []float64, start int) []byte {
+// demod takes the already-measured carrier offset as an argument purely so the
+// sounding can carry it: r.cfoHz is written by decodeBurst only after a
+// successful return, and the soundings that matter most are the failures.
+func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// --- reference symbols ---
 	y1 := r.fftAt(x, start+symLen)
 	y2 := r.fftAt(x, start+2*symLen)
@@ -935,6 +992,35 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		v := (y1[i] + y2[i]/g2) / 2
 		h[i] = v / rv[i]
 	}
+
+	// The sounding's level tap: the RAW estimate, one copy, no other
+	// arithmetic, taken before smoothChannel — the smoother clamps its
+	// averaging window at the array ends, so carrier 0 is averaged over a
+	// one-sided window and the band edges come out biased at exactly the
+	// carriers a path diagnosis cares about. The raw copy is noisier, about
+	// 0.4 dB per carrier at 20 dB in-band SNR from a two-symbol average, and
+	// that is resolved by cross-frame medians downstream, not here.
+	levelDB := make([]float64, nCar)
+	for i := range levelDB {
+		levelDB[i] = 20 * math.Log10(cmplx.Abs(h[i]))
+	}
+	snd := phy.Sounding{
+		Stage:    phy.StageAcquired,
+		ProfName: r.prof.name,
+		CarLo:    r.prof.carLo,
+		CarHi:    r.prof.carHi,
+		Pilot:    append([]bool(nil), r.prof.isPilot...),
+		LevelDB:  levelDB,
+		CFOHz:    cfoHz,
+	}
+	// Emitted at every exit from here on, whatever the frame's fate: a frame
+	// whose payload dies still carries a complete MER profile (StageHeader),
+	// and one that dies earlier still carries a level shape (StageAcquired,
+	// which nothing downstream treats as validated). Emission inside demod is
+	// the whole design: the snapshot leaves by value, whole, never assembled
+	// by a caller from separately-sampled accessors.
+	defer r.emitSounding(&snd)
+
 	h = smoothChannel(h, r.prof.chanSmooth)
 
 	// link SNR, measured here because this is the last point at which the
@@ -1178,6 +1264,19 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		r.snrDB = -10 * math.Log10(linkNV)
 	}
 
+	// The measurements are complete from this point on, whatever the block
+	// CRCs decide below, so the sounding is upgraded now: a frame that dies at
+	// a block CRC is a StageHeader sounding with a full, valid MER profile —
+	// the measurement that matters most, because it describes a path on which
+	// frames are dying.
+	snd.Stage = phy.StageHeader
+	snd.ModeName, snd.ModeBits, snd.Rate34 = md.Name, md.Bits, md.Rate34
+	snd.MERdB = append([]float64(nil), r.mer...)
+	if okNV {
+		snd.SNRdB, snd.SNRValid = -10*math.Log10(linkNV), true
+	}
+	snd.ClockPPM = r.ppm
+
 	// --- descramble, deinterleave, decode blocks ---
 	descrambleLLR(grid, 0x7A5F)
 	coded := make([]float64, nsym*per)
@@ -1206,10 +1305,12 @@ func (r *Rx) demod(x []float64, start int) []byte {
 		payload = append(payload, pb...)
 	}
 	r.blocks = st
+	snd.Blocks = phy.BlockStatus{Total: st.Total, OK: append([]bool(nil), st.OK...)}
 	if !allOK {
 		return nil
 	}
 	r.frames++
+	snd.Stage = phy.StagePayload
 	return payload[:length]
 }
 

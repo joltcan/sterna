@@ -276,6 +276,12 @@ func (p *Profile) Name() string { return p.name }
 // Carriers reports the occupied bin range and how many carriers it holds.
 func (p *Profile) Carriers() (lo, hi, n int) { return p.carLo, p.carHi, p.nCar }
 
+// DataCarriers reports how many of the carriers bear payload rather than
+// pilots. A profile recommendation has to state its throughput cost in data
+// cells, and that number is not derivable from the bin range without knowing
+// the pilot rule, which is this package's business.
+func (p *Profile) DataCarriers() int { return p.nData }
+
 // OccupiedHz is the width of the occupied band in hertz, from the lowest
 // carrier to the highest. It is the audio bandwidth, not the emitted RF
 // bandwidth — an FM signal carrying it is several times wider.

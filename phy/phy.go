@@ -43,6 +43,88 @@ type Receiver interface {
 	Reset()
 }
 
+// Stage says how far a frame got before its sounding was taken, which is what
+// separates the useful failure from the useless one. A frame whose header
+// decoded and whose payload died still carries a complete, valid per-carrier
+// MER profile — those are exactly the frames whose sounding matters most, so
+// StageHeader soundings are first-class. StageAcquired soundings carry level
+// only: nothing about them has passed a CRC, so nothing downstream may treat
+// their contents as a validated measurement.
+type Stage int
+
+const (
+	// StageAcquired: a channel estimate existed but the frame died before a
+	// per-carrier quality figure did. Level only, unvalidated.
+	StageAcquired Stage = iota
+	// StageHeader: the header CRC passed and the per-carrier measurements are
+	// complete; one or more payload blocks failed.
+	StageHeader
+	// StagePayload: the whole frame verified.
+	StagePayload
+)
+
+// BlockStatus reports which FEC blocks of a frame verified. It lives here
+// rather than in the waveform package because Sounding carries it and the
+// waveform packages import phy, not the other way round.
+type BlockStatus struct {
+	Total int
+	OK    []bool
+}
+
+// Sounding is one frame's worth of receive-path measurement, copied out whole
+// at emission time inside the demodulator — never assembled by a caller from
+// accessors, because four independently-sampled accessors can compose a report
+// drawn from three different frames, one of which failed.
+//
+// The rule for reading it: MER answers "which carriers". SNR answers "how
+// good". Block CRC answers "did it actually work". Level answers "am I
+// clipping or deaf", and answers nothing else. Never the other way round.
+//
+// Everything derived from soundings lives in RAM, bounded, for the lifetime of
+// the process only: nothing a station passively learns is written to disk, and
+// stored observations are never transmitted.
+type Sounding struct {
+	Serial uint64    // monotone per receiver; a change means a new measurement
+	At     time.Time // when the sounding was emitted
+	Stage  Stage
+
+	ProfName string
+	CarLo    int // bin index; Hz = bin * 46.875 at the OFDM numerology
+	CarHi    int
+	Pilot    []bool // len = CarHi-CarLo+1; marks the decision-free carriers
+
+	ModeName string // set from StageHeader on; empty at StageAcquired
+	ModeBits int
+	Rate34   bool
+
+	// LevelDB is 20*log10 of the RAW per-carrier channel estimate, copied
+	// before any smoothing: the smoother clamps its window at the array ends,
+	// which manufactures edge bias at exactly the carriers under
+	// investigation. It is noisier — resolved by cross-frame medians
+	// downstream, not by spatial smoothing here.
+	LevelDB []float64
+	// MERdB is per-carrier: decision-directed on data cells, reference-based
+	// on pilots. The Pilot mask is what makes the pilot-vs-data cross-check
+	// computable downstream. Present from StageHeader on.
+	MERdB []float64
+
+	SNRdB    float64 // in-band, from the reference pair; see SNRValid
+	SNRValid bool
+
+	Blocks   BlockStatus // written before the all-blocks-verified gate
+	CFOHz    float64
+	ClockPPM float64
+}
+
+// Sounder is an optional Receiver capability, discovered structurally so that
+// Receiver itself stays Process/Level/Reset and waveforms without measurements
+// owe nothing. The bool is false until a frame has produced a sounding, and
+// again after Reset — a receiver that has been reset holds no measurement, and
+// reporting a stale one as current is the bug class Sounding exists to remove.
+type Sounder interface {
+	Sounding() (Sounding, bool)
+}
+
 // CRC16 computes CRC-16/CCITT-FALSE, used by the M0 waveform to verify frames.
 // Chosen for being universally available in other ham software, so captures can
 // be cross-checked with existing tools.
