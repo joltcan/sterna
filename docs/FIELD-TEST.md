@@ -65,7 +65,12 @@ at least once.
 9. **`-txdelay` long enough for the radio.** 500 ms is the default and clears a
    Baofeng; a data-port radio keyed by CAT or a proper PTT line may be far
    quicker. Worth finding the shortest value that still works, because it is
-   dead airtime on every transmission — see step 5 of the measurements.
+   dead airtime on every transmission — see step 5 of the measurements. The
+   bench pair measured its cliffs at 100 ms one way and 150 ms the other and
+   now runs 200 ms, so the conservative 500 ms default has roughly 300 ms of
+   fat in it on handhelds keyed through a mic jack; a data port should do
+   better still. Note that what this test finds is radio turn-on **plus**
+   far-end squelch attack, not turn-on alone.
 10. **Prove each direction carries *modulation*, not just carrier — and
     re-prove it whenever results change character.** Transmit from each end
     while watching the far end's level line: a healthy transmission arrives
@@ -78,6 +83,27 @@ at least once.
     night: the fault arrived spontaneously mid-session, every call was
     "answered" by a silent carrier, and it looked exactly like a protocol
     regression until the far meter showed quieting instead of signal.
+11. **Close the squelch on every radio that has one.** This is the single
+    cheapest robustness setting on the bench, and it was learned the
+    expensive way. With the squelch open, the receiver idles on hiss and
+    carrier sense has to separate a signal from noise across about 3 dB;
+    closed, it idles on silence and the same decision has about 50 dB.
+    Everything downstream gets easier: levels become one number to set
+    rather than a balance between two, and the phantom-busy holds that
+    once cost an evening cannot arise at all — the two interlock
+    experiments built to fight them measured no effect on a closed-squelch
+    path and have been removed.
+
+    The cost is bounded and already paid for: squelch attack time hides
+    inside the transmit delay, which is why the measured cliffs (100 ms
+    one way, 150 ms the other on the bench pair) are radio turn-on **plus**
+    far-end squelch attack, and why 200 ms clears both.
+
+    A data port has no squelch to close — it taps the discriminator and
+    idles on constant hiss — so the modem must work either way, and it
+    does. If frames start chopping at real range, opening the squelch is a
+    legitimate field knob: re-run `sterna levels` afterwards and expect
+    carrier sense to get less certain.
 
 ## What to measure
 
@@ -181,6 +207,6 @@ the recording was made.
 
 ---
 
-*Last updated 2026-08-09. Figures quoted as "the bench says" are simulated or
+*Last updated 2026-08-14. Figures quoted as "the bench says" are simulated or
 measured over a cable, not on the air; treat them as expectations to be
 falsified rather than results.*
