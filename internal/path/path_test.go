@@ -371,3 +371,84 @@ func TestDStepCalibration(t *testing.T) {
 		"against recorded real-path audio before freezing the constant. Calibrating " +
 		"against an analytic channel response calibrates a different instrument (§7.4).")
 }
+
+// One marginal cell in the middle of the band is not a fault, and the field
+// said so on Stage A's first day on real radios: a handheld link decoding 38
+// of 40 frames up to QAM64-3/4 was declared GROUP DELAY sixty-one times in
+// seven minutes because a single interior carrier sat 6 dB below its own
+// mid-band. The cell is real and stays in the table as marginal; what it must
+// not do is put a fault class on a working path — the more so because no
+// catalogue profile can narrow an interior notch away, so the verdict came
+// with "suggest: nothing" attached and told the operator to distrust a path
+// that was carrying their traffic.
+func TestAnInteriorNotchIsShownButNotCalledAFault(t *testing.T) {
+	notch := func(at int) func(int) float64 {
+		return func(i int) float64 {
+			if i == at {
+				return -9
+			}
+			return 0
+		}
+	}
+	a := NewAccumulator()
+	fill(a, 8, func() phy.Sounding { return synth("QPSK-1/2", 2, 18, notch(25), flat(0)) })
+	rep := a.Report(testCatalogue)
+	if rep.Verdict != VerdictNone {
+		t.Fatalf("one interior carrier 9 dB down produced verdict %s over %.0f-%.0f Hz; "+
+			"a fault is a band, and an interior cell is not one",
+			rep.Verdict.Token(), rep.BandLoHz, rep.BandHiHz)
+	}
+	// The cell is not hidden: the per-carrier shape still carries it.
+	var worst float64
+	for _, c := range rep.Carriers {
+		if c.MERdB < worst {
+			worst = c.MERdB
+		}
+	}
+	if worst > -6 {
+		t.Fatalf("the notch vanished from the report (worst carrier %.1f dB); "+
+			"withholding the verdict must not withhold the shape", worst)
+	}
+
+	// A run of two at an edge is still a fault: the rule excludes single
+	// cells, not narrow faults.
+	b := NewAccumulator()
+	edge := func(i int) float64 {
+		if i < 2 {
+			return -9
+		}
+		return 0
+	}
+	fill(b, 8, func() phy.Sounding { return synth("QPSK-1/2", 2, 18, edge, flat(0)) })
+	if got := b.Report(testCatalogue).Verdict; got == VerdictNone {
+		t.Fatal("two failed carriers at the band edge produced no verdict; the run rule must not silence real edge faults")
+	}
+}
+
+// Two faults, one at each end, must not be reported as one fault covering
+// everything in between. Taking the band as first-bad to last-bad said
+// "GROUP DELAY between 375 and 2672 Hz" for a path whose entire middle was
+// healthy — a description that is not merely imprecise but points the
+// operator away from both real edges.
+func TestTwoEdgeFaultsAreNotOneBandAcrossTheMiddle(t *testing.T) {
+	bothEnds := func(n int) func(int) float64 {
+		return func(i int) float64 {
+			if i < 2 || i >= n-3 {
+				return -12
+			}
+			return 0
+		}
+	}
+	a := NewAccumulator()
+	fill(a, 8, func() phy.Sounding { return synth("QPSK-1/2", 2, 18, bothEnds(50), flat(0)) })
+	rep := a.Report(testCatalogue)
+	if rep.Verdict == VerdictNone {
+		t.Fatal("failures at both edges produced no verdict at all")
+	}
+	span := rep.BandHiHz - rep.BandLoHz
+	if span > 500 {
+		t.Fatalf("the reported band spans %.0f Hz (%.0f-%.0f) with a healthy middle: "+
+			"the longest run is the fault, not the distance between two of them",
+			span, rep.BandLoHz, rep.BandHiHz)
+	}
+}

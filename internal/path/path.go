@@ -32,6 +32,14 @@ import (
 	"sterna/phy"
 )
 
+// minBadRun is how many adjacent carriers must fail before the shape is
+// called a fault. One cell below threshold is noise or a birdie; the faults
+// this instrument exists to name are bands — the measured on-air fault ran
+// four carriers, the simulated high-pass five, the simulated roll-off a
+// slope. Two is the smallest run that excludes a single cell while keeping
+// every anchor the classifier was built against.
+const minBadRun = 2
+
 // DStep is the usable-carrier threshold: a carrier whose cross-frame median
 // MER sits more than this far below its own frame's mid-band is not usable.
 //
@@ -494,16 +502,45 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 // excellent, which is the property the 2026-08-08 fault requires: written as
 // "both curves fall together" it would not fire at all.
 func classify(mer, lvl []float64, inc []entry, snr float64, snrValid bool, carLo int) (Verdict, float64, float64) {
+	// A fault is a band, not a cell, and both edge verdicts describe a path
+	// that degrades toward one end of it. Two rules follow, and the field
+	// taught both on the first day this ran on real radios: a healthy
+	// handheld link decoding 38 of 40 frames up to QAM64-3/4 was declared
+	// GROUP DELAY sixty-one times in seven minutes, on the strength of one
+	// interior carrier 6 dB below its own mid-band.
+	//
+	// So the run must be a run — a single marginal cell is a marginal cell,
+	// shown in the table and left out of the verdict — and it must reach an
+	// edge of the measured band, because that is the only shape either fault
+	// physically takes and the only shape narrowing could ever answer. An
+	// interior notch is real and is displayed, but no catalogue profile
+	// avoids it, and calling it group delay tells the operator to distrust a
+	// path that is working.
+	//
+	// The run is the longest contiguous one, not first-bad to last-bad: that
+	// arithmetic reported two isolated cells at opposite ends as a single
+	// fault spanning the entire band.
 	loBad, hiBad := -1, -1
-	var lvlAtBad []float64
-	for i := range mer {
-		if mer[i] < -DStep {
-			if loBad < 0 {
-				loBad = i
-			}
-			hiBad = i
-			lvlAtBad = append(lvlAtBad, lvl[i])
+	best := 0
+	for i := 0; i <= len(mer); i++ {
+		if i < len(mer) && mer[i] < -DStep {
+			continue
 		}
+		j := i - 1
+		k := j
+		for k >= 0 && mer[k] < -DStep {
+			k--
+		}
+		if n := j - k; n > best {
+			best, loBad, hiBad = n, k+1, j
+		}
+	}
+	atEdge := loBad == 0 || hiBad == len(mer)-1
+	var lvlAtBad []float64
+	if best >= minBadRun && atEdge {
+		lvlAtBad = append(lvlAtBad, lvl[loBad:hiBad+1]...)
+	} else {
+		loBad = -1
 	}
 	if loBad >= 0 {
 		if median(lvlAtBad) < -rollOffLevelDB {
