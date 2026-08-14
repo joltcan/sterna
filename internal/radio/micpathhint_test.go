@@ -108,7 +108,10 @@ func TestRepeatedPayloadDeathsSuggestTheMicProfile(t *testing.T) {
 // physically re-plugged; without this the station sat at "radio ready" with no
 // further output and no clue why.
 func TestSilentCaptureIsReportedNotHungForever(t *testing.T) {
-	var buf bytes.Buffer
+	// A synchronised sink: the watchdog logs from its own goroutine and this
+	// test polls for its line, so a bare bytes.Buffer is a data race between
+	// the harness and the code under test.
+	var buf syncBuffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
 
 	m := &namedModem{name: "sterna-ofdm-anyradio/QPSK-1/2", rx: &deafRx{}}
@@ -124,15 +127,15 @@ func TestSilentCaptureIsReportedNotHungForever(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(captureDeadline + 3*time.Second)
-	for !bytes.Contains(buf.Bytes(), []byte("not delivering samples")) &&
-		!bytes.Contains(buf.Bytes(), []byte("no audio from the capture device")) &&
+	for !strings.Contains(buf.String(), "not delivering samples") &&
+		!strings.Contains(buf.String(), "no audio from the capture device") &&
 		time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	cancel()
 	_ = r.Close()
 
-	if !bytes.Contains(buf.Bytes(), []byte("no audio from the capture device")) {
+	if !strings.Contains(buf.String(), "no audio from the capture device") {
 		t.Errorf("a capture that delivered nothing was not reported within %v; "+
 			"the station would sit silent forever\nlog: %s",
 			captureDeadline+3*time.Second, buf.String())

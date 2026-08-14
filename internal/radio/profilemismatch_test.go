@@ -5,11 +5,33 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"sterna/phy/ofdm"
 )
+
+// syncBuffer is a log sink a test may read while the radio is still writing to
+// it. The capture goroutine logs from its own goroutine, so polling a bare
+// bytes.Buffer for a line to appear is a data race — found by -race, and it is
+// the harness rather than the modem.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // playbackDevice feeds a fixed recording and then silence, so a capture loop
 // sees one busy period with a definite end.
@@ -74,7 +96,7 @@ func TestAProfileMismatchIsNamedRatherThanSilent(t *testing.T) {
 			len(air), probeAfterSilentBusy)
 	}
 
-	var buf bytes.Buffer
+	var buf syncBuffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	// ...heard by a station on the default profile, which cannot read it.

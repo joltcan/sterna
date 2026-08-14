@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"sterna/internal/probe"
 	"sterna/wire"
 )
 
@@ -132,6 +133,12 @@ const (
 	// discovery half of the chat applications: until it is surfaced a client
 	// has no way of learning that anybody is out there at all.
 	EventCQ
+	// EventProbeResult reports a completed probe. It is a typed event and
+	// explicitly not an EventStatus, whose Text the host interface writes to a
+	// line-delimited socket raw: a probe result is built from octets a stranger
+	// transmitted, and the one path in this tree that can carry air-sourced
+	// text to a client is the one path it must not use. See Event.Probe.
+	EventProbeResult
 )
 
 // Event is emitted to the host interface.
@@ -150,6 +157,10 @@ type Event struct {
 	// CalledAs names which of our callsigns the peer used, for hosts that route
 	// an inbound session to an application by that name.
 	CalledAs string
+	// Probe carries a completed probe's measurement and verdict, on
+	// EventProbeResult only. Nil everywhere else. Every field of it is a
+	// range-checked number or a token from a closed set — see ProbeResult.
+	Probe *ProbeResult
 	// Bandwidth is the carrier width a general call advertised, on EventCQ. It
 	// is the *calling* station's, not ours: a client decides whether it can
 	// work the caller from it, so reporting our own would be worse than
@@ -199,6 +210,15 @@ type Config struct {
 	// cmd/sterna turns it on by default; this field stays off in the zero
 	// value so a Config built by hand keeps the mode it was given.
 	Adapt bool
+	// AnswerProbes lets this station answer a probe from a station it has
+	// never heard of, which means transmitting unattended and indefinitely to
+	// anyone who learns the callsign. Off in the zero value and off by default
+	// in cmd/sterna: explicit opt-in costs one flag, and every other layer of
+	// the rate limit is worth less than the operator having chosen this one.
+	AnswerProbes bool
+	// ProbeBudget is the global answer rate, one answer per interval across
+	// all callers. Zero means probe.DefaultBudget.
+	ProbeBudget time.Duration
 }
 
 // DefaultConfig returns sane settings for the bring-up waveform.
@@ -234,6 +254,18 @@ type Session struct {
 	// heardLog registers every station a decoded frame has named as its
 	// source, ours excluded. It guards itself — see heard.go.
 	heardLog heardLog
+	// responder is the probe answering policy and caller the probe asking
+	// policy. Both guard themselves, because the host interface reconfigures
+	// them from its own goroutine while the run loop consults them.
+	responder *probe.Responder
+	caller    *probe.Caller
+	// probeWait and probeDeadline are the caller's timings. They are fields
+	// rather than the constants they are initialised from so that a test can
+	// exercise the retry loop without spending a minute of wall clock per
+	// assertion — and they are unexported so an operator cannot shorten the
+	// deadline into a retry storm from the command socket.
+	probeWait     time.Duration
+	probeDeadline time.Duration
 
 	mu       sync.Mutex
 	state    State
@@ -259,6 +291,9 @@ type request struct {
 	arg   string
 	data  []byte
 	reply chan error
+	// out carries a probe's result back to the requesting goroutine. Written
+	// by the handler before the reply is sent, which is what orders the two.
+	out *ProbeOutcome
 }
 
 // New creates a session.
@@ -287,6 +322,13 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		events:   make(chan Event, 64),
 		requests: make(chan request),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		responder: probe.NewResponder(probe.ResponderConfig{
+			Answering: cfg.AnswerProbes,
+			Budget:    cfg.ProbeBudget,
+		}),
+		caller:        probe.NewCaller(nil),
+		probeWait:     probe.NominalWait,
+		probeDeadline: probe.HardDeadline,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -486,6 +528,17 @@ func (s *Session) do(kind, arg string, data []byte) error {
 	}
 }
 
+// doProbe is do for the one request that returns more than an error.
+func (s *Session) doProbe(dst string, out *ProbeOutcome) error {
+	reply := make(chan error, 1)
+	select {
+	case s.requests <- request{kind: "probe", arg: dst, reply: reply, out: out}:
+		return <-reply
+	case <-time.After(120 * time.Second):
+		return fmt.Errorf("arq: probe request timed out")
+	}
+}
+
 func (s *Session) handleRequest(ctx context.Context, req request) error {
 	switch req.kind {
 	case "connect":
@@ -498,6 +551,8 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 		return s.sendData(ctx, req.data)
 	case "cq":
 		return s.sendCQ(ctx, req.arg)
+	case "probe":
+		return s.probe(ctx, req.arg, req.out)
 	default:
 		return fmt.Errorf("arq: unknown request %q", req.kind)
 	}
@@ -1126,7 +1181,18 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // silent channel, and never at all with one unrelated station calling CQ
 // every two seconds. A liveness timer that anybody on the frequency can
 // reset is not a liveness timer.
+//
+// The probe types are excluded outright, which is the other half of R3. Session
+// = 0 keeps them out of the first branch below, but the second matches on Src,
+// so a PING forged with the peer's callsign — cheap to send, and answered by
+// nobody, since a probe arriving mid-session is refused — would hold the
+// backstop open on a peer that has gone off the air. Every other
+// callsign-carrying type still resets it from a spoofed Src; that is older than
+// the probe exchange, and this is the pair it added.
 func (s *Session) heard(f *wire.Frame) {
+	if f.Type == wire.TypePing || f.Type == wire.TypePong {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != StateConnected {
@@ -1243,6 +1309,23 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			bw = ""
 		}
 		s.emit(Event{Kind: EventCQ, Peer: f.Src, Bandwidth: bw})
+
+	case wire.TypePing:
+		// A probe addressed to this station. It reaches here only because it
+		// named us: forMe's broadcast exemption covers identification, beacons
+		// and general calls and nothing else, so a PING to CQ or ALL is refused
+		// before dispatch — which is what lets this be the one accepted frame
+		// from a stranger that causes a transmission without the pile-up a
+		// broadcast probe would produce. handlePing answers or stays silent;
+		// it never refuses out loud.
+		s.handlePing(ctx, f, time.Now())
+
+	case wire.TypePong:
+		// An answer nobody is waiting for: the probe path takes its own PONG
+		// out of the wait loop before dispatch sees it, so anything arriving
+		// here is unsolicited. Dropped without an event — a host may not be
+		// made to render a result off an unrequested frame from a stranger.
+		s.log.Debug("heard an unsolicited PONG", "from", f.Src)
 
 	case wire.TypeConnect:
 		s.mu.Lock()

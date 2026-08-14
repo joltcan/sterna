@@ -25,6 +25,7 @@ import (
 
 	"sterna/internal/audio"
 	"sterna/internal/path"
+	"sterna/internal/probe"
 	"sterna/internal/ptt"
 	"sterna/phy"
 	"sterna/phy/ofdm"
@@ -154,6 +155,10 @@ type Radio struct {
 	soundings chan phy.Sounding
 	pathMu    sync.Mutex
 	pathAcc   *path.Accumulator
+	// lastSnd is the newest sounding, kept whole rather than accumulated: a
+	// probe answer describes one frame, and the window describes a station.
+	lastSnd phy.Sounding
+	haveSnd bool
 }
 
 // SetLogger routes the radio's diagnostics to l. Debug level records every
@@ -302,6 +307,7 @@ func (r *Radio) Start(ctx context.Context) error {
 					}
 					r.pathMu.Lock()
 					r.pathAcc.Add(snd)
+					r.lastSnd, r.haveSnd = snd, true
 					r.pathMu.Unlock()
 				}
 			}
@@ -392,6 +398,32 @@ func (r *Radio) LatestPath() (path.Report, bool) {
 	}
 	return r.pathAcc.Report(pathCatalogue()), true
 }
+
+// ProbeMeasurement states the newest sounding in the form that goes on the
+// air, for a probe answer. False until one has arrived, and false for a
+// sounding that cannot be stated honestly in that format — an unvalidated one,
+// or one with no SNR. A station that cannot say what it heard says nothing.
+//
+// It is the newest sounding rather than one belonging to a named frame:
+// nothing in the tree associates a sounding with the frame it came from yet.
+// A probe arrives as a single transmission and is answered immediately, so in
+// practice this is the PING's own measurement; where it is not, the payload
+// carries the measured frame's own mode and geometry rather than the probe's,
+// so it describes what it describes.
+func (r *Radio) ProbeMeasurement() (probe.Measurement, bool) {
+	r.pathMu.Lock()
+	snd, ok := r.lastSnd, r.haveSnd
+	r.pathMu.Unlock()
+	if !ok {
+		return probe.Measurement{}, false
+	}
+	return probe.Measure(snd)
+}
+
+// Profiles is the catalogue a probe result is analysed against — the same
+// table the passive report uses, so a recommendation from a probe and one from
+// the window can only ever name the same set of profiles.
+func (r *Radio) Profiles() []path.Profile { return pathCatalogue() }
 
 // pathCatalogue hands the analyser the profile table as plain data, which is
 // what keeps internal/path importing nothing from the modem. Rebuilt per call:
@@ -542,6 +574,37 @@ func (r *Radio) SendReply(ctx context.Context, payload []byte) error {
 	return r.sendBatch(ctx, [][]byte{payload}, false)
 }
 
+// SendBatchAfterWait is SendBatch for a transmission whose frames must state
+// how long this station waited for the channel.
+//
+// The frames are built after carrier sense has succeeded and before the
+// transmitter is keyed, which is the only order in which such a figure can be
+// true: measured after the transmission it would describe the previous one, and
+// measured before the wait it would be zero. PONG octet 10 is the only field in
+// the tree that needs this, and it needs it because a slow answer must be
+// attributable — channel congestion is not a broken radio.
+//
+// Everything else is unchanged and is not restated here: the monitor
+// interlock, the transmit-time cap, the PTT guard and carrier sense itself are
+// all the same code the ordinary path uses.
+func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration) ([][]byte, error)) error {
+	if r.cfg.Monitor {
+		return ErrMonitorOnly
+	}
+	waited, err := r.waitForClearChannel(ctx)
+	if err != nil {
+		return err
+	}
+	payloads, err := build(waited)
+	if err != nil {
+		return err
+	}
+	if len(payloads) == 0 {
+		return nil
+	}
+	return r.keyAndPlay(payloads, waited)
+}
+
 func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) error {
 	if len(payloads) == 0 {
 		return nil
@@ -549,32 +612,58 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) er
 	if r.cfg.Monitor {
 		return ErrMonitorOnly
 	}
+	// The cap is checked before carrier sense, not after: a batch that can
+	// never be transmitted should be refused at once rather than after up to
+	// thirty seconds of politely waiting for a channel it will not use.
+	if _, d, err := r.modulate(payloads); err != nil {
+		return err
+	} else if r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
+		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
+			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
+	}
+	var waited time.Duration
+	if !reply {
+		var err error
+		if waited, err = r.waitForClearChannel(ctx); err != nil {
+			return err
+		}
+	}
+	return r.keyAndPlay(payloads, waited)
+}
 
+// modulate renders a batch as one transmission's audio, with the inter-frame
+// gaps in place, and reports how long it will occupy the channel.
+func (r *Radio) modulate(payloads [][]byte) ([]int16, time.Duration, error) {
 	gap := make([]int16, r.modem.SampleRate()*int(r.cfg.InterFrameGap/time.Millisecond)/1000)
 	var samples []int16
 	for i, payload := range payloads {
 		s, err := r.modem.Modulate(payload)
 		if err != nil {
-			return err
+			return nil, 0, err
 		}
 		if i > 0 {
 			samples = append(samples, gap...)
 		}
 		samples = append(samples, s...)
 	}
-
 	// The limit is on the transmission, not on the frame, so it has to be
 	// checked against the whole batch — otherwise a window of frames each
 	// inside the limit adds up to a transmission that is not.
 	d := time.Duration(float64(len(samples)) / float64(r.modem.SampleRate()) * float64(time.Second))
+	return samples, d, nil
+}
+
+// keyAndPlay is everything after carrier sense: modulate, check the
+// transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
+// the three call sites differ in exactly that and in nothing else.
+func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
+	samples, d, err := r.modulate(payloads)
+	if err != nil {
+		return err
+	}
 	if r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
 			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
-	}
-	if !reply {
-		if err := r.waitForClearChannel(ctx); err != nil {
-			return err
-		}
 	}
 
 	r.mu.Lock()
@@ -608,7 +697,8 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) er
 		total += len(p)
 	}
 	r.log.Debug("transmitting", "frames", len(payloads), "bytes", total,
-		"airtime", d.Round(time.Millisecond))
+		"airtime", d.Round(time.Millisecond),
+		"channel_wait", waited.Round(time.Millisecond))
 	return r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
 }
 
@@ -834,7 +924,12 @@ func (r *Radio) MaxBatch(sizes []int) int {
 // waitForClearChannel implements p-persistent carrier sense. Transmitting on
 // top of someone else is the fastest way to make a new mode unwelcome on a
 // shared channel, so this is deliberately not optional.
-func (r *Radio) waitForClearChannel(ctx context.Context) error {
+//
+// It reports how long it held the transmission. The number is not only for the
+// log: a probe answer states its own channel wait so that a caller can tell a
+// congested channel from a slow station, and that field would otherwise be
+// unmeasurable from outside this loop.
+func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	started := time.Now()
 	defer func() {
@@ -854,15 +949,16 @@ func (r *Radio) waitForClearChannel(ctx context.Context) error {
 			// repeatedly; nothing is protected by it being unpredictable. Session
 			// identifiers, which an attacker must not guess, use crypto/rand.
 			if r.rng.Float64() <= r.cfg.Persistence { //nolint:gosec // backoff jitter, not a secret
-				return nil
+				return time.Since(started), nil
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("radio: channel busy for 30s, giving up on this transmission")
+			return time.Since(started),
+				fmt.Errorf("radio: channel busy for 30s, giving up on this transmission")
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return time.Since(started), ctx.Err()
 		case <-time.After(r.cfg.SlotTime):
 		}
 	}
