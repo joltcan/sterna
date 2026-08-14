@@ -67,7 +67,7 @@ func Render(rep Report, from string, age time.Duration) string {
 		fmt.Fprintf(&b, "\n  blocks:  %s  %d of %d failed\n", row.String(), fail, rep.Blocks.Total)
 	}
 
-	if rep.Window < minWindow {
+	if !rep.Pinned && rep.Window < minWindow {
 		fmt.Fprintf(&b, "\n  verdict withheld: %d soundings combined, %d needed — one frame is one "+
 			"realisation, and a single burst hit must not move a recommendation\n",
 			rep.Window, minWindow)

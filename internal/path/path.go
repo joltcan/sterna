@@ -216,6 +216,11 @@ type Report struct {
 
 	Window   int // soundings the shape below combined
 	Excluded int // soundings in the ring the validity gates rejected
+	// Pinned marks the probe regime: a frame this station asked for, at the
+	// pinned reference mode. It is what licenses a verdict from a window of
+	// one, and the renderer reads it so a probe is not reported as a passive
+	// window that came up short. See ProbeReport.
+	Pinned bool
 
 	Carriers []Carrier
 
@@ -387,6 +392,39 @@ func pilotDisagreement(s phy.Sounding, dataMed float64) float64 {
 
 // Report runs the analysis over the current window against the catalogue.
 func (a *Accumulator) Report(catalogue []Profile) Report {
+	return a.report(catalogue, minWindow)
+}
+
+// ProbeReport analyses a single sounding taken in the probe regime: a frame
+// this station asked for, transmitted at the pinned reference mode.
+//
+// It is the same shape, the same classifier and the same recommender — only
+// the window gate is lifted, and only because the two regimes differ in
+// exactly that. Passive soundings are whatever traffic happened to arrive, so
+// one of them is one realisation and a single burst hit must not move a
+// recommendation that costs 29% of throughput. A probe is a frame we chose, at
+// a constellation we chose, and the caller pays for each one in airtime at both
+// stations — waiting for eight would be four minutes of somebody else's
+// transmitter at the default responder budget.
+//
+// What is given up is real and is not hidden: one probe is still one
+// realisation, so an impulse during that frame reads as a fault. It is bounded
+// by the report never being applied automatically, by the operator being the
+// one who acts, and by a second attempt being cheap.
+//
+// The second result is false when the sounding carries nothing to analyse.
+func ProbeReport(s phy.Sounding, catalogue []Profile) (Report, bool) {
+	a := NewAccumulator()
+	a.Add(s)
+	if a.Frames() == 0 {
+		return Report{}, false
+	}
+	rep := a.report(catalogue, 1)
+	rep.Pinned = true
+	return rep, true
+}
+
+func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 	rep := Report{
 		ProfName: a.profName,
 		CarLo:    a.carLo,
@@ -434,7 +472,7 @@ func (a *Accumulator) Report(catalogue []Profile) Report {
 		})
 	}
 
-	if len(inc) < minWindow {
+	if len(inc) < minimum {
 		// Shape shown, judgement withheld: verdicts and recommendations wait
 		// for the window.
 		return rep
