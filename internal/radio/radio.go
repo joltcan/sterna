@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -536,42 +535,7 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 // gap read as one long burst and only the first is decoded; a gap comfortably
 // longer than the demodulator's own gap-closing window keeps them separate.
 func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
-	return r.sendBatch(ctx, payloads, false)
-}
-
-// SendReply transmits a frame that answers one we just decoded, skipping
-// carrier sense.
-//
-// This is the reply-slot rule half-duplex protocols have always had (AX.25
-// answers inside the poll slot for the same reason): the far station's
-// transmission just ended, so the channel has demonstrably this moment gone
-// quiet, and no third station's carrier sense would have admitted them into
-// that gap either. Meanwhile our own receiver is at its least trustworthy —
-// FM capture just quieted its hiss, the measured floor is mid-recovery, and
-// waiting on it was measured to hold answers past the caller's 4-second
-// acknowledgement timeout, turning every session into a retry storm between
-// two stations each politely yielding to a phantom.
-//
-// Every other interlock still applies: monitor mode, the transmit-time cap,
-// the PTT guard. Only the carrier-sense wait is exempt, and only a frame
-// that is genuinely an immediate answer may come through here.
-func (r *Radio) SendReply(ctx context.Context, payload []byte) error {
-	if r.cfg.Monitor {
-		return ErrMonitorOnly
-	}
-	// Off unless asked for. The first on-air A/B (three runs per arm,
-	// 2026-08-10) measured the exemption completing transfers at a sixth of
-	// the control's rate — plausibly answering before the far radio finishes
-	// its own TX-to-RX turnaround, trading a phantom wait for real retries —
-	// but the arms ran sequentially while the far station's transmit audio
-	// was quietly failing — its carrier arrived unmodulated from mid-matrix
-	// on — so config was confounded with time. Until an interleaved rerun
-	// separates them,
-	// the historical behaviour stays the default and the exemption is opt-in.
-	if os.Getenv("STERNA_REPLY_CS") == "go" {
-		return r.sendBatch(ctx, [][]byte{payload}, true)
-	}
-	return r.sendBatch(ctx, [][]byte{payload}, false)
+	return r.sendBatch(ctx, payloads)
 }
 
 // SendBatchAfterWait is SendBatch for a transmission whose frames must state
@@ -605,7 +569,7 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	return r.keyAndPlay(payloads, waited)
 }
 
-func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) error {
+func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte) error {
 	if len(payloads) == 0 {
 		return nil
 	}
@@ -621,12 +585,9 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, reply bool) er
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
 			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
-	var waited time.Duration
-	if !reply {
-		var err error
-		if waited, err = r.waitForClearChannel(ctx); err != nil {
-			return err
-		}
+	waited, err := r.waitForClearChannel(ctx)
+	if err != nil {
+		return err
 	}
 	return r.keyAndPlay(payloads, waited)
 }

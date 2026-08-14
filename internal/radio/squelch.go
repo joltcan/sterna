@@ -2,7 +2,6 @@ package radio
 
 import (
 	"math"
-	"os"
 	"sort"
 	"sync"
 	"time"
@@ -45,10 +44,6 @@ type squelch struct {
 
 	marginDB float64
 	minFloor float64
-	// freezeOnQuieting keeps FM-capture quieting out of the floor estimate.
-	// A toggle only while the on-air A/B decides whether it earns its keep;
-	// the off position is the historical behaviour.
-	freezeOnQuieting bool
 }
 
 const (
@@ -110,7 +105,6 @@ func newSquelch() *squelch {
 		// Off unless asked for, same reasoning and same confounded A/B as the
 		// reply exemption in radio.go: the freeze-on arms completed nothing,
 		// but they also ran last on the weakest batteries.
-		freezeOnQuieting: os.Getenv("STERNA_FLOOR_FREEZE") == "on",
 	}
 }
 
@@ -148,9 +142,6 @@ func (s *squelch) observe(level float64) {
 	// runs — a channel that genuinely goes quiet and stays quiet is adopted
 	// after squelchRebaseline readings — so a real drop in the floor is
 	// followed, just not a transient one.
-	if s.freezeOnQuieting && s.ready && level < s.floor/squelchAwayRatio {
-		return
-	}
 
 	s.samples = append(s.samples, level)
 	if len(s.samples) > s.cap {

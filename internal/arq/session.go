@@ -49,16 +49,6 @@ type Transceiver interface {
 	Busy() bool
 }
 
-// ReplyTransceiver is an optional capability: a transmission that answers a
-// frame just decoded may skip carrier sense, because the far station's
-// transmission ending is what created the frame being answered — the channel
-// has this moment gone quiet, and the answering station's own carrier sense
-// is at its least trustworthy right then (see radio.SendReply). Used for
-// acknowledgements and connection answers, never for data or calls.
-type ReplyTransceiver interface {
-	SendReply(ctx context.Context, frame []byte) error
-}
-
 // BatchTransceiver is an optional capability: putting several frames on the
 // air in one transmission, with one key-up between them all rather than one
 // each.
@@ -1339,7 +1329,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			if f.Session == ours {
 				// Our answer was lost; answer again, robustly and at once.
 				_ = s.atTheCallingRung(func() error {
-					return s.sendReplyFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+					return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
 				})
 				return
 			}
@@ -1397,7 +1387,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// at QPSK-1/2 was measured arriving as exactly one undecodable frame.
 		// Data adapts once the session is up; the handshake must simply work.
 		if err := s.atTheCallingRung(func() error {
-			return s.sendReplyFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+			return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
 		}); err != nil {
 			s.emit(Event{Kind: EventCancelPending, Peer: f.Src})
 			return
@@ -1442,28 +1432,6 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
 		}
 	}
-}
-
-// sendReplyFrame is sendFrame for immediate answers: the same frame, sent
-// through the reply path when the transceiver has one, so it does not wait
-// out a carrier-sense phantom while the caller's timeout runs.
-func (s *Session) sendReplyFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
-	rt, ok := s.tx.(ReplyTransceiver)
-	if !ok {
-		return s.sendFrame(ctx, t, dst, reason, payload)
-	}
-	s.mu.Lock()
-	sess := s.sessID
-	s.mu.Unlock()
-	f := &wire.Frame{
-		Type: t, Session: sess, Reason: reason,
-		Src: s.myCall(), Dst: dst, Payload: payload,
-	}
-	raw, err := f.Encode()
-	if err != nil {
-		return err
-	}
-	return rt.SendReply(ctx, raw)
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
@@ -1615,11 +1583,6 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	raw, err := f.Encode()
 	if err != nil {
 		return err
-	}
-	// An acknowledgement is the canonical immediate answer: the data that
-	// asked for it stopped arriving milliseconds ago. See ReplyTransceiver.
-	if rt, ok := s.tx.(ReplyTransceiver); ok {
-		return rt.SendReply(ctx, raw)
 	}
 	return s.tx.Send(ctx, raw)
 }
