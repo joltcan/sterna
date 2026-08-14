@@ -30,6 +30,7 @@ import (
 	"sterna/internal/audio"
 	"sterna/internal/bench"
 	"sterna/internal/path"
+	"sterna/internal/probe"
 	"sterna/internal/ptt"
 	"sterna/internal/radio"
 	"sterna/internal/rig"
@@ -479,6 +480,21 @@ func cmdRun(args []string) error {
 		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
 			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
 			"-mode is the ceiling, not the promise; -adapt=false pins it")
+	// Off by default, and this is the one default in the probe exchange worth
+	// arguing about. A probe responder transmits unattended, indefinitely, to
+	// anyone who learns the callsign; every other layer of the rate limit is
+	// worth less than the operator having chosen this one, and explicit opt-in
+	// costs one flag.
+	answerProbes := fs.Bool("answer-probes", false,
+		"answer path probes from other stations. This station will then transmit a "+
+			"measurement, unattended, to any station that names it — rate limited, but "+
+			"to anyone. Off unless you say so")
+	probeBudget := fs.Duration("probe-budget", probe.DefaultBudget,
+		"shortest interval between probe answers, across all callers. At the default "+
+			"one answer per minute the responder's duty cycle is about 1.6%")
+	probeCall := fs.String("probe", "",
+		"probe one station at startup and print what it heard: a measurement of this "+
+			"station's own transmit path, which no receiver here can make of itself")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -534,6 +550,8 @@ func cmdRun(args []string) error {
 		lcfg.Window = *window
 	}
 	lcfg.Adapt = *adapt
+	lcfg.AnswerProbes = *answerProbes
+	lcfg.ProbeBudget = *probeBudget
 	if lcfg.MaxPayload < 1 {
 		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
 			r.Modem().Name(), r.Modem().MaxPayload())
@@ -584,7 +602,16 @@ func cmdRun(args []string) error {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
 
-	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen)
+	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen,
+		"answer_probes", *answerProbes)
+	if *answerProbes {
+		logger.Warn("answering probes: this station will transmit a measurement to any "+
+			"station that names it, at most one answer per interval",
+			"budget", *probeBudget)
+	}
+	if call := strings.TrimSpace(*probeCall); call != "" {
+		go runProbe(logger, sess, call, rf.ofdmProfile)
+	}
 	// The same path report `rx` prints. A station left running is where a
 	// receive-path problem actually bites, and the one command an operator
 	// leaves up all day must say something truthful about its own path.
@@ -592,6 +619,55 @@ func cmdRun(args []string) error {
 	err = sess.Run(ctx)
 	printPathChart(r, nil) // once more on the way out, per the design
 	return err
+}
+
+// runProbe asks one station to measure this station's transmit path, and
+// prints what it heard.
+//
+// This is the only instrument in the tree that can see the operator's own
+// transmitter: a passive receiver is structurally blind to it, which is how the
+// 2026-08-08 fault stayed invisible to the station that owned it, in its own
+// receiver, its own level meter and its own peak reading.
+func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
+	fmt.Fprintf(os.Stderr, "\nprobing %s at BPSK-1/2, waiting up to %s\n",
+		strings.ToUpper(call), probe.HardDeadline)
+	out, err := sess.Probe(call)
+	if err != nil {
+		// The ambiguity is real and is not papered over: a probe can only be
+		// heard by a station running the same carrier profile, so a station on
+		// another one, and a station that is not there, look exactly alike.
+		fmt.Fprintf(os.Stderr,
+			"\nno answer from %s after %s (%d attempts, %d octets each)\n"+
+				"  %v\n\n"+
+				"  A probe can only be heard by a station running the same profile as you\n"+
+				"  (%s). If that station runs another one, or if %s is the thing that is\n"+
+				"  broken here, this looks exactly like nobody being there.\n"+
+				"  Try: sterna run -profile <other> -probe %s\n\n",
+			strings.ToUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
+			out.Attempts, out.PingBytes, err, profile, profile, strings.ToUpper(call))
+		logger.Info("probe failed", "call", call, "attempts", out.Attempts, "err", err)
+		return
+	}
+	m := out.M
+	fmt.Fprintf(os.Stderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
+		strings.ToUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
+		m.ChannelWait.Truncate(100*time.Millisecond))
+	// Everything on this line is a number that was range-checked on decode or a
+	// token compiled into this build. The callsign is the one the operator
+	// typed, not one echoed back off the air.
+	fmt.Fprintf(os.Stderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
+		strings.ToUpper(call), m.ModeName(),
+		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
+	if out.Rep.Frames == 0 {
+		// The measurement decoded but carried no level curve, so there is no
+		// discriminator between the two edge verdicts and no chart to draw. A
+		// flat curve invented to fill the gap would answer GROUP DELAY to every
+		// question.
+		fmt.Fprint(os.Stderr, "\n  no per-carrier shape in that answer: it carried the "+
+			"scalars only, so there is nothing to classify\n\n")
+		return
+	}
+	fmt.Fprint(os.Stderr, "\n"+path.Render(out.Rep, strings.ToUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level

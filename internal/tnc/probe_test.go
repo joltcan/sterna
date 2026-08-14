@@ -1,0 +1,278 @@
+package tnc
+
+import (
+	"bufio"
+	"strings"
+	"testing"
+	"time"
+
+	"sterna/internal/arq"
+	"sterna/internal/path"
+	"sterna/internal/probe"
+	"sterna/phy"
+)
+
+// probeResult builds the event the link layer emits after a completed probe.
+// Everything in it is either a range-checked number or a token from a closed
+// set — which is the property the tests below are about.
+func probeResult(peer string) arq.Event {
+	return arq.Event{
+		Kind: arq.EventProbeResult,
+		Peer: peer,
+		Probe: &arq.ProbeResult{
+			M: probe.Measurement{
+				CarLo: 8, CarHi: 57, ModeBits: 1,
+				SNRdB: 21.4, Blocks: phy.BlockStatus{},
+			},
+			V:       path.VerdictGroupDelay,
+			Profile: "dataport",
+			Suggest: "anyradio",
+		},
+	}
+}
+
+// The result line, in the shape §9.2 specifies: verb-prefixed so a client that
+// does not know the word drops it instead of desynchronising, and the SNR is
+// the wideband figure because that is what SN means everywhere else in this
+// dialect.
+func TestProbeResultIsRenderedAsTokens(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	// One command first, so the server has stored this connection before an
+	// unsolicited line is written to it: a notification rendered before the
+	// client is registered is dropped, and the test would then be reading the
+	// periodic BUFFER line instead.
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	sess.emit(probeResult("SM0XYZ"))
+	// 21.4 in-band minus the 50-carrier profile's 10.10 dB gap.
+	expect(t, r, "PROBE RESULT SM0XYZ DATAPORT BPSK-1/2 11.3 GROUPDELAY ANYRADIO")
+	// DONE comes from the same goroutine as RESULT so the two cannot cross: a
+	// client reading DONE as its terminator would otherwise be able to see it
+	// first and drop the result.
+	expect(t, r, "PROBE DONE SM0XYZ")
+}
+
+// A profile this station has no name for is reported as absent rather than
+// named from the air, and the line keeps its field count so a client splitting
+// on whitespace does not read the verdict as the mode.
+func TestAnUnknownProfileIsReportedAsAbsent(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	ev := probeResult("SM0XYZ")
+	ev.Probe.Profile, ev.Probe.Suggest = "", ""
+	sess.emit(ev)
+	line := readLine(t, r)
+	if got := len(strings.Fields(line)); got != 8 {
+		t.Fatalf("%q has %d fields; a hole would re-split the line at the client", line, got)
+	}
+	if !strings.Contains(line, " - ") || !strings.HasSuffix(line, "-") {
+		t.Fatalf("%q; an unnameable profile must be reported as -", line)
+	}
+}
+
+// The rule this whole path exists for. arq.EventStatus writes its Text to this
+// socket raw, and a probe result is assembled from octets an unauthenticated
+// stranger transmitted. Every token on the line must therefore come from a
+// closed set: this test spells the sets out, so a future field that echoes
+// something from the air fails here rather than at a client's parser.
+func TestNothingOnTheProbeLineCameOffTheAir(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	// A hostile far station: every string it could hope to influence is set to
+	// something that would break a line-delimited protocol if it were echoed.
+	ev := probeResult("SM0XYZ")
+	ev.Probe.M.ModeBits, ev.Probe.M.Rate34 = 6, true
+	sess.emit(ev)
+
+	line := readLine(t, r)
+	fields := strings.Fields(line)
+	if len(fields) != 8 {
+		t.Fatalf("%q has %d fields, want 8", line, len(fields))
+	}
+	modes := map[string]bool{
+		"BPSK-1/2": true, "QPSK-1/2": true, "QPSK-3/4": true,
+		"QAM16-1/2": true, "QAM16-3/4": true, "QAM64-1/2": true,
+		"QAM64-3/4": true, "QAM256-3/4": true, "-": true,
+	}
+	if !modes[fields[4]] {
+		t.Errorf("mode field %q is not one of the compiled-in mode names", fields[4])
+	}
+	verdicts := map[string]bool{
+		"NONE": true, "ROLLOFF": true, "GROUPDELAY": true,
+		"DISTORTION": true, "WEAK": true,
+	}
+	if !verdicts[fields[6]] {
+		t.Errorf("verdict field %q is not one of the compiled-in verdicts", fields[6])
+	}
+	profiles := map[string]bool{"DATAPORT": true, "ANYRADIO": true, "DATAPORT-WIDE": true, "-": true}
+	if !profiles[fields[3]] || !profiles[fields[7]] {
+		t.Errorf("profile fields %q and %q are not names from this station's own catalogue",
+			fields[3], fields[7])
+	}
+	expect(t, r, "PROBE DONE SM0XYZ")
+}
+
+// PROBE transmits, so it answers OK immediately and delivers later — the
+// CONNECT and CQFRAME shape, since the dialect has no request/response with a
+// deferred structured answer.
+func TestProbeAnswersImmediatelyAndAsksTheLinkLayer(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBE sm0xyz")
+	expect(t, r, "OK")
+	expect(t, r, "PROBE PENDING SM0XYZ")
+	waitFor(t, func() bool {
+		probes, _, _ := sess.probeSnapshot()
+		return len(probes) == 1 && probes[0] == "SM0XYZ"
+	}, "the link layer to be asked to probe SM0XYZ")
+}
+
+// An unanswered probe is reported as unanswered, and the doc says plainly that
+// this is indistinguishable from the far station running another profile or
+// being over its own budget.
+func TestAnUnansweredProbeIsReportedAsFailed(t *testing.T) {
+	sess := newFakeSession()
+	sess.probeErr = errNoAnswer{}
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBE W1AW")
+	expect(t, r, "OK")
+	expect(t, r, "PROBE PENDING W1AW")
+	expect(t, r, "PROBE FAILED W1AW NOANSWER")
+}
+
+type errNoAnswer struct{}
+
+func (errNoAnswer) Error() string { return "nobody answered" }
+
+// A probe is a transmission by this station, so the monitor interlock refuses
+// it on the same terms as a call — and nothing reaches the link layer.
+func TestProbeIsRefusedInMonitorMode(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, true)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBE W1AW")
+	expect(t, r, "WRONG")
+	if probes, _, _ := sess.probeSnapshot(); len(probes) != 0 {
+		t.Fatalf("a monitor-only station asked the link layer to probe %v", probes)
+	}
+}
+
+// R1 at the socket, and the callsign hygiene the dialect needs: a probe names
+// one station, and a token with whitespace or control characters in it never
+// reaches the air.
+func TestProbeRefusesWhatIsNotOneStation(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	for _, bad := range []string{"PROBE", "PROBE CQ", "PROBE ALL", "PROBE W1AW EXTRA"} {
+		send(t, c, bad)
+		expect(t, r, "WRONG")
+	}
+	if probes, _, _ := sess.probeSnapshot(); len(probes) != 0 {
+		t.Fatalf("refused commands still reached the link layer: %v", probes)
+	}
+}
+
+// PROBERESPOND ON authorises unattended transmission to anyone who learns the
+// callsign, so unlike LISTEN it takes the exact word. A typo must not be what
+// keys a transmitter.
+func TestProbeRespondRequiresTheExactWord(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBERESPOND ON")
+	expect(t, r, "OK")
+	send(t, c, "PROBERESPOND OFF")
+	expect(t, r, "OK")
+	for _, bad := range []string{"PROBERESPOND", "PROBERESPOND YES", "PROBERESPOND 1", "PROBERESPOND ONN"} {
+		send(t, c, bad)
+		expect(t, r, "WRONG")
+	}
+	_, states, _ := sess.probeSnapshot()
+	if len(states) != 2 || !states[0] || states[1] {
+		t.Fatalf("answering was set to %v; want exactly one ON and one OFF", states)
+	}
+}
+
+// A monitor-only station cannot answer probes, because answering is
+// transmitting.
+func TestProbeRespondOnIsRefusedInMonitorMode(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, true)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBERESPOND ON")
+	expect(t, r, "WRONG")
+	if _, states, _ := sess.probeSnapshot(); len(states) != 0 {
+		t.Fatalf("a monitor-only station changed its answering state to %v", states)
+	}
+}
+
+// The budget is refused rather than clamped outside what the limiter enforces:
+// a client told OK after asking for one answer per second would believe a limit
+// that is not in force.
+func TestProbeBudgetIsValidated(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "PROBEBUDGET 120")
+	expect(t, r, "OK")
+	for _, bad := range []string{"PROBEBUDGET", "PROBEBUDGET soon", "PROBEBUDGET 1", "PROBEBUDGET -60", "PROBEBUDGET 999999"} {
+		send(t, c, bad)
+		expect(t, r, "WRONG")
+	}
+	_, _, budgets := sess.probeSnapshot()
+	if len(budgets) != 1 || budgets[0] != 2*time.Minute {
+		t.Fatalf("budgets set: %v; want exactly one of 2m", budgets)
+	}
+}
+
+func readLine(t *testing.T, r *bufio.Reader) string {
+	t.Helper()
+	line, err := r.ReadString('\r')
+	if err != nil {
+		t.Fatalf("reading a reply: %v", err)
+	}
+	return strings.TrimSuffix(line, "\r")
+}
+
+// waitFor polls rather than sleeping for a guess.
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

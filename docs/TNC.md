@@ -37,6 +37,9 @@ advertised as one.
 | `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
 | `PATH` | Query, and a **sterna extension**: the receive-path health report. Replies a series of `PATH`-prefixed lines ending in `PATH END`: see [the path report](#the-path-report-sterna-extension). Never transmits. |
 | `HEARD` | Query, and a **sterna extension** — not part of the VARA dialect, so no existing client sends it. Replies `HEARD <n>`, then one line per station heard: see [the heard list](#the-heard-list-sterna-extension). |
+| `PROBE <call>` | A **sterna extension**, and the only one that transmits: ask a named station to measure this station's transmit path and report what it heard. Answers `OK` immediately; the result arrives later as `PROBE`-prefixed notifications. See [the path probe](#the-path-probe-sterna-extension). |
+| `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given.** Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
+| `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
@@ -170,6 +173,85 @@ PATH END
   figures are dB **relative to this station's own mid-band** — level never
   appears anywhere without the quality figure beside it. P marks pilot
   carriers, whose quality figure is decision-free.
+
+### The path probe (sterna extension)
+
+`PATH` above measures what this station *receives*. A receiver is structurally
+blind to its own transmitter, so it cannot answer the question an operator
+bringing up a new station actually has: what does my audio sound like when it
+arrives? `PROBE <call>` asks a named station to answer it — the far station
+measures the probe frame as it decodes it and sends the measurement back.
+
+```
+PROBE SM0XYZ
+OK
+PROBE PENDING SM0XYZ
+PROBE RESULT SM0XYZ DATAPORT BPSK-1/2 11.3 GROUPDELAY ANYRADIO
+PROBE DONE SM0XYZ
+```
+
+- `PROBE PENDING <call>` — the exchange has started.
+- `PROBE RESULT <call> <profile> <mode> <snr> <verdict> <suggested profile>` —
+  the answering station's carrier profile as named by *this* station's
+  catalogue, the mode the measured frame used, the signal-to-noise ratio over
+  the whole sample band (the same figure `SN` reports), the fault class, and
+  the profile the analysis recommends. Any field this station cannot name is a
+  single `-`; a profile it does not have in its own catalogue is one of those,
+  and the measurement is still valid.
+- `PROBE DONE <call>` — the result above is complete.
+- `PROBE FAILED <call> NOANSWER` — nothing answered inside 45 seconds. **This
+  is indistinguishable from the station running a different carrier profile**,
+  and from every reason a station has for not answering: over budget, inside
+  your cooldown, in a session with somebody else, or unable to fit an answer
+  into its own waveform. All of them are silent by design, because a refusal
+  would itself be a transmission.
+
+Per-carrier rows are deliberately not sent here. `PATH` is the query that
+carries them, for the receive direction, and adding a second multi-line
+carrier report to a socket that already has one buys nothing.
+
+**What the caller may ask for, in full:** a measurement, from one named
+station. No field in the probe payload says where the answer should go, how
+large it should be, or how many there should be, and there will not be one — a
+redirect field would turn every listening amateur station into a traffic
+reflector aimed at a third party.
+
+That is a statement about the payload, and the payload is not the whole frame.
+Nothing here is authenticated, and **the answer is addressed to the callsign the
+probe claims to come from**: forge that field and you make somebody else's
+station transmit towards a third party who never asked, at up to ×2.8 the
+airtime of the probe itself. What bounds it is the responder's own budget — one
+answer per interval, whoever asks — the fact that a PONG arriving at a station
+that asked for nothing is dropped where it lands, and the frame limit, which
+caps how much airtime a caller can buy by giving itself a long callsign.
+
+**A measurement that will not fit is not sent.** The answer is one frame, and on
+narrow profiles a full report between two long callsigns can exceed it. The
+answering station drops the block map first and the per-carrier level array
+second — never the scalars or the quality array — and if it still will not fit,
+it says nothing. A caller that gets no level array gets `NONE` for the verdict
+and `-` for the recommendation: without it there is no discriminator between
+roll-off and group delay, and a guess is worse than a gap.
+
+**Rate limits, both directions.** The caller sends at most two probes per
+request, at least 30 seconds apart per station, one request at a time. The
+answering station answers one caller at a time, once per `PROBEBUDGET` across
+all callers, and ignores a caller for 60 seconds after answering it — a figure
+it reports back, so an honest caller learns the policy on its first success.
+Refusals are silent and logged at debug level: a refusal is a transmission, and
+a limiter that answers "I will not answer" has limited nothing.
+
+**Answering is a transmission by this station.** It obeys carrier sense and the
+transmit-time cap like everything else, `-monitor` refuses it, and the station
+identifies before answering when its identification timer has lapsed.
+
+**And it never happens during a session.** A probe can occupy a station for 45
+seconds, which would starve a connected peer past its own timeouts, so `PROBE`
+issued while this station is connected is refused by the link layer — the
+client gets its `OK`, then `PROBE FAILED <call> NOANSWER`, and nothing is
+transmitted. An *incoming* probe is refused for the same reason and just as
+silently. Otherwise a stranger, rather than the operator, would be the one
+deciding to spend a live link.
 
 ### Accepted but not acted on
 

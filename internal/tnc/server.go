@@ -28,6 +28,7 @@ import (
 
 	"sterna/internal/arq"
 	"sterna/internal/path"
+	"sterna/wire"
 )
 
 // PathSource is the receiver-side instrument behind SN, BITRATE and PATH: a
@@ -88,6 +89,14 @@ type Session interface {
 	// Heard reports the stations the receiver has decoded frames from, most
 	// recently heard first. Purely observational — see the HEARD command.
 	Heard() []arq.HeardStation
+	// Probe measures the path to a named station by asking it to measure one.
+	// It blocks for as long as the exchange takes, so the host interface runs
+	// it on its own goroutine and reports the result from the event stream.
+	Probe(call string) (arq.ProbeOutcome, error)
+	// SetAnswerProbes and SetProbeBudget are the answering station's two
+	// knobs. Answering is off until something turns it on.
+	SetAnswerProbes(on bool)
+	SetProbeBudget(d time.Duration) error
 }
 
 // Server exposes a Session over the TNC dialect.
@@ -630,6 +639,88 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		}
 		s.replyPath(rep)
 
+	case "PROBE":
+		// A sterna extension, and the only one that transmits. It answers OK
+		// immediately and delivers later — the CONNECT and CQFRAME shape, since
+		// the dialect has no request/response with a deferred structured
+		// answer. Every line of the answer begins with the verb, so a client
+		// that does not know the word drops them rather than desynchronising.
+		if len(args) != 1 {
+			s.reply("WRONG")
+			return
+		}
+		if s.cfg.Monitor {
+			// A probe is a transmission by this station like any other.
+			s.log.Warn("refused PROBE: this station is monitor-only")
+			s.reply("WRONG")
+			return
+		}
+		call := strings.ToUpper(args[0])
+		// Checked here as well as in the link layer: the callsign came off a
+		// socket, and answering OK to a probe that cannot be sent would leave
+		// the client waiting for a result that was never going to come.
+		if err := wire.ValidCallsign(call); err != nil || wire.IsBroadcast(call) {
+			s.log.Debug("refused PROBE: not a station callsign", "call", args[0])
+			s.reply("WRONG")
+			return
+		}
+		s.reply("OK")
+		go func() {
+			s.reply("PROBE PENDING " + call)
+			// The result is delivered from the event stream, not from here:
+			// EventProbeResult is typed, and rendering it in one place is what
+			// keeps a measurement that came off the air from ever reaching this
+			// socket as anything but numbers and closed-set tokens.
+			if _, err := s.sess.Probe(call); err != nil {
+				s.log.Info("probe did not complete", "call", call, "err", err)
+				s.reply("PROBE FAILED " + call + " NOANSWER")
+			}
+		}()
+
+	case "PROBERESPOND":
+		// ON authorises this station to transmit unattended, indefinitely, to
+		// anyone who learns the callsign. LISTEN reads anything that is not OFF
+		// as on; this one requires the exact word, because a typo must not be
+		// what keys a transmitter.
+		if len(args) != 1 {
+			s.reply("WRONG")
+			return
+		}
+		on := strings.EqualFold(args[0], "ON")
+		if !on && !strings.EqualFold(args[0], "OFF") {
+			s.reply("WRONG")
+			return
+		}
+		if on && s.cfg.Monitor {
+			s.log.Warn("refused PROBERESPOND ON: this station is monitor-only")
+			s.reply("WRONG")
+			return
+		}
+		s.sess.SetAnswerProbes(on)
+		s.log.Info("probe answering", "on", on)
+		s.reply("OK")
+
+	case "PROBEBUDGET":
+		// Seconds between answers, across all callers. Refused rather than
+		// clamped when it is outside what the limiter will enforce: a client
+		// that believes it set one answer per second, and got one per minute,
+		// has been told something untrue about the station.
+		if len(args) != 1 {
+			s.reply("WRONG")
+			return
+		}
+		n, err := strconv.Atoi(args[0])
+		if err != nil {
+			s.reply("WRONG")
+			return
+		}
+		if err := s.sess.SetProbeBudget(time.Duration(n) * time.Second); err != nil {
+			s.log.Info("refused PROBEBUDGET", "seconds", n, "err", err)
+			s.reply("WRONG")
+			return
+		}
+		s.reply("OK")
+
 	case "HEARD":
 		// A sterna extension: no VARA modem answers it, so no existing client
 		// sends it and nothing breaks by it existing. It is a query in the
@@ -732,6 +823,46 @@ func (s *Server) replyPath(rep path.Report) {
 		s.reply(fmt.Sprintf("PATH CARRIER %.0f %+.1f %+.1f %s", c.Hz, c.LevelDB, c.MERdB, pd))
 	}
 	s.reply("PATH END")
+}
+
+// replyProbe renders a completed probe as two token-prefixed lines.
+//
+// This is the one place in the tree where a measurement made by an
+// unauthenticated stranger reaches a client, and every field of it is either a
+// number that was range-checked on decode or a token from a closed set
+// compiled into this build. Nothing here is a string that arrived off the air:
+// the callsign is the one this station was asked to probe, the profile names
+// come from its own catalogue by comparing carrier indices, the mode name is
+// rendered from two integers, and the verdict is a compiled-in switch. The
+// free-form arq.EventStatus path, whose Text is written to this socket raw, is
+// deliberately not used — see EventProbeResult.
+func (s *Server) replyProbe(ev arq.Event) {
+	if ev.Probe == nil || ev.Peer == "" {
+		return
+	}
+	m := ev.Probe.M
+	// The wideband figure, because that is what SN means in this dialect and
+	// what a client displays next to other modems'. The in-band number would
+	// read about 10 dB optimistic beside them.
+	snr := m.SNRdB - path.WidebandGapDB(m.CarHi-m.CarLo+1)
+	s.reply(fmt.Sprintf("PROBE RESULT %s %s %s %.1f %s %s",
+		ev.Peer,
+		token(ev.Probe.Profile), token(m.ModeName()),
+		snr, ev.Probe.V.Token(), token(ev.Probe.Suggest)))
+	// Sent from here rather than from the command's goroutine so that RESULT
+	// and DONE cannot cross: a client reading DONE as the terminator would
+	// otherwise be able to see it first.
+	s.reply("PROBE DONE " + ev.Peer)
+}
+
+// token renders an optional closed-set name, or the dialect's placeholder. A
+// missing field is reported as missing rather than as an empty one: a line
+// with a hole in it re-splits into different fields at the client.
+func token(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return strings.ToUpper(s)
 }
 
 // maybeNotifySN sends the unsolicited SN notification on a change of at least
@@ -947,6 +1078,8 @@ func (s *Server) pumpEvents(ctx context.Context) {
 					bw = bwNarrow
 				}
 				s.reply(fmt.Sprintf("CQFRAME %s %s", ev.Peer, bw))
+			case arq.EventProbeResult:
+				s.replyProbe(ev)
 			case arq.EventBusy:
 				if ev.Busy {
 					s.reply("BUSY ON")

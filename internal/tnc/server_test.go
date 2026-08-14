@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sterna/internal/arq"
+	"sterna/internal/probe"
 )
 
 // fakeSession records what the host interface asks of the link layer. The point
@@ -30,6 +31,12 @@ type fakeSession struct {
 	events      chan arq.Event
 	cqHold      chan struct{}
 	heard       []arq.HeardStation
+
+	probes       []string
+	answerProbes []bool
+	probeBudgets []time.Duration
+	probeErr     error
+	probeHold    chan struct{}
 }
 
 func newFakeSession() *fakeSession {
@@ -104,6 +111,48 @@ func (f *fakeSession) holdCQ(on bool) {
 		close(f.cqHold)
 		f.cqHold = nil
 	}
+}
+
+// Probe stands in for the link layer's probe exchange. probeErr makes it fail
+// the way an unanswered probe does, and probeHold parks it so a test can see
+// what the server does while one is still running.
+func (f *fakeSession) Probe(call string) (arq.ProbeOutcome, error) {
+	f.mu.Lock()
+	f.probes = append(f.probes, call)
+	hold, err := f.probeHold, f.probeErr
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	return arq.ProbeOutcome{Peer: call, Attempts: 1}, err
+}
+
+func (f *fakeSession) SetAnswerProbes(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answerProbes = append(f.answerProbes, on)
+}
+
+// SetProbeBudget refuses what the real limiter refuses, so a test of the
+// command's validation is a test of the same boundary.
+func (f *fakeSession) SetProbeBudget(d time.Duration) error {
+	if d < probe.MinBudget || d > probe.MaxBudget {
+		return fmt.Errorf("probe: %s is outside the configurable range", d)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.probeBudgets = append(f.probeBudgets, d)
+	return nil
+}
+
+// probeSnapshot returns every station the host interface asked the link layer
+// to probe, every answering-state change it made, and every budget it set.
+func (f *fakeSession) probeSnapshot() ([]string, []bool, []time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.probes...),
+		append([]bool(nil), f.answerProbes...),
+		append([]time.Duration(nil), f.probeBudgets...)
 }
 
 // emit pushes an event as the link layer would.

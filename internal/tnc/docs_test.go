@@ -18,6 +18,7 @@ var SupportedCommands = []string{
 	"PUBLIC", "CHAT", "CWID", "CQFRAME", "COMPRESSION",
 	"P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD",
 	"BW500", "BW2300", "BW2750",
+	"PROBE", "PROBERESPOND", "PROBEBUDGET",
 	// PATH stays last: it answers with several lines, and the acceptance
 	// sweep below reads exactly one reply per command, so anything after it
 	// would read PATH's remaining lines as its own reply.
@@ -57,9 +58,10 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		"MUST": true, "LISTEN ON": true,
 		// Arguments and reported values, not commands. NARROW and WIDE are the
 		// bandwidth tokens an FM station reports in CONNECTED, where VARA HF
-		// would report a number of hertz.
+		// would report a number of hertz; NONE is the verdict PROBE RESULT
+		// carries when the answer could not be classified.
 		"OFF": true, "ON": true, "TEXT": true, "FILES": true,
-		"NARROW": true, "WIDE": true,
+		"NARROW": true, "WIDE": true, "NONE": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
@@ -89,6 +91,12 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		// CQFRAME is implemented rather than accepted-and-ignored, so it now
 		// takes the callsign and bandwidth the dialect specifies.
 		"CQFRAME": " N0CALL NARROW",
+		// PROBE transmits, so the sweep gives it a callsign to name. OFF for
+		// the responder switch: this sweep must not leave a station answering
+		// probes as a side effect of checking that a verb is recognised.
+		"PROBE":        " W1AW",
+		"PROBERESPOND": " OFF",
+		"PROBEBUDGET":  " 60",
 	}
 	for _, cmd := range SupportedCommands {
 		send(t, conn, cmd+args[cmd])
