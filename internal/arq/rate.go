@@ -172,17 +172,25 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // was our own missed acknowledgement costs airtime on the next group and
 // nothing else; the clean run brings the mode back.
 //
-// It reports whether the ladder actually moved, which the caller needs in
-// order to tell a repeat from a new experiment. At the floor it moves no
-// further and the answer is false.
-func (r *rater) silence(log *slog.Logger) bool {
-	moved := r.st.StepDown()
-	if moved {
+// The walk is bounded by the group's retry budget rather than by a count of
+// steps, and a group whose budget runs out before it reaches the bottom gets
+// one final attempt at the calling rung — see sendChunks, which is where the
+// two halves meet.
+//
+// It walks all the way to the bottom rung, and an attempt to stop it one above
+// was tried and refuted — see docs/DEAD-ENDS.md. The reasoning was good: the
+// handshake deliberately avoids the bottom, the eval grid has BPSK-1/2
+// dominated at every SNR it measures, and on the air a bring-up test decoded 6
+// of 6 at QPSK-1/2 where BPSK-1/2 managed 1 of 18. The measurement disagreed
+// anyway. Blocking the descent took the session test from 18 passes in 20 to
+// 10, so whatever the grid says about a frame in isolation, having that rung
+// available is worth something to a struggling exchange.
+func (r *rater) silence(log *slog.Logger) {
+	if r.st.StepDown() {
 		log.Info("rate control: no reply, stepping down", "mode", r.st.TxMode())
 	}
 	r.probing = false
 	r.reset()
-	return moved
 }
 
 func (r *rater) reset() {

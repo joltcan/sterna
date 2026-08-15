@@ -116,6 +116,10 @@ func TestProbeUpAndBackoff(t *testing.T) {
 // attempt, so the retries walk the ladder instead of burning out on a rung
 // the far end cannot demodulate at all — the failure the first mode sweep
 // measured for every rate-3/4 mode.
+//
+// The walk goes all the way down, including onto the bottom rung. Stopping it
+// one above was tried, on good evidence, and refuted by measurement — the
+// reasoning and the numbers are in docs/DEAD-ENDS.md.
 func TestSilenceWalksTheLadder(t *testing.T) {
 	st := testLadder()
 	r := newRater(st)

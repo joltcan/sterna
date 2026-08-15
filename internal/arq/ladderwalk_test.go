@@ -85,18 +85,49 @@ func (d *deafPeer) sent() []string {
 	return append([]string(nil), d.modes...)
 }
 
-// The claim: a link is not declared lost until the most robust mode has been
+// mustGiveUp sends to a station that will never answer and requires the
+// session to conclude that, rather than transmitting forever.
+//
+// The deadline is the point. A retry bound that stops working does not produce
+// a wrong answer, it produces no answer — the loop keeps retransmitting to
+// nobody — and left to go test's own timeout that surfaces minutes later as an
+// unrelated hang in whichever test was unlucky.
+func mustGiveUp(t *testing.T, sess *Session, d *deafPeer, msg string) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- sess.Send([]byte(msg)) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a send to a station that never answers reported success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the session never gave up: still going after %d transmissions, "+
+			"so nothing is bounding the retries", len(d.sent()))
+	}
+}
+
+// The claim: a link is not declared lost until the calling rung has been
 // tried. Anything else throws away a session over arithmetic.
-func TestASessionIsNotDeclaredLostAboveTheFloor(t *testing.T) {
+//
+// The calling rung and not the floor, deliberately. atTheCallingRung argues it
+// from this project's own measurements — the bottom rung is the most robust
+// modulation but not the most robust *frame*, and a bring-up test decoded 6 of
+// 6 at QPSK-1/2 over a path where BPSK-1/2 managed 1 of 18. It is also what
+// Minstrel's fourth retry stage is for, and for the same stated reason: that
+// rate carries the frames the link is set up with, so if it has stopped
+// working the link is going away regardless.
+func TestASessionIsNotDeclaredLostAboveTheCallingRung(t *testing.T) {
 	rungs := []string{"BPSK-1/2", "QPSK-1/2", "QAM16-1/2", "QAM64-1/2", "QAM64-3/4"}
+	calling := rungs[1]
 	d := newDeafPeer(rungs)
 
 	cfg := DefaultConfig()
 	cfg.MyCall = "TESTA"
 	cfg.AckTimeout = 20 * time.Millisecond
-	// One retry against four rungs of descent: the budget alone cannot reach
-	// the floor, which is the shape the real defaults have and the reason the
-	// bug was invisible in a four-rung fake at Retries=4.
+	// One retry against four rungs of descent: the budget alone cannot walk
+	// that far, which is the shape the real defaults have and the whole reason
+	// the last-ditch attempt exists.
 	cfg.Retries = 1
 	cfg.Adapt = true
 	sess, err := New(cfg, d)
@@ -109,36 +140,29 @@ func TestASessionIsNotDeclaredLostAboveTheFloor(t *testing.T) {
 	sess.state, sess.peer, sess.sessID = StateConnected, "TESTZ", 0x99
 	sess.mu.Unlock()
 
-	// Never completes: nobody is answering. The error is the point.
-	if err := sess.Send([]byte("does this reach the floor?")); err == nil {
-		t.Fatal("a send to a station that never answers reported success")
-	}
+	mustGiveUp(t, sess, d, "does this reach the calling rung?")
 
 	got := d.sent()
 	if len(got) == 0 {
 		t.Fatal("nothing was transmitted at all")
 	}
-	if !contains(got, rungs[0]) {
+	if !contains(got, calling) {
 		t.Errorf("the session was given up after trying %v — %s was never "+
-			"transmitted at, and it is the rung most likely to be heard",
-			compress(got), rungs[0])
+			"transmitted at, and it is the rung a call is made on",
+			compress(got), calling)
 	}
-	// Bounded, and that bound is the other half of the change: earning an
-	// attempt per new rung must not become an open-ended licence to keep
-	// transmitting at a floor that is not working either.
-	if max := cfg.Retries + 1 + len(rungs); len(got) > max {
-		t.Errorf("%d transmissions for a ladder of %d rungs and %d retries; "+
-			"the walk is meant to be bounded by the ladder, not unbounded: %v",
-			len(got), len(rungs), cfg.Retries, compress(got))
+	if last := got[len(got)-1]; last != calling {
+		t.Errorf("the last thing transmitted was %s, not %s: the final attempt "+
+			"is the point, so it has to be the last one", last, calling)
 	}
 	t.Logf("walked %v", compress(got))
 }
 
-// Attempts are earned by finding a new rung, so a station already at its floor
-// earns nothing and spends exactly the budget it was configured with. Without
-// this the previous test could pass by simply retrying forever.
-func TestAStationAtItsFloorEarnsNoExtraAttempts(t *testing.T) {
-	d := newDeafPeer([]string{"BPSK-1/2"}) // nowhere to descend to
+// A station with nowhere to descend to gets no last-ditch attempt, because
+// there is nothing more robust to make it at. Without this the previous test
+// could be satisfied by retrying forever.
+func TestAStationWithNowhereToGoEarnsNoLastDitchAttempt(t *testing.T) {
+	d := newDeafPeer([]string{"BPSK-1/2"}) // a one-rung ladder
 
 	cfg := DefaultConfig()
 	cfg.MyCall = "TESTA"
@@ -155,32 +179,35 @@ func TestAStationAtItsFloorEarnsNoExtraAttempts(t *testing.T) {
 	sess.state, sess.peer, sess.sessID = StateConnected, "TESTZ", 0x99
 	sess.mu.Unlock()
 
-	if err := sess.Send([]byte("floor")); err == nil {
-		t.Fatal("a send to a station that never answers reported success")
-	}
-	if got, want := len(d.sent()), cfg.Retries+1; got != want {
-		t.Errorf("%d transmissions from the floor, want exactly %d: a rung that "+
-			"cannot be descended from must not buy another attempt", got, want)
+	mustGiveUp(t, sess, d, "floor")
+	// A range rather than an exact count: the budget is a span of time now, so
+	// how many attempts fit inside it depends on what they cost. What must
+	// hold is that it stops, and stops near what was configured rather than
+	// running on because a rung it cannot reach keeps buying it more time.
+	got := len(d.sent())
+	if got < 2 || got > cfg.Retries+2 {
+		t.Errorf("%d transmissions from a one-rung ladder with %d retries; "+
+			"expected between 2 and %d", got, cfg.Retries, cfg.Retries+2)
 	}
 }
 
-// What the walk costs when nobody is there at all, written down because it is
-// the price of this change and the maintainer should be able to see it without
-// running anything.
+// What it costs when nobody is there at all, pinned so the number is on the
+// table rather than in somebody's head.
 //
-// A station whose peer has vanished mid-session now transmits its way down the
-// whole ladder before giving up, instead of stopping partway. With the shipped
-// eight-rung ladder and the default five retries that is 13 transmissions
-// where it used to be 6, and the extra ones go out at the slower modes, so the
-// airtime grows by more than the count does.
+// This is the figure the whole design argument turned on. An interim version
+// of the fix earned the group an extra attempt for every new rung, which
+// reached the bottom but cost **13 transmissions** on a dead link where the
+// original buggy code cost 6 — and the extra ones went out at the slow modes,
+// so the airtime grew by more than the count. Bounding by time instead, with
+// one guaranteed attempt at the calling rung, gets both: the robust rung is
+// always tried, and the dead-link cost is **back to about the configured
+// budget**, because a walk that runs out of time stops walking.
 //
-// The judgement behind accepting that: a session declared lost is not the end
-// of the transmitting. The client reconnects, which costs a fresh handshake
-// and another full budget starting back at the ceiling, having learnt nothing
-// — so stopping early mostly moves the airtime rather than saving it. This
-// test exists so that if the judgement is revisited, the number being traded
-// is on the table rather than in somebody's head.
-func TestWhatTheLadderWalkCostsOnADeadLink(t *testing.T) {
+// Asserted as a range, not an equality: the bound is a span of time now, so
+// the count depends on what an attempt costs. The claims that matter are that
+// it is close to the old cost rather than double it, and that the last thing
+// tried is the calling rung.
+func TestWhatADeadLinkCosts(t *testing.T) {
 	full := []string{
 		"BPSK-1/2", "QPSK-1/2", "QPSK-3/4", "QAM16-1/2",
 		"QAM16-3/4", "QAM64-1/2", "QAM64-3/4", "QAM256-3/4",
@@ -201,16 +228,20 @@ func TestWhatTheLadderWalkCostsOnADeadLink(t *testing.T) {
 	sess.state, sess.peer, sess.sessID = StateConnected, "TESTZ", 0x99
 	sess.mu.Unlock()
 
-	if err := sess.Send([]byte("nobody home")); err == nil {
-		t.Fatal("a send to a station that never answers reported success")
-	}
+	mustGiveUp(t, sess, d, "nobody home")
 
-	got := len(d.sent())
-	want := cfg.Retries + 1 + len(full) - 1 // the budget, plus one per rung descended
-	if got != want {
-		t.Errorf("a dead link cost %d transmissions, expected exactly %d "+
-			"(%d retries + 1, plus %d rungs of descent): %s",
-			got, want, cfg.Retries, len(full)-1, compress(d.sent()))
+	sent := d.sent()
+	got := len(sent)
+	// The interim count-based version cost Retries+1+7 here. Anything near
+	// that means the budget has stopped bounding the walk.
+	if ceiling := cfg.Retries + 3; got > ceiling {
+		t.Errorf("a dead link cost %d transmissions, more than the %d a "+
+			"time-bounded walk should need with %d retries; the budget is not "+
+			"bounding it: %s", got, ceiling, cfg.Retries, compress(sent))
+	}
+	if last := sent[len(sent)-1]; last != full[1] {
+		t.Errorf("the last attempt went out at %s, not the calling rung %s",
+			last, full[1])
 	}
 	t.Logf("dead link costs %d transmissions: %s", got, compress(d.sent()))
 }

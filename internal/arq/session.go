@@ -719,6 +719,48 @@ func (s *Session) atTheCallingRung(fn func() error) error {
 	return fn()
 }
 
+// dropToCallingRung takes the ladder down to where a call is made and leaves
+// it there, reporting whether it moved.
+//
+// The difference from atTheCallingRung is the leaving: that one borrows the
+// rung for a single frame and restores what it found, because a handshake
+// should not decide where the data goes. This one is used when the retry
+// budget for a group is spent, and at that point the high rung has been
+// demonstrated not to work — restoring it would spend the next group walking
+// back down through the same rungs that just failed.
+//
+// Where "the calling rung" is, and why it is not the floor, is argued at
+// atTheCallingRung: the bottom rung is the most robust modulation but not the
+// most robust frame, and this project measured 6 of 6 at QPSK-1/2 over a path
+// where BPSK-1/2 managed 1 of 18.
+func (s *Session) dropToCallingRung() bool {
+	st, ok := s.tx.(ModeStepper)
+	if s.rate == nil || !ok || st.TxMode() == "" {
+		return false
+	}
+	steps := 0
+	for st.StepDown() {
+		steps++
+	}
+	if steps > 0 && st.StepUp() {
+		steps--
+	}
+	if steps == 0 {
+		return false // already there, so there is nothing more robust to try
+	}
+	s.rate.reset()
+	return true
+}
+
+// txMode is the rung being transmitted at, for logging. Empty when there is no
+// ladder to speak of.
+func (s *Session) txMode() string {
+	if st, ok := s.tx.(ModeStepper); ok {
+		return st.TxMode()
+	}
+	return ""
+}
+
 // Why a session does NOT begin at the bottom rung, though climbing is cheaper
 // than descending and it was tried.
 //
@@ -1011,20 +1053,60 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			batch = append(batch, raw)
 		}
 
-		// walked counts the attempts granted back because they went out at a
-		// rung the group had not been tried at yet. It is self-limiting —
-		// silence only reports true while the ladder is still moving, and it
-		// stops moving at the floor — and maxLadderWalk is the backstop that
-		// keeps that a fact about this loop rather than a fact about the
-		// waveform package.
-		var walked int
-		var replied bool
-		for attempt := 0; attempt <= s.cfg.Retries+walked && !replied; attempt++ {
+		// A group is given a span of time, not a number of tries, and then one
+		// last attempt at the rung a call is made on.
+		//
+		// Counting attempts is the obvious thing and it is what this used to
+		// do. It is also the wrong currency, because an attempt is not a fixed
+		// amount of anything: airtime per frame varies about eightfold across
+		// the ladder, and a group that is descending spends its later attempts
+		// at the slow end — so a fixed count costs the most airtime in exactly
+		// the case where the link is worst. Worse, the count silently doubled
+		// as the ladder's depth: six attempts against seven rungs meant a
+		// session died before the most robust mode was ever transmitted at.
+		//
+		// Every comparable system bounds this in time. Minstrel sizes each
+		// stage of its retry chain so the stage's airtime stays under 26 ms;
+		// TCP's R2 is "at least 100 seconds" and RFC 1122 says the threshold
+		// may be time or count; ARDOP — the closest amateur analogue — has no
+		// data-phase retry count whatsoever and ends a session only on its
+		// timeout. AX.25's N2 is the one bare count in the field, and it is a
+		// design from the 1990s. See sterna-retry-budget-prior-art-2026-08-15.
+		//
+		// The budget is measured rather than modelled: the first attempt's
+		// real cost, times the configured retry count. That reproduces what
+		// the old bound allowed on a link that is not descending, needs no new
+		// constant to justify, and follows the mode automatically, since an
+		// attempt at a slower rung genuinely costs more of it.
+		//
+		// And then, whatever the budget did, one final attempt at the calling
+		// rung — which is Minstrel's fourth stage, whose rationale is the one
+		// that applies here too: that rate carries the frames the link is set
+		// up with, so if it is not working the link is going away regardless.
+		var replied, lastDitch bool
+		var deadline time.Time
+		for attempt := 0; !replied; attempt++ {
 			if attempt > 0 {
+				if !deadline.IsZero() && time.Now().After(deadline) {
+					if lastDitch {
+						break
+					}
+					// Exactly one attempt beyond the budget, and it happens
+					// whether or not there is a more robust rung to make it
+					// at. That is Minstrel's fourth stage, which always runs.
+					// Granting it only when the ladder could still move was
+					// tried, and it withheld the final attempt from precisely
+					// the runs that had already walked to the bottom — the
+					// ones needing it most.
+					lastDitch = true
+					s.dropToCallingRung()
+					s.log.Info("retry budget spent; one last attempt at the most robust rung",
+						"from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
+				}
 				wait := s.retryBackoff()
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
-					"attempt", attempt+1, "of", s.cfg.Retries+1,
+					"attempt", attempt+1,
 					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch)),
 					"backoff", wait.Round(time.Millisecond))
 				select {
@@ -1033,6 +1115,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				case <-time.After(wait):
 				}
 			}
+			began := time.Now()
 			if err := s.sendGroup(ctx, batch); err != nil {
 				return err
 			}
@@ -1066,18 +1149,10 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					// attempt — the wire bytes are mode-independent, so the
 					// retransmission simply goes out a rung lower.
 					//
-					// And when the ladder moves, the next attempt is a new
-					// experiment rather than a repeat of a failed one, so it
-					// does not spend the budget for repeats. Without this the
-					// two constants silently fight: five attempts against six
-					// rungs from a QAM64-3/4 ceiling means a session that has
-					// to walk to the floor dies one rung short, at QPSK-1/2,
-					// having never tried the mode most likely to work.
-					// Measured before this line existed: the answerer test
-					// failed 10 runs in 20, every one of them at QPSK-1/2.
-					if s.rate.silence(s.log) && walked < maxLadderWalk {
-						walked++
-					}
+					s.rate.silence(s.log)
+				}
+				if attempt == 0 {
+					deadline = began.Add(time.Duration(s.cfg.Retries) * time.Since(began))
 				}
 				continue
 			}
@@ -1098,8 +1173,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			}
 		}
 		if !replied {
-			s.log.Warn("link lost: no acknowledgement after every retry",
-				"from", first+uint16(idx[0]), "attempts", s.cfg.Retries+1, //nolint:gosec // bounded above
+			s.log.Warn("link lost: no acknowledgement inside the retry budget, "+
+				"nor at the calling rung",
+				"from", first+uint16(idx[0]), "mode", s.txMode(), //nolint:gosec // bounded above
 				"unacknowledged_bytes", s.Outbound())
 			s.finishSession(s.Peer(), wire.ReasonProtocolError)
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
@@ -1683,22 +1759,6 @@ func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 // produce, and at most a few hundred kilobytes of pending payload even at the
 // wide profile's frame size.
 const recvMarginWindows = 8
-
-// maxLadderWalk bounds how many extra attempts a group may earn by stepping
-// down onto rungs it has not been tried at.
-//
-// It is a backstop, not the mechanism: the grant is made only when the ladder
-// actually moved, and a ladder stops moving at its floor, so the real bound is
-// the waveform's depth. This keeps that bound in this file rather than making
-// the ARQ depend on how many modes some modem happens to define — eight is
-// more rungs than any ladder shipped so far, and a deeper one would simply
-// stop earning attempts partway down instead of walking forever.
-//
-// The cost is paid only by a group that is already failing, and only while it
-// is still finding new rungs to try. A link that is genuinely dead reaches the
-// floor and then spends the ordinary retry budget there, which is what it
-// would have done anyway.
-const maxLadderWalk = 8
 
 // accept files one received data frame and returns whatever has become
 // deliverable as a result.
