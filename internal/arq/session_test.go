@@ -427,3 +427,46 @@ func TestACallerIgnoresAnAcknowledgementForAnotherSession(t *testing.T) {
 		t.Fatalf("state is %v after a mismatched acknowledgement", got)
 	}
 }
+
+// Two stations calling each other in the same moment. Until the tiebreak
+// existed, which session survived was decided by which frame landed first:
+// a coin flip that could leave the pair numbering two different
+// conversations, or bouncing refusals off each other while both retry
+// budgets drained. The rule has to be one both ends can apply alone and
+// reach opposite answers from — the alphabetically lower callsign's call
+// wins — and the test that matters is exactly that they disagree in the
+// right direction.
+func TestCrossedCallsAreSettledByCallsignNotByTiming(t *testing.T) {
+	// TESTA < TESTZ, so A's call must win and Z's must yield, whichever
+	// order the frames happen to arrive in.
+	ea, eb, _ := newPair()
+	a := newStation(t, "TESTA", ea, true)
+	z := newStation(t, "TESTZ", eb, true)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var aErr, zErr error
+	go func() { defer wg.Done(); aErr = a.sess.Connect("TESTZ") }()
+	go func() { defer wg.Done(); zErr = z.sess.Connect("TESTA") }()
+	wg.Wait()
+
+	if aErr != nil {
+		t.Fatalf("the lower callsign's call did not complete: %v", aErr)
+	}
+	if zErr != nil {
+		t.Fatalf("the higher callsign yielded but did not end up connected: %v", zErr)
+	}
+	if got := a.sess.State(); got != StateConnected {
+		t.Fatalf("TESTA state = %v, want connected", got)
+	}
+	if got := z.sess.State(); got != StateConnected {
+		t.Fatalf("TESTZ state = %v, want connected", got)
+	}
+	// One conversation, not two: both ends must hold the same session
+	// identifier, which is the whole point of settling the race.
+	if a.sess.SessionID() != z.sess.SessionID() {
+		t.Fatalf("the pair settled on two different sessions (%#x and %#x); "+
+			"the tiebreak exists so that cannot happen",
+			a.sess.SessionID(), z.sess.SessionID())
+	}
+}

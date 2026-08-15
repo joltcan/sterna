@@ -606,6 +606,16 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 			if s.rate != nil {
 				s.rate.silence(s.log)
 			}
+			// Losing a crossed call looks exactly like an unanswered one from
+			// in here: our CONNECT drew no CONNACK because the far end was
+			// busy answering its own. The session is up, inbound, and
+			// carrying on to the retry — or worse, to the give-up path that
+			// sets StateIdle — would tear down a working conversation.
+			if s.State() == StateConnected {
+				s.log.Info("our call crossed with theirs and theirs won; the session is up inbound",
+					"peer", s.Peer())
+				return nil
+			}
 			continue
 		}
 		// An accepting answer must be for the session we proposed. The
@@ -1390,6 +1400,33 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				return
 			}
 		}
+		// Two stations calling each other in the same moment. Both are in
+		// StateConnecting, each holds a session identifier the other has
+		// never seen, and until now which one survived was decided by which
+		// frame happened to land first — a coin flip that could leave the
+		// pair numbering two different conversations, or bouncing refusals
+		// off each other while both retry budgets drain.
+		//
+		// The rule is the smallest one that both ends can apply alone and
+		// reach opposite answers: the alphabetically lower callsign's call
+		// wins. No negotiation, no extra frame, no dependence on timing. The
+		// station that loses abandons its own call and answers, and the one
+		// that wins ignores the crossing call and waits for the answer it is
+		// owed — which arrives, because the loser is about to send it.
+		if state == StateConnecting && wire.SameCall(f.Src, s.Peer()) {
+			mine, theirs := strings.ToUpper(s.myCall()), strings.ToUpper(f.Src)
+			if mine < theirs {
+				s.log.Info("our calls crossed; ours wins the tiebreak",
+					"peer", f.Src, "ignoring", "their call")
+				return
+			}
+			s.log.Info("our calls crossed; theirs wins the tiebreak",
+				"peer", f.Src, "abandoning", "our call")
+			// Fall through and answer. Connect's own loop sees the session
+			// come up inbound and returns success rather than tearing it
+			// down when its unanswered call finally times out.
+			listening = true
+		}
 		if !listening {
 			// Say so rather than staying silent: an unwilling station and an
 			// absent one are otherwise indistinguishable, and the caller burns
@@ -1715,4 +1752,14 @@ func (s *Session) emit(e Event) {
 	case s.events <- e:
 	default:
 	}
+}
+
+// SessionID reports the identifier of the session in progress, or zero when
+// there is none. Exposed for tests and diagnostics: two ends of one
+// conversation must agree on it, and after a crossed call that agreement is
+// the only evidence the tiebreak worked.
+func (s *Session) SessionID() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessID
 }
