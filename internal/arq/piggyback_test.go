@@ -142,7 +142,7 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 			restart.do()
 
 			confirmed := make([]bool, 4) // seqs 0..3, none of them sent yet
-			if s.foldPeerAck(0, confirmed) {
+			if s.foldPeerAck(0, []int{0, 1, 2, 3}, confirmed) {
 				t.Error("a new session's frames were confirmed by an " +
 					"acknowledgement belonging to the previous one")
 			}
@@ -168,7 +168,7 @@ func TestKnowledgeOfWhatArrivedNeverGoesBackwards(t *testing.T) {
 		s.notePeerAck(ack)
 	}
 	confirmed := make([]bool, 8)
-	if !s.foldPeerAck(0, confirmed) {
+	if !s.foldPeerAck(0, seqRange(8), confirmed) {
 		t.Error("frames 0-7 were acknowledged and then unacknowledged by a stale frame")
 	}
 }
@@ -183,13 +183,51 @@ func TestAPartialAcknowledgementDoesNotFinishTheGroup(t *testing.T) {
 
 	s.notePeerAck(1) // frames 0 and 1 of 0..3
 	confirmed := make([]bool, 4)
-	if s.foldPeerAck(0, confirmed) {
+	if s.foldPeerAck(0, seqRange(4), confirmed) {
 		t.Error("a group was called complete with half of it unacknowledged")
 	}
 	for i, want := range []bool{true, true, false, false} {
 		if confirmed[i] != want {
 			t.Errorf("frame %d: confirmed=%v, want %v", i, confirmed[i], want)
 		}
+	}
+}
+
+// A group is answered when the group is complete, not when the whole message
+// is. The sender holds one confirmed[] for every chunk it was given and works
+// through it a window at a time, so the chunks after the current group have
+// not been transmitted yet and never will be confirmed while it is running.
+// Judging on all of them makes the answer false for every group but the last,
+// which is how the first version of this shipped: present, and doing nothing
+// on any transfer long enough to want it.
+func TestAGroupIsAnsweredWhenTheGroupIsDoneNotTheWholeMessage(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+
+	// Twelve chunks, a window of four: the first group is 0-3 and chunks
+	// 4-11 are still waiting their turn.
+	confirmed := make([]bool, 12)
+	group := []int{0, 1, 2, 3}
+	s.notePeerAck(3)
+
+	if !s.foldPeerAck(0, group, confirmed) {
+		t.Error("a fully acknowledged first group was not treated as answered, " +
+			"so it would be transmitted again with the far end already holding it")
+	}
+	for _, i := range group {
+		if !confirmed[i] {
+			t.Errorf("chunk %d was acknowledged but not marked", i)
+		}
+	}
+	for i := 4; i < len(confirmed); i++ {
+		if confirmed[i] {
+			t.Errorf("chunk %d was marked delivered and it has never been sent", i)
+		}
+	}
+
+	// And the group after it is not answered by the same acknowledgement.
+	if s.foldPeerAck(0, []int{4, 5, 6, 7}, confirmed) {
+		t.Error("the next group was answered by an acknowledgement that predates it")
 	}
 }
 
@@ -201,9 +239,18 @@ func TestSilenceIsNotAnAcknowledgementOfFrameZero(t *testing.T) {
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
 	confirmed := make([]bool, 4)
-	if s.foldPeerAck(0, confirmed) || confirmed[0] {
+	if s.foldPeerAck(0, seqRange(4), confirmed) || confirmed[0] {
 		t.Error("frame 0 was confirmed by a peer that has not acknowledged anything")
 	}
+}
+
+// seqRange is the whole of a short message as one group.
+func seqRange(n int) []int {
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	return idx
 }
 
 func newSessionPiggyback(t *testing.T, call string, tx Transceiver) *Session {

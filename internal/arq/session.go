@@ -1052,7 +1052,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				// demonstrably reassembled wastes the airtime twice, once
 				// sending it and once stepping the mode down for a failure
 				// that did not happen.
-				if s.foldPeerAck(first, confirmed) {
+				if s.foldPeerAck(first, idx, confirmed) {
 					s.log.Debug("the group was acknowledged on the far end's own data",
 						"from", first+uint16(idx[0]), "frames", len(idx)) //nolint:gosec // bounded above
 					replied = true
@@ -1162,21 +1162,33 @@ func (s *Session) notePeerAck(ack uint16) {
 // both directions: when a station is sending as well as receiving, its data
 // frames already say what it has. A lost ACK then costs nothing, because the
 // next frame the far end sends repeats the same fact.
-func (s *Session) foldPeerAck(first uint16, confirmed []bool) bool {
+func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 	s.mu.Lock()
 	ack, ok := s.peerAck, s.peerAckSet
 	s.mu.Unlock()
 	if !ok {
 		return false
 	}
-	all := true
 	for i := range confirmed {
 		if !confirmed[i] && seqLE(first+uint16(i), ack) { //nolint:gosec // bounded by the slice
 			confirmed[i] = true
 		}
-		all = all && confirmed[i]
 	}
-	return all
+	// Answered only when *this group* is complete, which is why the group's
+	// indices are passed rather than the whole message being inspected.
+	// confirmed spans every chunk the caller holds, and the chunks after this
+	// group have not been transmitted yet, so judging on all of them returns
+	// false for every group but the last — the feature would look present and
+	// do nothing on any transfer large enough to need it.
+	if len(idx) == 0 {
+		return false
+	}
+	for _, i := range idx {
+		if !confirmed[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // applyAck folds one acknowledgement into what the sender knows.
