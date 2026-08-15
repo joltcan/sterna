@@ -56,6 +56,11 @@ type transferResult struct {
 	// process that cannot wake when it asks to cannot measure a protocol
 	// whose correctness is defined in seconds.
 	stall time.Duration
+	// gaveUp is the error the sender stopped on, if it stopped. A transfer
+	// that ends because the ARQ declared the link lost is a different animal
+	// from one that merely ran out of deadline, and the difference was
+	// invisible until this was recorded.
+	gaveUp error
 }
 
 func (r transferResult) goodput() float64 {
@@ -84,19 +89,26 @@ func (r transferResult) String() string {
 // contention.
 //
 // These tests drive a real-time simulation, so under whole-package load the
-// capture side can starve and the cable drops chunks. That is a fact about the
-// machine, not about the protocol, and reporting it as a protocol failure is
-// how a suite teaches people to re-run it until it passes. Measured: a test
-// that finishes in 17 seconds alone took 241 under full load and failed.
-// starvation comes in two forms and this used to catch one of them. A stalled
-// consumer drops capture chunks, which Overruns counts. But the mixer itself
-// can fall behind the wall clock without losing a chunk, and then every
-// timing the link depends on — turnaround, acknowledgement deadlines, the
-// gap between frames — is stretched by however far behind it ran. Measured:
-// this package's answerer test finishes in 24 s alone and took 241 s under a
-// whole-tree parallel run, delivering a quarter of the payload. Nothing was
-// wrong with the modem; the machine could not keep real time, and a run that
-// measured the machine is not evidence about the link in either direction.
+// capture side can starve and the cable drops chunks — "capture chunk
+// dropped, consumer stalled" in the log, and a dropped chunk is a hole
+// punched in the received audio. That is a fact about the machine, not about
+// the protocol, and reporting it as a protocol failure is how a suite teaches
+// people to re-run it until it passes.
+//
+// **Read the correction below before citing this guard as an explanation for
+// anything.** Two of its four checks were added on the strength of a
+// diagnosis that turned out to be wrong. The answerer test's "241 s, a
+// quarter delivered" was not a starved machine at all: the sender had given
+// up after about nineteen seconds and the harness discarded its error, then
+// waited out the remaining deadline with nothing transmitting. The 241 s was
+// the deadline, not work. Every symptom that looked like slowness was the
+// harness reporting a dead session as a slow one.
+//
+// The checks are kept because the thing they detect is real — a stalled
+// consumer does lose audio, and a mixer behind the wall clock does stretch
+// every timing the link depends on. But no failure has yet been shown to be
+// caused by starvation, so a skip from this guard is a statement that the run
+// is *inadmissible*, never an explanation of why the link failed.
 func voidIfStarved(t *testing.T, r transferResult) {
 	t.Helper()
 	if r.completed {
@@ -119,9 +131,10 @@ func voidIfStarved(t *testing.T, r transferResult) {
 //
 // Split out from voidIfStarved and given the decode cost rather than
 // measuring it, so that every branch can be tested at a chosen value. The
-// alternative — reproducing real starvation on demand — does not work: the
-// same 3x CPU load that broke the answerer test in 241 s let it pass in 21 s
-// on the next attempt.
+// alternative — loading the machine until something breaks — does not work,
+// and the attempt is what exposed the misdiagnosis recorded above: three runs
+// under 3x CPU load passed in 21 to 24 seconds, while the whole package on an
+// idle machine failed in 19.
 func starvationReason(r transferResult, decode time.Duration) string {
 	switch {
 	case r.overruns > 0:
@@ -139,17 +152,18 @@ func starvationReason(r transferResult, decode time.Duration) string {
 			"deadlines and this run measured the scheduler",
 			r.stall.Round(time.Millisecond), r.elapsed.Round(time.Second))
 
-	// Last, and the one that catches what the counters cannot. Nothing above
-	// fires when the machine keeps perfect time and merely computes slowly:
-	// no chunk is lost, no tick is late, the polling loop naps and wakes on
-	// schedule, and yet a decode that takes longer than the burst it decodes
-	// pushes every acknowledgement past the deadline that was sized for it.
-	// Measured under 3x CPU load: overruns=0, lateTicks=0, stall 3 % of the
-	// run — and a quarter of the payload delivered.
+	// Last, and the one no counter of losses can reach: a machine that keeps
+	// perfect time and merely computes slowly loses nothing, so nothing is
+	// counted, and yet a decode that takes longer than the burst it decodes
+	// pushes every acknowledgement past a deadline sized for a machine that
+	// keeps up.
 	//
-	// The cost is measured at the moment of failure rather than taken from
-	// the figure requireRealtime cached before the run, because the load that
-	// breaks these tests arrives from other packages partway through.
+	// This is the check added on the strength of the wrong diagnosis, and it
+	// has never fired on a real failure. It is kept because the mechanism is
+	// sound and the measurement is one the harness already knows how to make;
+	// it is asked at the moment of failure rather than taken from the figure
+	// requireRealtime cached before the run, since load arrives partway
+	// through. Treat it as belt and braces, not as an explanation.
 	case decode > 0 && decode > decodeBudget():
 		return fmt.Sprintf("this machine now needs %v to demodulate one %s burst, "+
 			"past the %v a station may spend, so by the end of this run it could "+
@@ -268,23 +282,47 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 	// the ladder.
 	data := payloadOf(payload, 'X')
 	started := time.Now()
+	// The sender's verdict, and the reason this is not simply thrown into a
+	// goroutine and forgotten. It used to be: the loop returned on error and
+	// said nothing, so a session the ARQ had already declared lost read as
+	// "delivered 256 of 1024 bytes before the deadline" — which describes a
+	// slow link and hides a dead one. Worse, the poll below then waited out
+	// the full deadline with nothing transmitting, so every such failure cost
+	// four minutes and reported the wrong thing at the end of them.
+	sendErr := make(chan error, 1)
 	go func() {
 		for off := 0; off < len(data); off += msgSize {
 			end := min(off+msgSize, len(data))
 			if err := a.sess.Send(data[off:end]); err != nil {
+				sendErr <- fmt.Errorf("the sender gave up %d bytes in: %w", off, err)
 				return
 			}
 		}
+		sendErr <- nil
 	}()
 
 	// The poll doubles as the starvation meter: it asks for a fixed nap and
 	// records how much longer it actually got. Free, and it watches the same
 	// scheduler the stations are waiting on.
 	const pollEvery = 50 * time.Millisecond
+	var gaveUp error
 	for time.Since(started) < deadline {
 		if len(b.events.received()) >= payload {
 			res.completed = true
 			break
+		}
+		if gaveUp != nil {
+			// Nothing is being transmitted any more, so waiting out the rest
+			// of the deadline can only make the report later, never truer.
+			break
+		}
+		select {
+		case err := <-sendErr:
+			if err != nil {
+				gaveUp = err
+				continue // one more look: the last frames may still be landing
+			}
+		default:
 		}
 		before := time.Now()
 		time.Sleep(pollEvery)
@@ -293,14 +331,19 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 		}
 	}
 	res.elapsed = time.Since(started)
+	res.gaveUp = gaveUp
 	res.finalMode = a.modem.TxMode()
 	res.lateTicks = c.Stats().LateTicks
 	for _, n := range c.Stats().Overruns {
 		res.overruns += n
 	}
 	if !res.completed {
-		res.failure = fmt.Sprintf("delivered %d of %d bytes before the deadline",
-			len(b.events.received()), payload)
+		res.failure = fmt.Sprintf("delivered %d of %d bytes", len(b.events.received()), payload)
+		if res.gaveUp != nil {
+			res.failure += " — " + res.gaveUp.Error()
+		} else {
+			res.failure += " before the deadline"
+		}
 	}
 	return res
 }
