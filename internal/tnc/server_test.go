@@ -49,6 +49,15 @@ func (f *fakeSession) SetCallsigns(mycall string, aliases ...string) error {
 	f.callsigns = append([]string{mycall}, aliases...)
 	return nil
 }
+func (f *fakeSession) callsign() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.callsigns) == 0 {
+		return ""
+	}
+	return f.callsigns[0]
+}
+
 func (f *fakeSession) Abort() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -201,6 +210,13 @@ func start(t *testing.T, sess Session, monitor bool) int {
 	return startWithBandwidth(t, sess, monitor, "")
 }
 
+// startWithMyCall starts a server whose operator configured an identity, so
+// tests can prove a client's MYCALL does not outlive the client.
+func startWithMyCall(t *testing.T, sess Session, mycall string) int {
+	t.Helper()
+	return startWithPathAndCall(t, sess, false, "", freshFakePath(), mycall)
+}
+
 func startWithBandwidth(t *testing.T, sess Session, monitor bool, bandwidth string) int {
 	// Every stock test server carries a fresh, healthy path source, so the
 	// acceptance sweep in docs_test.go can prove SN, BITRATE and PATH are
@@ -210,6 +226,10 @@ func startWithBandwidth(t *testing.T, sess Session, monitor bool, bandwidth stri
 }
 
 func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource) int {
+	return startWithPathAndCall(t, sess, monitor, bandwidth, ps, "")
+}
+
+func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource, mycall string) int {
 	t.Helper()
 	// Find a free port pair by binding and releasing.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -223,6 +243,7 @@ func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, p
 	cfg.CommandPort, cfg.DataPort = port, port+1
 	cfg.Monitor = monitor
 	cfg.Bandwidth = bandwidth
+	cfg.MyCall = mycall
 	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if ps != nil {
 		srv.SetPathSource(ps)

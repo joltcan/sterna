@@ -45,6 +45,11 @@ type PathSource interface {
 
 // Config configures the host interface.
 type Config struct {
+	// MyCall and Aliases are the station's own identity, as the operator
+	// configured it. A client may override it with MYCALL for as long as it
+	// is connected; this is what the station returns to when it goes.
+	MyCall  string
+	Aliases []string
 	// Bind is the address the listeners bind to. Defaults to 127.0.0.1.
 	Bind string
 	// CommandPort is the control socket; DataPort carries session data and is
@@ -101,9 +106,13 @@ type Session interface {
 
 // Server exposes a Session over the TNC dialect.
 type Server struct {
-	cfg  Config
-	sess Session
-	log  *slog.Logger
+	// callOverridden records that a client replaced the operator's configured
+	// callsign, so hostGone knows to restore it. Identity is not the client's
+	// to keep: it is a licence obligation and it belongs to the station.
+	callOverridden bool
+	cfg            Config
+	sess           Session
+	log            *slog.Logger
 
 	mu       sync.Mutex
 	cmdConn  net.Conn
@@ -382,6 +391,13 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		// The first client to override the identity is also the moment to
+		// remember what the operator configured, so hostGone can put it back.
+		s.mu.Lock()
+		if !s.callOverridden {
+			s.callOverridden = true
+		}
+		s.mu.Unlock()
 		if err := s.sess.SetCallsigns(args[0], args[1:]...); err != nil {
 			s.log.Warn("refused MYCALL", "err", err)
 			s.reply("WRONG")
@@ -915,8 +931,26 @@ func (s *Server) hostGone() {
 	s.listen = false
 	dataConn := s.dataConn
 	s.dataConn = nil
+	restore := s.callOverridden
+	s.callOverridden = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
+
+	// And give the station its own name back. A client's MYCALL lasts as
+	// long as the client: listening was already released here, and leaving
+	// the identity behind was the asymmetry — the next client to say LISTEN
+	// ON without setting a callsign would have answered under a previous
+	// client's identity, which the operator never configured and which is a
+	// licence-obligated field. Cost a debugging hour on the bench, where a
+	// station kept answering to a Winlink client's callsign long after that
+	// client was gone and calls to its configured one went unheard.
+	if restore && s.cfg.MyCall != "" {
+		if err := s.sess.SetCallsigns(s.cfg.MyCall, s.cfg.Aliases...); err != nil {
+			s.log.Warn("could not restore the configured callsign", "err", err)
+		} else {
+			s.log.Info("restored the station's configured callsign", "mycall", s.cfg.MyCall)
+		}
+	}
 
 	if dataConn != nil {
 		dataConn.Close()

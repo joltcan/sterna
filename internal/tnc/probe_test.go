@@ -276,3 +276,38 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A client's callsign lasts as long as the client. Listening was already
+// released when a command client vanished; the identity was not, so the next
+// client to say LISTEN ON without setting MYCALL would have the station
+// answering under a previous client's callsign — one the operator never
+// configured, on a field that is a licence obligation.
+//
+// Found on the bench the expensive way: a Winlink client set its own callsign
+// on a station configured as TESTQS, and long after that client was gone the
+// station was still answering to the client's callsign while calls to TESTQS
+// went unheard. An hour of "the link is broken" that was nothing of the kind.
+func TestTheStationTakesItsOwnNameBackWhenTheClientGoes(t *testing.T) {
+	sess := newFakeSession()
+	port := startWithMyCall(t, sess, "TESTQS")
+
+	c, r := dialCmd(t, port)
+	send(t, c, "MYCALL SMZ12MC")
+	expect(t, r, "OK")
+	if got := sess.callsign(); got != "SMZ12MC" {
+		t.Fatalf("after MYCALL the station answers as %q, want the client's callsign", got)
+	}
+
+	// The client goes away without tidying up, which is the normal case.
+	c.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for sess.callsign() != "TESTQS" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := sess.callsign(); got != "TESTQS" {
+		t.Fatalf("the station still answers as %q after its client vanished; "+
+			"identity belongs to the operator's configuration, not to whoever "+
+			"connected last", got)
+	}
+}
