@@ -132,6 +132,40 @@ third check. The guard is still in the tree, because dropped chunks and
 late ticks are real; but nothing has yet been shown to fail because of
 them.
 
+## Rate control should not refuse to descend onto the bottom rung
+
+**Tried** in August 2026, on what looked like unusually good evidence.
+The handshake has always avoided the bottom rung deliberately —
+`atTheCallingRung` descends and then comes back up one, because the
+bottom is the most robust *modulation* and not the most robust *frame*:
+the same bytes take the longest airtime and accumulate the most clock
+drift. The eval grid agrees offline, where BPSK-1/2 is dominated at
+every SNR in the table and delivers 0.50 against QPSK-1/2's 1.00 at
+12 dB. On the air, a bring-up test decoded 6 of 6 at QPSK-1/2 over a
+path where BPSK-1/2 managed 1 of 18. Rate control, meanwhile, walked
+happily onto the bottom rung — so the two halves of the same system
+disagreed about which mode was the safe one to retreat to, and making
+them agree looked like a free correctness win.
+
+**Measured** as a large regression. The session test at 3 dB went from
+**18 passes in 20 to 10** with the descent blocked one rung above the
+bottom. Nothing else changed.
+
+**Because a frame's decode probability in isolation is not what a
+struggling exchange is bidding for.** Whatever the grid says about
+BPSK-1/2 on its own, having the rung available is worth something when
+both ends are descending and hunting for anywhere they can hear each
+other. The handshake's reasoning is still right for the handshake — one
+short frame, no negotiation, and the airtime argument dominates — and
+that is the difference: a call is one frame, a transfer is a
+conversation.
+
+**Worth knowing before trying again:** the eval grid measures one frame
+size on one profile, and the link tests run at a *wideband* SNR that
+differs from the receiver's in-band figure by about 10 dB. Neither
+number transfers to the other setting without care, and this is the
+second time a conclusion has been drawn across that gap.
+
 ---
 
 *Add to this file rather than deleting a failed experiment's comment. The
