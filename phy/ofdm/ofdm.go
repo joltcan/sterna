@@ -49,7 +49,27 @@ const (
 	// 2, and clipping in the simulator would be an artefact of the simulator
 	// rather than of the waveform. A real transmitter would instead normalise
 	// to the radio's deviation limit.
+	//
+	// Confirmed 2026-08-14 as exactly that and nothing more: -8 dBFS is a
+	// property of the test harness, not a property of any radio, and it is
+	// not a safety limit — the interface, the radio's own limiter and the
+	// deviation the operator sets are what bound what actually reaches the
+	// air. It is therefore a legitimate future per-radio tunable, and the
+	// station already has the knob to explore that: -txgain scales the
+	// finished burst, and +6 dB of it is what made the bench Baofeng
+	// decodable at all. Anything that eventually calibrates this must do it
+	// against measured deviation at the far end, never locally, for the
+	// reason recorded under transmit drive in the project notes: a station
+	// cannot hear its own overdeviation.
 	txPeak = 13000
+
+	// maxFrameBytes is the largest payload the header's 12-bit length field
+	// can describe, and therefore the largest this waveform may carry.
+	maxFrameBytes = 4095
+	// maxFrameBlocks is that ceiling in whole 32-byte blocks: the last block
+	// of a maximum frame is part-used, which the length field states exactly
+	// and the receiver's own block arithmetic already handles.
+	maxFrameBlocks = (maxFrameBytes + blockBytes - 1) / blockBytes
 )
 
 // clipOverride lets the calibration test sweep the clipper; -1 uses the mode's
@@ -281,8 +301,15 @@ func NewWaveformProfile(modeName string, p *Profile) (*Waveform, error) {
 // SetPayloadBlocks overrides the default frame size, in 32-byte blocks. The
 // link layer owns this trade: longer frames amortise the 87 ms preamble but
 // lengthen the ARQ turnaround and give the sample clock longer to drift.
+//
+// The ceiling is maxFrameBytes, expressed in blocks. It used to be 127 with
+// the explanation that 127 was "what the frame header can describe", which
+// was a misreading of the header: the length field counts octets, not
+// blocks, and 4095 octets is 128 blocks with the last one part-used. The
+// transmitter was therefore refusing 31 octets per frame that every receiver
+// in the tree already accepted.
 func (w *Waveform) SetPayloadBlocks(n int) {
-	if n > 0 && n <= 127 {
+	if n > 0 && n <= maxFrameBlocks {
 		w.blocks = n
 		w.blocksSet = true
 	}
@@ -377,8 +404,15 @@ func (w *Waveform) ForeignProfileProbes() map[string]phy.Receiver {
 }
 
 func (w *Waveform) SampleRate() int { return sampleRate }
-func (w *Waveform) MaxPayload() int { return w.blocks * blockBytes }
-func (w *Waveform) Mode() Mode      { return w.mode }
+
+// MaxPayload is the largest payload this waveform will carry, clamped to
+// what the header can describe: at the ceiling block count the last block is
+// only part-used, so the block arithmetic alone would over-promise by one
+// octet short of a block.
+func (w *Waveform) MaxPayload() int {
+	return min(w.blocks*blockBytes, maxFrameBytes)
+}
+func (w *Waveform) Mode() Mode { return w.mode }
 
 // Profile reports the carrier layout this waveform was built with. The TNC
 // layer reads it to advertise NARROW or WIDE honestly.
@@ -541,7 +575,7 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	if len(payload) > w.MaxPayload() {
 		return nil, errors.New("payload too large")
 	}
-	if len(payload) > 4095 {
+	if len(payload) > maxFrameBytes {
 		return nil, errors.New("payload exceeds header length field")
 	}
 	// A zero-length payload encodes header length 0, which every receiver

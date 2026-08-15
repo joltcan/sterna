@@ -3,6 +3,7 @@ package ofdm
 import (
 	"bytes"
 	"fmt"
+	"math/rand"
 	"testing"
 
 	"sterna/channel"
@@ -286,5 +287,62 @@ func TestModulateRefusesTheEmptyPayload(t *testing.T) {
 	}
 	if _, err := w.Modulate([]byte{0x01}); err != nil {
 		t.Fatalf("a one-byte payload must still modulate: %v", err)
+	}
+}
+
+// The frame ceiling is octets, not blocks. The transmitter used to stop at
+// 127 blocks "because that is what the header can describe", which misread
+// the header: the length field counts octets, and 4095 octets is 128 blocks
+// with the last part-used. Every receiver in the tree already accepted such a
+// frame; only the sender refused to build one, giving away 31 octets per
+// maximum frame.
+func TestTheFrameCeilingIsOctetsNotWholeBlocks(t *testing.T) {
+	w, err := NewWaveform("QPSK-1/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(maxFrameBlocks)
+	if got := w.MaxPayload(); got != maxFrameBytes {
+		t.Fatalf("MaxPayload at the ceiling is %d, want %d — the block arithmetic must not promise what the length field cannot state", got, maxFrameBytes)
+	}
+
+	// A maximum-length frame must survive the round trip, part-used final
+	// block and all.
+	sent := payload(maxFrameBytes, 3)
+	pcm, err := w.Modulate(sent)
+	if err != nil {
+		t.Fatalf("modulating a %d-octet payload: %v", len(sent), err)
+	}
+	rx := w.NewRx()
+	var got [][]byte
+	// Leading quiet first: the burst gate's floor is learned from
+	// sub-threshold blocks, so a receiver handed a burst as its very first
+	// sample has nothing to measure a floor against and gates nothing. Every
+	// real capture has a floor before the signal; a test without one is
+	// testing the harness.
+	rng := rand.New(rand.NewSource(21))
+	quiet := make([]int16, 4800)
+	for i := 0; i < 20; i++ {
+		for j := range quiet {
+			quiet[j] = int16(rng.Intn(64) - 32)
+		}
+		rx.Process(quiet)
+	}
+	for lo := 0; lo < len(pcm); lo += 4800 {
+		got = append(got, rx.Process(pcm[lo:min(lo+4800, len(pcm))])...)
+	}
+	for i := 0; i < 10; i++ {
+		for j := range quiet {
+			quiet[j] = int16(rng.Intn(64) - 32)
+		}
+		got = append(got, rx.Process(quiet)...)
+	}
+	if len(got) != 1 || !bytes.Equal(got[0], sent) {
+		t.Fatalf("a maximum-length frame did not round-trip: got %d frames", len(got))
+	}
+
+	// One octet more is refused, because the header could not state it.
+	if _, err := w.Modulate(payload(maxFrameBytes+1, 3)); err == nil {
+		t.Fatal("a payload one octet past the header's reach was accepted")
 	}
 }

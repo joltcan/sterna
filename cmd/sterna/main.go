@@ -305,8 +305,8 @@ func (r *radioFlags) buildModem() (phy.Modem, error) {
 		// blocks against 247 at the default for QAM16-1/2 — because a longer
 		// frame spreads the ~580 ms radio turnaround over more bytes.
 		if r.ofdmBlocks > 0 {
-			if r.ofdmBlocks > 127 {
-				return nil, fmt.Errorf("-blocks %d is above the 127 the frame header can describe", r.ofdmBlocks)
+			if r.ofdmBlocks > 128 {
+				return nil, fmt.Errorf("-blocks %d is above the 128 blocks a 4095-octet frame occupies", r.ofdmBlocks)
 			}
 			w.SetPayloadBlocks(r.ofdmBlocks)
 		}
