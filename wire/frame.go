@@ -174,14 +174,21 @@ func (t Type) CarriesCallsigns() bool {
 const (
 	FlagAuth     uint8 = 0x80 // an authentication trailer follows the payload
 	FlagExt      uint8 = 0x40 // an extension (TLV) block follows the header
-	FlagMore     uint8 = 0x20 // this payload is a non-final fragment
 	FlagReserved uint8 = 0x10 // reserved, critical; MUST be zero in v1
 
 	FlagHasData uint8 = 0x08 // the sender has more to send and wants the channel
 	FlagPoll    uint8 = 0x04 // a reply is expected promptly
 
-	criticalFlags = FlagAuth | FlagExt | FlagMore | FlagReserved
-	knownFlags    = criticalFlags | FlagHasData | FlagPoll
+	// criticalFlags is the high nibble itself, not the set of critical bits
+	// this version happens to name. The distinction is the whole
+	// forward-compatibility rule: a bit up here that a reader does not
+	// recognise must be refused, and it stops being refused the moment the
+	// test is written against a list that a later edit can shorten. 0x20 —
+	// the retired fragment bit — is the worked example: removing it from a
+	// named-flags mask would have turned a critical bit into one silently
+	// stripped as advisory, which is exactly backwards.
+	criticalFlags = 0xF0
+	knownFlags    = FlagAuth | FlagExt | FlagReserved | FlagHasData | FlagPoll
 )
 
 // Reason explains a refusal or a teardown.

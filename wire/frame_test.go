@@ -285,7 +285,7 @@ func TestSessionFramesStayCompact(t *testing.T) {
 // FuzzDecode, which produced flags 0x21 within seconds.
 func TestUnknownAdvisoryFlagsAreDroppedNotCarried(t *testing.T) {
 	raw, err := (&Frame{Type: TypeData, Version: Version, Session: 7,
-		Flags: FlagMore, Payload: []byte("x")}).Encode()
+		Flags: FlagPoll, Payload: []byte("x")}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestUnknownAdvisoryFlagsAreDroppedNotCarried(t *testing.T) {
 	if f.Flags&0x01 != 0 {
 		t.Errorf("flags = %#02x; the unknown advisory bit was kept rather than ignored", f.Flags)
 	}
-	if f.Flags&FlagMore == 0 {
+	if f.Flags&FlagPoll == 0 {
 		t.Errorf("flags = %#02x; a known flag was lost", f.Flags)
 	}
 	if _, err := f.Encode(); err != nil {
@@ -333,5 +333,31 @@ func TestEncodeRefusesReservedFlag(t *testing.T) {
 	f.Flags = 0
 	if _, err := f.Encode(); err != nil {
 		t.Fatalf("the same frame without the reserved bit must encode: %v", err)
+	}
+}
+
+// The retired fragment bit must be refused in both directions, and this test
+// exists because deleting it was nearly a forward-compatibility bug. The
+// criticality test used to compare unknown bits against the set of critical
+// flags this version names; drop a name from that set and its bit stops being
+// critical, so 0x20 would have become an advisory bit silently stripped on
+// decode — the exact opposite of what the high nibble means. Testing the bit
+// by value rather than by name is what keeps the rule honest.
+func TestTheRetiredFragmentBitIsStillCritical(t *testing.T) {
+	const retired uint8 = 0x20
+
+	raw, err := (&Frame{Type: TypeData, Version: Version, Session: 7,
+		Payload: []byte("x")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[4] |= retired
+	if _, err := Decode(raw); !errors.Is(err, ErrCriticalFlag) {
+		t.Fatalf("a frame carrying the retired fragment bit decoded with %v; an unrecognised critical bit must be refused, not stripped", err)
+	}
+
+	if _, err := (&Frame{Type: TypeData, Version: Version, Session: 7,
+		Flags: retired, Payload: []byte("x")}).Encode(); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Encode emitted the retired fragment bit (%v); nothing may put on the air what every decoder refuses", err)
 	}
 }
