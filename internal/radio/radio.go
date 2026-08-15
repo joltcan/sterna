@@ -48,22 +48,29 @@ type Config struct {
 	TXGainDB float64
 	// InterFrameGap separates frames sent in one transmission.
 	//
-	// It has to clear two different things, and the second is much the larger.
-	// The demodulator bridges gaps shorter than one symbol — about 22 ms — so
-	// consecutive frames would otherwise read as one long burst. But it also
-	// pads the *end* of each burst it locates by four symbols, about 87 ms,
-	// before it starts looking for the next one; if that padding runs into the
-	// following frame, the search resumes past that frame's synchronisation
-	// symbol and it cannot be decoded at all.
+	// It used to be 250 ms, and the reason was real at the time: the receiver
+	// located one burst per gate cycle and padded the end of each by four
+	// symbols before looking for the next, so a following frame that landed
+	// inside the padding was skipped past its synchronisation symbol and lost.
+	// Measured then, at 100 ms, QAM64-1/2 decoded 1 frame of 4 while
+	// BPSK-1/2 decoded all four — the overrun lands differently depending on
+	// the frame's exact length.
 	//
-	// 100 ms leaves 13 ms of margin over the padding and is not enough:
-	// measured, QAM64-1/2 decoded 1 of 4 frames in a group at that spacing
-	// while BPSK-1/2 and QPSK-1/2 decoded all four, because the overrun lands
-	// differently depending on the frame's exact length. 200 ms is clean for
-	// every mode; 250 leaves room for a waveform with longer symbols.
+	// Fused-batch decoding removed that constraint. The receiver now takes
+	// every sync candidate in one burst in position order, arbitrates them on
+	// CRC, and advances the scan by the frame it actually decoded rather than
+	// by a fixed pad. Frames in one key-up no longer need to be told apart by
+	// silence, and phy/ofdm's TestFramesInOneKeyUpNeedAlmostNoGap holds it
+	// there: 4 of 4 decoded in order through narrow FM at 20 dB, at every gap
+	// from 250 ms down to none at all.
 	//
-	// The cost is small against what it buys: three gaps per group of four is
-	// 750 ms, where the three radio turnarounds it removes are several seconds.
+	// So this is now pure airtime, and it was costing throughput. Measured on
+	// the air between two handhelds, 16 KiB per run, arms interleaved inside
+	// one session: 250 ms gave 210 and 161 B/s where 50 ms gave 237 and 176 —
+	// the same sign both times and about 11 % faster.
+	//
+	// 50 rather than 0 because 50 is the figure that was measured on real
+	// radios; the bench says zero works, and the bench does not have an AGC.
 	InterFrameGap time.Duration
 	// BusyThreshold fixes the level above which the channel counts as occupied.
 	// Leave it zero — the default — and the threshold is measured from this
@@ -98,7 +105,7 @@ func DefaultConfig() Config {
 	return Config{
 		TXDelay:       150 * time.Millisecond,
 		TXTail:        30 * time.Millisecond,
-		InterFrameGap: 250 * time.Millisecond,
+		InterFrameGap: 50 * time.Millisecond,
 		// BusyThreshold deliberately left zero: measured, not configured.
 		SlotTime:    100 * time.Millisecond,
 		Persistence: 0.5,

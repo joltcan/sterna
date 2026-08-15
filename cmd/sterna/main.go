@@ -142,6 +142,7 @@ type radioFlags struct {
 	rigAddr     string
 	rigStrict   bool
 	txDelay     time.Duration
+	ifGap       time.Duration
 	txGainDB    float64
 	maxTransmit time.Duration
 	record      string
@@ -184,6 +185,11 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"especially on narrow FM where deviation is halved. Too much engages "+
 			"the radio's limiter and distorts — if raising this stops helping, "+
 			"come back down")
+	fs.DurationVar(&r.ifGap, "ifgap", 0,
+		"silence between frames inside one key-up; zero uses the built-in "+
+			"default of 50 ms. It is pure airtime — the receiver decodes several "+
+			"frames from one burst and needs no silence to tell them apart — so "+
+			"raise it only for a radio whose AGC disagrees with that")
 	fs.DurationVar(&r.txDelay, "txdelay", 500*time.Millisecond,
 		"delay between keying the transmitter and sending audio. Cheap handhelds "+
 			"need several hundred milliseconds; too little takes the front off every "+
@@ -400,6 +406,9 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 
 	cfg := radio.DefaultConfig()
 	cfg.TXDelay = r.txDelay
+	if r.ifGap > 0 {
+		cfg.InterFrameGap = r.ifGap
+	}
 	cfg.TXGainDB = r.txGainDB
 	cfg.MaxTransmit = r.maxTransmit
 	cfg.Monitor = r.monitor
