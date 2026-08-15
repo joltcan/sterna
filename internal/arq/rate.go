@@ -171,12 +171,18 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // burning themselves out on a dead rung. Stepping down when the real cause
 // was our own missed acknowledgement costs airtime on the next group and
 // nothing else; the clean run brings the mode back.
-func (r *rater) silence(log *slog.Logger) {
-	if r.st.StepDown() {
+//
+// It reports whether the ladder actually moved, which the caller needs in
+// order to tell a repeat from a new experiment. At the floor it moves no
+// further and the answer is false.
+func (r *rater) silence(log *slog.Logger) bool {
+	moved := r.st.StepDown()
+	if moved {
 		log.Info("rate control: no reply, stepping down", "mode", r.st.TxMode())
 	}
 	r.probing = false
 	r.reset()
+	return moved
 }
 
 func (r *rater) reset() {

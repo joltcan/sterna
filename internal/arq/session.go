@@ -1011,8 +1011,15 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			batch = append(batch, raw)
 		}
 
+		// walked counts the attempts granted back because they went out at a
+		// rung the group had not been tried at yet. It is self-limiting —
+		// silence only reports true while the ladder is still moving, and it
+		// stops moving at the floor — and maxLadderWalk is the backstop that
+		// keeps that a fact about this loop rather than a fact about the
+		// waveform package.
+		var walked int
 		var replied bool
-		for attempt := 0; attempt <= s.cfg.Retries && !replied; attempt++ {
+		for attempt := 0; attempt <= s.cfg.Retries+walked && !replied; attempt++ {
 			if attempt > 0 {
 				wait := s.retryBackoff()
 				s.log.Info("no acknowledgement; retransmitting",
@@ -1058,7 +1065,19 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					// having never moved a byte. Step down before the next
 					// attempt — the wire bytes are mode-independent, so the
 					// retransmission simply goes out a rung lower.
-					s.rate.silence(s.log)
+					//
+					// And when the ladder moves, the next attempt is a new
+					// experiment rather than a repeat of a failed one, so it
+					// does not spend the budget for repeats. Without this the
+					// two constants silently fight: five attempts against six
+					// rungs from a QAM64-3/4 ceiling means a session that has
+					// to walk to the floor dies one rung short, at QPSK-1/2,
+					// having never tried the mode most likely to work.
+					// Measured before this line existed: the answerer test
+					// failed 10 runs in 20, every one of them at QPSK-1/2.
+					if s.rate.silence(s.log) && walked < maxLadderWalk {
+						walked++
+					}
 				}
 				continue
 			}
@@ -1652,6 +1671,22 @@ func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 // produce, and at most a few hundred kilobytes of pending payload even at the
 // wide profile's frame size.
 const recvMarginWindows = 8
+
+// maxLadderWalk bounds how many extra attempts a group may earn by stepping
+// down onto rungs it has not been tried at.
+//
+// It is a backstop, not the mechanism: the grant is made only when the ladder
+// actually moved, and a ladder stops moving at its floor, so the real bound is
+// the waveform's depth. This keeps that bound in this file rather than making
+// the ARQ depend on how many modes some modem happens to define — eight is
+// more rungs than any ladder shipped so far, and a deeper one would simply
+// stop earning attempts partway down instead of walking forever.
+//
+// The cost is paid only by a group that is already failing, and only while it
+// is still finding new rungs to try. A link that is genuinely dead reaches the
+// floor and then spends the ordinary retry budget there, which is what it
+// would have done anyway.
+const maxLadderWalk = 8
 
 // accept files one received data frame and returns whatever has become
 // deliverable as a result.
