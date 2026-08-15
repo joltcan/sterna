@@ -41,6 +41,11 @@ type transferResult struct {
 	// dropped chunk is a hole punched in the received audio, and a hole is
 	// indistinguishable from a station that stopped transmitting.
 	overruns int
+	// lateTicks counts mixer ticks the harness processed a full tick or more
+	// behind the wall clock. It is the other face of starvation: overruns are
+	// a stalled consumer losing audio, late ticks are the medium itself
+	// unable to keep real time, and only the first was ever checked.
+	lateTicks int
 }
 
 func (r transferResult) goodput() float64 {
@@ -71,13 +76,38 @@ func (r transferResult) String() string {
 // machine, not about the protocol, and reporting it as a protocol failure is
 // how a suite teaches people to re-run it until it passes. Measured: a test
 // that finishes in 17 seconds alone took 241 under full load and failed.
+// starvation comes in two forms and this used to catch one of them. A stalled
+// consumer drops capture chunks, which Overruns counts. But the mixer itself
+// can fall behind the wall clock without losing a chunk, and then every
+// timing the link depends on — turnaround, acknowledgement deadlines, the
+// gap between frames — is stretched by however far behind it ran. Measured:
+// this package's answerer test finishes in 24 s alone and took 241 s under a
+// whole-tree parallel run, delivering a quarter of the payload. Nothing was
+// wrong with the modem; the machine could not keep real time, and a run that
+// measured the machine is not evidence about the link in either direction.
 func voidIfStarved(t *testing.T, r transferResult) {
 	t.Helper()
-	if !r.completed && r.overruns > 0 {
+	if r.completed {
+		return
+	}
+	if r.overruns > 0 {
 		t.Skipf("the harness dropped %d capture chunks under load, so this run "+
 			"measured the machine rather than the link: %s", r.overruns, r)
 	}
+	if r.lateTicks > lateTickBudget {
+		t.Skipf("the harness ran %d mixer ticks behind the wall clock, so its own "+
+			"timing was not real time and this run measured the machine: %s",
+			r.lateTicks, r)
+	}
 }
+
+// lateTickBudget is how far behind real time the harness may fall before a
+// failed run is treated as a measurement of the machine. A tick is 100 ms, so
+// this is ten seconds of accumulated lateness across a run of minutes:
+// generous enough that ordinary scheduling jitter never voids a genuine
+// failure, small enough that the 10x slowdown seen under a parallel tree run
+// cannot masquerade as a link result.
+const lateTickBudget = 100
 
 func adaptLabel(on bool) string {
 	if on {
@@ -181,6 +211,7 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 	}
 	res.elapsed = time.Since(started)
 	res.finalMode = a.modem.TxMode()
+	res.lateTicks = c.Stats().LateTicks
 	for _, n := range c.Stats().Overruns {
 		res.overruns += n
 	}
