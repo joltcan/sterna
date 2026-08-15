@@ -92,37 +92,45 @@ again. The mechanism is documented here rather than kept in the tree
 because reviving it should start from a measurement on that path, not
 from resurrecting a switch nobody has tested since the channel changed.
 
-## Counting what the harness lost does not detect a starved harness
+## Blaming the machine for a test failure the harness was hiding
 
-**Tried** twice, in August 2026, against `internal/link` tests that fail
-under a parallel tree run for reasons that have nothing to do with the
-protocol. First by counting capture chunks the cable dropped when a
-consumer stalled; then, when that missed, by also counting mixer ticks
-processed behind the wall clock. Both are records of something being
-lost, and both are cheap, which is what made them attractive.
+**Tried** three times across two sessions, in August 2026, whenever
+`internal/link`'s answerer test failed: assume CPU starvation and build
+a guard that voids the run. First by counting capture chunks the cable
+dropped when a consumer stalled. Then, when that missed the failure, by
+also counting mixer ticks processed behind the wall clock. Then, when
+that missed it too, by re-measuring the machine's decode cost at the
+moment of failure. Between the second and third, the payload was halved
+from 2048 bytes to 1024 to make the failure rarer — which is the tell,
+and it was recorded in the test's own comment at the time.
 
-**Measured** as insufficient, in the most direct way available: the
-answerer test was reproduced under 3× CPU load, failing at 241 s where
-it takes 24 alone and delivering a quarter of its payload — with
-`overruns=0`, `lateTicks=0`, and the test's own polling loop waking only
-3 % late across four minutes. A third counter, added at that point,
-would have caught nothing either.
+**Measured**, finally, by making the harness honest instead of adding a
+fourth check. The transfer loop sent its messages in a goroutine and
+returned silently on error, so a session the ARQ had already declared
+lost was reported as `delivered 256 of 1024 bytes before the deadline`,
+and the poll then waited out the whole four-minute deadline with nothing
+transmitting. **The 241 seconds everybody kept quoting was the deadline,
+not work.** The moment the send error was captured and the wait cut
+short, the same failure took **19 seconds on an idle machine with no
+other package running** — while three runs under 3× CPU load passed in
+21 to 24.
 
-**Because starvation need not lose anything.** The cable kept perfect
-time and every chunk arrived; the DSP simply took longer than the audio
-it was decoding, and an acknowledgement computed late is late against a
-deadline sized for a machine that keeps up. Nothing is dropped, so
-nothing is counted, and the link is blamed for the scheduler. What
-detects it is a measurement rather than a counter — `requireRealtime`
-already times three bursts against the delivery buffer's slack, and the
-only thing wrong with it was that it ran once, before the load arrived.
-A failed run now asks again at the moment of failure.
+**Because the evidence had been fabricated by the instrument.** Every
+symptom that pointed at a slow machine — the long runtime, the fraction
+of the payload, the correlation with a loaded tree — was the harness
+turning a dead session into a slow-looking one. `overruns=0`,
+`lateTicks=0` and a 3 % scheduling stall were the truth all along and
+were read as "the guard is not sensitive enough" rather than "the
+diagnosis is wrong".
 
-**Worth knowing before trying to improve on this:** starvation cannot be
-reproduced on demand. The same 3× load that broke that test at 241 s let
-it pass at 21 s on the next attempt, which is why the decision is a pure
-function tested at chosen values rather than a test that loads the
-machine and hopes.
+**What to take from it.** When a test reports a partial result, check
+that the thing producing the result has not already stopped: a harness
+that discards an error and then waits for a deadline will describe every
+death as a slowdown. And when a guard has to be widened twice to catch a
+failure, that is evidence against the diagnosis, not a reason for a
+third check. The guard is still in the tree, because dropped chunks and
+late ticks are real; but nothing has yet been shown to fail because of
+them.
 
 ---
 
