@@ -60,3 +60,27 @@ func flagBlock(t *testing.T, help, flag string) string {
 	}
 	return rest
 }
+
+// The host interface authenticates nothing, so reaching it is the same as
+// holding the microphone. Binding it to a network must therefore be a
+// deliberate act, not a plausible-looking flag value: an unattended node is
+// exactly where "just bind it to the LAN" gets typed once and forgotten for
+// six months.
+func TestNonLoopbackBindNeedsSayingOutLoud(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		safe bool
+	}{
+		{"127.0.0.1", true},
+		{"localhost", true},
+		{"::1", true},
+		{"0.0.0.0", false},
+		{"", false},
+		{"192.168.1.10", false},
+		{"::", false},
+	} {
+		if got := isLoopbackBind(tc.addr); got != tc.safe {
+			t.Errorf("isLoopbackBind(%q) = %v, want %v", tc.addr, got, tc.safe)
+		}
+	}
+}

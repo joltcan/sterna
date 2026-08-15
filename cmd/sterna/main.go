@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -456,6 +457,9 @@ func cmdRun(args []string) error {
 	rf.register(fs)
 	mycall := fs.String("mycall", "", "your callsign (required)")
 	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
+	exposeTNC := fs.Bool("expose-tnc", false,
+		"permit -bind to a non-loopback address. The host interface has no "+
+			"authentication: anything that reaches it can key the transmitter")
 	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
 	// Answering by default, because a modem that cannot be called is not doing
 	// anything. Not listening was a silent state with no feedback: the caller
@@ -497,6 +501,20 @@ func cmdRun(args []string) error {
 			"station's own transmit path, which no receiver here can make of itself")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// The host interface authenticates nothing — by design, because the
+	// clients this dialect exists for cannot speak a handshake we invent —
+	// so reaching it is the same as holding the microphone. Loopback is the
+	// only address where that is true of the operator alone, and an
+	// unattended node is exactly where a hurried "just bind it to the LAN"
+	// gets typed and forgotten for six months. Refuse it unless the operator
+	// says the words, and point at the answer that actually works: every
+	// machine this has ever run on already has ssh.
+	if !isLoopbackBind(*bind) && !*exposeTNC {
+		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
+			"authentication: anything that can reach them can key your transmitter. "+
+			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d user@station), or pass "+
+			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port)
 	}
 	if strings.TrimSpace(*mycall) == "" {
 		return fmt.Errorf("-mycall is required: the station must identify itself")
@@ -1320,4 +1338,18 @@ func printable(b []byte) string {
 		}
 	}
 	return sb.String()
+}
+
+// isLoopbackBind reports whether an address keeps the host interface to this
+// machine. The empty string and "0.0.0.0" are the dangerous ones and are
+// easily mistaken for defaults: both mean every interface.
+func isLoopbackBind(addr string) bool {
+	switch addr {
+	case "localhost":
+		return true
+	case "", "0.0.0.0", "::", "*":
+		return false
+	}
+	ip := net.ParseIP(addr)
+	return ip != nil && ip.IsLoopback()
 }
