@@ -321,3 +321,109 @@ func TestUnregisteredSSIDIsNotAnswered(t *testing.T) {
 		t.Fatal("a station answered for an SSID it does not carry")
 	}
 }
+
+// Establishment refuses what the session could not honour, and says which.
+// All three of these were accepted silently until the specification draft's
+// audit went looking (Appendix B, Q15/Q22/Q25); none is reachable from this
+// implementation, which is the point — they are what arrives from a station
+// speaking something else, or from a stranger.
+func TestEstablishmentRefusesWhatItCannotHonour(t *testing.T) {
+	send := func(t *testing.T, f *wire.Frame) *wire.Frame {
+		t.Helper()
+		ea, eb, _ := newPair()
+		newStation(t, "TESTA", ea, true)
+		raw, err := f.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eb.Send(context.Background(), raw); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case got := <-eb.Frames():
+				d, err := wire.Decode(got)
+				if err != nil || d.Type != wire.TypeConnAck {
+					continue
+				}
+				return d
+			case <-deadline:
+				t.Fatal("no CONNACK: a refusal must be spoken, or the caller burns its whole retry budget finding out")
+				return nil
+			}
+		}
+	}
+
+	// Q25: session zero is the sentinel for "no session". A session whose own
+	// identifier says it is not one cannot be told from connectionless
+	// traffic, and the peer-gone backstop keys on that distinction.
+	t.Run("session zero", func(t *testing.T) {
+		got := send(t, &wire.Frame{Type: wire.TypeConnect, Version: 1,
+			Src: "TESTB", Dst: "TESTA", Session: 0})
+		if got.Reason == wire.ReasonNormal {
+			t.Fatal("a call with session identifier zero was accepted")
+		}
+	})
+
+	// Q22: a critical extension is one the sender says must be understood.
+	// Ignoring it and carrying on is the subtly broken session the wire
+	// package's own comment warns about.
+	t.Run("unknown critical extension", func(t *testing.T) {
+		got := send(t, &wire.Frame{Type: wire.TypeConnect, Version: 1,
+			Src: "TESTB", Dst: "TESTA", Session: 0x5EED,
+			Extensions: []wire.TLV{{Type: 0x81, Value: []byte{1}}}})
+		if got.Reason != wire.ReasonUnsupportedCritical {
+			t.Fatalf("a call carrying an unimplemented critical extension answered %s; want unsupported-critical", got.Reason)
+		}
+	})
+
+	// A well-formed call still connects: the guards must refuse the broken
+	// cases and nothing else.
+	t.Run("ordinary call still accepted", func(t *testing.T) {
+		got := send(t, &wire.Frame{Type: wire.TypeConnect, Version: 1,
+			Src: "TESTB", Dst: "TESTA", Session: 0x5EED})
+		if got.Reason != wire.ReasonNormal {
+			t.Fatalf("an ordinary call was refused with %s", got.Reason)
+		}
+		if got.Session != 0x5EED {
+			t.Fatalf("the answer carried session %#x, not the caller's %#x — the caller now verifies this", got.Session, 0x5EED)
+		}
+	})
+}
+
+// Q15, the caller's half: an accepting answer carrying somebody else's
+// session identifier must not open a session. The answerer adopts the
+// caller's identifier and echoes it, so a mismatch is an answer to another
+// station's call that happens to be addressed here, or a stale one from a
+// session already torn down — and adopting it leaves the two ends numbering
+// the same conversation differently for its whole life.
+func TestACallerIgnoresAnAcknowledgementForAnotherSession(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller := newStation(t, "TESTA", ea, false)
+
+	// A far end that always answers, always accepting, always with the wrong
+	// session identifier.
+	go func() {
+		for raw := range eb.Frames() {
+			f, err := wire.Decode(raw)
+			if err != nil || f.Type != wire.TypeConnect {
+				continue
+			}
+			ack := &wire.Frame{Type: wire.TypeConnAck, Version: 1,
+				Src: "TESTB", Dst: f.Src, Session: f.Session ^ 0xFFFF,
+				Reason: wire.ReasonNormal}
+			if out, err := ack.Encode(); err == nil {
+				_ = eb.Send(context.Background(), out)
+			}
+		}
+	}()
+
+	err := caller.sess.Connect("TESTB")
+	if err == nil {
+		t.Fatal("a CONNACK for a different session opened a session; the two ends would number the conversation differently for its whole life")
+	}
+	if got := caller.sess.State(); got == StateConnected {
+		t.Fatalf("state is %v after a mismatched acknowledgement", got)
+	}
+}

@@ -345,6 +345,14 @@ func (s *Session) SetLogger(l *slog.Logger) {
 // a secret: until frames are authenticated it is the only thing distinguishing
 // our peer's traffic from a stranger's, so one an attacker can predict is one
 // an attacker can inject against.
+// criticalExtensionsImplemented lists the critical extension types this
+// build understands. It is empty, and that is a statement rather than an
+// oversight: every extension defined so far is optional, so any critical one
+// on the wire today comes from a station speaking something this build does
+// not. A future suite adds its type here in the same commit that implements
+// it, and the refusal below stops being reachable for it.
+var criticalExtensionsImplemented = map[uint8]bool{}
+
 func newSessionID() uint32 {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -572,6 +580,9 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 		return err
 	}
 
+	s.mu.Lock()
+	ours := s.sessID
+	s.mu.Unlock()
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
 		err := s.atTheCallingRung(func() error {
 			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
@@ -595,6 +606,19 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 			if s.rate != nil {
 				s.rate.silence(s.log)
 			}
+			continue
+		}
+		// An accepting answer must be for the session we proposed. The
+		// answerer adopts the caller's identifier and echoes it, so a
+		// mismatch is not a race — it is an answer to somebody else's call
+		// that happens to be addressed to us, or a stale one from a session
+		// already torn down, and adopting it would leave the two ends
+		// numbering a conversation differently for its whole life. A refusal
+		// is exempt: a station saying "busy" is entitled not to know which
+		// session it is declining, and the reason code is the whole message.
+		if reply.Reason == wire.ReasonNormal && reply.Session != ours {
+			s.log.Info("ignoring an acknowledgement for another session",
+				"from", reply.Src, "want", ours, "got", reply.Session)
 			continue
 		}
 		if reply.Reason != wire.ReasonNormal {
@@ -1372,6 +1396,32 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// its whole retry budget finding out.
 			s.log.Info("refused connect: not listening (start with -listen or send LISTEN ON)", "from", f.Src)
 			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
+			return
+		}
+
+		// A session identifier of zero is the sentinel for "no session" —
+		// newSessionID refuses to mint one, connectionless frames carry it,
+		// and probes rely on it. Adopting it from a call would open a session
+		// whose own identifier says it is not a session: every later frame
+		// would be indistinguishable from connectionless traffic, and the
+		// peer-gone backstop keys on exactly that distinction.
+		if f.Session == 0 {
+			s.log.Info("refused connect: session identifier zero is reserved", "from", f.Src)
+			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			return
+		}
+		// The critical/optional split is only worth having if somebody
+		// enforces it, and until now nobody did: UnknownCriticalExtensions
+		// had no caller outside its own test, so a call carrying a critical
+		// parameter this build does not implement was accepted and the
+		// parameter silently ignored — which is precisely the "subtly broken
+		// session" the wire package's own comment warns against. A sender
+		// marks an extension critical when proceeding without it would be
+		// wrong; the only honest answer is to refuse and say why.
+		if unknown := f.UnknownCriticalExtensions(criticalExtensionsImplemented); len(unknown) > 0 {
+			s.log.Info("refused connect: critical extension this build does not implement",
+				"from", f.Src, "types", unknown)
+			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonUnsupportedCritical, nil)
 			return
 		}
 
