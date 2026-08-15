@@ -711,6 +711,28 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 	ready := false
 	frames, chartedAt := 0, 0
 	lastVerdict := path.VerdictNone
+	// Which stations contributed to the shape currently in the window. The
+	// accumulator does not segregate by sender — a sounding is a physical-
+	// layer measurement taken before any callsign is parsed — so a chart
+	// labelled with one callsign while the window holds frames from several
+	// would attribute one station's path to another. On a two-station bench
+	// that never shows; on a net it is a confident wrong answer, which is the
+	// analytic form of the failure this project refuses everywhere else.
+	// Until Stage C pairs each frame with its own sounding, the honest label
+	// is what the window actually contains.
+	var contributors []string
+	seen := func(call string) string {
+		if call != "" && (len(contributors) == 0 || contributors[len(contributors)-1] != call) {
+			contributors = append(contributors, call)
+		}
+		if n := len(contributors); n > 1 {
+			// Keep only as many as the window can still hold.
+			return fmt.Sprintf("%d stations, blended", n)
+		} else if n == 1 {
+			return contributors[0]
+		}
+		return ""
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -732,7 +754,15 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// carrier rows per frame would bury the log they diagnose.
 			if rep.Verdict != lastVerdict || frames-chartedAt >= chartEvery {
 				lastVerdict, chartedAt = rep.Verdict, frames
-				printPathChart(r, from)
+				label := ""
+				if from != nil {
+					label = seen(from())
+				}
+				printPathChart(r, func() string { return label })
+			}
+			if frames-chartedAt == 0 {
+				// A fresh chart starts a fresh attribution window.
+				contributors = contributors[:0]
 			}
 		case <-ticker.C:
 			if !ready {

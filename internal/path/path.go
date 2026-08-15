@@ -269,6 +269,28 @@ type entry struct {
 // never persisted, and it is never transmitted.
 //
 // Not safe for concurrent use; the owner locks.
+// Accumulator folds soundings into one shape.
+//
+// It does NOT segregate by sender, and cannot: a sounding is a physical-layer
+// measurement taken inside the demodulator, before any callsign has been
+// parsed out of the frame it came from. Every sounding a station hears —
+// whoever sent it, to whoever — lands in the same window.
+//
+// On a two-station link that is exactly right and invisible. On a net it is a
+// real limitation: your view of a strong local station and a distant weak one
+// average into a shape describing neither, and a chart labelled with one
+// callsign would be attributing another station's path to it. Callers must
+// therefore label honestly — cmd/sterna names a station only while one
+// station is all it has heard — and the fix is Stage C, which pairs each
+// frame with the sounding it produced, as the design anticipated when it put
+// soundings on their own channel rather than widening the frames channel.
+//
+// The payoff is worth naming, because it is the diagnostic nothing else in
+// amateur radio offers: once soundings are per-sender, a station can compare
+// the peers it hears against each other. If five arrive clean and one arrives
+// dispersed, the odd one out is that station's transmitter, not this
+// receiver — the swap test that found a failing interface on this bench,
+// generalised, and available without transmitting anything.
 type Accumulator struct {
 	profName     string
 	carLo, carHi int
