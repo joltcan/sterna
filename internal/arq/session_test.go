@@ -470,3 +470,45 @@ func TestCrossedCallsAreSettledByCallsignNotByTiming(t *testing.T) {
 			a.sess.SessionID(), z.sess.SessionID())
 	}
 }
+
+// The deterministic half of the crossed call above, which reached this case
+// only by racing: a host asking for a call to the station we are already
+// talking to has got what it asked for, and refusing makes the answer depend
+// on which microsecond the peer's CONNECT landed in. Asking for a *different*
+// station while busy is still refused, because that one cannot be honoured.
+func TestCallingTheStationWeAreAlreadyTalkingToIsNotAFailure(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		call    string
+		wantErr bool
+	}{
+		{"the same station", "TESTZ", false},
+		{"the same station in lower case", "testz", false},
+		{"somebody else", "TESTQ", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ea, _, _ := newPair()
+			s := newStation(t, "TESTA", ea, false).sess
+			s.mu.Lock()
+			s.state, s.peer, s.sessID = StateConnected, "TESTZ", 0x1234
+			s.mu.Unlock()
+
+			err := s.Connect(c.call)
+			if c.wantErr && err == nil {
+				t.Fatalf("calling %s while connected to TESTZ was allowed", c.call)
+			}
+			if !c.wantErr && err != nil {
+				t.Fatalf("calling the station we are connected to failed: %v", err)
+			}
+			// Either way the live session must be untouched: a call that
+			// renumbers the conversation it declined to make is worse than
+			// the refusal.
+			if got := s.SessionID(); got != 0x1234 {
+				t.Errorf("the live session was renumbered to %#x", got)
+			}
+			if got := s.State(); got != StateConnected {
+				t.Errorf("state = %v, want still connected", got)
+			}
+		})
+	}
+}

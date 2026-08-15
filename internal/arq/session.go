@@ -570,12 +570,24 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 }
 
 func (s *Session) connect(ctx context.Context, dst string) error {
-	if s.State() == StateConnected {
-		return fmt.Errorf("arq: already connected to %s", s.Peer())
-	}
 	dst = strings.TrimSpace(dst)
 	if err := wire.ValidCallsign(dst); err != nil {
 		return err
+	}
+	if s.State() == StateConnected {
+		if wire.SameCall(s.Peer(), dst) {
+			// Already talking to the very station we were asked to call, so
+			// the caller has what it wanted and this is not a failure. The
+			// race is real rather than theoretical: two stations calling each
+			// other at once, the peer's CONNECT landing in the moment between
+			// a host asking for a call and this check running. The retry loop
+			// below already treats arriving-at-connected as success once a
+			// call is in flight; refusing it here and accepting it there
+			// would make the answer depend on which microsecond the frame
+			// arrived in.
+			return nil
+		}
+		return fmt.Errorf("arq: already connected to %s", s.Peer())
 	}
 	s.mu.Lock()
 	s.sessID = newSessionID()
