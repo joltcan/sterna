@@ -267,8 +267,21 @@ type Session struct {
 	txSeq    uint16
 	pending  map[uint16][]byte // received out of order, waiting for the gap before them
 	rxSeq    uint16
-	stale    int // consecutive already-delivered frames; see staleBeforeStepDown
-	lastIDAt time.Time
+	// peerAck is the highest cumulative acknowledgement the far end has
+	// piggybacked on data of its own, and peerAckSet says whether it has sent
+	// any at all this session. Every session frame carries the field —
+	// encodeSession has always stamped it — but until now only the dedicated
+	// ACK and SREJ frames were read, so on a link carrying traffic in both
+	// directions the sender ignored a station telling it, on every frame,
+	// exactly what it had received.
+	//
+	// It must be cleared with the sequence numbers it refers to. A value
+	// carried into a new session would acknowledge frames that session has
+	// not sent, and the transfer would finish believing itself complete.
+	peerAck    uint16
+	peerAckSet bool
+	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
+	lastIDAt   time.Time
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
@@ -567,6 +580,7 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	s.mu.Lock()
 	s.sessID = newSessionID()
 	s.txSeq, s.rxSeq = 0, 0
+	s.peerAck, s.peerAckSet = 0, false
 	s.calledAs = ""
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
@@ -865,6 +879,11 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	s.lastID = s.sessID
 	s.sessID = 0
 	s.outbound = 0
+	// The piggybacked acknowledgement dies with the sequence space it
+	// describes. Both places that start a session clear it too; this is the
+	// one that closes the gap between the two, when a session ends and the
+	// next has not begun.
+	s.peerAck, s.peerAckSet = 0, false
 	s.calledAs = ""
 	s.peer = ""
 	s.state = StateIdle
@@ -1007,6 +1026,19 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			timeout := s.cfg.AckTimeout * time.Duration(len(batch))
 			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
 			if err != nil || f == nil {
+				// No acknowledgement of its own arrived — but on a link
+				// carrying traffic both ways the far end may already have
+				// said so on the back of its own data. Believe that before
+				// concluding anything: retransmitting a group the peer has
+				// demonstrably reassembled wastes the airtime twice, once
+				// sending it and once stepping the mode down for a failure
+				// that did not happen.
+				if s.foldPeerAck(first, confirmed) {
+					s.log.Debug("the group was acknowledged on the far end's own data",
+						"from", first+uint16(idx[0]), "frames", len(idx)) //nolint:gosec // bounded above
+					replied = true
+					continue
+				}
 				s.log.Debug("waiting for an acknowledgement failed", "err", err)
 				if s.rate != nil {
 					// No reply at all is the failure that kills sessions: a
@@ -1073,6 +1105,47 @@ func (s *Session) chunkLimit() int {
 		n = 1
 	}
 	return n
+}
+
+// notePeerAck remembers the cumulative acknowledgement riding on a frame the
+// far end sent for its own reasons.
+//
+// Cumulative acknowledgements cannot lie, only go stale: the field is stamped
+// from rxSeq, which advances strictly in order, so it never claims a frame the
+// far end has not actually reassembled. That is what makes it safe to believe
+// one arriving on a data frame — and why only a higher value is kept, since a
+// frame encoded before an earlier one but decoded after it would otherwise
+// walk the knowledge backwards.
+func (s *Session) notePeerAck(ack uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.peerAckSet || seqLE(s.peerAck, ack) {
+		s.peerAck, s.peerAckSet = ack, true
+	}
+}
+
+// foldPeerAck marks everything the far end's piggybacked acknowledgement
+// covers, and reports whether that is the whole group.
+//
+// The gain is a turnaround, and it is only available on a link with traffic in
+// both directions: when a station is sending as well as receiving, its data
+// frames already say what it has. A lost ACK then costs nothing, because the
+// next frame the far end sends repeats the same fact.
+func (s *Session) foldPeerAck(first uint16, confirmed []bool) bool {
+	s.mu.Lock()
+	ack, ok := s.peerAck, s.peerAckSet
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	all := true
+	for i := range confirmed {
+		if !confirmed[i] && seqLE(first+uint16(i), ack) { //nolint:gosec // bounded by the slice
+			confirmed[i] = true
+		}
+		all = all && confirmed[i]
+	}
+	return all
 }
 
 // applyAck folds one acknowledgement into what the sender knows.
@@ -1466,6 +1539,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
+		s.peerAck, s.peerAckSet = 0, false
 		s.calledAs = called
 		s.mu.Unlock()
 		// The answer goes out at the calling rung, not at this station's
@@ -1487,6 +1561,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if s.State() != StateConnected {
 			return
 		}
+		s.notePeerAck(f.Ack)
 		deliver := s.accept(f)
 		for _, p := range deliver {
 			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: p})
