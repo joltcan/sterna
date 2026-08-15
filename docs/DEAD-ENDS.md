@@ -92,6 +92,38 @@ again. The mechanism is documented here rather than kept in the tree
 because reviving it should start from a measurement on that path, not
 from resurrecting a switch nobody has tested since the channel changed.
 
+## Counting what the harness lost does not detect a starved harness
+
+**Tried** twice, in August 2026, against `internal/link` tests that fail
+under a parallel tree run for reasons that have nothing to do with the
+protocol. First by counting capture chunks the cable dropped when a
+consumer stalled; then, when that missed, by also counting mixer ticks
+processed behind the wall clock. Both are records of something being
+lost, and both are cheap, which is what made them attractive.
+
+**Measured** as insufficient, in the most direct way available: the
+answerer test was reproduced under 3× CPU load, failing at 241 s where
+it takes 24 alone and delivering a quarter of its payload — with
+`overruns=0`, `lateTicks=0`, and the test's own polling loop waking only
+3 % late across four minutes. A third counter, added at that point,
+would have caught nothing either.
+
+**Because starvation need not lose anything.** The cable kept perfect
+time and every chunk arrived; the DSP simply took longer than the audio
+it was decoding, and an acknowledgement computed late is late against a
+deadline sized for a machine that keeps up. Nothing is dropped, so
+nothing is counted, and the link is blamed for the scheduler. What
+detects it is a measurement rather than a counter — `requireRealtime`
+already times three bursts against the delivery buffer's slack, and the
+only thing wrong with it was that it ran once, before the load arrived.
+A failed run now asks again at the moment of failure.
+
+**Worth knowing before trying to improve on this:** starvation cannot be
+reproduced on demand. The same 3× load that broke that test at 241 s let
+it pass at 21 s on the next attempt, which is why the decision is a pure
+function tested at chosen values rather than a test that loads the
+machine and hopes.
+
 ---
 
 *Add to this file rather than deleting a failed experiment's comment. The
