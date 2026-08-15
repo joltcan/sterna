@@ -46,6 +46,16 @@ type transferResult struct {
 	// a stalled consumer losing audio, late ticks are the medium itself
 	// unable to keep real time, and only the first was ever checked.
 	lateTicks int
+	// stall is how much later than asked this test's own polling loop woke,
+	// summed across the run. It is the third and broadest face of starvation,
+	// and the only one that catches what the other two missed: the cable can
+	// be flawless — every chunk delivered, not one late tick — while the
+	// station goroutines are descheduled long enough for the ARQ's wall-clock
+	// deadlines to expire on frames that did arrive. Nothing is lost, so
+	// nothing is counted, and the link gets blamed for the scheduler. A
+	// process that cannot wake when it asks to cannot measure a protocol
+	// whose correctness is defined in seconds.
+	stall time.Duration
 }
 
 func (r transferResult) goodput() float64 {
@@ -61,8 +71,10 @@ func (r transferResult) String() string {
 		mode = fmt.Sprintf("%s->%s", r.startMode, r.finalMode)
 	}
 	if !r.completed {
-		return fmt.Sprintf("%5.1f dB  %-6s %-22s      FAILED after %v — %s",
-			r.snrDB, adaptLabel(r.adapt), mode, r.elapsed.Round(time.Second), r.failure)
+		return fmt.Sprintf("%5.1f dB  %-6s %-22s      FAILED after %v — %s "+
+			"[overruns=%d lateTicks=%d stall=%v]",
+			r.snrDB, adaptLabel(r.adapt), mode, r.elapsed.Round(time.Second), r.failure,
+			r.overruns, r.lateTicks, r.stall.Round(time.Millisecond))
 	}
 	return fmt.Sprintf("%5.1f dB  %-6s %-22s %6.0f bit/s  in %v",
 		r.snrDB, adaptLabel(r.adapt), mode, r.goodput(), r.elapsed.Round(time.Second))
@@ -90,15 +102,67 @@ func voidIfStarved(t *testing.T, r transferResult) {
 	if r.completed {
 		return
 	}
-	if r.overruns > 0 {
-		t.Skipf("the harness dropped %d capture chunks under load, so this run "+
-			"measured the machine rather than the link: %s", r.overruns, r)
+	// The first three questions are free, because the run already answered
+	// them. The fourth costs three demodulations, so it is asked last and
+	// only of a run that has already failed.
+	cost := time.Duration(0)
+	if r.finalMode != "" {
+		cost = measureRealtime(t, r.finalMode, 0).decodeCost()
 	}
-	if r.lateTicks > lateTickBudget {
-		t.Skipf("the harness ran %d mixer ticks behind the wall clock, so its own "+
-			"timing was not real time and this run measured the machine: %s",
-			r.lateTicks, r)
+	if why := starvationReason(r, cost); why != "" {
+		t.Skipf("%s: %s", why, r)
 	}
+}
+
+// starvationReason names the evidence that a failed run measured the machine
+// rather than the link, or returns empty when the failure stands.
+//
+// Split out from voidIfStarved and given the decode cost rather than
+// measuring it, so that every branch can be tested at a chosen value. The
+// alternative — reproducing real starvation on demand — does not work: the
+// same 3x CPU load that broke the answerer test in 241 s let it pass in 21 s
+// on the next attempt.
+func starvationReason(r transferResult, decode time.Duration) string {
+	switch {
+	case r.overruns > 0:
+		return fmt.Sprintf("the harness dropped %d capture chunks under load, so "+
+			"this run measured the machine rather than the link", r.overruns)
+
+	case r.lateTicks > lateTickBudget:
+		return fmt.Sprintf("the harness ran %d mixer ticks behind the wall clock, "+
+			"so its own timing was not real time and this run measured the machine",
+			r.lateTicks)
+
+	case r.elapsed > 0 && r.stall > time.Duration(float64(r.elapsed)*stallShare):
+		return fmt.Sprintf("this test's own wakeups ran %v late across %v, so the "+
+			"machine was not giving the stations the CPU they needed to meet their "+
+			"deadlines and this run measured the scheduler",
+			r.stall.Round(time.Millisecond), r.elapsed.Round(time.Second))
+
+	// Last, and the one that catches what the counters cannot. Nothing above
+	// fires when the machine keeps perfect time and merely computes slowly:
+	// no chunk is lost, no tick is late, the polling loop naps and wakes on
+	// schedule, and yet a decode that takes longer than the burst it decodes
+	// pushes every acknowledgement past the deadline that was sized for it.
+	// Measured under 3x CPU load: overruns=0, lateTicks=0, stall 3 % of the
+	// run — and a quarter of the payload delivered.
+	//
+	// The cost is measured at the moment of failure rather than taken from
+	// the figure requireRealtime cached before the run, because the load that
+	// breaks these tests arrives from other packages partway through.
+	case decode > 0 && decode > decodeBudget():
+		return fmt.Sprintf("this machine now needs %v to demodulate one %s burst, "+
+			"past the %v a station may spend, so by the end of this run it could "+
+			"not answer inside the deadlines the link is built around and the "+
+			"failure is its own",
+			decode.Round(time.Millisecond), r.finalMode, decodeBudget())
+	}
+	return ""
+}
+
+func decodeBudget() time.Duration {
+	_, budget := realtimeBudget()
+	return budget
 }
 
 // lateTickBudget is how far behind real time the harness may fall before a
@@ -108,6 +172,17 @@ func voidIfStarved(t *testing.T, r transferResult) {
 // failure, small enough that the 10x slowdown seen under a parallel tree run
 // cannot masquerade as a link result.
 const lateTickBudget = 100
+
+// stallShare is the fraction of a run that may be spent waking up late before
+// the run is treated as a measurement of the scheduler.
+//
+// Calibrated rather than guessed. The polling loop asks for 50 ms and Go's
+// timers overshoot by a fraction of a millisecond on an idle machine, which
+// is well under 2 % across a run of minutes. A quarter therefore never trips
+// on ordinary jitter, while the failure this exists for — a 24-second test
+// taking 241 under a parallel tree run — cannot hide beneath it: to stretch
+// tenfold, most of the run has to be spent not running.
+const stallShare = 0.25
 
 func adaptLabel(on bool) string {
 	if on {
@@ -202,12 +277,20 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 		}
 	}()
 
+	// The poll doubles as the starvation meter: it asks for a fixed nap and
+	// records how much longer it actually got. Free, and it watches the same
+	// scheduler the stations are waiting on.
+	const pollEvery = 50 * time.Millisecond
 	for time.Since(started) < deadline {
 		if len(b.events.received()) >= payload {
 			res.completed = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		before := time.Now()
+		time.Sleep(pollEvery)
+		if late := time.Since(before) - pollEvery; late > 0 {
+			res.stall += late
+		}
 	}
 	res.elapsed = time.Since(started)
 	res.finalMode = a.modem.TxMode()

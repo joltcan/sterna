@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -418,41 +419,62 @@ func requireRealtime(t *testing.T, mode string, blocks int) {
 	realtimeMu.Lock()
 	entry, known := realtimeSeen[key]
 	if !known {
-		w, err := ofdm.NewWaveform(mode)
-		if err != nil {
-			realtimeMu.Unlock()
-			t.Fatalf("could not build a %s modem to measure with: %v", mode, err)
-		}
-		if blocks > 0 {
-			w.SetPayloadBlocks(blocks)
-		}
-		entry = rtCost{airtime: w.FrameDuration(w.MaxPayload())}
-		for i, r := range bench.Measure(w, []int{w.MaxPayload()}, 3) {
-			if !r.Decoded {
-				entry.factor = 0
-				break
-			}
-			if i == 0 || r.RealTimeFactor < entry.factor {
-				entry.factor = r.RealTimeFactor
-			}
-		}
+		entry = measureRealtime(t, mode, blocks)
 		realtimeSeen[key] = entry
 	}
 	realtimeMu.Unlock()
 
-	slack := time.Duration(deliveryDepth) * time.Second * audio.SampleRate / 10 / audio.SampleRate
-	budget := time.Duration(float64(slack) * sessionShare)
+	slack, budget := realtimeBudget()
 	if entry.factor <= 0 {
 		t.Skipf("link: a %s frame does not decode on this machine at all", key)
 	}
-	decode := time.Duration(float64(entry.airtime) / entry.factor)
-	if decode > budget {
+	if decode := entry.decodeCost(); decode > budget {
 		t.Skipf("link: decoding one %s burst costs %v here (%v of airtime at %.1fx), "+
 			"over the %v this machine may spend against the cable's %v of buffer: "+
 			"it would fall behind and the failures would be its own",
 			key, decode.Round(time.Millisecond), entry.airtime.Round(time.Millisecond),
 			entry.factor, budget, slack)
 	}
+}
+
+// measureRealtime times three bursts through the modem, right now. The caller
+// holds realtimeMu when filling the cache; the post-mortem path calls it
+// uncached and deliberately, because the answer it wants is about this moment
+// and not about whenever the cache was filled.
+func measureRealtime(t *testing.T, mode string, blocks int) rtCost {
+	t.Helper()
+	w, err := ofdm.NewWaveform(mode)
+	if err != nil {
+		t.Fatalf("could not build a %s modem to measure with: %v", mode, err)
+	}
+	if blocks > 0 {
+		w.SetPayloadBlocks(blocks)
+	}
+	entry := rtCost{airtime: w.FrameDuration(w.MaxPayload())}
+	for i, r := range bench.Measure(w, []int{w.MaxPayload()}, 3) {
+		if !r.Decoded {
+			return rtCost{airtime: entry.airtime}
+		}
+		if i == 0 || r.RealTimeFactor < entry.factor {
+			entry.factor = r.RealTimeFactor
+		}
+	}
+	return entry
+}
+
+// realtimeBudget is the slack the delivery buffer gives a receiver, and the
+// share of it one station may spend decoding.
+func realtimeBudget() (slack, budget time.Duration) {
+	slack = time.Duration(deliveryDepth) * time.Second * audio.SampleRate / 10 / audio.SampleRate
+	return slack, time.Duration(float64(slack) * sessionShare)
+}
+
+// decodeCost is how long this machine takes to demodulate one whole burst.
+func (c rtCost) decodeCost() time.Duration {
+	if c.factor <= 0 {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(float64(c.airtime) / c.factor)
 }
 
 // benchCable is the cable session tests run on: bench-grade wires, a real
