@@ -90,6 +90,7 @@ type Rx struct {
 	level       float64
 	frames      int
 	hdr         int // frames whose header decoded, whether or not the payload followed
+	bursts      int // energetic regions the gate handed to the demodulator
 
 	// sounding is the whole-frame snapshot of the accessors above, emitted by
 	// value inside demod so that no caller can compose a report from fields of
@@ -217,6 +218,29 @@ func (r *Rx) emitSounding(s *phy.Sounding) {
 // sent" while three acknowledgements were dying at block CRC.
 func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 
+// Bursts counts energetic regions the gate has handed to the demodulator, and
+// Floor reports the noise floor it is gating against.
+//
+// Together with Undecoded these separate the three ways a receiver can hear
+// audio and produce nothing, which are otherwise identical from outside:
+//
+//   - bursts not moving — the gate is not firing. Either nothing is arriving,
+//     or the floor is wrong and the signal does not clear it.
+//   - bursts moving, Undecoded not — regions are gated and acquisition finds
+//     no header in them. Timing or frequency, not level.
+//   - Undecoded moving — headers decode and payloads do not, which is the
+//     mode being wrong for the path rather than the path being bad.
+//
+// Written for a station on the bench that went deaf for thirty to fifty
+// seconds at a time with a signal arriving at -16 dBFS, where the log could
+// say only that the frame counter had stopped. See the private archive,
+// deaf-receiver-2026-08-16.
+func (r *Rx) Bursts() int { return r.bursts }
+
+// Floor is the tracked noise floor and whether it has measured a real channel
+// rather than holding its default.
+func (r *Rx) Floor() (float64, bool) { return r.floor, r.learned }
+
 // Process consumes samples and returns any frames that completed.
 func (r *Rx) Process(samples []int16) [][]byte {
 	r.pass++
@@ -236,6 +260,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		if !ok {
 			break
 		}
+		r.bursts++
 		p, end := r.decodeBurst(lo, hi)
 		if p != nil {
 			out = append(out, p)

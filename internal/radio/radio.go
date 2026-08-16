@@ -828,6 +828,30 @@ type undecodedCounter interface {
 	Undecoded() int
 }
 
+// gateReporter is an optional receiver capability: how many energetic regions
+// the burst gate has handed to the demodulator, and the floor it is gating
+// against. Optional because it is a property of a gated receiver and the FSK
+// bring-up modem has no gate.
+type gateReporter interface {
+	Bursts() int
+	Floor() (float64, bool)
+}
+
+// GateState reports the burst gate's own view, for the diagnostic that
+// separates "nothing was gated" from "everything gated failed to acquire".
+// ok is false on a modem without a gate.
+func (r *Radio) GateState() (bursts int, floor float64, learned, ok bool) {
+	r.mu.Lock()
+	rx := r.rx
+	r.mu.Unlock()
+	g, is := rx.(gateReporter)
+	if !is {
+		return 0, 0, false, false
+	}
+	f, l := g.Floor()
+	return g.Bursts(), f, l, true
+}
+
 // TxMode names the modem's current transmit mode, or "" for a modem with no
 // mode ladder — which is how the link layer knows rate control has nothing
 // to work with.

@@ -812,17 +812,32 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// It is also the project's own oldest lesson, relearnt: measure
 			// the receive level before believing anything about decode
 			// failures.
+			// The gate's own view rides along too, for the same reason and
+			// with the same job: a level says audio is arriving, and "bursts"
+			// says whether the gate agreed it was signal. Between them a
+			// receiver that hears nothing, one whose floor is wrong, and one
+			// that cannot acquire what it gated are three different lines
+			// rather than one.
 			peak := r.PeakLevel()
+			fields := []any{"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak))}
+			if bursts, floor, learned, ok := r.GateState(); ok {
+				fields = append(fields, "bursts", bursts)
+				if learned {
+					fields = append(fields, "gate_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)))
+				} else {
+					fields = append(fields, "gate_floor", "unlearned")
+				}
+			}
 			rep, ok := r.LatestPath()
 			if !ok {
-				logger.Info("path", "frames", 0, "age", -1,
-					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
+				logger.Info("path", append([]any{"frames", 0, "age", -1}, fields...)...)
 				continue
 			}
-			logger.Info("path", "frames", rep.Frames,
+			logger.Info("path", append([]any{
+				"frames", rep.Frames,
 				"age", fmt.Sprintf("%ds", int(time.Since(rep.LastAt).Seconds())),
 				"verdict", rep.Verdict.Token(),
-				"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
+			}, fields...)...)
 		}
 	}
 }
