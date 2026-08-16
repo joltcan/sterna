@@ -105,15 +105,89 @@ type rater struct {
 	clean   int  // consecutive first-try successes
 	need    int  // clean run required before the next upward probe
 	probing bool // the current rung is an upward probe on trial
+	// seen is what each rung has done for us on this path, which the counters
+	// above deliberately forget: they are cleared on every step, so a rung
+	// that failed badly a moment ago is re-probed as though it never had.
+	//
+	// Groundwork rather than decoration. Minstrel's retry chain — the shape
+	// this project's prior-art review recommends adopting — is built on
+	// exactly this: a success probability per rate, from which it picks the
+	// best-throughput rate, the next best, and the best-probability rate,
+	// instead of walking the ladder one rung at a time. Nothing chooses a
+	// rung from this table yet; that is the behaviour change and it needs
+	// bench time and the maintainer.
+	//
+	// Bounded by the ladder, so eight entries at most.
+	seen map[string]modeStat
 }
 
+// modeStat is one rung's recent record on the current path.
+type modeStat struct {
+	// prob is an exponentially weighted first-try frame success rate. The
+	// weight is Minstrel's: a quarter to the new sample, three quarters to
+	// history, which is slow enough not to chase one bad group and fast
+	// enough to follow a path that has genuinely changed.
+	prob float64
+	// groups counts what has been folded in, so "never tried" stays
+	// distinguishable from "tried and hopeless". A rate controller that
+	// cannot tell those apart will avoid a rung it has never measured.
+	groups int
+}
+
+// modeStatWeight is the share of a new observation in the running estimate.
+// Minstrel uses 25 % per 100 ms window; a group here plays the part of a
+// window.
+const modeStatWeight = 0.25
+
 func newRater(st ModeStepper) *rater {
-	return &rater{st: st, need: rateProbeAfter}
+	return &rater{st: st, need: rateProbeAfter, seen: map[string]modeStat{}}
+}
+
+// note folds one group's first-try outcome into the current rung's record.
+func (r *rater) note(mode string, sent, ok int) {
+	if mode == "" || sent <= 0 {
+		return
+	}
+	s := r.seen[mode]
+	sample := float64(ok) / float64(sent)
+	if s.groups == 0 {
+		s.prob = sample // nothing to average against yet
+	} else {
+		s.prob = modeStatWeight*sample + (1-modeStatWeight)*s.prob
+	}
+	s.groups++
+	r.seen[mode] = s
+}
+
+// forget drops what was learnt about the rungs.
+//
+// Called when a session ends, because the table describes a *path* and the
+// next session is very likely a different one. Carrying one peer's numbers
+// into a conversation with another would be worse than having none: the
+// controller would act confidently on a measurement of somebody else's
+// radio. Per-peer tables are the right answer eventually and belong with the
+// heard-list and path-sounding work, which already keys on callsign.
+func (r *rater) forget() {
+	clear(r.seen)
+}
+
+// record reports what each rung has done on this path, for diagnostics.
+func (r *rater) record() map[string]modeStat {
+	out := make(map[string]modeStat, len(r.seen))
+	for k, v := range r.seen {
+		out[k] = v
+	}
+	return out
 }
 
 // observe folds in one group's first-attempt outcome: sent frames went out,
 // ok of them were confirmed by the first reply.
 func (r *rater) observe(log *slog.Logger, sent, ok int) {
+	// Before anything moves the ladder, credit the rung this outcome was
+	// actually measured at — after a step it would be attributed to the wrong
+	// one, which is the bug this ordering exists to avoid.
+	r.note(r.st.TxMode(), sent, ok)
+
 	r.sent += sent
 	r.ok += ok
 	if ok == sent {

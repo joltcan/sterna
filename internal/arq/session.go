@@ -938,6 +938,10 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	// one that closes the gap between the two, when a session ends and the
 	// next has not begun.
 	s.peerAck, s.peerAckSet = 0, false
+	if s.rate != nil {
+		// And what the ladder learnt dies with the path it learnt it on.
+		s.rate.forget()
+	}
 	s.calledAs = ""
 	s.peer = ""
 	s.state = StateIdle
