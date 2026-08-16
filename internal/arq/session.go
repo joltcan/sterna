@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -938,8 +939,14 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	// one that closes the gap between the two, when a session ends and the
 	// next has not begun.
 	s.peerAck, s.peerAckSet = 0, false
+	var rungs map[string]modeStat
 	if s.rate != nil {
-		// And what the ladder learnt dies with the path it learnt it on.
+		// And what the ladder learnt dies with the path it learnt it on —
+		// but it is worth one line on the way out. Which rungs actually
+		// carried traffic to this peer is the measurement any future rung
+		// selection has to be designed against, and it is otherwise thrown
+		// away at the end of every session.
+		rungs = s.rate.record()
 		s.rate.forget()
 	}
 	s.calledAs = ""
@@ -949,7 +956,29 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 		s.state = StateListening
 	}
 	s.mu.Unlock()
+	if len(rungs) > 0 {
+		s.log.Info("rate control: what the rungs did on this path",
+			append([]any{"peer", peer}, rungFields(rungs)...)...)
+	}
 	s.emit(Event{Kind: EventDisconnected, Peer: peer, Reason: reason})
+}
+
+// rungFields renders the per-rung record for one log line, sorted by mode name
+// so two sessions can be compared by eye. Map order would make every line a
+// different shape, which is the sort of thing that makes a log unreadable
+// precisely when somebody is grepping it under pressure.
+func rungFields(rungs map[string]modeStat) []any {
+	names := make([]string, 0, len(rungs))
+	for name := range rungs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]any, 0, 2*len(names))
+	for _, name := range names {
+		s := rungs[name]
+		out = append(out, name, fmt.Sprintf("%.2f/%d", s.prob, s.groups))
+	}
+	return out
 }
 
 func (s *Session) sendData(ctx context.Context, data []byte) error {

@@ -2,6 +2,7 @@ package arq
 
 import (
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -97,6 +98,29 @@ func TestTheLadderRemembersWhatEachRungDid(t *testing.T) {
 				"judged on somebody else's radio", n)
 		}
 	})
+}
+
+// The session's parting line about the rungs has to have the same shape every
+// time. Ranging a map gives a different order on every call, which would make
+// two sessions impossible to compare by eye and the log unreadable exactly
+// when somebody is grepping it under pressure.
+func TestTheRungReportIsOrderedTheSameWayEveryTime(t *testing.T) {
+	rungs := map[string]modeStat{
+		"QAM64-3/4": {prob: 0.10, groups: 2},
+		"BPSK-1/2":  {prob: 1.00, groups: 9},
+		"QPSK-1/2":  {prob: 0.75, groups: 4},
+	}
+	want := []any{
+		"BPSK-1/2", "1.00/9",
+		"QAM64-3/4", "0.10/2",
+		"QPSK-1/2", "0.75/4",
+	}
+	for i := 0; i < 20; i++ { // map order varies per range, so repeat
+		got := rungFields(rungs)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("attempt %d rendered %v, want %v", i, got, want)
+		}
+	}
 }
 
 // The estimate is a probability, and a caller may reasonably assume that.
