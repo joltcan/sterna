@@ -2,6 +2,7 @@ package ofdm
 
 import (
 	"bytes"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -49,8 +50,22 @@ func TestTheGateCountersSayWhichKindOfDeafness(t *testing.T) {
 			t.Errorf("four seconds of noise floor were gated as %d bursts; the "+
 				"counter would then say 'signal arriving' on an idle channel", n)
 		}
-		if _, learned := rx.Floor(); !learned {
+		floor, learned := rx.Floor()
+		if !learned {
 			t.Error("four seconds of hiss did not teach the floor anything")
+		}
+		// The floor is reported on Level's scale, and the units are worth an
+		// assertion because getting them wrong is silent: the first version
+		// returned the gate's internal mean-square and a station logged a
+		// noise floor of "+19.2 dBFS", nine times full scale.
+		if floor <= 0 || floor >= 1 {
+			t.Errorf("floor %v is not a normalised amplitude; as dBFS that reads "+
+				"%.1f, and a noise floor at or above full scale cannot happen",
+				floor, 20*math.Log10(max(floor, 1e-12)))
+		}
+		if lvl := rx.Level(); floor > lvl {
+			t.Errorf("floor %v sits above the measured level %v on an idle "+
+				"channel, so nothing could ever be gated", floor, lvl)
 		}
 	})
 

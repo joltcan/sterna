@@ -239,7 +239,19 @@ func (r *Rx) Bursts() int { return r.bursts }
 
 // Floor is the tracked noise floor and whether it has measured a real channel
 // rather than holding its default.
-func (r *Rx) Floor() (float64, bool) { return r.floor, r.learned }
+//
+// Returned on the same scale as Level — a normalised amplitude between 0 and
+// 1 — rather than in the units the gate keeps it in, which are the mean
+// square of raw sample values. The conversion belongs here, where the sample
+// scale and the block length are known, and the first version of this
+// accessor is why it is worth saying: it handed the raw figure to a caller
+// that formatted it as dBFS, and the station logged a noise floor of
+// "+19.2 dBFS" — nine times full scale, on a receiver whose idle peak was
+// -59. A number that cannot happen is worse than no number, because the next
+// reader has to work out that it is wrong before they can ignore it.
+func (r *Rx) Floor() (float64, bool) {
+	return math.Sqrt(r.floor) / 32768, r.learned
+}
 
 // Process consumes samples and returns any frames that completed.
 func (r *Rx) Process(samples []int16) [][]byte {
