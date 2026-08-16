@@ -796,14 +796,33 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			}
 			// The heartbeat. Zero frames is reported as zero frames — no
 			// number here is ever derived from noise to fill a field.
+			//
+			// The peak level rides along with it, and that is not decoration.
+			// Once the floor was learned this line replaced the level meter
+			// entirely, so a station that stopped hearing anything reported
+			// only a frame counter that had stopped moving — which is equally
+			// consistent with a quiet channel, a deaf receiver and a dead
+			// capture thread. Measured on the bench 2026-08-16: an answering
+			// station went deaf for 30 to 50 seconds at a time after
+			// transmitting, and nothing in the log could say whether audio was
+			// still arriving. A level beside the counter separates those on
+			// sight: digital silence is a capture that has stopped, and hiss
+			// with no frames is a radio or a demodulator problem.
+			//
+			// It is also the project's own oldest lesson, relearnt: measure
+			// the receive level before believing anything about decode
+			// failures.
+			peak := r.PeakLevel()
 			rep, ok := r.LatestPath()
 			if !ok {
-				logger.Info("path", "frames", 0, "age", -1)
+				logger.Info("path", "frames", 0, "age", -1,
+					"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
 				continue
 			}
 			logger.Info("path", "frames", rep.Frames,
 				"age", fmt.Sprintf("%ds", int(time.Since(rep.LastAt).Seconds())),
-				"verdict", rep.Verdict.Token())
+				"verdict", rep.Verdict.Token(),
+				"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
 		}
 	}
 }
