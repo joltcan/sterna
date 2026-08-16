@@ -132,6 +132,17 @@ third check. The guard is still in the tree, because dropped chunks and
 late ticks are real; but nothing has yet been shown to fail because of
 them.
 
+**One thing recorded here may not belong here.** The harness fault above
+— a receiver handed a burst as its first sample learns its noise floor
+from inside the signal and then decodes nothing at all — was filed as a
+property of the test rig, because that is where it was found. On
+2026-08-16 a station on the bench was seen doing exactly that on real
+hardware: audio arriving at −16 dBFS, no frame decoded for thirty to
+fifty seconds at a time, not even a header. Evidence in the private archive,
+`deaf-receiver-2026-08-16/`. Until the burst gate is instrumented well
+enough to say otherwise, treat "that was only the harness" as an
+assumption rather than a finding.
+
 ## Rate control should not refuse to descend onto the bottom rung
 
 **Tried** in August 2026, on what looked like unusually good evidence.
