@@ -105,6 +105,8 @@ type rater struct {
 	clean   int  // consecutive first-try successes
 	need    int  // clean run required before the next upward probe
 	probing bool // the current rung is an upward probe on trial
+	// names is the ladder bottom-first, enumerated once. See ladderNames.
+	names []string
 	// seen is what each rung has done for us on this path, which the counters
 	// above deliberately forget: they are cleared on every step, so a rung
 	// that failed badly a moment ago is re-probed as though it never had.
@@ -260,11 +262,138 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // 10, so whatever the grid says about a frame in isolation, having that rung
 // available is worth something to a struggling exchange.
 func (r *rater) silence(log *slog.Logger) {
+	from := r.st.TxMode()
+	if target, ok := r.bestBelow(from); ok {
+		// The session has already measured a rung below this one that works.
+		// Go straight to it rather than spending a retry on every rung in
+		// between — a group that has just drawn silence is paying for each
+		// attempt in airtime and in the peer's patience, and the rungs
+		// between here and the known-good one are exactly the ones this
+		// session has evidence against or no evidence for. This is the
+		// staged retreat the prior-art review recommended (Minstrel's chain
+		// jumps to its best-probability rate; it does not visit every rate
+		// on the way), scoped to what this session has itself measured.
+		//
+		// With no usable statistics — the start of a session, or a path
+		// where nothing has worked yet — this falls through to the one-rung
+		// walk below, which is the discovery behaviour and stays exactly as
+		// it was.
+		if r.jumpTo(target) {
+			log.Info("rate control: no reply, retreating to the measured rung",
+				"from", from, "mode", target)
+			r.probing = false
+			r.reset()
+			return
+		}
+	}
 	if r.st.StepDown() {
 		log.Info("rate control: no reply, stepping down", "mode", r.st.TxMode())
 	}
 	r.probing = false
 	r.reset()
+}
+
+// retreatProb is how reliable a rung's record must be before a silent group
+// retreats straight to it. Deliberately strict: a retreat target is chosen
+// precisely when the link is failing, and jumping to a rung that itself only
+// half-works trades a known problem for a suspected one. Below it, the
+// one-rung walk resumes and discovery does its own work.
+const retreatProb = 0.85
+
+// bestBelow picks the highest rung strictly below the current one whose
+// measured first-try success clears retreatProb. Highest, because the ladder
+// is ordered by throughput and the point of measuring was to keep as much of
+// it as the path allows.
+func (r *rater) bestBelow(from string) (string, bool) {
+	// Nothing measured means nothing to retreat to — and, as importantly, no
+	// reason to walk the ladder enumerating names. A cold session makes
+	// exactly the same StepDown calls the pre-statistics code made, which is
+	// a guarantee the cold-start test pins.
+	if len(r.seen) == 0 {
+		return "", false
+	}
+	names := r.ladderNames()
+	fromIdx := -1
+	for i, n := range names {
+		if n == from {
+			fromIdx = i
+			break
+		}
+	}
+	if fromIdx <= 0 {
+		return "", false
+	}
+	for i := fromIdx - 1; i >= 0; i-- {
+		if s, ok := r.seen[names[i]]; ok && s.groups > 0 && s.prob >= retreatProb {
+			return names[i], true
+		}
+	}
+	return "", false
+}
+
+// ladderNames enumerates the ladder bottom-first by walking it, restoring the
+// rung it started on. Cached after the first call: the ladder is fixed at
+// construction, and walking it costs StepDown/StepUp calls the transmit path
+// should not repeat per retry.
+func (r *rater) ladderNames() []string {
+	if r.names != nil {
+		return r.names
+	}
+	start := r.st.TxMode()
+	down := 0
+	for r.st.StepDown() {
+		down++
+	}
+	names := []string{r.st.TxMode()}
+	for r.st.StepUp() {
+		names = append(names, r.st.TxMode())
+	}
+	// StepUp stops at the ceiling; come back down to where we started.
+	for r.st.TxMode() != start {
+		if !r.st.StepDown() {
+			break
+		}
+	}
+	_ = down
+	r.names = names
+	return names
+}
+
+// jumpTo walks the ladder to the named rung, in either direction. False if
+// the name is not on the ladder, in which case the rung is left where the
+// walk gave up — callers treat that as "no jump" and fall back to stepping.
+func (r *rater) jumpTo(target string) bool {
+	onLadder := false
+	for _, n := range r.ladderNames() {
+		if n == target {
+			onLadder = true
+			break
+		}
+	}
+	if !onLadder {
+		return false
+	}
+	for r.st.TxMode() != target {
+		ti, ci := -1, -1
+		for i, n := range r.ladderNames() {
+			if n == target {
+				ti = i
+			}
+			if n == r.st.TxMode() {
+				ci = i
+			}
+		}
+		if ti < ci {
+			if !r.st.StepDown() {
+				return false
+			}
+		} else {
+			if !r.st.StepUp() {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r *rater) reset() {
