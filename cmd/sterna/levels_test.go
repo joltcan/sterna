@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These tests synthesise waveforms rather than assert on remembered numbers,
@@ -402,16 +403,70 @@ func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
 	}
 }
 
-// And the switch between the two only happens for something actually louder
-// than the hiss, not for the hiss's own variation.
-func TestSignalHeardNeedsMoreThanHissVariation(t *testing.T) {
+// The switch to signal mode only happens for something actually louder than
+// the hiss, not for the hiss's own variation.
+func TestSignalTrackerNeedsMoreThanHissVariation(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -35.0/20)
 	peak, rms := measure(noise(48000, sigma, 3))
-	if signalHeard(peak, peak, rms) {
+	var tr signalTracker
+	if tr.observe(peak, rms, time.Now()) > 0 {
 		t.Error("hiss was mistaken for a signal against itself")
 	}
 	loud := 32768 * math.Pow(10, -15.0/20)
-	if !signalHeard(loud, peak, rms) {
+	if tr.observe(loud, rms, time.Now()) != loud {
 		t.Error("a signal 20 dB over the floor was not recognised")
+	}
+}
+
+// The marker follows the knob in BOTH directions, immediately. This is the
+// contract the meter's first operator found broken: the old code reported the
+// loudest peak of the last minute, so a volume turned down kept reading its
+// stale maximum for up to sixty seconds while the operator kept turning.
+func TestTheMarkerFollowsTheKnobDown(t *testing.T) {
+	floor := 32768 * math.Pow(10, -60.0/20)
+	loud := 32768 * math.Pow(10, -10.0/20)
+	quieter := 32768 * math.Pow(10, -25.0/20) // knob turned down, still signal
+	var tr signalTracker
+	now := time.Now()
+	if tr.observe(loud, floor, now) != loud {
+		t.Fatal("the loud signal was not marked")
+	}
+	if got := tr.observe(quieter, floor, now.Add(250*time.Millisecond)); got != quieter {
+		t.Errorf("one tick after the knob moved the marker reads %.0f dBFS, "+
+			"want the new level %.0f — a meter that lags the knob cannot be "+
+			"aimed with", 20*math.Log10(got/32768), 20*math.Log10(quieter/32768))
+	}
+}
+
+// A burst that just ended stays readable for a moment, then the meter goes
+// back to hiss. Both halves matter: without the hold, a one-second burst is
+// gone before the eye finds the number; without the release, the meter is the
+// old sixty-second version again.
+func TestABurstStaysReadableThenReleases(t *testing.T) {
+	floor := 32768 * math.Pow(10, -60.0/20)
+	loud := 32768 * math.Pow(10, -15.0/20)
+	var tr signalTracker
+	now := time.Now()
+	tr.observe(loud, floor, now)
+	if got := tr.observe(floor, floor, now.Add(time.Second)); got != loud {
+		t.Errorf("one second after the burst the marker reads %v, want the "+
+			"burst held", got)
+	}
+	if got := tr.observe(floor, floor, now.Add(signalHold+time.Second)); got != 0 {
+		t.Errorf("%v after the burst the marker still reads %v; the hold "+
+			"never releases", signalHold+time.Second, got)
+	}
+}
+
+// A closed squelch used to read as "too quiet — turn up", which sent the
+// operator hunting a volume problem that did not exist. The quiet verdicts
+// now name the squelch and the workflow.
+func TestQuietVerdictsNameTheClosedSquelch(t *testing.T) {
+	sigma := 32768 * math.Pow(10, -70.0/20)
+	peak, rms := measure(noise(48000, sigma, 3))
+	v := verdict(peak, peak, rms, rms, 0)
+	if !strings.Contains(v, "squelch") {
+		t.Errorf("a near-silent channel's verdict does not mention the "+
+			"squelch: %q", v)
 	}
 }

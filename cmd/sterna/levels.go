@@ -71,7 +71,7 @@ func cmdLevels(args []string) error {
 	fs := flag.NewFlagSet("levels", flag.ExitOnError)
 	backend := fs.String("audio", "", "audio backend (default: this platform's native one)")
 	in := fs.String("in", "", "capture device (default: the one that looks like a radio)")
-	every := fs.Duration("interval", time.Second, "how often to print a reading")
+	every := fs.Duration("interval", 250*time.Millisecond, "how often to print a reading")
 	plain := fs.Bool("plain", false, "one line per reading instead of a redrawn meter, for logging")
 	detail := fs.Bool("detail", false,
 		"show the converter peak, the noise floor and the crest factor as well. "+
@@ -105,7 +105,9 @@ func cmdLevels(args []string) error {
 	fmt.Fprintf(os.Stderr, "%s — turn the radio's volume until the marker is centred. "+
 		"The number is what the modem hears, in dBFS. -detail adds the converter "+
 		"peak, floor and crest factor. The centre is where hiss belongs until a "+
-		"signal is heard, then where the signal belongs. Ctrl-C to stop.\n", dev)
+		"signal is heard, then where the signal belongs. With the squelch closed "+
+		"there is nothing to measure between transmissions: key the far station "+
+		"and centre its signal instead. Ctrl-C to stop.\n", dev)
 
 	tick := time.NewTicker(*every)
 	defer tick.Stop()
@@ -116,19 +118,29 @@ func cmdLevels(args []string) error {
 	var peak, sumSq float64
 	var bandPeak, bandSumSq float64
 	var n int
-	// The last few seconds of in-band peaks, so a knob mid-turn reads as a
-	// spread on the gauge instead of a number that will not settle.
+	// The last couple of seconds of in-band peaks, so a knob mid-turn reads
+	// as a spread on the gauge instead of a number that will not settle. Held
+	// as wall time so a faster -interval does not shrink what it remembers.
 	var recent []float64
-	// The loudest in-band peak in the last minute. A received signal is louder
-	// than the hiss it replaces on these radios, so this is the number that
-	// actually has to clear the converter — and setting levels against hiss
-	// alone is how a station ends up ten decibels too hot without being told.
-	var loudest []float64
+	spanIntervals := max(1, int(gaugeSpanTime / *every))
+	// The signal marker is live. While something is arriving it shows THIS
+	// interval's peak, so it follows the volume knob in both directions at
+	// the tick rate; when the burst ends, the last reading stays on the
+	// gauge for a few seconds so it can be read, then the meter returns to
+	// hiss. This replaces a loudest-in-the-last-minute figure, which sat on
+	// a stale maximum for up to sixty seconds after the knob moved — found
+	// by the first operator to calibrate against it, which is the only
+	// benchmark a meter has.
+	var sig signalTracker
 	// A rolling floor over recent intervals, so the quietest moments stand
 	// out from a channel that is busy part of the time -- and so that a knob
 	// turned mid-session does not leave the meter comparing against a radio
-	// that no longer exists.
-	var floors floorTracker
+	// that no longer exists. Windows derived from wall time so the -interval
+	// flag changes resolution, not memory.
+	floors := floorTracker{
+		window:     max(2, int(floorTime / *every)),
+		staleAfter: max(2, int(floorStaleTime / *every)),
+	}
 
 	for {
 		select {
@@ -166,17 +178,10 @@ func cmdLevels(args []string) error {
 			floor := floors.observe(bandRMS)
 
 			recent = append(recent, bandPeak)
-			if len(recent) > gaugeSpanIntervals {
+			if len(recent) > spanIntervals {
 				recent = recent[1:]
 			}
-			loudest = append(loudest, bandPeak)
-			if len(loudest) > loudestWindow {
-				loudest = loudest[1:]
-			}
-			var heardPeak float64
-			for _, v := range loudest {
-				heardPeak = math.Max(heardPeak, v)
-			}
+			heardPeak := sig.observe(bandPeak, floor, time.Now())
 			spanLo, spanHi := recent[0], recent[0]
 			for _, v := range recent {
 				spanLo, spanHi = math.Min(spanLo, v), math.Max(spanHi, v)
@@ -193,7 +198,7 @@ func cmdLevels(args []string) error {
 			// signal belongs; with only hiss, both move down by the offset a
 			// signal will add.
 			mark, ideal := smoothed(recent), hissTarget
-			if signalHeard(heardPeak, bandPeak, floor) {
+			if heardPeak > 0 {
 				mark, ideal = heardPeak, gaugeIdeal
 			}
 			g := gauge(dbfsOf(mark), ideal)
@@ -255,6 +260,12 @@ func lowPercentile(recent []float64) float64 {
 type floorTracker struct {
 	recent   []float64
 	elevated int
+	// window and staleAfter override floorWindow and staleAfter when set,
+	// so the caller can derive them from wall time and the -interval flag.
+	// Zero values keep the historical defaults, which is what the tests and
+	// any other caller get.
+	window     int
+	staleAfter int
 }
 
 // observe folds in one interval's RMS and returns the current floor.
@@ -267,8 +278,15 @@ type floorTracker struct {
 // is still hiss and an OFDM burst has much the same peak-to-RMS ratio as
 // noise does.
 func (f *floorTracker) observe(rms float64) float64 {
+	w, stale := f.window, f.staleAfter
+	if w <= 0 {
+		w = floorWindow
+	}
+	if stale <= 0 {
+		stale = staleAfter
+	}
 	f.recent = append(f.recent, rms)
-	if len(f.recent) > floorWindow {
+	if len(f.recent) > w {
 		f.recent = f.recent[1:]
 	}
 	floor := lowPercentile(f.recent)
@@ -278,7 +296,7 @@ func (f *floorTracker) observe(rms float64) float64 {
 	} else {
 		f.elevated = 0
 	}
-	if f.elevated >= staleAfter {
+	if f.elevated >= stale {
 		f.recent = []float64{rms}
 		f.elevated = 0
 		return rms
@@ -303,24 +321,52 @@ func smoothed(recent []float64) float64 {
 	return sorted[len(sorted)/2]
 }
 
-// signalHeard reports whether the loudest recent peak is something arriving
-// rather than the hiss's own variation.
-func signalHeard(heardPeak, bandPeak, floor float64) bool {
-	if heardPeak <= 0 || floor <= 0 {
-		return false
-	}
-	hd, pd, fd := dbfsOf(heardPeak), dbfsOf(bandPeak), dbfsOf(floor)
-	return hd > pd+3 && hd-fd > signalOverHiss
+// signalTracker decides what the signal marker shows, and its contract is
+// what makes the meter usable while a knob is being turned: while a signal is
+// present, the reading is the CURRENT interval's peak — following the knob in
+// both directions at the tick rate — and when the signal stops, the last
+// reading is held just long enough to be read before the meter returns to
+// hiss.
+//
+// Its predecessor reported the loudest peak of the last sixty seconds, which
+// meant a knob turned down read as its old maximum for up to a minute. That
+// is the opposite of what a level meter is for.
+type signalTracker struct {
+	val float64   // the last qualifying in-band peak
+	at  time.Time // when it qualified
 }
 
-// gaugeSpanIntervals is how many readings the gauge's span remembers: long
-// enough to show a knob being turned, short enough to settle once it stops.
-const gaugeSpanIntervals = 5
+// observe folds in one interval and returns the signal level the gauge should
+// mark, or zero when there is no signal to mark and the meter should show
+// hiss.
+func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 {
+	if floor > 0 && bandPeak > 0 && dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
+		t.val, t.at = bandPeak, now
+		return bandPeak
+	}
+	if t.val > 0 && now.Sub(t.at) <= signalHold {
+		return t.val
+	}
+	return 0
+}
 
-// loudestWindow is how far back the meter looks for the loudest thing it has
-// heard — a minute, so a transmission that went past while the operator was
-// reaching for the knob still counts.
-const loudestWindow = 60
+// signalHold is how long the last burst's reading stays on the gauge after
+// the burst ends: long enough to read, short enough that the meter is back on
+// hiss before the next transmission matters.
+const signalHold = 3 * time.Second
+
+// gaugeSpanTime is how much history the gauge's spread remembers, in wall
+// time — a knob being turned shows as a spread, and one that has stopped
+// settles within a couple of seconds regardless of the tick rate.
+const gaugeSpanTime = 2 * time.Second
+
+// floorTime and floorStaleTime are the floor tracker's memory and its
+// rebaseline patience, in wall time. They used to be interval counts, which
+// silently changed meaning with the -interval flag.
+const (
+	floorTime      = 30 * time.Second
+	floorStaleTime = 5 * time.Second
+)
 
 // signalOverHiss is how far above the floor a peak must sit to be a signal
 // rather than the hiss's own variation. Hiss peaks about 10-13 dB above its
@@ -485,9 +531,10 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 		return "a tone, not hiss — open the squelch"
 	case pd-fd > 20:
 		return fmt.Sprintf("signal %.0f dB over the floor", pd-fd)
-	case hd > pd+3 && hd-fd > signalOverHiss:
-		// Something louder than hiss has been heard in the last minute, and
-		// that is the level that has to clear the converter. Judge on it.
+	case hd > -90:
+		// A signal is arriving now, or ended moments ago and is still held on
+		// the gauge. Either way it is the level that has to clear the
+		// converter, so it is the level to judge.
 		switch {
 		case hd > -6:
 			return fmt.Sprintf("signal peaked %.0f dBFS — turn down %.0f dB",
@@ -501,8 +548,10 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 	case pd > -55:
 		return "hiss only — a signal will land higher"
 	case pd > -70:
-		return "quiet, but still decoding"
+		return "quiet — if the squelch is closed this is all there is to " +
+			"measure; key the far station and centre its signal"
 	default:
-		return "too quiet — turn up"
+		return "too quiet — turn up, or the squelch is closed: key the far " +
+			"station and centre its signal"
 	}
 }
