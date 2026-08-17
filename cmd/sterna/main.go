@@ -191,9 +191,13 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"frames from one burst and needs no silence to tell them apart — so "+
 			"raise it only for a radio whose AGC disagrees with that")
 	fs.DurationVar(&r.txDelay, "txdelay", 500*time.Millisecond,
-		"delay between keying the transmitter and sending audio. Cheap handhelds "+
-			"need several hundred milliseconds; too little takes the front off every "+
-			"burst and nothing decodes at all")
+		"delay between keying the transmitter and sending audio. It has to cover "+
+			"two things, and the second is easy to forget: this radio's own ramp, "+
+			"and the time the far end needs before it can hear — a closed squelch "+
+			"has to open, and a receiver in battery-save is asleep until its next "+
+			"wake, which is a quarter of a second on some handhelds. Too little "+
+			"takes the front off every burst, and since the synchronisation symbol "+
+			"is at the front, such a burst arrives loud and decodes as nothing")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
 		"longest single transmission; frame groups are trimmed to fit it. "+
 			"0 disables the software cap and trusts the radio's own time-out timer. "+
