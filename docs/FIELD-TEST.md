@@ -25,6 +25,34 @@ Every step below says what to record.
 Work through these in order. Every one of them has silently wasted an evening
 at least once.
 
+**0. Run `contrib/linkcheck.sh`, and run it again after anything changes.**
+
+It sends five frames each way on the `fsk1200` bring-up waveform and reports
+whether they arrived, at what signal quality, and whether that is better or
+worse than the last run. The point is what it *excludes*: fsk1200 has no mode
+ladder, no rate control and no ARQ, so a failure there is the audio path, the
+PTT wiring or the radios, and cannot be the protocol. It restores both
+stations' services on the way out, and appends each run to
+`~/.sterna-linkcheck.tsv`, so "worse than yesterday" is a fact rather than an
+impression.
+
+Run it:
+
+- whenever a link misbehaves, **before** forming any theory about the modem;
+- before and after changing anything touching audio, PTT, levels or a radio's
+  own settings;
+- after any reboot — stored mixer state and a radio's settings do not reliably
+  come back the way they went down;
+- before and after trying a new feature on the air, so a change in the numbers
+  can be attributed to the feature rather than to the day.
+
+It exists because of 2026-08-17, when a bench spent most of a day chasing an
+acquisition fault through eight refuted hypotheses while, at least part of the
+time, the audio path itself had moved underneath the measurements. There was
+no quick way to rule the path in or out, so everything measured above it was
+suspect and nobody could tell. Five frames each way would have said so in two
+minutes.
+
 1. **Battery save OFF on every radio.** Handhelds duty-cycle their receiver
    to save power — "SAVE 4:1" means it is asleep four fifths of the time,
    waking briefly to sniff for carrier. A voice caller never notices the
