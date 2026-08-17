@@ -132,6 +132,17 @@ type Radio struct {
 
 	mu           sync.Mutex
 	transmitting bool
+	// ownSum and ownN accumulate the mean level this station's own receiver
+	// heard during the keyup in progress; idleMean is the same statistic
+	// while idle. Comparing a mean with a mean is the point — an earlier
+	// version compared the loudest chunk of a keyup against the squelch's
+	// low-percentile floor, which sits several dB apart by construction and
+	// therefore always looked healthy. silentKeyups counts consecutive
+	// keyups that left no trace. See verifyTransmission.
+	ownSum       float64
+	ownN         int
+	idleMean     float64
+	silentKeyups int
 
 	// The demodulator is owned exclusively by the capture goroutine. Other
 	// goroutines never touch it: the level is published here as an atomic
@@ -270,6 +281,24 @@ func (r *Radio) Start(ctx context.Context) error {
 			tx := r.transmitting
 			r.mu.Unlock()
 			if tx {
+				// Not decoded, but measured on the way past. What our own
+				// receiver hears while we are keyed is the only evidence this
+				// station has that its transmission happened at all.
+				//
+				// It is worth having because the alternative is what the bench
+				// spent three days on. A station whose radio did not key logs
+				// an entirely ordinary "transmitting ... airtime=508ms" and
+				// puts no RF on the air, its peer says nothing, and the ARQ
+				// reports a degrading link — measured 2026-08-17, with the
+				// far end's capture sitting within 1.4 dB of its idle noise
+				// floor through the whole keyup.
+				//
+				// Any working interface makes this obvious: a leaking
+				// transmission reads loud, and a receiver muted or quieted by
+				// our own carrier reads far below the floor. Only a radio that
+				// never keyed leaves the channel sounding exactly like an idle
+				// channel.
+				r.noteOwnTransmission(chunk)
 				continue
 			}
 			if r.resetWant.Swap(false) {
@@ -331,6 +360,7 @@ func (r *Radio) Start(ctx context.Context) error {
 			// Only sampled while not transmitting, so our own signal never
 			// raises the floor the squelch is trying to learn.
 			r.sq.observe(lvl)
+			r.noteIdle(lvl)
 			// Report channel occupancy on transitions only. Clients latch on
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
@@ -621,6 +651,93 @@ func (r *Radio) modulate(payloads [][]byte) ([]int16, time.Duration, error) {
 	return samples, d, nil
 }
 
+// noteOwnTransmission records the loudest thing heard during our own keyup.
+//
+// Called from the capture goroutine, which owns the receiver; the figure is
+// read back by the transmit path once the keyup ends.
+func (r *Radio) noteOwnTransmission(chunk []int16) {
+	var pk float64
+	for _, s := range chunk {
+		if a := math.Abs(float64(s)); a > pk {
+			pk = a
+		}
+	}
+	r.mu.Lock()
+	r.ownSum += pk / 32768
+	r.ownN++
+	r.mu.Unlock()
+}
+
+// noteIdle folds one not-transmitting chunk into the idle average this
+// station compares its keyups against.
+func (r *Radio) noteIdle(level float64) {
+	if level <= 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.idleMean == 0 {
+		r.idleMean = level
+	} else {
+		r.idleMean = 0.05*level + 0.95*r.idleMean
+	}
+	r.mu.Unlock()
+}
+
+// verifyTransmission asks whether the transmission that just ended left any
+// trace on this station's own receiver.
+//
+// Nothing is concluded from a keyup shorter than the capture's chunk period,
+// because no chunk lands inside it and there is nothing to have heard. Real
+// transmissions are hundreds of milliseconds against 100 ms chunks, so this
+// only excludes the very shortest.
+//
+// Advisory, never an interlock. It cannot prove a transmission happened —
+// interfaces differ in what they do to the capture side while keyed — but it
+// can notice the one case that is otherwise silent, where the channel sounded
+// exactly as idle during our keyup as it does between them. The warning needs
+// a run of them, because one is a coincidence and a station on a quiet bench
+// should not be told its radio is broken the first time a level lands near
+// the floor.
+func (r *Radio) verifyTransmission() {
+	r.mu.Lock()
+	heard, n, idle := r.ownSum, r.ownN, r.idleMean
+	r.ownSum, r.ownN = 0, 0
+	r.mu.Unlock()
+	if n == 0 || idle <= 0 {
+		return
+	}
+	heard /= float64(n)
+	// Within 3 dB of the idle floor in either direction: neither the loud
+	// leakage of a real transmission nor the deep quieting of our own
+	// carrier, but the channel carrying on as though nothing was sent.
+	if math.Abs(20*math.Log10(heard/idle)) > 3 {
+		r.mu.Lock()
+		r.silentKeyups = 0
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Lock()
+	r.silentKeyups++
+	runLen := r.silentKeyups
+	r.mu.Unlock()
+	if runLen == silentKeyupsBeforeWarning {
+		r.log.Warn("this station may not be getting on the air: during the last "+
+			"few transmissions its own receiver heard the channel exactly as it "+
+			"sounds when idle, where a working transmission reads loud and even "+
+			"an unmodulated carrier reads far quieter. Check the PTT wiring, the "+
+			"interface and the radio — the modem cannot tell the difference and "+
+			"will keep reporting a degrading link",
+			"keyups", runLen, "heard_dBFS", fmt.Sprintf("%.1f", dBFS(heard)),
+			"idle_dBFS", fmt.Sprintf("%.1f", dBFS(idle)))
+	}
+}
+
+// silentKeyupsBeforeWarning is how many transmissions in a row must leave no
+// trace before the operator is told. Three, because the bench's failures come
+// in runs of five and six while an isolated one is well within what an
+// interface may do on any given keyup.
+const silentKeyupsBeforeWarning = 3
+
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
@@ -647,6 +764,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 		r.mu.Lock()
 		r.transmitting = false
 		r.mu.Unlock()
+		r.verifyTransmission()
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
 		// from here, so the demodulator keeps a single owner.
