@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"strings"
@@ -353,7 +354,7 @@ func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
 
 	// Nothing heard yet: approve the hiss, but say a signal will land higher.
 	quiet := verdict(peak, peak, rms, rms, 0)
-	if !strings.Contains(quiet, "signal will land higher") {
+	if !strings.Contains(quiet, "lands higher") {
 		t.Errorf("with only hiss seen the verdict was %q; it must not let an "+
 			"operator believe the job is finished", quiet)
 	}
@@ -468,5 +469,76 @@ func TestQuietVerdictsNameTheClosedSquelch(t *testing.T) {
 	if !strings.Contains(v, "squelch") {
 		t.Errorf("a near-silent channel's verdict does not mention the "+
 			"squelch: %q", v)
+	}
+}
+
+// The whole meter line has to fit an 80-column terminal.
+//
+// It did not. The reported line was the level, a 41-cell gauge and a sentence
+// of advice — about 145 columns — so every tick wrapped, four times a second,
+// and the meter became unreadable exactly when someone was using it to set a
+// radio. Width is a feature of a live meter, not a detail of its wording.
+func TestTheMeterLineFitsAnEightyColumnTerminal(t *testing.T) {
+	const limit = 80
+	g := gauge(gaugeIdeal, gaugeIdeal)
+
+	// Every verdict the switch can produce, driven through the real renderer.
+	floor := 32768 * math.Pow(10, -60.0/20)
+	for _, c := range []struct {
+		name                          string
+		raw, peak, fl, rms, heardPeak float64
+	}{
+		{"digital silence", 0, 0, 0, 0, 0},
+		{"clipping", 32768, 32768, floor, 20000, 0},
+		{"near clipping", 32768 * math.Pow(10, -3.0/20), 32768 * math.Pow(10, -3.0/20), floor, 9000, 0},
+		{"rumble", 32768 * math.Pow(10, -5.0/20), 32768 * math.Pow(10, -30.0/20), floor, 400, 0},
+		{"signal over floor", 32768 * math.Pow(10, -10.0/20), 32768 * math.Pow(10, -10.0/20), floor, 3000, 0},
+		{"signal too hot", 3000, 3000, floor, 900, 32768 * math.Pow(10, -4.0/20)},
+		{"signal too quiet", 300, 300, floor, 90, 32768 * math.Pow(10, -50.0/20)},
+		{"signal good", 3000, 3000, floor, 900, 32768 * math.Pow(10, -15.0/20)},
+		// Crest factor about 10 dB and a floor within 20 dB of the peak, or
+		// these fall through to the tone and signal-over-floor branches and
+		// the verdicts named here are never rendered at all.
+		{"hiss only", 32768 * math.Pow(10, -50.0/20), 32768 * math.Pow(10, -50.0/20),
+			32768 * math.Pow(10, -68.0/20), 32768 * math.Pow(10, -60.0/20), 0},
+		{"quiet", 32768 * math.Pow(10, -65.0/20), 32768 * math.Pow(10, -65.0/20),
+			32768 * math.Pow(10, -80.0/20), 32768 * math.Pow(10, -75.0/20), 0},
+		{"too quiet", 32768 * math.Pow(10, -80.0/20), 32768 * math.Pow(10, -80.0/20),
+			32768 * math.Pow(10, -95.0/20), 32768 * math.Pow(10, -90.0/20), 0},
+	} {
+		v := verdict(c.raw, c.peak, c.fl, c.rms, c.heardPeak)
+		line := fmt.Sprintf("%s dBFS  %s | %s", meterDB(3000), g, v)
+		if n := len([]rune(line)); n > limit {
+			t.Errorf("%s: line is %d columns, want <= %d\n  %s", c.name, n, limit, line)
+		}
+	}
+}
+
+// A closed squelch must not be mistaken for a signal, however far the noise
+// sits above a floor that has itself collapsed.
+//
+// This is what made the gauge jump. The centre of the scale means -15 dBFS
+// when a signal is present and -31 when it is hiss, so every false detection
+// shifted the whole scale 16 dB and back. With the squelch closed the floor
+// falls toward digital silence and a purely relative test — 16 dB over the
+// floor — is cleared by ordinary converter noise several times a second.
+func TestNearSilenceIsNotASignalHoweverFarAboveItsFloor(t *testing.T) {
+	// A collapsed floor, and "loud" noise 30 dB above it — but still far
+	// below anything a radio would deliver.
+	floor := 32768 * math.Pow(10, -95.0/20)
+	noise := 32768 * math.Pow(10, -65.0/20)
+
+	var tr signalTracker
+	if got := tr.observe(noise, floor, time.Now()); got != 0 {
+		t.Errorf("noise at -65 dBFS over a -95 dBFS floor was called a signal; "+
+			"30 dB of ratio against a collapsed floor is not evidence, and "+
+			"treating it as one shifts the gauge by %.0f dB", signalOverHiss)
+	}
+
+	// The same ratio, at a level a radio actually produces, still counts.
+	realFloor := 32768 * math.Pow(10, -55.0/20)
+	real := 32768 * math.Pow(10, -25.0/20)
+	if got := tr.observe(real, realFloor, time.Now()); got != real {
+		t.Error("a genuine -25 dBFS signal was not recognised")
 	}
 }

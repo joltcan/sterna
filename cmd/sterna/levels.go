@@ -340,7 +340,17 @@ type signalTracker struct {
 // mark, or zero when there is no signal to mark and the meter should show
 // hiss.
 func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 {
-	if floor > 0 && bandPeak > 0 && dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
+	// Both tests have to pass. The ratio alone is not enough: with the radio's
+	// squelch closed the floor collapses toward digital silence, and then
+	// "16 dB above the floor" is a bar that ordinary converter noise clears
+	// several times a second. Each crossing flipped the gauge onto its other
+	// scale — the centre means -15 dBFS for a signal and -31 for hiss — so the
+	// marker jumped 16 dB and back while nothing had changed in the room. An
+	// absolute bar fixes it, because a real signal on this path lands near
+	// -21 dBFS and nothing worth calling a signal arrives below -45.
+	if floor > 0 && bandPeak > 0 &&
+		dbfsOf(bandPeak) > signalFloorDBFS &&
+		dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
 		t.val, t.at = bandPeak, now
 		return bandPeak
 	}
@@ -372,6 +382,10 @@ const (
 // rather than the hiss's own variation. Hiss peaks about 10-13 dB above its
 // own RMS, so anything beyond that is something else arriving.
 const signalOverHiss = 16.0
+
+// signalFloorDBFS is the absolute level below which nothing counts as a
+// signal, however far above the noise floor it sits. See signalTracker.observe.
+const signalFloorDBFS = -45.0
 
 // dbfsOf is the plain number, for callers that do their own formatting.
 func dbfsOf(v float64) float64 {
@@ -408,7 +422,11 @@ func crestDB(peak, rms float64) string {
 // shows how much margin remains in each direction, not how many decibels have
 // been travelled, because margin is the thing being set.
 func gauge(now, ideal float64) string {
-	const cells = 41 // odd, so there is a true centre
+	// Odd, so there is a true centre. Kept narrow on purpose: the whole line
+	// is the level, this gauge and a verdict, and it has to fit an 80-column
+	// terminal without wrapping — a meter that line-breaks four times a second
+	// is unreadable, which is what 41 cells plus a sentence produced.
+	const cells = 25
 	half := (cells - 1) / 2
 
 	at := func(db float64) int {
@@ -512,7 +530,7 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 	}
 	switch {
 	case raw <= 0:
-		return "digital silence — wrong device, or microphone access denied"
+		return "silence — wrong device?"
 	case rawd > -1:
 		return "CLIPPING — turn down"
 	case rawd > -6:
@@ -522,36 +540,32 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 		// explanation of where the level went. A reading of peak -6.7 with
 		// in-band -8.1 was called "good" until this used the right one of the
 		// two.
-		return "close to clipping — a few dB down"
+		return "near clipping — back off"
 	case rawd-pd > 12:
-		return fmt.Sprintf("%.0f dB of this is rumble below the band", rawd-pd)
+		return fmt.Sprintf("rumble below band %.0f dB", rawd-pd)
 	case peak <= 0:
-		return "nothing in the band, though the converter hears something"
+		return "nothing in the band"
 	case crest < 6:
-		return "a tone, not hiss — open the squelch"
+		return "a tone — open the squelch"
 	case pd-fd > 20:
-		return fmt.Sprintf("signal %.0f dB over the floor", pd-fd)
+		return fmt.Sprintf("signal %.0f dB over floor", pd-fd)
 	case hd > -90:
 		// A signal is arriving now, or ended moments ago and is still held on
 		// the gauge. Either way it is the level that has to clear the
 		// converter, so it is the level to judge.
 		switch {
 		case hd > -6:
-			return fmt.Sprintf("signal peaked %.0f dBFS — turn down %.0f dB",
-				hd, hd-gaugeIdeal)
+			return fmt.Sprintf("%.0f dBFS — turn down %.0f dB", hd, hd-gaugeIdeal)
 		case hd < -45:
-			return fmt.Sprintf("signal peaked %.0f dBFS — turn up %.0f dB",
-				hd, gaugeIdeal-hd)
+			return fmt.Sprintf("%.0f dBFS — turn up %.0f dB", hd, gaugeIdeal-hd)
 		default:
-			return fmt.Sprintf("good — signal peaked %.0f dBFS", hd)
+			return fmt.Sprintf("good — %.0f dBFS", hd)
 		}
 	case pd > -55:
-		return "hiss only — a signal will land higher"
+		return "hiss — signal lands higher"
 	case pd > -70:
-		return "quiet — if the squelch is closed this is all there is to " +
-			"measure; key the far station and centre its signal"
+		return "quiet — squelch closed?"
 	default:
-		return "too quiet — turn up, or the squelch is closed: key the far " +
-			"station and centre its signal"
+		return "too quiet — squelch?"
 	}
 }
