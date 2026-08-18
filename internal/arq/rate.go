@@ -105,6 +105,7 @@ type rater struct {
 	clean   int  // consecutive first-try successes
 	need    int  // clean run required before the next upward probe
 	probing bool // the current rung is an upward probe on trial
+	quiet   int  // consecutive unanswered transmissions; see silence
 	// names is the ladder bottom-first, enumerated once. See ladderNames.
 	names []string
 	// seen is what each rung has done for us on this path, which the counters
@@ -185,6 +186,11 @@ func (r *rater) record() map[string]modeStat {
 // observe folds in one group's first-attempt outcome: sent frames went out,
 // ok of them were confirmed by the first reply.
 func (r *rater) observe(log *slog.Logger, sent, ok int) {
+	if ok > 0 {
+		// The far end answered, so whatever run of silence was accumulating
+		// was not the path going away. Only *consecutive* misses count.
+		r.quiet = 0
+	}
 	// Before anything moves the ladder, credit the rung this outcome was
 	// actually measured at — after a step it would be attributed to the wrong
 	// one, which is the bug this ordering exists to avoid.
@@ -262,6 +268,26 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // 10, so whatever the grid says about a frame in isolation, having that rung
 // available is worth something to a struggling exchange.
 func (r *rater) silence(log *slog.Logger) {
+	// One unanswered transmission is not evidence about the channel.
+	// Interactive traffic — Winlink's B2F handshake, a chat client, any
+	// turn-taking protocol — sends tiny frames with an application-level
+	// turnaround between them, and an ack that misses its window there says
+	// nothing about whether the rung is carryable. Descending on a single
+	// miss cost a real Winlink session four rungs on 2026-08-18: it fell from
+	// QAM16-3/4 to BPSK-1/2 and then completed at 1.00 first-try success on
+	// every rung it used, on a path measured minutes earlier at 210 B/s. The
+	// channel was never the problem; the traffic shape was.
+	//
+	// 802.11's ARF and AARF both require two consecutive failures before
+	// falling back, for this exact reason. So do we.
+	r.quiet++
+	if r.quiet < r.strikesAllowed() {
+		log.Debug("rate control: unanswered, holding the rung",
+			"mode", r.st.TxMode(), "consecutive", r.quiet)
+		return
+	}
+	r.quiet = 0
+
 	from := r.st.TxMode()
 	if target, ok := r.bestBelow(from); ok {
 		// The session has already measured a rung below this one that works.
@@ -299,6 +325,33 @@ func (r *rater) silence(log *slog.Logger) {
 // half-works trades a known problem for a suspected one. Below it, the
 // one-rung walk resumes and discovery does its own work.
 const retreatProb = 0.85
+
+// silenceBeforeStepDown is how many *consecutive* unanswered transmissions it
+// takes to move the ladder down off a rung that has been working. Any reply
+// at all resets the count, so this bounds how much a turn-taking protocol can
+// be mistaken for a failing path.
+const silenceBeforeStepDown = 2
+
+// provenEnough is the record a rung needs before one missed ack is treated as
+// noise rather than news.
+const provenEnough = 0.5
+
+// strikesAllowed decides how much doubt the current rung has earned.
+//
+// A rung that has carried groups in this session gets two consecutive misses
+// before the ladder moves: it has demonstrated the channel can hold it, so a
+// single unanswered frame is more likely to be the traffic pattern than the
+// path (see silence). A rung with no record — the opening of a session, or
+// one the channel has never accepted — gets one, because there is nothing to
+// defend and hesitating there is what kills a link that genuinely cannot
+// reach the far end. That asymmetry is the whole point: patience where it is
+// earned, speed where it is not.
+func (r *rater) strikesAllowed() int {
+	if s, ok := r.seen[r.st.TxMode()]; ok && s.groups > 0 && s.prob >= provenEnough {
+		return silenceBeforeStepDown
+	}
+	return 1
+}
 
 // bestBelow picks the highest rung strictly below the current one whose
 // measured first-try success clears retreatProb. Highest, because the ladder

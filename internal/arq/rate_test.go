@@ -126,10 +126,10 @@ func TestSilenceWalksTheLadder(t *testing.T) {
 	log := quietLog()
 
 	for i := 0; i < 5; i++ {
-		r.silence(log)
+		descend(r, log)
 	}
 	if st.TxMode() != "BPSK-1/2" {
-		t.Fatalf("five silences from QAM16-1/2 left the mode at %s", st.TxMode())
+		t.Fatalf("five descents from QAM16-1/2 left the mode at %s", st.TxMode())
 	}
 	if st.downs != 3 {
 		t.Fatalf("%d steps for a 3-rung descent; silence at the floor must be a no-op", st.downs)
