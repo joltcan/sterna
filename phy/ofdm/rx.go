@@ -73,6 +73,12 @@ type Rx struct {
 	buf  []float64
 	base int64 // absolute sample index of buf[0]
 	done int   // samples of buf already scanned
+	// pendingTried is the buffer length at the last streaming-decode attempt
+	// that found nothing, so a still-arriving burst is not re-scanned on
+	// every chunk — only once at least streamRetryGrowth more audio exists.
+	// Zeroed when a streaming decode succeeds and adjusted when Process
+	// trims the buffer.
+	pendingTried int
 	// allLoud counts consecutive trackFloor calls in which no block of the
 	// buffer was below the busy threshold; see floorDeafAfter.
 	allLoud int
@@ -83,6 +89,20 @@ type Rx struct {
 	floor       float64 // tracked noise floor, deliberately surviving Reset
 	learned     bool    // floor has measured a real channel, not just held a default
 	frameEndRel int     // end of the last demodulated frame, region-relative; see decodeBurst
+	// Streaming-decode scan state. pendingScan marks a decode attempt on a
+	// burst that is still arriving, so the demod can tell "the frame has not
+	// finished arriving" apart from "the frame is truncated" — the first is
+	// not an Undecoded and must not count a header, the second is and must.
+	// needRel is the region-relative index the earliest incomplete frame
+	// needs before it can possibly decode, read off its own header; Process
+	// turns it into pendingNeed, an absolute sample index (base-anchored, so
+	// the buffer trim cannot skew it) at which the one retry is scheduled.
+	// This is the 802.11 shape: the header states the duration, so the
+	// receiver retries once when the frame is complete instead of rescanning
+	// the growing region on every chunk.
+	pendingScan bool
+	needRel     int
+	pendingNeed int64
 	ppm         float64
 	ppmCoarse   float64
 	cfoHz       float64
@@ -268,12 +288,46 @@ func (r *Rx) Process(samples []int16) [][]byte {
 
 	var out [][]byte
 	for {
-		lo, hi, ok := r.nextBurst()
+		lo, hi, settled, ok := r.nextBurst()
 		if !ok {
 			break
 		}
 		r.bursts++
+		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
+		r.pendingScan = false
+		if !settled {
+			// A burst still arriving: frames that decoded are consumed one
+			// by one, exactly as in the settled fused-batch path below, but
+			// the region itself is never consumed — its tail may be a frame
+			// that has not finished arriving, and advancing past it is how
+			// frames get lost. No progress means wait for more audio.
+			if p != nil && end > r.done && end <= hi {
+				out = append(out, p)
+				r.done = end
+				r.pendingTried = 0
+				r.pendingNeed = 0
+				continue
+			}
+			if r.needRel > 0 {
+				// A header inside the prefix stated the frame's extent; retry
+				// when exactly that much has arrived. No slack is added past
+				// the stated end, deliberately: a burst can END with this
+				// frame, and slack the transmitter never sends is an
+				// appointment that never comes — the last frame of every
+				// group then waits for the silence gate, which is the exact
+				// latency this path exists to remove. The demod's trailing
+				// windows are fed by the modulator's own ramp-down tail, and
+				// chunked capture supplies up to a chunk of extra audio by
+				// the time the appointment is checked. Base-anchored so the
+				// buffer trim cannot move it.
+				r.pendingNeed = r.base + int64(lo+r.needRel)
+			} else {
+				r.pendingNeed = 0
+			}
+			r.pendingTried = len(r.buf)
+			break
+		}
 		if p != nil {
 			out = append(out, p)
 			// A key-up may carry a whole window of frames, and on a receiver
@@ -300,6 +354,9 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		r.buf = append([]float64(nil), r.buf[keep:]...)
 		r.base += int64(keep)
 		r.done -= keep
+		if r.pendingTried -= keep; r.pendingTried < 0 {
+			r.pendingTried = 0
+		}
 	}
 	return out
 }
@@ -502,7 +559,7 @@ func medianTrack(ty []float64, half int) []float64 {
 // threshold chops one frame into forty fragments. So the above-threshold mask
 // is morphologically closed over a quarter of a second before regions are
 // read off it.
-func (r *Rx) nextBurst() (int, int, bool) {
+func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	const step = 256
 	// Bridge only what a burst's own shape can produce — the raised-cosine
 	// edges and a symbol boundary. This used to bridge a quarter of a second,
@@ -513,7 +570,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	const closeGap = symLen / step
 	n := len(r.buf)
 	if n-r.done < 8*symLen {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	np := n / step
 	pw := make([]float64, np)
@@ -549,7 +606,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 		// in a quarter of an hour, plus the cost of re-scanning and
 		// re-sorting the whole history every chunk.
 		r.releaseQuiet(np * step)
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 
 	on := make([]bool, np)
@@ -578,7 +635,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	}
 	if i >= np {
 		r.releaseQuiet(np * step) // all quiet after done; see above
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	j := i
 	for j < np && on[j] {
@@ -594,6 +651,7 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	// the carrier's own length rather than the session's.
 	if j >= np {
 		if (np-i)*step > pendingBurstMax {
+			// (unchanged below: the eternal-pending-burst release)
 			// A "burst" that has been arriving for a minute and a half is not
 			// a transmission, it is the channel changing state under a pinned
 			// floor. Measured live: a receiver that booted into a few chunks
@@ -609,16 +667,48 @@ func (r *Rx) nextBurst() (int, int, bool) {
 			// the transmit path caps a transmission at 60 seconds, and a
 			// region this long has already failed to end for half again that.
 			r.releaseQuiet(np * step)
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		r.releaseQuiet((i - 2) * step)
-		return 0, 0, false
+		// A burst still arriving used to be strictly off limits, because
+		// consuming it wholesale would fail on the incomplete tail and then
+		// advance past it, losing frames that had merely not finished
+		// arriving. But the frames at its FRONT have arrived in full, and
+		// the protocol's reply is triggered by the last frame's poll flag —
+		// waiting for the silence after the burst cost a measured 1.3 s per
+		// exchange on top of the 0.2 s the decode itself needs (see
+		// sterna-turnaround-latency-2026-08-19). So the settled prefix is
+		// offered for decoding as a NOT-settled region: the caller may only
+		// consume frames that actually decode, never the region itself, so
+		// an incomplete tail stays for the next pass and nothing is lost
+		// that the completed-region pass would have found. A failed attempt
+		// is remembered in pendingTried so the growing burst is re-tried at
+		// streamRetryGrowth intervals rather than on every chunk.
+		ready := n >= r.pendingTried+streamRetryGrowth
+		if r.pendingNeed > 0 {
+			ready = r.base+int64(n) >= r.pendingNeed
+		}
+		if run := (np - i) * step; run >= r.prof.minBurstRun && ready {
+			lo = (i - 2) * step
+			if lo < 0 {
+				lo = 0
+			}
+			// Everything that has arrived, not just the whole blocks the
+			// mask is computed over: flooring to np*step clips up to a
+			// block's worth of the newest audio, and when a burst ends
+			// together with its last frame those are exactly the samples
+			// that frame's final window needs — the settled path's 4-symbol
+			// margin serving the same purpose. The excess past the mask is
+			// at most one block of already-captured audio.
+			return lo, n, false, true
+		}
+		return 0, 0, false, false
 	}
-	lo := i * step
-	hi := j * step
+	lo = i * step
+	hi = j * step
 	if hi-lo < r.prof.minBurstRun {
 		if hi <= r.done {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		r.done = hi
 		return r.nextBurst()
@@ -646,8 +736,16 @@ func (r *Rx) nextBurst() (int, int, bool) {
 	if hi > n {
 		hi = n
 	}
-	return lo, hi, true
+	return lo, hi, true, true
 }
+
+// streamRetryGrowth is how much more audio must arrive after a streaming
+// decode attempt found nothing before the still-pending burst is scanned
+// again. Acquisition over the region costs real work, chunks arrive ten
+// times a second, and a frame is ~48 symbols long — so retrying every
+// 8 symbols bounds the retries per frame at about six without adding
+// meaningful latency to the frame's own arrival.
+const streamRetryGrowth = 8 * symLen
 
 // pendingBurstMax is how long a still-arriving burst may grow before it is
 // judged not to be a transmission at all and released unread. The transmit
@@ -718,6 +816,7 @@ func scMetric(x []float64) []float64 {
 // buf index just past that frame, so the caller can come back for the rest of
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
+	r.needRel = 0
 	region := r.buf[lo:hi]
 	// Take the frequency offset out before anything tries to find the timing:
 	// the real-valued correlators used below lose 13 dB at 20 Hz and lock onto
@@ -1113,15 +1212,30 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	if mode >= len(Modes) || length == 0 || length > 4095 {
 		return nil
 	}
-	r.hdr++
 	md := Modes[mode]
 	nb := (length + blockBytes - 1) / blockBytes
 	cpb := codedBitsPerBlock(md.Rate34)
 	per := r.prof.nData * md.Bits
 	nsym := (nb*cpb + per - 1) / per
-	if start+(4+nsym)*symLen > len(x)+symLen {
+	if end := start + (4+nsym)*symLen; end > len(x)+symLen {
+		if r.pendingScan {
+			// The burst is still arriving and this frame's own header says
+			// how much of it is still to come. Not a failure and not an
+			// Undecoded — the frame has simply not finished arriving — so no
+			// header is counted (it will be, when the frame is complete) and
+			// the needed extent is recorded so the retry can be scheduled at
+			// the frame's stated end instead of by blind rescanning.
+			if r.needRel == 0 || end < r.needRel {
+				r.needRel = end
+			}
+			return nil
+		}
+		// A settled region too short for the frame its header describes: a
+		// truncated transmission, and exactly what Undecoded exists to show.
+		r.hdr++
 		return nil
 	}
+	r.hdr++
 	// Where this frame's audio ends, region-relative: sync, two references,
 	// the header, then nsym data symbols. Read by decodeBurst only when the
 	// decode below succeeds, so the scan can advance frame by frame through
