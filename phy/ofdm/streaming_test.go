@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math/rand"
 	"testing"
+	"time"
 
 	"sterna/channel"
 )
@@ -177,5 +178,65 @@ func TestStreamingChangesNothingWhenSilenceFollows(t *testing.T) {
 		if !bytes.Equal(p, want[i]) {
 			t.Fatalf("frame %d wrong with trailing silence present", i)
 		}
+	}
+}
+
+// Streaming decode must not make the pathological case expensive.
+//
+// The gate's worst input is a burst that never ends: loud hiss above a
+// mislearned floor, which produced a ninety-second "transmission" on the
+// bench and is why pendingBurstMax exists. The old gate paid nothing for it,
+// because it never decoded a region that was still arriving. The streaming
+// path does decode them, and the first version of it rescanned from the
+// burst's energy start every time the burst grew — thirty seconds of hiss
+// went from 118x real time to 1.0x. A receiver that only just keeps up on a
+// laptop drops audio on a Pi, and what it drops is the next real
+// transmission.
+//
+// This is a cost test, so it asserts a floor well under what was measured
+// (about 30x) rather than a number that will flake on a loaded machine. It
+// also pins the diagnostic: one endless burst is ONE burst, however many
+// times it is re-offered, or the counter built to tell the three kinds of
+// deafness apart becomes a decode-attempt counter instead.
+func TestAnEndlessBurstStaysAffordable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cost test")
+	}
+	w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx := w.NewRx()
+	rng := rand.New(rand.NewSource(3))
+
+	// A floor learned from near-silence, then steady loud hiss: the gate
+	// then reads the hiss as one burst that never completes.
+	quiet := make([]int16, 4800)
+	for i := 0; i < 20; i++ {
+		for j := range quiet {
+			quiet[j] = int16(rng.Intn(6) - 3)
+		}
+		rx.Process(quiet)
+	}
+	const secs = 30
+	loud := make([]int16, 4800)
+	start := time.Now()
+	for i := 0; i < secs*10; i++ {
+		for j := range loud {
+			loud[j] = int16(rng.NormFloat64() * 3000)
+		}
+		rx.Process(loud)
+	}
+	rate := float64(secs) / time.Since(start).Seconds()
+
+	if rate < 8 {
+		t.Errorf("%d s of an endless burst decoded at only %.1fx real time; "+
+			"the scan is growing with the burst instead of covering only "+
+			"audio it has not seen", secs, rate)
+	}
+	if n := rx.Bursts(); n > 2 {
+		t.Errorf("one endless burst counted as %d bursts; re-offers of a "+
+			"growing region are the same burst, and the counter has to stay "+
+			"a deafness diagnostic rather than an attempt tally", n)
 	}
 }

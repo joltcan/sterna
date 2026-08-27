@@ -103,14 +103,26 @@ type Rx struct {
 	pendingScan bool
 	needRel     int
 	pendingNeed int64
-	ppm         float64
-	ppmCoarse   float64
-	cfoHz       float64
-	blocks      BlockStatus
-	level       float64
-	frames      int
-	hdr         int // frames whose header decoded, whether or not the payload followed
-	bursts      int // energetic regions the gate handed to the demodulator
+	// pendingFrom is the absolute sample index the next pending scan may
+	// start from: everything before it has been scanned and yielded no frame
+	// start. Zero means unset. See the comment in nextBurst.
+	pendingFrom int64
+	// lastBurstAt is the absolute start of the region most recently offered
+	// for decoding, so re-offers of a growing pending region are not counted
+	// as new bursts.
+	lastBurstAt int64
+	// regionAt is the absolute energy start of the region nextBurst has just
+	// returned — the burst counter's identity, unaffected by scan-window
+	// clamping. See nextBurst.
+	regionAt  int64
+	ppm       float64
+	ppmCoarse float64
+	cfoHz     float64
+	blocks    BlockStatus
+	level     float64
+	frames    int
+	hdr       int // frames whose header decoded, whether or not the payload followed
+	bursts    int // energetic regions the gate handed to the demodulator
 
 	// sounding is the whole-frame snapshot of the accessors above, emitted by
 	// value inside demod so that no caller can compose a report from fields of
@@ -292,7 +304,15 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		if !ok {
 			break
 		}
-		r.bursts++
+		if at := r.regionAt; at != r.lastBurstAt {
+			// One region, one burst. A pending region re-offered as it grows
+			// is the same burst, and counting each retry turned the gate's
+			// deafness diagnostic into a decode-attempt counter — thirty
+			// seconds of hiss read as 150 bursts where the old gate, which
+			// never decoded pending regions, correctly reported none.
+			r.bursts++
+			r.lastBurstAt = at
+		}
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
@@ -307,7 +327,16 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				r.done = end
 				r.pendingTried = 0
 				r.pendingNeed = 0
+				r.pendingFrom = 0
 				continue
+			}
+			if r.needRel == 0 {
+				// Nothing acquired in this region: the audio scanned here is
+				// spent, so the next scan starts at its end, less an overlap
+				// for a preamble that straddles the boundary.
+				if from := r.base + int64(hi) - int64(8*symLen); from > r.pendingFrom {
+					r.pendingFrom = from
+				}
 			}
 			if r.needRel > 0 {
 				// A header inside the prefix stated the frame's extent; retry
@@ -689,23 +718,52 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			ready = r.base+int64(n) >= r.pendingNeed
 		}
 		if run := (np - i) * step; run >= r.prof.minBurstRun && ready {
+			// Identity of the region, for the burst counter: where its
+			// energy starts, taken before the scan window is clamped
+			// forward. The clamp moves with every retry, so anchoring to the
+			// clamped start would count one endless burst as hundreds.
+			r.regionAt = r.base + int64((i-2)*step)
 			lo = (i - 2) * step
 			if lo < 0 {
 				lo = 0
 			}
-			// Everything that has arrived, not just the whole blocks the
-			// mask is computed over: flooring to np*step clips up to a
-			// block's worth of the newest audio, and when a burst ends
-			// together with its last frame those are exactly the samples
-			// that frame's final window needs — the settled path's 4-symbol
-			// margin serving the same purpose. The excess past the mask is
-			// at most one block of already-captured audio.
-			return lo, n, false, true
+			// Never rescan audio that has already been scanned and found
+			// nothing. Acquisition hunts sync preambles; one that lies
+			// wholly inside audio already offered and not found will not
+			// become findable later, so only NEW audio can hold a new frame
+			// start — plus a small overlap for a preamble straddling the
+			// boundary.
+			//
+			// Without this the scan starts where the burst's energy started
+			// and is repeated as the burst grows, which for a pending burst
+			// means up to pendingBurstMax — ninety seconds — of repeated
+			// work. Measured on the documented eternal-pending-burst failure
+			// (loud hiss over a mislearned floor): thirty seconds of it went
+			// from 118x real time to 1.0x. A receiver that only just keeps
+			// up on a laptop drops audio on a Pi, and what it drops is the
+			// next real transmission.
+			//
+			// The marker is NOT advanced while a header has been read and
+			// its frame is still arriving: that frame's start must stay in
+			// the region for the scheduled retry to find it again.
+			if r.pendingFrom > r.base {
+				if from := int(r.pendingFrom - r.base); from > lo {
+					lo = from
+				}
+			}
+			// Everything that has arrived, not just the whole blocks the mask
+			// covers: flooring to np*step clips up to a block of the newest
+			// audio, and when a burst ends with its last frame those are the
+			// samples that frame's final window needs.
+			if lo < n {
+				return lo, n, false, true
+			}
 		}
 		return 0, 0, false, false
 	}
 	lo = i * step
 	hi = j * step
+	r.regionAt = r.base + int64(lo)
 	if hi-lo < r.prof.minBurstRun {
 		if hi <= r.done {
 			return 0, 0, false, false
