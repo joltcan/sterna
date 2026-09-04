@@ -101,8 +101,9 @@ value format must be specified before any sender emits it. Promoting it into
 this repository makes it normative, which is a maintainer's decision rather
 than a mechanical one.
 
-`TESTING.md` is likewise unwritten, though `contrib/bench-link.sh` and the
-`internal/link` suite encode most of what it would say.
+[`TESTING.md`](TESTING.md) is written: the five layers of test, which one a
+given failure belongs to, the rule that governs all of them, and what none of
+them covers.
 
 ### 3. The channel model does not model what limits a real link
 

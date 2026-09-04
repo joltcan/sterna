@@ -173,8 +173,8 @@ Also note `internal/audio/winmm_test.go:25` already asserts `pickDevice(names, "
 against a name list, and `README.md:65` notes `pnp` matches the "USB PnP Sound Device" that
 Digirig-style interfaces present. `README.md:79-95` has the interface→PTT-spec table.
 
-`docs/README.md` lists **`HARDWARE.md`** as planned-but-unwritten — that is where the VID:PID table
-and per-interface notes eventually belong.
+**`HARDWARE.md`** has since been written and is where the VID:PID table and
+per-interface notes belong.
 
 ---
 
