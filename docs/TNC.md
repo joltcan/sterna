@@ -265,12 +265,33 @@ rather than quietly pretended:
 a hard dependency, since clients that use it issue no separate `LISTEN` and
 would otherwise never receive a call.
 
-`CONNECT … VIA …` — digipeated paths — is **not** supported, and is now
-**refused with `WRONG`** rather than silently flattened into a direct call. VARA
-FM treats a digipeated path as a first-class two-hop addressed relay, answered
-as `CONNECTED src dst VIA d1 d2 BW`. Calling direct instead either fails, or —
-worse — succeeds when the target happens to be audible, giving the operator a
-contact they did not ask for by a path they did not choose.
+`CONNECT … VIA …` — digipeated paths — is **accepted and carried**, up to two
+hops, matching VARA FM's form. The path travels on every addressed frame of
+the session as a **critical** extension, and a call arriving at its
+destination is answered along the same route reversed.
+
+**What is not built yet is the relay**: no station in this build forwards
+frames on behalf of others. So a routed call is expressed correctly and goes
+nowhere until a digipeater exists to carry it — it fails as an unanswered
+call, not as a wrong one. See issue #7.
+
+Two properties hold today and must survive whatever implements the relay:
+
+- A station **does not answer a call that has not finished travelling**, even
+  when it can hear it perfectly and its own callsign is on the envelope.
+  Answering would hand the caller a contact by a route that was never taken.
+- The path extension is **critical**, so a station that does not understand
+  routing refuses the frame with `ReasonUnsupportedCritical` rather than
+  delivering it as though it had arrived directly.
+
+Both exist because the alternative — flattening a path into a direct call —
+either fails, or, worse, succeeds when the target happens to be audible,
+giving the operator a contact they did not ask for by a path they did not
+choose.
+
+A `VIA` clause with no path, one naming more hops than the format carries, one
+naming the destination or this station, or one naming the same relay twice, is
+refused with `WRONG`.
 
 ## Notifications
 

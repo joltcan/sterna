@@ -262,12 +262,17 @@ type Session struct {
 	state    State
 	peer     string
 	calledAs string
-	listen   bool
-	sessID   uint32
-	lastID   uint32 // retained so a late teardown for the previous session can be answered
-	txSeq    uint16
-	pending  map[uint16][]byte // received out of order, waiting for the gap before them
-	rxSeq    uint16
+	// path is the digipeater route this session runs over, empty for a
+	// direct one. Every addressed frame of a routed session carries it: a
+	// relay has to see the route on the acknowledgements too, or the reply
+	// half of the session has no way home.
+	path    wire.Path
+	listen  bool
+	sessID  uint32
+	lastID  uint32 // retained so a late teardown for the previous session can be answered
+	txSeq   uint16
+	pending map[uint16][]byte // received out of order, waiting for the gap before them
+	rxSeq   uint16
 	// peerAck is the highest cumulative acknowledgement the far end has
 	// piggybacked on data of its own, and peerAckSet says whether it has sent
 	// any at all this session. Every session frame carries the field —
@@ -291,9 +296,13 @@ type Session struct {
 }
 
 type request struct {
-	kind  string
-	arg   string
-	data  []byte
+	kind string
+	arg  string
+	data []byte
+	// via is the digipeater path a connect request asked for, empty for a
+	// direct call. It rides on the request rather than on the Session so a
+	// call that is refused leaves no route behind for the next one.
+	via   []string
 	reply chan error
 	// out carries a probe's result back to the requesting goroutine. Written
 	// by the handler before the reply is sent, which is what orders the two.
@@ -365,7 +374,25 @@ func (s *Session) SetLogger(l *slog.Logger) {
 // on the wire today comes from a station speaking something this build does
 // not. A future suite adds its type here in the same commit that implements
 // it, and the refusal below stops being reachable for it.
-var criticalExtensionsImplemented = map[uint8]bool{}
+var criticalExtensionsImplemented = map[uint8]bool{
+	// Registered in the same commit that acts on it, as the note above
+	// requires: a connect carrying a route is now answered along that route
+	// reversed, and one still in transit is left alone rather than answered.
+	// Before this, a path frame was refused with ReasonUnsupportedCritical —
+	// which was the correct behaviour while nothing could honour a route.
+	wire.ExtPath: true,
+}
+
+// reversePath turns an inbound route into the one an answer travels. The hops
+// are walked back in the opposite order, starting again at the beginning:
+// A -> D1 -> D2 -> B becomes B -> D2 -> D1 -> A.
+func reversePath(p wire.Path) wire.Path {
+	out := wire.Path{Hops: make([]string, 0, len(p.Hops))}
+	for i := len(p.Hops) - 1; i >= 0; i-- {
+		out.Hops = append(out.Hops, p.Hops[i])
+	}
+	return out
+}
 
 func newSessionID() uint32 {
 	var b [4]byte
@@ -506,8 +533,20 @@ func (s *Session) SetListen(on bool) {
 	s.mu.Unlock()
 }
 
-// Connect opens a session to dst.
-func (s *Session) Connect(dst string) error { return s.do("connect", dst, nil) }
+// Connect opens a session to dst, optionally through a digipeater path.
+//
+// Variadic so a direct call reads exactly as it always did: the overwhelming
+// majority of calls have no path, and a route is the exception that has to
+// say so.
+func (s *Session) Connect(dst string, via ...string) error {
+	reply := make(chan error, 1)
+	select {
+	case s.requests <- request{kind: "connect", arg: dst, via: via, reply: reply}:
+		return <-reply
+	case <-time.After(120 * time.Second):
+		return fmt.Errorf("arq: connect request timed out")
+	}
+}
 
 // Disconnect closes the current session, letting queued data drain first.
 func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
@@ -554,7 +593,7 @@ func (s *Session) doProbe(dst string, out *ProbeOutcome) error {
 func (s *Session) handleRequest(ctx context.Context, req request) error {
 	switch req.kind {
 	case "connect":
-		return s.connect(ctx, req.arg)
+		return s.connect(ctx, req.arg, req.via)
 	case "disconnect":
 		return s.disconnect(ctx)
 	case "abort":
@@ -570,10 +609,28 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 	}
 }
 
-func (s *Session) connect(ctx context.Context, dst string) error {
+func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	dst = strings.TrimSpace(dst)
 	if err := wire.ValidCallsign(dst); err != nil {
 		return err
+	}
+	// The route is checked before the session id is minted, so a path this
+	// build cannot carry fails as a refused request rather than as a call
+	// that goes out and is never answered.
+	var path wire.Path
+	if len(via) > 0 {
+		path = wire.Path{Hops: append([]string(nil), via...)}
+		if err := path.Validate(); err != nil {
+			return err
+		}
+		for _, h := range path.Hops {
+			if wire.SameCall(h, dst) {
+				return fmt.Errorf("arq: %s is both the destination and a hop in the path", h)
+			}
+			if wire.SameCall(h, s.myCall()) {
+				return fmt.Errorf("arq: this station is a hop in its own path")
+			}
+		}
 	}
 	if s.State() == StateConnected {
 		if wire.SameCall(s.Peer(), dst) {
@@ -595,6 +652,7 @@ func (s *Session) connect(ctx context.Context, dst string) error {
 	s.txSeq, s.rxSeq = 0, 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.calledAs = ""
+	s.path = path
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
 
@@ -1687,12 +1745,35 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 
+		// A call that arrived by a route is answered along the same route,
+		// reversed. The caller's path names the hops out; the answer has to
+		// name them back, or the CONNACK goes out addressed to a station that
+		// no relay will carry it to and the caller times out having been
+		// heard perfectly.
+		var reply wire.Path
+		if p, ok, err := wire.PathOf(f); err != nil {
+			s.log.Info("refused connect: malformed path", "from", f.Src, "err", err)
+			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			return
+		} else if ok {
+			if !p.Delivered() {
+				// This station is not the destination: the frame still has
+				// hops to make. Answering would steal a call meant for
+				// somebody else.
+				s.log.Info("ignoring a call still in transit",
+					"from", f.Src, "to", f.Dst, "next_hop", p.NextHop())
+				return
+			}
+			reply = reversePath(p)
+		}
+
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.calledAs = called
+		s.path = reply
 		s.mu.Unlock()
 		// The answer goes out at the calling rung, not at this station's
 		// ceiling. A caller who has never heard us has no session to adapt
@@ -1751,10 +1832,20 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
 	s.mu.Lock()
 	sess := s.sessID
+	path := s.path
 	s.mu.Unlock()
 	f := &wire.Frame{
 		Type: t, Session: sess, Reason: reason,
 		Src: s.myCall(), Dst: dst, Payload: payload,
+	}
+	// A routed session puts its route on every addressed frame, not only on
+	// the CONNECT. The relay has to recognise the acknowledgements as its
+	// business too; a path that travels one way only leaves the reply half
+	// with no route home.
+	if len(path.Hops) > 0 && t.CarriesCallsigns() {
+		if err := wire.SetPath(f, path); err != nil {
+			return err
+		}
 	}
 	raw, err := f.Encode()
 	if err != nil {

@@ -62,6 +62,11 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		// carries when the answer could not be classified.
 		"OFF": true, "ON": true, "TEXT": true, "FILES": true,
 		"NARROW": true, "WIDE": true, "NONE": true,
+		// VIA is a clause inside CONNECT, not a command of its own:
+		// `CONNECT src dst VIA d1 d2`. The parser reads it as an argument,
+		// so demanding it of the command table would be demanding the wrong
+		// thing.
+		"VIA": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]

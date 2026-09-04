@@ -83,7 +83,8 @@ func DefaultConfig() Config {
 type Session interface {
 	SetCallsigns(mycall string, aliases ...string) error
 	SetListen(on bool)
-	Connect(dst string) error
+	// Connect opens a session to dst, optionally through a digipeater path.
+	Connect(dst string, via ...string) error
 	Disconnect() error
 	Abort() error
 	Send(data []byte) error
@@ -428,39 +429,47 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.reply("OK")
 
 	case "CONNECT":
-		// "CONNECT <mycall> <target>" is the form the clients send.
-		// Exactly two arguments. CONNECT in this same switch goes to the
-		// trouble of refusing a VIA clause it cannot honour rather than
-		// dropping it silently, and a command that quietly does something
-		// other than what was asked is the worse failure either way.
-		if len(args) != 2 {
-			s.reply("WRONG")
-			return
-		}
+		// "CONNECT <mycall> <target>" for a direct call, and
+		// "CONNECT <mycall> <target> VIA <d1> [d2]" through a digipeater
+		// path. VARA FM's own form, and answered the same way.
+		//
+		// The argument count is checked after the VIA clause is parsed
+		// rather than before it. It used to be checked first, which made the
+		// VIA branch below unreachable: a `CONNECT a b VIA c` has four
+		// arguments, was refused as a bad count, and the log line explaining
+		// why never fired. The refusal was right and the reason was invisible.
 		if s.cfg.Monitor {
 			s.log.Warn("refused CONNECT: this station is monitor-only")
 			s.reply("WRONG")
 			return
 		}
-		// VARA FM digipeating is a real two-hop addressed relay, answered as
-		// CONNECTED src dst VIA d1 d2 BW. Silently dropping the VIA clause and
-		// calling direct is worse than refusing: the operator asked to reach a
-		// station through a path, and a direct call either fails or — if the
-		// station happens to be audible — succeeds while quietly not being the
-		// contact that was requested.
-		for _, a := range args[2:] {
-			if strings.EqualFold(a, "VIA") {
-				s.log.Warn("refused CONNECT VIA: digipeated paths are not implemented",
-					"target", args[1], "path", args[3:])
+		var via []string
+		rest := args[2:]
+		if len(rest) > 0 {
+			if !strings.EqualFold(rest[0], "VIA") {
 				s.reply("WRONG")
 				return
 			}
+			via = rest[1:]
+			if len(via) == 0 || len(via) > wire.MaxPathHops {
+				s.log.Warn("refused CONNECT VIA: unusable path",
+					"target", args[1], "path", via, "max_hops", wire.MaxPathHops)
+				s.reply("WRONG")
+				return
+			}
+			for i := range via {
+				via[i] = strings.ToUpper(via[i])
+			}
+		}
+		if len(args) < 2 {
+			s.reply("WRONG")
+			return
 		}
 		target := strings.ToUpper(args[1])
 		s.reply("OK")
 		go func() {
-			if err := s.sess.Connect(target); err != nil {
-				s.log.Info("connect failed", "target", target, "err", err)
+			if err := s.sess.Connect(target, via...); err != nil {
+				s.log.Info("connect failed", "target", target, "via", via, "err", err)
 				s.reply("DISCONNECTED")
 			}
 		}()

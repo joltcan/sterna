@@ -22,6 +22,10 @@ type fakeSession struct {
 	mu          sync.Mutex
 	listenCalls []bool
 	connects    []string
+	// paths records the digipeater route each connect asked for, so a test
+	// can prove a VIA clause reached the link layer rather than being parsed
+	// and dropped.
+	paths       [][]string
 	disconnects int
 	aborts      int
 	callsigns   []string
@@ -69,10 +73,11 @@ func (f *fakeSession) SetListen(on bool) {
 	defer f.mu.Unlock()
 	f.listenCalls = append(f.listenCalls, on)
 }
-func (f *fakeSession) Connect(dst string) error {
+func (f *fakeSession) Connect(dst string, via ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.connects = append(f.connects, dst)
+	f.paths = append(f.paths, append([]string(nil), via...))
 	return nil
 }
 func (f *fakeSession) Disconnect() error {
@@ -572,12 +577,17 @@ func TestChatOnRefusedInMonitorMode(t *testing.T) {
 }
 
 // A digipeated path is a real request, not a decoration. VARA FM answers
-// CONNECT src dst VIA d1 d2 with a matching CONNECTED ... VIA ...; we do not
-// implement it, and the previous behaviour was to drop the VIA clause and call
-// direct. That is worse than refusing: if the target happens to be audible the
-// call succeeds, and the operator gets a contact they did not ask for, by a
-// path they did not choose.
-func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
+// A VIA clause must never be flattened into a direct call.
+//
+// This test began life asserting that VIA was *refused*, which was the right
+// behaviour while nothing could honour a route. Routes are now carried, so the
+// refusal is gone — but the property underneath it is unchanged and is what
+// this still guards: if the VIA clause were dropped and the call placed
+// directly, then whenever the target happened to be audible the call would
+// succeed and the operator would get a contact they did not ask for, by a path
+// they did not choose. Accepted-and-carried and refused are both honest
+// answers; flattened is not.
+func TestConnectViaIsCarriedRatherThanFlattened(t *testing.T) {
 	sess := newFakeSession()
 	port := start(t, sess, false)
 	c, r := dialCmd(t, port)
@@ -586,10 +596,24 @@ func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
 	send(t, c, "MYCALL SM0ABC")
 	expect(t, r, "OK")
 	send(t, c, "CONNECT SM0ABC SM0XYZ VIA SM0DIGI")
-	expect(t, r, "WRONG")
+	expect(t, r, "OK")
 
-	if _, connects, _ := sess.snapshot(); len(connects) != 0 {
-		t.Fatalf("a digipeated CONNECT reached the link layer as %v; it must be refused", connects)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, connects, _ := sess.snapshot(); len(connects) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the routed CONNECT never reached the link layer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.mu.Lock()
+	paths := append([][]string(nil), sess.paths...)
+	sess.mu.Unlock()
+	if len(paths) != 1 || len(paths[0]) != 1 || paths[0][0] != "SM0DIGI" {
+		t.Fatalf("the route reached the link layer as %v; a dropped VIA is a call "+
+			"by a path the operator did not choose", paths)
 	}
 
 	// The plain form still works, or the guard has eaten a legitimate call.
@@ -601,10 +625,10 @@ func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
 	expect(t, r, "OK")
 	// Same reasoning as dialCmd's budget above: this one already lost once on
 	// a slow CI runner, which is the comment directly overhead.
-	deadline := time.Now().Add(15 * time.Second)
+	deadline = time.Now().Add(15 * time.Second)
 	for {
 		_, connects, _ := sess.snapshot()
-		if len(connects) == 1 && connects[0] == "SM0XYZ" {
+		if len(connects) == 2 && connects[1] == "SM0XYZ" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -681,5 +705,72 @@ func TestAdvertisedBandwidthFollowsTheStationNotTheClient(t *testing.T) {
 		sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
 		expect(t, r, "CONNECTED SM0ABC SM0XYZ "+tc.want)
 		c.Close()
+	}
+}
+
+// A VIA clause has to reach the link layer, not be parsed and dropped.
+//
+// The refusal it replaces was correct but invisible: the argument-count check
+// ran before the VIA branch, so `CONNECT a b VIA c` was rejected as a bad
+// count and the log line explaining that digipeating was unimplemented could
+// never fire. The branch was unreachable code guarding a real constraint.
+func TestConnectCarriesADigipeaterPath(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	send(t, c, "CONNECT SM0ABC SM1XYZ VIA SM2DIGI")
+	expect(t, r, "OK")
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		_, connects, _ := sess.snapshot()
+		if len(connects) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a VIA connect never reached the link layer: %v", connects)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.mu.Lock()
+	paths := append([][]string(nil), sess.paths...)
+	sess.mu.Unlock()
+	if len(paths) != 1 || len(paths[0]) != 1 || paths[0][0] != "SM2DIGI" {
+		t.Fatalf("the path reached the link layer as %v, want [[SM2DIGI]]", paths)
+	}
+}
+
+// What must still be refused. Each of these would otherwise become a call the
+// operator did not ask for, which is the whole reason the VIA form is parsed
+// rather than ignored.
+func TestConnectRefusesUnusablePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"VIA with no path", "CONNECT SM0ABC SM1XYZ VIA"},
+		{"more hops than the format carries", "CONNECT SM0ABC SM1XYZ VIA A B C"},
+		{"a third argument that is not VIA", "CONNECT SM0ABC SM1XYZ SM2DIGI"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newFakeSession()
+			port := start(t, sess, false)
+			c, r := dialCmd(t, port)
+			defer c.Close()
+			send(t, c, "MYCALL SM0ABC")
+			expect(t, r, "OK")
+			send(t, c, tc.cmd)
+			expect(t, r, "WRONG")
+			// And nothing reached the link layer: a refused command must not
+			// half-run.
+			time.Sleep(50 * time.Millisecond)
+			if _, connects, _ := sess.snapshot(); len(connects) != 0 {
+				t.Errorf("a refused command still called out: %v", connects)
+			}
+		})
 	}
 }
