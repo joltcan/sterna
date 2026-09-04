@@ -736,6 +736,19 @@ func suggestion(p Profile, current *Profile) *Suggestion {
 // the band edges — which is indistinguishable, in MER shape alone, from
 // group delay or roll-off.
 //
+// The value is the TOP of that measured range, not the bottom. 12 dB was the
+// first choice and it was the permissive end: a burst whose crest is 14.5 dB
+// clips its peaks in a converter holding 13 dB, and a guard set at 12 calls
+// that healthy. Choosing the top means the guard is silent only when peak
+// clipping is excluded for every crest factor this waveform has been measured
+// at, which is what "cannot be excluded" has to mean to be worth saying.
+//
+// Consistent with, but not derived from, an on-air failure on 2026-09-04: a
+// receiver at 13.8 dB of headroom decoded nothing at all — 126 gated bursts,
+// zero frames — and worked at 19.6 dB. That observation is confounded (two
+// levels moved together) and is recorded as corroboration rather than as the
+// reason.
+//
 // Measured 2026-09-03, on two stations hearing the same transmissions: the
 // healthy one ran 16.0 dB of headroom, the faulty one 6.5 dB. The faulty one
 // reported GROUP DELAY between 1031 and 1078 Hz, complete with "turning gain
@@ -743,7 +756,7 @@ func suggestion(p Profile, current *Profile) *Suggestion {
 // completely — 16 B/s to 195 B/s, top rung held, verdict NONE. The verdict
 // was not merely uncertain; it was confidently wrong in the direction that
 // sends an operator at their hardware.
-const CrestGuardDB = 12.0
+const CrestGuardDB = 14.5
 
 // checkHeadroom downgrades a shaped verdict when this receiver was running on
 // too little headroom for it to be trusted.

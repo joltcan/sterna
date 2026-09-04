@@ -725,6 +725,7 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 	ready := false
 	frames, chartedAt := 0, 0
 	lastVerdict := path.VerdictNone
+	var deaf deafWatch
 	// Which stations contributed to the shape currently in the window. The
 	// accumulator does not segregate by sender — a sounding is a physical-
 	// layer measurement taken before any callsign is parsed — so a chart
@@ -832,6 +833,17 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 					fields = append(fields, "gate_floor", "unlearned")
 				}
 			}
+			// The peak variable above came from PeakLevel, which RESETS the
+			// hold, so it must be passed along rather than read again: a
+			// second call in the same tick returns silence, which would read
+			// as infinite headroom at the exact moment a station is being
+			// accused of having none.
+			if bursts, _, _, ok := r.GateState(); ok {
+				if msg := deaf.observe(bursts, frames, dbfs(peak)); msg != "" {
+					logger.Warn(msg, "bursts", bursts,
+						"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
+				}
+			}
 			rep, ok := r.LatestPath()
 			if !ok {
 				logger.Info("path", append([]any{"frames", 0, "age", -1}, fields...)...)
@@ -844,6 +856,57 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			}, fields...)...)
 		}
 	}
+}
+
+// deafWatch notices a receiver that is gating energy and decoding none of it.
+//
+// That state produces NO path report at all -- there are no soundings to
+// analyse -- so every verdict the analyser can reach, the headroom guard
+// included, is silent in exactly the worst case. Measured on air 2026-09-04:
+// a station sat at 126 bursts, zero frames and zero Undecoded with RF
+// arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
+// overloaded, which was visible in two numbers it was already printing and
+// which nothing joined up.
+type deafWatch struct {
+	lastBursts int
+	runs       int
+	said       bool
+}
+
+// observe folds in one status tick and returns what to say, or "" for
+// nothing. peakDBFS is the level already read for the status line; it is
+// passed in rather than fetched because reading the peak hold resets it.
+//
+// Two consecutive ticks are required. One tick of energy that does not decode
+// is a burst of noise, a door closing, another mode on the channel -- all
+// ordinary. A run of them is the middle deafness mode the gate documents:
+// regions gated, acquisition finding nothing.
+func (d *deafWatch) observe(bursts, frames int, peakDBFS float64) string {
+	switch {
+	case frames > 0:
+		// Anything decoded means the receiver is not deaf. Reset, and allow
+		// the warning to be said again if it goes deaf later.
+		d.runs, d.said = 0, false
+	case bursts > d.lastBursts:
+		d.runs++
+	}
+	d.lastBursts = bursts
+	if d.runs < 2 || d.said {
+		return ""
+	}
+	d.said = true
+	if headroom := -peakDBFS; headroom < path.CrestGuardDB {
+		// Loud AND deaf. An overloaded input intermodulates and acquisition
+		// fails outright rather than degrading, so this is worth saying
+		// before anything else is considered.
+		return fmt.Sprintf("gating energy and decoding none of it, and the input peaks "+
+			"%.1f dB below full scale — less headroom than the waveform's own %.0f dB "+
+			"crest factor. An overloaded input fails acquisition outright rather than "+
+			"degrading. Reduce receive gain before looking anywhere else", headroom, path.CrestGuardDB)
+	}
+	return "gating energy and decoding none of it: something is arriving that this " +
+		"receiver cannot acquire. The level is not the problem — check that both " +
+		"ends run the same profile, and that the far station is not overdriving"
 }
 
 // soundingFields renders the one-line-per-frame report: mode, quality and the
