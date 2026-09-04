@@ -1140,6 +1140,16 @@ func cmdRX(args []string) error {
 			return nil
 		case f, ok := <-r.Frames():
 			if !ok {
+				// The audio ran out — a WAV replay reaching the end of the
+				// file. It used to return here in silence, which made
+				// offline replay a frame counter rather than a diagnosis:
+				// the chart, the verdict and the level are exactly what
+				// somebody replaying a capture is looking for, and the
+				// 5-second status ticker never fires because the file is
+				// consumed far faster than real time. Report the same way a
+				// Ctrl-C does.
+				printPathChart(r, from)
+				logger.Info("stopped", "frames", n)
 				return nil
 			}
 			n++
