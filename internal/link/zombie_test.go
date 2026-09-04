@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/phy/ofdm"
+	"github.com/joltcan/sterna/wire"
 )
 
 // soakOnly gates the tests whose wall time is set by something no test can

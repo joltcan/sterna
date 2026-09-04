@@ -4,9 +4,9 @@ import (
 	"sync"
 	"time"
 
-	"sterna/phy"
-	"sterna/phy/ofdm"
-	"sterna/wire"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/ofdm"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Tap is a monitor receiver on one direction of the cable: it observes

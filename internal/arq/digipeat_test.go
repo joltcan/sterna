@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // A shared channel: every station hears every transmission, which is what a

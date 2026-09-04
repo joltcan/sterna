@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/audio"
 )
 
 // SaveEvidence writes the four audio streams of the run so far into dir:

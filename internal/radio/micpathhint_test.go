@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 )
 
 // deafRx decodes headers and never a payload — the exact signature of a

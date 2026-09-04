@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // CQFRAME is the discovery half of the chat applications, and it used to be on

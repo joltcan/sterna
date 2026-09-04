@@ -30,7 +30,7 @@ import (
 	"sort"
 	"time"
 
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 )
 
 // minBadRun is how many adjacent carriers must fail before the shape is

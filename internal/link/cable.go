@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"sterna/channel"
-	"sterna/internal/audio"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/internal/audio"
 )
 
 // Dir names one direction of the cable.

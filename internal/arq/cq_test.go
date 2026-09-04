@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // monitorTransceiver refuses every transmission the way a monitor-only radio

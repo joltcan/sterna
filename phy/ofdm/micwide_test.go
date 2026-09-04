@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // Can the microphone profile be widened upward, and is it safe as the default

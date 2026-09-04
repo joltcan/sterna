@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/probe"
-	"sterna/phy"
-	"sterna/phy/fsk"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/fsk"
 )
 
 // The probe exchange finds these capabilities by type assertion, which fails

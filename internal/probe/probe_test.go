@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/path"
-	"sterna/phy"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/phy"
 )
 
 // narrow is the 50-carrier geometry the tree's default data-port profile runs:

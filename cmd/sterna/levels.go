@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"sterna/internal/audio"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // cmdLevels is a receive level meter, and it exists because setting audio

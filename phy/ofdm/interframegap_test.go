@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // How much silence must separate frames inside one key-up?

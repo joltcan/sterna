@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // T6. The bench observation this harness could not have been designed

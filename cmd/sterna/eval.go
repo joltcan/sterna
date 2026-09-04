@@ -10,8 +10,8 @@ import (
 	"sort"
 	"time"
 
-	"sterna/channel"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // A ratchet, not a target.

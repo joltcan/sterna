@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // A station whose peer restarts must let it back in.

@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // HeardStation is one row of the heard-stations registry: a callsign the

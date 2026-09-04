@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/audio"
-	"sterna/internal/bench"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/bench"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/phy/ofdm"
 
-	"sterna/channel"
-	"sterna/wire"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/wire"
 )
 
 // A station is one end's complete stack — modem, radio, session — on one end

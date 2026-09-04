@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // A receiver used to learn that a transmission had ended only by watching the

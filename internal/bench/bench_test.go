@@ -3,7 +3,7 @@ package bench
 import (
 	"testing"
 
-	"sterna/phy/fsk"
+	"github.com/joltcan/sterna/phy/fsk"
 )
 
 func TestMeasureProducesUsableFigures(t *testing.T) {

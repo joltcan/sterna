@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/audio"
-	"sterna/phy/ofdm"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Cable unit tests run at real time, so they use 10 ms chunks where the

@@ -30,8 +30,8 @@ import (
 	"math"
 	"time"
 
-	"sterna/internal/path"
-	"sterna/phy"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/phy"
 )
 
 // Version is the ExtCapability payload version this package implements. It is

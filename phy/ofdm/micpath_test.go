@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // The microphone path: the audio route most operators actually have, and the

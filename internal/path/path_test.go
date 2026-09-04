@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 )
 
 // testCatalogue mirrors the real profile table as plain data — this package

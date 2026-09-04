@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // syncBuffer is a log sink a test may read while the radio is still writing to

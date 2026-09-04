@@ -10,8 +10,8 @@ import (
 	"os"
 	"testing"
 
-	"sterna/internal/audio"
-	"sterna/phy"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy"
 )
 
 func expectedBits(payload []byte) []bool {

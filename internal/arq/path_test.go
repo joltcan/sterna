@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // A call answered by a route has to go home by that route, reversed: the

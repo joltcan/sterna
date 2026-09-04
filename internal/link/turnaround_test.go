@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/wire"
 )
 
 // T4. A transmitting station is deaf to its own channel: it discards

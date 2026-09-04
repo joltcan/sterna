@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"sterna/channel"
-	"sterna/internal/audio"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/internal/audio"
 )
 
 // tone generates a test signal.

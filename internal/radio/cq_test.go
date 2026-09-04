@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"sterna/phy/fsk"
-	"sterna/wire"
+	"github.com/joltcan/sterna/phy/fsk"
+	"github.com/joltcan/sterna/wire"
 )
 
 // cqFrame is a general call as it actually goes on the air.

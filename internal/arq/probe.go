@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"sterna/internal/path"
-	"sterna/internal/probe"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/wire"
 )
 
 // The probe exchange: PING out, PONG back, and a measurement of the caller's

@@ -22,12 +22,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"sterna/internal/audio"
-	"sterna/internal/path"
-	"sterna/internal/probe"
-	"sterna/internal/ptt"
-	"sterna/phy"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/internal/ptt"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // Config describes the local station's radio interface.

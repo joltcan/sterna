@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // reportedSNR applies a known SNR to the burst alone and returns the mean of

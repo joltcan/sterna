@@ -14,9 +14,8 @@ a pre-push hook, and cross-platform builds already produced. Test code very
 nearly equals product code: **21,106 lines of tests against 22,771 of
 product**.
 
-What is missing is not code quality. It is a normative protocol document, a
-module path that can be imported, and a channel model that reproduces the
-failure a real link actually shows.
+What is missing is not code quality. It is a normative protocol document and a
+channel model that reproduces the failure a real link actually shows.
 
 ## What is here
 
@@ -71,15 +70,15 @@ the parts that decide behaviour.
 
 ## What stands between here and an alpha
 
-### 1. The module path cannot be imported — mechanical, do it first
+### 1. ~~The module path cannot be imported~~ — done
 
-`go.mod` reads `module sterna`. Nothing outside this checkout can import the
-packages that exist specifically to be imported. `go.mod` already documents
-the one-step fix:
+`go.mod` read `module sterna`, so nothing outside this checkout could import
+the packages that exist specifically to be imported. It is now
+`github.com/joltcan/sterna`, matching the repository, and `wire` and `phy` can
+be referenced by the independent implementations they are a commitment to.
 
-```bash
-go mod edit -module github.com/<owner>/sterna && grep -rl '"sterna/' --include='*.go' . | xargs sed -i '' 's|"sterna/|"github.com/<owner>/sterna/|g'
-```
+The rename touched 74 files and no behaviour; `make check` and `go test -race`
+are green across it.
 
 ### 2. `SPEC.md` is unwritten — the largest real gap
 

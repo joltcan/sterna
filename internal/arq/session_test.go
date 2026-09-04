@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // channel is a shared half-duplex medium joining two stations in memory.

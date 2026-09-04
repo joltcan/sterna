@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/path"
-	"sterna/internal/probe"
-	"sterna/phy"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/wire"
 )
 
 // probeStation is an endpoint that also takes measurements and walks a mode

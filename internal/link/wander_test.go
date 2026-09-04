@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/wire"
 )
 
 // T9. The clock failure class at its worst shape. T8 pins the two static

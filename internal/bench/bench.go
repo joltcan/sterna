@@ -22,7 +22,7 @@ import (
 	"sort"
 	"time"
 
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 )
 
 // MinRealTimeFactor is the demodulation headroom below which a mode is treated

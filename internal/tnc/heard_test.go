@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // Ages, not timestamps: the dialect has no date vocabulary, and an age is

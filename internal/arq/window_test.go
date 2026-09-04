@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // countingEndpoint is an endpoint that also implements SendBatch, so a test can

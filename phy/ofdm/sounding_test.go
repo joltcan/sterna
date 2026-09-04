@@ -3,8 +3,8 @@ package ofdm
 import (
 	"testing"
 
-	"sterna/channel"
-	"sterna/phy"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/phy"
 )
 
 // The sounding replaces four independently-mutable accessors with one atomic

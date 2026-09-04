@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // A client for sterna's own host interface.

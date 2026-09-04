@@ -3,9 +3,9 @@ package path
 import (
 	"testing"
 
-	"sterna/channel"
-	"sterna/phy"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // The acceptance tests of the design's §10, driven from channel.Config — the

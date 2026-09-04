@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // DataPort is the default and has to stay the default, in the constructor as

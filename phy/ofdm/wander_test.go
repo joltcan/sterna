@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // Real capture chains do not deliver a constant clock ratio. Measured on a

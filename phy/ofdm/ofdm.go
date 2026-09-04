@@ -29,7 +29,7 @@ package ofdm
 // mixer to introduce error.
 
 import (
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 
 	"errors"
 	"math"

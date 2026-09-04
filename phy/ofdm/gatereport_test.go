@@ -6,7 +6,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // What the gate counters have to mean, because a diagnostic that is merely

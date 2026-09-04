@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // longFrames configures a station for the frames the bench actually moves:

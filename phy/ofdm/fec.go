@@ -1,6 +1,6 @@
 package ofdm
 
-import "sterna/phy"
+import "github.com/joltcan/sterna/phy"
 
 // Block-structured FEC for the sterna OFDM prototype.
 //

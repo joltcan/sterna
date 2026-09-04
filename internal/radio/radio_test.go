@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"sterna/phy"
-	"sterna/phy/fsk"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/fsk"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // recordingDevice and recordingKeyer let a test assert what the radio did to the

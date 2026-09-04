@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/path"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/wire"
 )
 
 // PathSource is the receiver-side instrument behind SN, BITRATE and PATH: a

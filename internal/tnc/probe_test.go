@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/path"
-	"sterna/internal/probe"
-	"sterna/phy"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/phy"
 )
 
 // probeResult builds the event the link layer emits after a completed probe.

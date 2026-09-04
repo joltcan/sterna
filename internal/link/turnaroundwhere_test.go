@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // Where does the 1.48 s go?

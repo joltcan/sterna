@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/internal/probe"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/probe"
 )
 
 // fakeSession records what the host interface asks of the link layer. The point

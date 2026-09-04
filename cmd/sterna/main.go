@@ -27,19 +27,19 @@ import (
 
 	"encoding/json"
 
-	"sterna/internal/arq"
-	"sterna/internal/audio"
-	"sterna/internal/bench"
-	"sterna/internal/path"
-	"sterna/internal/probe"
-	"sterna/internal/ptt"
-	"sterna/internal/radio"
-	"sterna/internal/rig"
-	"sterna/internal/tnc"
-	"sterna/phy"
-	"sterna/phy/fsk"
-	"sterna/phy/ofdm"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/bench"
+	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/internal/ptt"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/internal/rig"
+	"github.com/joltcan/sterna/internal/tnc"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/fsk"
+	"github.com/joltcan/sterna/phy/ofdm"
+	"github.com/joltcan/sterna/wire"
 )
 
 // command is one subcommand. The table is the single source of truth: the

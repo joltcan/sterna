@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"sterna/internal/path"
+	"github.com/joltcan/sterna/internal/path"
 )
 
 // The state no other diagnostic can describe: the gate firing and nothing

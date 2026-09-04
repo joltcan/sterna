@@ -31,8 +31,8 @@ import (
 	"sync"
 	"time"
 
-	"sterna/internal/probe"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/probe"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Transceiver is the frame service this layer runs over.

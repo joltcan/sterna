@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // The responder is the hazard in this exchange, not the caller.

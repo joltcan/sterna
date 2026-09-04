@@ -30,7 +30,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/internal/rig"
+	"github.com/joltcan/sterna/internal/rig"
 )
 
 // Keyer keys and unkeys a transmitter.

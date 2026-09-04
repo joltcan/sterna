@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/arq"
-	"sterna/wire"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/wire"
 )
 
 // The mode session tests use unless they are about long frames. Short frames

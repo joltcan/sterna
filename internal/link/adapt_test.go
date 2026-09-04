@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"sterna/channel"
-	"sterna/internal/arq"
-	"sterna/internal/radio"
-	"sterna/phy/ofdm"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/radio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // Measuring rate control, rather than asserting that it exists.

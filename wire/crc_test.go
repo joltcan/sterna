@@ -4,8 +4,8 @@ import (
 	"math/rand"
 	"testing"
 
-	"sterna/phy"
-	"sterna/wire"
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/wire"
 )
 
 // wire.CRC16 exists, as its own comment says, "so that an independent

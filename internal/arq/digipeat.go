@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Forwarding frames on behalf of other stations.

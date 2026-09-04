@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/internal/path"
+	"github.com/joltcan/sterna/internal/path"
 )
 
 // fakePath stands in for the radio's measurement side. age is how old the

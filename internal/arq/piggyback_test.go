@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Every session frame has always carried a cumulative acknowledgement, and

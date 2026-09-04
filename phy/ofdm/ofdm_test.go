@@ -6,8 +6,8 @@ import (
 	"math/rand"
 	"testing"
 
-	"sterna/channel"
-	"sterna/phy"
+	"github.com/joltcan/sterna/channel"
+	"github.com/joltcan/sterna/phy"
 )
 
 func payload(n int, seed int64) []byte {

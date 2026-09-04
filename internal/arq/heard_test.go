@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // The registry's whole contract in one place: first and last heard survive

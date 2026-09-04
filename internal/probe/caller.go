@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"sterna/wire"
+	"github.com/joltcan/sterna/wire"
 )
 
 // The caller is rate-limited too, and for a different reason than the

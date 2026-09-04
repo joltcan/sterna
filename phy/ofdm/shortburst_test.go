@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"sterna/channel"
+	"github.com/joltcan/sterna/channel"
 )
 
 // On the bench pair, an acknowledgement-sized frame is lost a large fraction of

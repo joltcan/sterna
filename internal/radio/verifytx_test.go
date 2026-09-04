@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"sterna/phy"
+	"github.com/joltcan/sterna/phy"
 	"testing"
 	"time"
 )

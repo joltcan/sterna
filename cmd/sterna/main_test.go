@@ -6,12 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sterna/phy"
-	"sterna/phy/fsk"
-	"sterna/phy/ofdm"
-	"sterna/wire"
 	"strings"
 	"testing"
+
+	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/fsk"
+	"github.com/joltcan/sterna/phy/ofdm"
+	"github.com/joltcan/sterna/wire"
 )
 
 // Every command must be reachable and described. The table makes drift
