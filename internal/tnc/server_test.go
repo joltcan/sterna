@@ -231,13 +231,37 @@ func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, p
 
 func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource, mycall string) int {
 	t.Helper()
-	// Find a free port pair by binding and releasing.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// Find a free port PAIR by binding and releasing both.
+	//
+	// This used to bind only the command port and assume the data port at
+	// port+1 was free too, which under `go test ./...` it often is not: the
+	// kernel hands out ephemeral ports consecutively, so two packages'
+	// servers starting together get N and N+1, and one server's data port is
+	// the other's command port. The loser's Run returned "address already in
+	// use", the error was discarded, and the test sat in dialCmd watching
+	// connections be refused until its budget ran out -- reporting "server
+	// did not start" without saying why. Diagnosed 2026-09-04 after raising
+	// the budget failed to help, which is the tell: a listener that is going
+	// to bind binds, and fifteen seconds of "connection refused" is not
+	// slowness.
+	port := 0
+	for attempt := 0; ; attempt++ {
+		cmdLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := cmdLn.Addr().(*net.TCPAddr).Port
+		dataLn, derr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
+		cmdLn.Close()
+		if derr == nil {
+			dataLn.Close()
+			port = p
+			break
+		}
+		if attempt == 20 {
+			t.Fatalf("no free port pair after %d attempts: %v", attempt, derr)
+		}
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
 
 	cfg := DefaultConfig()
 	cfg.CommandPort, cfg.DataPort = port, port+1
@@ -251,7 +275,14 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = srv.Run(ctx) }()
+	// Run's error is reported, not discarded. A server that cannot bind is
+	// the single most likely reason a test here fails, and swallowing it
+	// turns a one-word diagnosis into a timeout that names the wrong thing.
+	go func() {
+		if err := srv.Run(ctx); err != nil && ctx.Err() == nil {
+			t.Errorf("tnc server stopped: %v", err)
+		}
+	}()
 
 	return port
 }
