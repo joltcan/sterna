@@ -1,0 +1,268 @@
+# Testing
+
+Five layers, each able to see something the one below it cannot, and each
+blind to something the one above it catches. The value of the arrangement is
+knowing which layer a failure belongs to before spending an evening in the
+wrong one.
+
+| layer | what it proves | what it cannot see |
+|---|---|---|
+| package tests | logic, encodings, refusals | anything about time or hardware |
+| `internal/link` | two full stations over a simulated cable, in real time | a real converter, a real radio |
+| `sterna eval` | the waveform against a deterministic channel, seed by seed | whatever the channel model does not model |
+| `contrib/*.sh` | two machines, two sound cards, real audio | a real transmitter and a real path |
+| on air | everything | nothing — but it is the slowest and least repeatable |
+
+The rule that governs all five is at the bottom of this document, under
+[The one rule](#the-one-rule). It has been paid for three times.
+
+## Running the suite
+
+```bash
+make check
+```
+
+gofmt, `go vet`, `go test ./...` — the same three checks `.githooks/pre-push`
+runs. The hook additionally refuses a commit with no `Signed-off-by`, so a
+clean `make check` is necessary for a push to succeed but not sufficient; see
+the DCO rules in `AI_POLICY.md`. Install the hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook deliberately runs only the fast checks. The race detector and the
+cross-build matrix belong in CI, where waiting a minute costs nothing and does
+not train you to reach for `--no-verify`.
+
+**Before handing work back, also run the race detector.** `internal/link` is
+where it earns its keep: that harness runs two complete stations concurrently,
+at real time, through the shipping code paths with no test fences around them.
+
+```bash
+go test -race ./...
+```
+
+**In a hurry**, `-short` skips the tests that build the binary or push minutes
+of audio through a demodulator:
+
+```bash
+go test -short ./...
+```
+
+Use it while iterating, never as the last word. Several of the things it skips
+— clock drift, turnaround, floor tracking — are precisely the ones that have
+gone wrong on real hardware.
+
+### Sweeps, off by default
+
+Some tests are parameter searches rather than assertions: they take minutes,
+print a table, and are read by a person. They are gated on an environment
+variable so a normal run never pays for them.
+
+| variable | what it sweeps |
+|---|---|
+| `STERNA_ADAPT_SWEEP` | rate adaptation across SNR, in `internal/link` |
+| `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
+| `STERNA_WHERE` | where the turnaround time is actually spent |
+| `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
+| `STERNA_MICWIDE` | the wide microphone profile |
+
+```bash
+STERNA_WHERE=1 go test ./internal/link/ -run Where -v
+```
+
+### CI
+
+`.github/workflows/ci.yml` is **manual-only** (`workflow_dispatch`) while the
+project is private, because the matrix bills macOS at ten times and Windows at
+twice the Linux rate and the free minutes are few. Dispatch it before a
+release, or when a change touches platform-specific code.
+
+It builds, vets and runs `go test -race` on Linux, macOS and Windows against
+both Go 1.23 (the floor in `go.mod`) and current, then cross-builds the five
+release targets with `CGO_ENABLED=0` — which is a project constraint rather
+than a convenience, since a static binary is what makes deploying to a
+Raspberry Pi a single file copy.
+
+## The waveform ratchet
+
+`sterna eval` measures the OFDM waveform against `channel`'s deterministic
+model and compares the result to a recorded baseline.
+
+```bash
+sterna eval                 # measure and print
+sterna eval -check          # fail if anything regressed against the baseline
+sterna eval -accept -note "what I was trying"   # record a new baseline
+```
+
+It is **a ratchet, not a target**. There is no fixed performance figure to hit
+— the waveform is expected to change — so the rule that can be enforced is the
+weaker and more useful one: nothing gets worse without somebody saying out
+loud that it should.
+
+Each point runs across several seeds (`-seeds`, default 5) and the **median**
+is compared, so seed noise cannot trip it. That design is a direct response to
+a day spent making changes on one measurement each, against a path whose
+run-to-run spread covered the entire range of results, and retracting several
+conclusions the same evening.
+
+`eval/baselines.json` is committed — it *is* the ratchet. `eval/results/` is
+gitignored: each run's output is an artefact, not a record.
+
+Deliberately offline. No sound card, no radio, no transmitter — this is the
+measurement an autonomous session may take on its own. The on-air ones are the
+maintainer's.
+
+## The simulated cable
+
+`internal/link` joins two complete stations — modem, radio, ARQ — with a
+simulated audio cable, in one process, at real time. It is the in-process
+descendant of `contrib/xfer-link.sh` and exists because the bench produced
+four classes of failure that were miserable to reproduce at a desk:
+
+1. **Acknowledgements lost at rapid turnaround** — audio recorded during our
+   own transmission delivered after unkey, into a freshly reset demodulator.
+2. **A silently dead transmit path** — the far station keys and "replies" and
+   nothing arrives. The datum is a capture level that never leaves the floor.
+3. **Zombie sessions** — carrier sense exhausted by local interference tears
+   the session down on one side only.
+4. **Long frames against real converter clocks** — the static offset and slow
+   wander measured on the bench pair.
+
+The cable paces itself against the wall clock, because every timer in `radio`
+and `arq` measures true airtime only if cable time is real time. Determinism
+is bought where it is cheap (seeded noise, per-chunk clock models) and fidelity
+where it is dear (real time, real concurrency).
+
+The cable is fully self-tested before any station touches it. Three multi-hour
+hunts in this project were harness faults rather than modem faults, and a
+harness that can lie is worse than no harness.
+
+`Cable.SaveEvidence(dir)` writes four WAVs — each end's transmit timeline and
+each end's capture — which is what splits a loss in two. A frame that decodes
+from the capture but was not delivered live indicts the capture path; one that
+does not decode indicts the waveform or the levels.
+
+## The bench: two machines, two sound cards
+
+Four scripts, in the order you should reach for them.
+
+**`contrib/linkcheck.sh` — first, always.** Five frames each way on the
+`fsk1200` bring-up waveform. That waveform has no mode ladder, no rate control
+and no ARQ, so a failure here is the audio path, the PTT wiring or the radios,
+and *cannot* be the protocol. It appends to `~/.sterna-linkcheck.tsv`, so
+"worse than yesterday" is a fact rather than an impression.
+
+Run it whenever a link misbehaves **before forming any theory about the
+modem**, before and after touching audio, PTT, levels or a radio's settings,
+and after any reboot — stored mixer state does not reliably come back the way
+it went down.
+
+**`contrib/bench-link.sh` — frame counting.** One station transmits N times,
+the other counts. Waits for conditions rather than sleeping for guesses, and
+refuses to print a number when a precondition fails.
+
+**`contrib/xfer-link.sh` — an actual session.** A frame count is not a
+session. A transfer adds rapid turnaround, where each station transmits, stops,
+and must decode the other's reply within an acknowledgement timeout. An
+800-byte file that moved 537 bytes and then dropped the link was invisible to a
+frame count, because every frame it *did* send arrived.
+
+Direction matters and is why the hosts are named separately: OFDM demodulation
+costs several times what `fsk1200` does, so the receiving station is the one
+that has to keep up. Run it both ways before concluding anything.
+
+**`contrib/link-asymmetry.sh` — both directions, interleaved.** A link drifts:
+radios warm, batteries sag, somebody walks between the antennas. Measuring A
+then B attributes that drift to the direction; measuring A B A B A B does not.
+It defaults to 20 frames per cell over three rounds and prints the per-round
+spread, so the reader can see the noise instead of taking a mean on trust.
+
+It exists because a sweep of transmit drive once read "−4 dB is best" from
+8/10 against 5/10, the setting was applied, the link collapsed to 0/10 — and
+the same setting scored 7/20 twenty minutes later. The variance between
+identical runs was as large as the effect being measured.
+
+## Recordings
+
+`sterna rx -record` writes what arrived, and a recording can be re-analysed
+indefinitely where a remembered impression cannot. The archive lives in
+`debug/`, which is **gitignored** — the files are megabytes each and are
+carried by hand.
+
+```bash
+sterna rx -waveform ofdm -mode QAM16-1/2 -profile dataport -audio wav -in debug/<file>.wav
+```
+
+**`-profile dataport` is not optional on these files, and omitting it fails
+silently.** They were captured on the dataport carrier profile; `sterna rx`
+defaults to `anyradio`, and the two do not interoperate at all — a receiver on
+the wrong profile cannot acquire the burst, let alone reach the header that
+would tell it so. Without the flag every one of these files reports **zero
+frames**, which looks exactly like a broken decoder. That cost a session on
+2026-08-27.
+
+Tests that read a capture skip when it is absent, so a fresh clone is green
+without the archive. See `debug/README.md` for what each file contains.
+
+## On the air
+
+[FIELD-TEST.md](FIELD-TEST.md) is the running order for a night with real
+radios: what to bring, what to record, and the preconditions that have each
+silently wasted an evening at least once — battery save, squelch, levels.
+
+Transmitting is a licensed activity. Every step there assumes an operator is
+present and responsible for what goes out.
+
+## The one rule
+
+**Never sleep for a guess. Wait for the condition.**
+
+Every false result this project has chased came from breaking it, and not one
+of them was a bug in the modem:
+
+- A fixed `timeout` on the receiver truncated long runs. The missing tail read
+  as lost frames and became a multi-day hunt for a "receiver degradation" bug
+  that did not exist.
+- Eight seconds of settle was not enough for the squelch to learn a noise
+  floor. It reports *still learning* until it has measured one and treats
+  unmeasured as busy — the safe direction — so the first transmission was
+  *delayed* by carrier sense, and a waveform that does 10/10 scored 4/5.
+- A receiver was stopped three seconds after the sender began, and a file
+  transfer still in progress was scored as a total failure.
+
+Four corollaries, each of which has bitten:
+
+1. **A frame costs its airtime as well as the gap.** Sixty frames at "1 s"
+   takes about 97 s, not 60.
+2. **Stop remote processes with `pkill -INT` and wait for them to exit**
+   before closing the ssh connection. Kill the ssh client first and the remote
+   dies on `SIGHUP` without running its shutdown — which is how a `-record`
+   WAV silently never gets written.
+3. **Beware `pkill -f <pattern>` matching the ssh command line that runs it.**
+   It kills itself, and the symptom is an empty result.
+4. **Check preconditions and fail loudly.** Both hosts reachable, the *same*
+   build at both ends — compared by checksum, because the version string
+   embeds a local-time mtime and two hosts in different timezones report
+   different versions for byte-identical files — and no stale `sterna` holding
+   the sound card. A plausible number from a broken setup costs more than an
+   error message.
+
+## What none of this covers
+
+Stated plainly, because a green suite that is silent about a real failure is
+worse than a red one.
+
+- **The channel model does not model what limits a real link.** The simulator
+  calls QAM16-3/4 perfect at 9 dB SNR; on air the same mode loses roughly one
+  frame in four at 25 dB, mode-independently. Noise, clock offset and
+  dispersion — everything `channel` does model — have been excluded by
+  measurement. `sterna eval` is green and says nothing about this. See
+  [ALPHA-READINESS.md](ALPHA-READINESS.md).
+- **`internal/audio` is 17 % covered** and will stay that way. It is
+  overwhelmingly ALSA ioctls, CoreAudio and winmm — code that cannot execute
+  without the hardware it drives. What is testable there (the WAV backend,
+  device-name matching, the recorder) is tested.
+- **No test keys a transmitter.** Everything above the bench scripts is
+  simulated, and the bench rig is two sound cards joined by audio cable.

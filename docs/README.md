@@ -11,7 +11,12 @@ Documents that ship with the code and describe what it does:
   conformance suite.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
-- `TESTING.md` — bench and on-air procedures. Not written yet.
+- [TESTING.md](TESTING.md) — the five layers of test, which one a failure
+  belongs to, and the rule that governs all of them.
+- [FIELD-TEST.md](FIELD-TEST.md) — the running order for a night on the air
+  with real radios.
+- [DEAD-ENDS.md](DEAD-ENDS.md) — things tried and rejected, with the numbers,
+  so they are not tried again.
 - [ALPHA-READINESS.md](ALPHA-READINESS.md) — what exists, what is measured,
   and what stands between here and a first release. A snapshot with the
   commands to retake it.

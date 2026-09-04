@@ -144,7 +144,7 @@ func TestCFOIgnoresRampDownIntoSilence(t *testing.T) {
 func TestBenchCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-longframe-undecodable-session.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("bench capture not present; see evidence/README.md")
+		t.Skip("bench capture not present; see debug/README.md")
 	}
 	if testing.Short() {
 		t.Skip("238 s of audio through the demodulator")
@@ -219,7 +219,7 @@ func TestStaticClockOffsetBeyondTheAlias(t *testing.T) {
 func TestMacBookCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-macbook-1000ppm-session.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("capture not present; see evidence/README.md")
+		t.Skip("capture not present; see debug/README.md")
 	}
 	if testing.Short() {
 		t.Skip("233 s of audio through the demodulator")
@@ -291,7 +291,7 @@ func TestShortFrameSurvivesHostPacing(t *testing.T) {
 func TestAckSessionCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-ack-undecodable-session-20260807.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("capture not present; see evidence/README.md")
+		t.Skip("capture not present; see debug/README.md")
 	}
 	if testing.Short() {
 		t.Skip("212 s of audio through the demodulator")
