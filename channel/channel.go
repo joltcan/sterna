@@ -267,6 +267,45 @@ type Config struct {
 	PhaseNoiseDegRMS   float64
 	PhaseNoiseCornerHz float64
 
+	// ExcisionsPerMinute is how often the receiving host's capture chain loses
+	// a run of samples outright: the stream simply jumps, with no gap, no
+	// click and no level change to mark it. A USB audio buffer that was not
+	// collected in time is gone, and what follows is delivered as though it
+	// were contiguous.
+	//
+	// This is not a dropout and must not be confused with one. A dropout
+	// leaves silence, which a receiver can see; an excision leaves nothing at
+	// all, and every sample after it is early by the excised amount. Every
+	// other timing impairment here is smooth by construction -- ClockPPM is a
+	// constant ratio, FreqDriftHzPerSec a ramp, PhaseNoiseDegRMS a filtered
+	// wander -- so none of them can express a step, and a receiver that tracks
+	// timing with any smooth model cannot follow one.
+	//
+	// Measured, not invented. A 238 s bench capture
+	// (debug/ofdm-longframe-undecodable-session.wav) carries 24 data-frame
+	// transmissions, of which 5 contain a seamless excision of 240 to 340
+	// samples. Read as a uniform rate over the transmitting time that is
+	// roughly 5 per minute of audio, and it predicts the 5-in-24 hit rate that
+	// was actually observed.
+	//
+	// It is the impairment whose signature matches the one failure this
+	// project could not explain: frames lost at high signal-to-noise,
+	// all-or-nothing, and at the SAME rate in every mode. BPSK-1/2 dies as
+	// often as QAM16-3/4, which no signal-to-noise phenomenon does and which
+	// therefore no amount of stepping down the rate ladder can fix.
+	//
+	// Applied last, after ClockPPM, because it belongs to the host collecting
+	// from the converter rather than to the path or to the converter itself.
+	ExcisionsPerMinute float64
+
+	// ExcisionSamples is how many samples one excision removes. The measured
+	// range is 240 to 340; a fixed length is enough because the damage is
+	// insensitive to it. Sweeping 60, 120, 240, 300 and 340 samples through a
+	// burst at 25 dB SNR loses the frame from every position but the last
+	// tenth, identically, at every length from 120 up. What matters is that
+	// the step happens at all, not how big it is.
+	ExcisionSamples int
+
 	// Seed makes a run reproducible. A failure that cannot be reproduced
 	// cannot be fixed, so every result should carry the seed that produced it.
 	Seed int64
@@ -294,6 +333,7 @@ type Channel struct {
 	fadePhase float64
 	elapsed   float64 // seconds, for drift
 	burstLeft int
+	exciseNow int // samples still to be swallowed, carried across chunks
 
 	// One transformer per user, built on first use. They were a single
 	// shared field, and with both impairments configured each chunk ran two
@@ -415,6 +455,11 @@ func (c *Channel) Apply(in []int16) []int16 {
 	}
 	if c.cfg.ClockPPM != 0 {
 		work = c.res.process(work, 1.0+c.cfg.ClockPPM/1e6)
+	}
+	// Last, and after the clock: the host loses what the converter already
+	// delivered. See ExcisionsPerMinute.
+	if c.cfg.ExcisionsPerMinute > 0 && c.cfg.ExcisionSamples > 0 {
+		work = c.applyExcisions(work)
 	}
 
 	out := make([]int16, len(work))

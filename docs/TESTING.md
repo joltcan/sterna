@@ -254,11 +254,13 @@ Four corollaries, each of which has bitten:
 Stated plainly, because a green suite that is silent about a real failure is
 worse than a red one.
 
-- **The channel model does not model what limits a real link.** The simulator
-  calls QAM16-3/4 perfect at 9 dB SNR; on air the same mode loses roughly one
-  frame in four at 25 dB, mode-independently. Noise, clock offset and
-  dispersion — everything `channel` does model — have been excluded by
-  measurement. `sterna eval` is green and says nothing about this. See
+- **The channel model does not yet reproduce what limits a real link.** The
+  simulator calls QAM16-3/4 perfect at 9 dB SNR; on air the same mode loses
+  roughly one frame in four at 25 dB, mode-independently. One missing
+  impairment has since been found and modelled — a seamless sample excision,
+  `channel.ExcisionsPerMinute` — and it has exactly the right signature, but
+  at the rate so far measured it predicts a few per cent rather than 25.
+  `sterna eval` is green and still says nothing about this. See
   [ALPHA-READINESS.md](ALPHA-READINESS.md).
 - **`internal/audio` is 17 % covered** and will stay that way. It is
   overwhelmingly ALSA ioctls, CoreAudio and winmm — code that cannot execute

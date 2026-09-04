@@ -126,10 +126,48 @@ offset, dispersion) has been excluded by measurement.
 
 **The eval ratchet is green and says nothing about the failure that actually
 limits a real link.** That is worth stating plainly before a release whose
-headline is a working modem. The way in is to drive the simulator with
-impairments derived from a real capture until it reproduces 75 % at 25 dB;
-whatever must be added to `channel/` to make that happen is the missing
-physics.
+headline is a working modem.
+
+#### One impairment found, and it is not yet enough
+
+`channel` had no way to express a **seamless sample excision** — the capture
+chain losing a run of samples outright, with no gap, no click and no level
+change, so that everything after it is early by that much. Every timing knob
+in the package is smooth by construction (a constant ratio, a ramp, a filtered
+wander), so no combination of them could produce a step.
+
+It is measured, not hypothesised. A 238 s bench capture carries 24 data-frame
+transmissions of which **5 contain an excision of 240 to 340 samples**. And its
+signature is exactly the missing one — spliced into a burst at 25 dB SNR, it
+destroys the frame from almost any position, and it costs **every mode the
+same**: BPSK-1/2 and QAM16-3/4 both survive 1 position in 6. No
+signal-to-noise phenomenon does that, which is why stepping down the rate
+ladder never helped.
+
+`channel.ExcisionsPerMinute` and `ExcisionSamples` now model it, and
+`phy/ofdm/excision_test.go` pins the signature.
+
+**It does not yet account for the magnitude, and saying so matters.** At the
+rate that one capture measured — about 5 per minute of audio — the predicted
+loss is:
+
+| | burst | predicted loss |
+|---|---|---|
+| QAM16-3/4, 60-byte payload (what the asymmetry runs used) | 0.20 s | **1.7 %** |
+| QAM16-3/4, full payload | 1.07 s | 8.6 % |
+| BPSK-1/2, 60-byte payload | 0.68 s | 5.5 % |
+
+Against roughly 25 % observed. So excisions are either far more frequent on
+the current rig than on the machine that capture came from, or they are one
+contributor among several.
+
+**The next step is now a measurement rather than a search.** Record a capture
+on the current rig with `-record` and count excisions in it; the rate is then a
+number rather than an inference, and the model above turns it directly into a
+predicted loss that can be compared with the observed one. Note that the
+excisions in question are *not* the overruns the ALSA backend already logs as
+`capture overrun` — those are reported, and these left no trace at all, which
+is precisely why they went unmodelled for so long.
 
 ### 4. Smaller, known, and deliberate
 
