@@ -143,3 +143,31 @@ func TestDeafWatchNamesAThinGateMargin(t *testing.T) {
 			"send the operator the other way: %q", m)
 	}
 }
+
+// A route reaches the dialect in the form it specifies, and a typo in the
+// operator's comma list is a typo rather than a refused call.
+func TestSplitPath(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"sm2digi", []string{"SM2DIGI"}},
+		{"SM2DIGI,SM3RLY", []string{"SM2DIGI", "SM3RLY"}},
+		{" sm2digi , sm3rly ", []string{"SM2DIGI", "SM3RLY"}},
+		{"SM2DIGI,", []string{"SM2DIGI"}},
+		{",,", nil},
+	} {
+		got := splitPath(tc.in)
+		if len(got) != len(tc.want) {
+			t.Errorf("%q -> %v, want %v", tc.in, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%q -> %v, want %v", tc.in, got, tc.want)
+				break
+			}
+		}
+	}
+}

@@ -37,6 +37,10 @@ func cmdConnect(args []string) error {
 	port := fs.Int("port", 8300, "command port; the data port is this plus one")
 	mycall := fs.String("mycall", "", "your callsign (required)")
 	target := fs.String("target", "", "callsign to call; leave empty to wait for a call instead")
+	via := fs.String("via", "",
+		"digipeater path to the target, comma separated, at most two hops "+
+			"(-via SM2DIGI). Each named station must be running with -digipeat "+
+			"or the call goes nowhere: nothing relays uninvited")
 	send := fs.String("send", "", "send this file once connected, then hang up")
 	recv := fs.String("recv", "", "write received data to this file instead of to the terminal")
 	wait := fs.Duration("wait", 5*time.Minute,
@@ -84,7 +88,11 @@ func cmdConnect(args []string) error {
 			fmt.Printf("Listening as %s. Waiting for a call — Ctrl-C to stop.\n",
 				strings.ToUpper(*mycall))
 		} else {
-			sess.send("CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target))
+			cmd := "CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target)
+			if hops := splitPath(*via); len(hops) > 0 {
+				cmd += " VIA " + strings.Join(hops, " ")
+			}
+			sess.send(cmd)
 			fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
 		}
 
@@ -534,4 +542,16 @@ func (c *chatLog) Close() {
 		c.line(c.theirs, text)
 	}
 	c.rest = nil
+}
+
+// splitPath turns a comma-separated route into the hops the dialect wants,
+// dropping empty entries so a trailing comma is a typo rather than a refusal.
+func splitPath(v string) []string {
+	var out []string
+	for _, h := range strings.Split(v, ",") {
+		if h = strings.ToUpper(strings.TrimSpace(h)); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
