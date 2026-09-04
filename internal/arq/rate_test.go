@@ -223,3 +223,61 @@ func TestNoAdaptationWithoutTheFlag(t *testing.T) {
 			st.downs, st.ups)
 	}
 }
+
+// A step down caused by silence must be cheap to undo; one caused by a rung
+// actually failing must not be.
+//
+// They are different evidence. A quality step-down happened because first-try
+// success fell below the crossover over a real sample: the rung was measured
+// and found wanting. A silence step-down happened because one transmission
+// drew no reply, which is equally consistent with our own acknowledgement
+// being the frame that went missing — and `silence` says so, offering "the
+// clean run brings the mode back" as the compensation.
+//
+// That compensation could not operate on the traffic sterna exists to carry.
+// Measured over real RF on 2026-09-04: a 5500-byte Winlink message with a
+// 5 KB attachment is about 19 frames at QAM16-1/2. It stepped down once on
+// silence, then ran 1.00/4 — flawless — and never reached the 16 clean frames
+// needed to climb back, finishing at 96 B/s where the same radios had done
+// 195 B/s one rung up minutes earlier. A clean run longer than the transfer
+// is not a compensation.
+func TestSilenceIsCheaperToUndoThanAMeasuredFailure(t *testing.T) {
+	// Silence: the rung was never judged, so rateMinSample clean frames earn
+	// the probe back.
+	st := testLadder()
+	r := newRater(st)
+	log := quietLog()
+	start := st.TxMode()
+	descend(r, log)
+	if st.TxMode() == start {
+		t.Fatalf("silence did not step down from %s", start)
+	}
+	for i := 0; i < rateMinSample/4; i++ {
+		r.observe(log, 4, 4)
+	}
+	if st.TxMode() != start {
+		t.Errorf("after %d clean frames the mode is %s, want %s back: a silence "+
+			"step-down said nothing about the rung and must be cheap to undo",
+			rateMinSample, st.TxMode(), start)
+	}
+
+	// A measured failure: the full clean run, because this rung really was
+	// found wanting and probing it again is a bet against evidence.
+	st2 := testLadder()
+	r2 := newRater(st2)
+	start2 := st2.TxMode()
+	r2.observe(log, 4, 4)
+	r2.observe(log, 4, 1) // 5 of 8 first-try: under the crossover
+	if st2.TxMode() == start2 {
+		t.Fatal("a measured failure did not step down")
+	}
+	stepped := st2.TxMode()
+	for i := 0; i < rateMinSample/4; i++ {
+		r2.observe(log, 4, 4)
+	}
+	if st2.TxMode() != stepped {
+		t.Errorf("a measured failure was undone after only %d clean frames "+
+			"(mode %s); it must earn the full run of %d",
+			rateMinSample, st2.TxMode(), rateProbeAfter)
+	}
+}

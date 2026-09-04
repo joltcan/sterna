@@ -43,6 +43,30 @@ const (
 	// rateProbeAfter is the clean run that earns an attempt at the next rung
 	// up, and the value the requirement returns to after a probe succeeds.
 	rateProbeAfter = 16
+	// rateProbeAfterSilence is the clean run that earns a probe when the step
+	// down was caused by silence rather than by a rung failing.
+	//
+	// The two are not the same evidence and must not cost the same to undo. A
+	// quality step-down happened because first-try success fell below
+	// rateStepDownBelow over a real sample: the rung was measured and found
+	// wanting. A silence step-down happened because one transmission drew no
+	// reply at all, which is equally consistent with our own acknowledgement
+	// being the frame that was lost -- the comment on `silence` says exactly
+	// that, and offers "the clean run brings the mode back" as the
+	// compensation.
+	//
+	// On a typical Winlink message that compensation cannot operate. Measured
+	// 2026-09-04 over real RF: a 5500-byte message with a 5 KB attachment is
+	// about 19 frames at QAM16-1/2. It stepped down once on silence, then ran
+	// 1.00/4 -- flawless -- and never accumulated the 16 clean frames needed
+	// to climb back, finishing at 96 B/s where the same radios had just done
+	// 195 B/s at the rung above. The clean run cannot bring the mode back
+	// inside a transfer shorter than the clean run.
+	//
+	// rateMinSample is the number this controller already treats as "enough
+	// to judge a rung", so it is the honest floor: enough evidence to probe,
+	// and no more than the design already demands elsewhere.
+	rateProbeAfterSilence = rateMinSample
 	// rateProbeCap bounds the exponential backoff of failed probes, so a
 	// long session on a stable channel still re-probes occasionally rather
 	// than never.
@@ -316,6 +340,11 @@ func (r *rater) silence(log *slog.Logger) {
 		log.Info("rate control: no reply, stepping down", "mode", r.st.TxMode())
 	}
 	r.probing = false
+	// Silence said nothing about this rung, so make it cheap to undo. A
+	// quality step-down keeps the full clean run, and a probe that then fails
+	// still doubles its way back up to rateProbeCap, so a channel genuinely
+	// sitting under a boundary is not probed forever.
+	r.need = rateProbeAfterSilence
 	r.reset()
 }
 
