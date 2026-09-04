@@ -206,6 +206,40 @@ frames**, which looks exactly like a broken decoder. That cost a session on
 Tests that read a capture skip when it is absent, so a fresh clone is green
 without the archive. See `debug/README.md` for what each file contains.
 
+## Measuring what the capture chain loses
+
+The sound card can take samples away, and the two ways it does so need
+different instruments.
+
+**Reported overruns** the modem already counts. On a station running as a
+service:
+
+```bash
+sudo journalctl -u sterna --since "-7 days" --no-pager | grep -c "capture overrun"
+```
+
+That is only meaningful against the time the receiver was actually listening,
+so count the frames over the same window and take the span between the first
+and the last:
+
+```bash
+sudo journalctl -u sterna --since "-7 days" --no-pager | grep -c "frame received"
+```
+
+Measured this way on the bench station, seven minutes of continuous reception
+delivered 61 frames against 4 overruns — 0.57 per minute.
+
+**Unreported excisions** no log can see: the capture chain seamlessly loses a
+run of samples, and what follows arrives early with nothing to mark the join.
+They have to be found in the audio, from a `-record` capture. A 238 s bench
+recording was measured to hold 5 of them, of 240 to 340 samples, across 24
+transmissions.
+
+Both are modelled by `channel.ExcisionsPerMinute` and `ExcisionSamples`, which
+convert a measured rate directly into an expected frame loss. The impairment
+is worth knowing about because its signature is unique: it costs **every mode
+the same**, so unlike anything noise does, rate control cannot answer it.
+
 ## On the air
 
 [FIELD-TEST.md](FIELD-TEST.md) is the running order for a night with real

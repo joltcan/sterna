@@ -161,13 +161,36 @@ Against roughly 25 % observed. So excisions are either far more frequent on
 the current rig than on the machine that capture came from, or they are one
 contributor among several.
 
-**The next step is now a measurement rather than a search.** Record a capture
-on the current rig with `-record` and count excisions in it; the rate is then a
-number rather than an inference, and the model above turns it directly into a
-predicted loss that can be compared with the observed one. Note that the
-excisions in question are *not* the overruns the ALSA backend already logs as
-`capture overrun` — those are reported, and these left no trace at all, which
-is precisely why they went unmodelled for so long.
+Two distinct things can remove samples, and they must not be conflated:
+
+- **Reported overruns.** The ALSA backend already logs these
+  (`capture overrun … overruns_this_run=N`, an `EPIPE` from the kernel).
+- **Unreported excisions.** What the capture actually showed. No log line, no
+  gap, no level change — which is precisely why they went unmodelled.
+
+**The reported half has now been measured on the current rig and it is not the
+answer.** Seven minutes of continuous reception on the live station
+(2026-09-03, 21:58:31–22:05:32) delivered 61 frames against **4 logged
+overruns** — 0.57 per minute, an order of magnitude *below* the ~5 per minute
+read off the older capture. Even assuming every one destroyed a frame, that
+caps their contribution at 4 in 65, about 6 %, and the model's expectation for
+bursts of that length is nearer 1 %.
+
+So reported overruns are excluded, and the residual is either the unreported
+kind or a different mechanism entirely.
+
+**The remaining step is a measurement rather than a search:** take a `-record`
+capture on the current rig and count *unreported* excisions in it — the log
+cannot see them, so they have to be found in the audio. The rate then becomes a
+number, and `ExcisionsPerMinute` turns it straight into a predicted loss to set
+against the observed one.
+
+One consistency check already points the right way. That same window logged
+**one** undecodable frame against 61 delivered. A frame that fails acquisition
+is never seen at all and never counted, whereas one damaged after acquisition
+is logged — so a near-zero undecodable count alongside heavy loss says the
+frames are being lost *before* acquisition, which is exactly what a timing step
+in the preamble does.
 
 ### 4. Smaller, known, and deliberate
 
