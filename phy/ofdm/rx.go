@@ -305,11 +305,24 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			break
 		}
 		if at := r.regionAt; at != r.lastBurstAt {
-			// One region, one burst. A pending region re-offered as it grows
-			// is the same burst, and counting each retry turned the gate's
-			// deafness diagnostic into a decode-attempt counter — thirty
-			// seconds of hiss read as 150 bursts where the old gate, which
-			// never decoded pending regions, correctly reported none.
+			// A pending region re-offered as it grows is the same burst.
+			// Counting each retry turned the gate's deafness diagnostic into
+			// a decode-attempt counter — thirty seconds of hiss read as 150
+			// bursts where the old gate, which never decoded pending
+			// regions, correctly reported none.
+			//
+			// This is NOT "one region, one burst", and it never was, on
+			// either decoder: the anchor is the region's energy start as
+			// seen from r.done, and consuming a decoded frame moves r.done,
+			// so a fused batch counts once per frame. Measured on a
+			// synthetic four-frame QAM16-3/4 group: 5ecb747 counts 4,
+			// streaming counts 5. What the anchor fixes is the RETRY
+			// inflation, which was unbounded; the per-frame count is
+			// pre-existing and bounded by the batch. Anchoring instead to
+			// the previous offer's absolute end would make this read one per
+			// transmission, but that redefines a diagnostic built after a
+			// real deafness incident and is deliberately left to the
+			// maintainer.
 			r.bursts++
 			r.lastBurstAt = at
 		}
@@ -1293,7 +1306,23 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		r.hdr++
 		return nil
 	}
-	r.hdr++
+	// A pending scan is speculative. It runs on the settled prefix of a burst
+	// that is still arriving, so a payload failure there means "not yet",
+	// not "the payload was corrupt" — and the frame is retried, and normally
+	// decodes, when the rest of it turns up. Counting its header would make
+	// a healthy receiver report the one signature Undecoded exists to name:
+	// headers decoding while payloads do not, which is the mic-path failure.
+	//
+	// Measured on the six recorded on-air captures, HEAD against 5ecb747:
+	// every single unit of Undecoded's increase was one of these speculative
+	// attempts (2, 2 and 3 across the three sessions that moved), while the
+	// settled-region count was identical to the old decoder's on every
+	// capture. So the header is counted below, when the frame decodes, and
+	// judging a real failure is left to the settled pass — which sees the
+	// same audio and is the pass that has the whole frame.
+	if !r.pendingScan {
+		r.hdr++
+	}
 	// Where this frame's audio ends, region-relative: sync, two references,
 	// the header, then nsym data symbols. Read by decodeBurst only when the
 	// decode below succeeds, so the scan can advance frame by frame through
@@ -1517,6 +1546,12 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		return nil
 	}
 	r.frames++
+	if r.pendingScan {
+		// Deferred from the header check above: a speculative attempt that
+		// actually produced a frame must count its header too, or Undecoded
+		// (hdr - frames) goes negative.
+		r.hdr++
+	}
 	snd.Stage = phy.StagePayload
 	return payload[:length]
 }

@@ -229,7 +229,9 @@ func TestAnEndlessBurstStaysAffordable(t *testing.T) {
 	}
 	rate := float64(secs) / time.Since(start).Seconds()
 
-	if rate < 8 {
+	// Only the cost half is meaningless under the race detector; the burst
+	// counter below is exact and is checked either way.
+	if rate < 8 && !raceEnabled {
 		t.Errorf("%d s of an endless burst decoded at only %.1fx real time; "+
 			"the scan is growing with the burst instead of covering only "+
 			"audio it has not seen", secs, rate)
@@ -239,4 +241,100 @@ func TestAnEndlessBurstStaysAffordable(t *testing.T) {
 			"growing region are the same burst, and the counter has to stay "+
 			"a deafness diagnostic rather than an attempt tally", n)
 	}
+}
+
+// The diagnostic must not fire on speculation.
+//
+// A pending scan runs on the settled prefix of a burst that is still
+// arriving. A payload failure there means "not yet" — the region will be
+// scanned again, with different bounds, and the frame normally decodes. But
+// the header was counted the moment it decoded, so a frame that succeeded on
+// the second look had its header counted twice against one frame, and
+// Undecoded (hdr - frames) reported the one signature it exists to name:
+// headers decoding while payloads do not, which is the mic-path failure.
+// A healthy receiver accusing its own audio chain.
+//
+// Found by replaying the six recorded on-air captures against 5ecb747. Frame
+// yield was identical on every one and the payloads byte-identical, and
+// Undecoded still rose — 0->2, 2->5, 5->7 — with every unit of the increase
+// a speculative attempt and the settled-region count unchanged.
+//
+// The reproduction needs two things the clean bench does not have, which is
+// why the first version of this test passed against the unfixed decoder:
+// the bench hosts' ~1000 ppm capture pacing, so a frame's decode depends on
+// which bounds it is tried with, and a short chunk landing just past the end
+// of the transmission, which is what makes the second look differ from the
+// first. Both are ordinary on air. Holds from 25 dB SNR down to 7.
+func TestASpeculativeAttemptIsNotAnUndecodedFrame(t *testing.T) {
+	w, err := NewWaveformProfile("QPSK-1/2", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, want, ends := streamPaced(t, w, 2, 50, 300, -1000)
+	// A short chunk ending just past the last frame: the capture path
+	// delivering a partial read at the moment the transmitter stops.
+	cut := ends[len(ends)-1] + symLen/4
+
+	rx := w.NewRx()
+	var got [][]byte
+	for lo := 0; lo < cut; lo += 4800 {
+		got = append(got, rx.Process(full[lo:min(lo+4800, cut)])...)
+	}
+	for lo := cut; lo < len(full); lo += 4800 {
+		got = append(got, rx.Process(full[lo:min(lo+4800, len(full))])...)
+	}
+	if len(got) != 2 {
+		t.Fatalf("decoded %d of 2 frames; the construction no longer "+
+			"exercises the retry it was built for", len(got))
+	}
+	for i, p := range got {
+		if !bytes.Equal(p, want[i]) {
+			t.Fatalf("frame %d decoded wrong or out of order", i)
+		}
+	}
+	// Both frames decoded, so nothing failed. Anything here is speculation
+	// being counted as evidence.
+	if n := rx.Undecoded(); n != 0 {
+		t.Errorf("two frames decoded cleanly and Undecoded reports %d; a "+
+			"retry on a growing burst is being counted as a payload failure, "+
+			"which is the mic-path signature on a healthy receiver", n)
+	}
+}
+
+// streamPaced is streamOf with the capture-clock offset the bench hosts
+// actually impose (~1000 ppm; see the wander tests). The pacing is what
+// makes a frame's decode depend on the bounds it is tried with, and so is
+// what makes a retry differ from the attempt before it.
+func streamPaced(t *testing.T, w *Waveform, n, gapMs, trailMs int, ppm float64) ([]int16, [][]byte, []int) {
+	t.Helper()
+	rng := rand.New(rand.NewSource(9))
+	stream := make([]int16, 96000)
+	want := make([][]byte, n)
+	ends := make([]int, n)
+	for i := range want {
+		want[i] = bytes.Repeat([]byte{byte(0x41 + i)}, min(200, w.MaxPayload()))
+		pcm, err := w.Modulate(want[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream = append(stream, pcm...)
+		ends[i] = len(stream)
+		if i < n-1 {
+			var pk float64
+			for _, v := range pcm {
+				if a := float64(v); a > pk {
+					pk = a
+				}
+			}
+			gap := make([]int16, 48*gapMs)
+			for j := range gap {
+				gap[j] = int16(rng.NormFloat64() * pk / 8)
+			}
+			stream = append(stream, gap...)
+		}
+	}
+	stream = append(stream, make([]int16, 48*trailMs)...)
+	cfg := quietChannel()
+	cfg.ClockPPM = ppm
+	return channel.New(cfg, 48000).Apply(stream), want, ends
 }
