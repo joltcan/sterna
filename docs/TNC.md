@@ -270,10 +270,18 @@ hops, matching VARA FM's form. The path travels on every addressed frame of
 the session as a **critical** extension, and a call arriving at its
 destination is answered along the same route reversed.
 
-**What is not built yet is the relay**: no station in this build forwards
-frames on behalf of others. So a routed call is expressed correctly and goes
-nowhere until a digipeater exists to carry it — it fails as an unanswered
-call, not as a wrong one. See issue #7.
+**The relay exists and is off by default.** A station started with
+`-digipeat` forwards frames that name it as the next hop; one without it does
+not, however plainly it can hear them. That default is not timidity: a
+digipeater keys *its own operator's* transmitter to carry somebody else's
+contact, so carrier sense, the transmit guard and station identification all
+apply to a repeated frame exactly as they do to the station's own — and the
+operator is responsible for what it repeats.
+
+A frame heard twice is repeated once; the same frame at a different point in
+its route is a different transmission and is repeated again. A route this
+station cannot read is not repeated at all, because a relay that guesses at a
+route delivers a frame somewhere nobody chose.
 
 Two properties hold today and must survive whatever implements the relay:
 

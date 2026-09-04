@@ -167,6 +167,11 @@ type Config struct {
 	// per application — and route an inbound session by which one was called.
 	MyCall  string
 	Aliases []string
+	// Digipeat makes this station forward frames that name it as the next
+	// hop of a route. Off by default and deliberately so: repeating other
+	// people's traffic keys this operator's transmitter on their behalf, and
+	// a station does not start doing that because it was upgraded.
+	Digipeat bool
 	// IDInterval is the maximum gap between identification transmissions.
 	// Licences commonly require identification at least every ten minutes; the
 	// default leaves margin. It cannot be disabled.
@@ -288,6 +293,10 @@ type Session struct {
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
 	lastIDAt   time.Time
+	// relayed remembers what this station has repeated, so a frame heard
+	// twice is put on the air once. Its own lock: relaying runs on the
+	// receive path and must not queue behind session state.
+	relayed relayMemo
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
@@ -1582,6 +1591,13 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		return
 	}
 	s.noteHeard(f)
+	// Before the addressed-to-me test, and that ordering is the point: a
+	// frame being relayed is addressed to somebody else, which is exactly
+	// what makes it this station's business to carry.
+	if s.relay(ctx, f) {
+		s.emit(Event{Kind: EventBusy, Busy: true})
+		return
+	}
 	if !s.forMe(f) {
 		// The most common way to see this is a callsign mismatch between the
 		// two stations' configurations, so name names.

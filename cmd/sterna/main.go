@@ -502,6 +502,13 @@ func cmdRun(args []string) error {
 	// anyone who learns the callsign; every other layer of the rate limit is
 	// worth less than the operator having chosen this one, and explicit opt-in
 	// costs one flag.
+	digipeat := fs.Bool("digipeat", false,
+		"relay frames that name this station as the next hop of a route. Off by "+
+			"default, and it is not a small switch: a digipeater keys YOUR "+
+			"transmitter to carry somebody else's contact, so your licence, your "+
+			"identification and your responsibility cover every frame it repeats. "+
+			"Carrier sense and the transmit guard apply unchanged, and the station "+
+			"identifies on its usual schedule whether the traffic is its own or not")
 	answerProbes := fs.Bool("answer-probes", false,
 		"answer path probes from other stations. This station will then transmit a "+
 			"measurement, unattended, to any station that names it — rate limited, but "+
@@ -582,6 +589,7 @@ func cmdRun(args []string) error {
 	}
 	lcfg.Adapt = *adapt
 	lcfg.AnswerProbes = *answerProbes
+	lcfg.Digipeat = *digipeat
 	lcfg.ProbeBudget = *probeBudget
 	if lcfg.MaxPayload < 1 {
 		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
@@ -635,7 +643,7 @@ func cmdRun(args []string) error {
 	}
 
 	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen,
-		"answer_probes", *answerProbes)
+		"answer_probes", *answerProbes, "digipeat", *digipeat)
 	if *answerProbes {
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
 			"station that names it, at most one answer per interval",
