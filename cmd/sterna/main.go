@@ -825,10 +825,19 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// rather than one.
 			peak := r.PeakLevel()
 			fields := []any{"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak))}
+			gateMargin := math.NaN()
 			if bursts, floor, learned, ok := r.GateState(); ok {
 				fields = append(fields, "bursts", bursts)
 				if learned {
 					fields = append(fields, "gate_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)))
+					// How far the loudest thing heard sits above the level at
+					// which the gate calls a block signal. This is the number
+					// that decides whether a transmission is gated as ONE
+					// region or shredded, and it was invisible until
+					// 2026-09-04, when a two-decibel margin fragmented every
+					// frame on a link whose levels and SNR both looked fine.
+					gateMargin = dbfs(peak) - (dbfs(floor) + ofdm.BurstThresholdDB)
+					fields = append(fields, "above_gate", fmt.Sprintf("%.1f dB", gateMargin))
 				} else {
 					fields = append(fields, "gate_floor", "unlearned")
 				}
@@ -839,7 +848,7 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// as infinite headroom at the exact moment a station is being
 			// accused of having none.
 			if bursts, _, _, ok := r.GateState(); ok {
-				if msg := deaf.observe(bursts, frames, dbfs(peak)); msg != "" {
+				if msg := deaf.observe(bursts, frames, dbfs(peak), gateMargin); msg != "" {
 					logger.Warn(msg, "bursts", bursts,
 						"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
 				}
@@ -867,6 +876,17 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 // arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
 // overloaded, which was visible in two numbers it was already printing and
 // which nothing joined up.
+// gateMarginFloorDB is the margin over the burst gate under which a
+// transmission is at risk of being gated in fragments rather than whole.
+//
+// Not a tuned number: the gate's threshold sits BurstThresholdDB over the
+// measured floor, and an OFDM burst's own envelope varies by several dB
+// within a frame, so a margin smaller than that variation lets ordinary
+// modulation take blocks below the line. Ten decibels is comfortably clear of
+// it and still reachable on a quiet channel. The failure it names was
+// measured at 2 dB.
+const gateMarginFloorDB = 10.0
+
 type deafWatch struct {
 	lastBursts int
 	runs       int
@@ -881,7 +901,9 @@ type deafWatch struct {
 // is a burst of noise, a door closing, another mode on the channel -- all
 // ordinary. A run of them is the middle deafness mode the gate documents:
 // regions gated, acquisition finding nothing.
-func (d *deafWatch) observe(bursts, frames int, peakDBFS float64) string {
+// gateMarginDB is how far the loudest thing heard sits above the burst gate's
+// own threshold, or NaN when the floor is not yet learned.
+func (d *deafWatch) observe(bursts, frames int, peakDBFS, gateMarginDB float64) string {
 	switch {
 	case frames > 0:
 		// Anything decoded means the receiver is not deaf. Reset, and allow
@@ -895,6 +917,19 @@ func (d *deafWatch) observe(bursts, frames int, peakDBFS float64) string {
 		return ""
 	}
 	d.said = true
+	// A thin gate margin is checked before overload, because it explains the
+	// same symptom and is the one an operator can act on with more certainty:
+	// a signal that only just clears the threshold has its mask flicker on
+	// ordinary envelope variation, so a frame is gated as fragments and
+	// acquisition never sees a whole one. Measured 2026-09-04 at 2 dB of
+	// margin: a 1.576 s frame came apart into 0.374 s pieces.
+	if gateMarginDB == gateMarginDB && gateMarginDB < gateMarginFloorDB {
+		return fmt.Sprintf("gating energy and decoding none of it, and the signal clears "+
+			"the burst gate by only %.1f dB. That close to the threshold the gate "+
+			"fragments a transmission instead of passing it whole, and acquisition "+
+			"never sees a complete frame. Raise receive gain, or the far station's "+
+			"transmit level, until this reads %.0f dB or more", gateMarginDB, gateMarginFloorDB)
+	}
 	if headroom := -peakDBFS; headroom < path.CrestGuardDB {
 		// Loud AND deaf. An overloaded input intermodulates and acquisition
 		// fails outright rather than degrading, so this is worth saying

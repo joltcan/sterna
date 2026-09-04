@@ -42,6 +42,19 @@ var rxDebug = false
 // the burst to be loud.
 const burstThreshold = 20.0
 
+// BurstThresholdDB is burstThreshold expressed in dB, for callers that want
+// to report how much margin a signal has over the gate.
+//
+// The margin is the number that decides whether a transmission is gated as
+// ONE region or shredded into fragments, and until 2026-09-04 nothing printed
+// it. A signal sitting 2 dB over the threshold has its mask flicker on
+// ordinary envelope variation: measured at the gate's own 5.3 ms resolution,
+// a 1.576 s frame came apart into runs of 0.374 s, and acquisition failed on
+// every one of them because the frame was never whole in any region. Loud
+// signal, gate firing, nothing decoded, zero Undecoded — and the cause was a
+// two-decibel margin nobody could see.
+const BurstThresholdDB = 13.0
+
 // nvFloor is the smallest noise variance any estimator here will report, which
 // caps a reported SNR at 60 dB. Nothing on air is that quiet; the floor exists
 // because the simulator's noiseless wire really does leave a residual of zero,
