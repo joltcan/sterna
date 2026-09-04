@@ -474,9 +474,14 @@ func (a *Accumulator) Report(catalogue []Profile) Report {
 // one who acts, and by a second attempt being cheap.
 //
 // The second result is false when the sounding carries nothing to analyse.
-func ProbeReport(s phy.Sounding, catalogue []Profile) (Report, bool) {
+// inputPeak is the measuring station's own converter level, normalised to
+// full scale, or zero when it did not say — a PONG from a station that does
+// not carry the field, or one that could not measure it. Zero keeps the
+// headroom check silent, which is the honest reading of silence.
+func ProbeReport(s phy.Sounding, catalogue []Profile, inputPeak float64) (Report, bool) {
 	a := NewAccumulator()
 	a.Add(s)
+	a.NoteInputPeak(inputPeak)
 	if a.Frames() == 0 {
 		return Report{}, false
 	}

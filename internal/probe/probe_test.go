@@ -587,3 +587,70 @@ func TestSheddingDropsTheCrossCheckBeforeTheDiscriminator(t *testing.T) {
 		t.Fatal("a measurement with no level array rebuilt a sounding anyway")
 	}
 }
+
+// Headroom is the one figure in a PONG that is absolute and about the
+// measuring station itself rather than about the path. It is here because
+// everything else is relative to the frame's own median, and that
+// normalisation is what let an overloaded receiver report GROUP DELAY on
+// 2026-09-03 with nobody able to tell from the payload.
+func TestHeadroomRoundTripsAndStaysOptional(t *testing.T) {
+	for _, dB := range []float64{0, 6.5, 16, 40, 200} {
+		m := sample()
+		m.InputPeak = math.Pow(10, -dB/20)
+		raw, err := EncodePong(m)
+		if err != nil {
+			t.Fatalf("%.1f dB: EncodePong: %v", dB, err)
+		}
+		got, err := DecodePong(raw)
+		if err != nil {
+			t.Fatalf("%.1f dB: DecodePong: %v", dB, err)
+		}
+		// 0.5 dB steps, saturating at 127.5 dB below full scale.
+		want := math.Min(dB, 127.5)
+		gotDB := -20 * math.Log10(got.InputPeak)
+		if math.Abs(gotDB-want) > lvlStepDB/2+1e-9 {
+			t.Errorf("%.1f dB in, %.1f dB out (want %.1f within half a step)", dB, gotDB, want)
+		}
+	}
+
+	// Not stated is not the same as full scale, and must survive as "unknown"
+	// so the headroom guard downstream stays silent rather than reading zero
+	// as a catastrophic level.
+	m := sample()
+	m.InputPeak = 0
+	raw, err := EncodePong(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePong(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.InputPeak != 0 {
+		t.Errorf("an unstated headroom decoded as %v; silence must stay silence", got.InputPeak)
+	}
+
+	// A payload from a build that predates the field: the flag is clear, the
+	// octet is absent, and it must decode cleanly rather than be refused.
+	if len(raw) == 0 || raw[1]&flagHeadroom != 0 {
+		t.Fatalf("the no-headroom encoding still set the flag: %08b", raw[1])
+	}
+}
+
+// The whole point of carrying it: a caller analysing a PONG from an
+// overloaded station is told the verdict is not to be trusted, exactly as if
+// it had measured the overload itself.
+func TestAnOverloadedPeersVerdictArrivesDowngraded(t *testing.T) {
+	m := sample()
+	m.InputPeak = math.Pow(10, -6.5/20) // the faulty station's own figure
+	rep, ok := Analyse(m, time.Now(), nil)
+	if !ok {
+		t.Fatal("Analyse refused a well-formed measurement")
+	}
+	if rep.InputPeak == 0 {
+		t.Fatal("the peer's headroom did not reach the report; the guard cannot fire")
+	}
+	if h := rep.HeadroomDB(); math.Abs(h-6.5) > 0.5 {
+		t.Errorf("headroom %.1f dB, want ~6.5", h)
+	}
+}

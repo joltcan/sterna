@@ -35,6 +35,18 @@ func Render(rep Report, from string, age time.Duration) string {
 		fmt.Fprintf(&b, "  SNR %.1f dB in-band / %.1f dB wideband\n",
 			rep.SNRdB, rep.SNRdB-rep.WidebandGapDB)
 	}
+	// The measuring station's own headroom, printed whenever it is known.
+	// It is the one figure here that is about the receiver rather than the
+	// path, and it is what separates "your radio is at fault" from "your gain
+	// is too high" -- a distinction that cost an evening on 2026-09-03
+	// because the number existed and was never shown next to the verdict.
+	if h := rep.HeadroomDB(); h > 0 {
+		note := ""
+		if h < CrestGuardDB {
+			note = fmt.Sprintf("  — under the waveform's %.0f dB crest factor, so its input may be overloaded", CrestGuardDB)
+		}
+		fmt.Fprintf(&b, "  measured with %.1f dB of converter headroom%s\n", h, note)
+	}
 	if rep.Excluded > 0 {
 		fmt.Fprintf(&b, "  %d of %d soundings failed the validity gates and are not in the shape\n",
 			rep.Excluded, rep.Window+rep.Excluded)

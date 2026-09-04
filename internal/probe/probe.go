@@ -54,8 +54,13 @@ const (
 	// reading a stale measurement as current is exactly the bug class the
 	// staleness discipline exists to remove.
 	flagStale uint8 = 1 << 4
+	// flagHeadroom: one octet stating how far the measuring station's own
+	// converter stayed below full scale. Optional because a station may not
+	// know it, and because every build before this one did not send it — a
+	// receiver that does not set the bit is not broken, it is older.
+	flagHeadroom uint8 = 1 << 5
 
-	knownPongFlags = flagHeaderOnly | flagLevels | flagBlockMap | flagWantReport
+	knownPongFlags = flagHeaderOnly | flagLevels | flagBlockMap | flagWantReport | flagHeadroom
 )
 
 // PING flag bits, octet 1 (§6.4).
@@ -176,6 +181,19 @@ type Measurement struct {
 	// Blocks is the FEC block map: free, present on frames whose payload died,
 	// and a ~31-bin pass/fail spectrum. A cross-check, never a substitute.
 	Blocks phy.BlockStatus
+
+	// InputPeak is the measuring station's own converter level over the
+	// frame, normalised to full scale. Zero means it did not say.
+	//
+	// It is the only absolute figure here besides SNR, and it is here because
+	// every other number in this payload is relative to the frame's own
+	// median — the normalisation that makes a window comparable across modes
+	// is exactly the one that hides an overloaded front end. Without it a
+	// caller can be told GROUP DELAY by a station whose real problem is that
+	// its receive gain is ten decibels too high, which is what happened on
+	// 2026-09-03. Quantised to headroom in 0.5 dB steps, saturating at
+	// 127.5 dB below full scale.
+	InputPeak float64
 }
 
 // Carriers reports how many carriers a geometry covers.
@@ -284,6 +302,9 @@ func EncodePong(m Measurement) ([]byte, error) {
 	if m.WantReport {
 		flags |= flagWantReport
 	}
+	if m.InputPeak > 0 {
+		flags |= flagHeadroom
+	}
 
 	out := make([]byte, fixedLen, fixedLen+(n+1)/2+PilotCount(n)+1+maxBlocks/8)
 	out[0] = Version
@@ -324,6 +345,21 @@ func EncodePong(m Measurement) ([]byte, error) {
 
 	for _, v := range m.PilotLevelDB {
 		out = append(out, quantS8(v, lvlStepDB))
+	}
+
+	if m.InputPeak > 0 {
+		// Headroom, not level: the number is positive, larger is safer, and
+		// it saturates gracefully at the quiet end where precision does not
+		// matter. A level would need a sign for the one direction that never
+		// occurs.
+		h := -20 * math.Log10(m.InputPeak)
+		if h < 0 {
+			h = 0 // at or over full scale; there is no headroom to state
+		}
+		if h > 127.5 {
+			h = 127.5
+		}
+		out = append(out, uint8(math.Round(h/lvlStepDB)))
 	}
 
 	if m.Blocks.Total > 0 {
@@ -435,6 +471,18 @@ func DecodePong(b []byte) (Measurement, error) {
 			m.PilotLevelDB[i] = float64(int8(rest[i])) * lvlStepDB
 		}
 		rest = rest[np:]
+	}
+
+	if flags&flagHeadroom != 0 {
+		if len(rest) < 1 {
+			return Measurement{}, fmt.Errorf("%w: headroom flagged and absent", ErrPayload)
+		}
+		// Headroom in 0.5 dB steps, back to a normalised level. Zero octets
+		// mean "at full scale", which is a real reading and not an absent
+		// one, so it is stored as 1.0 rather than as the zero that means
+		// nothing was said.
+		m.InputPeak = math.Pow(10, -float64(rest[0])*lvlStepDB/20)
+		rest = rest[1:]
 	}
 
 	if flags&flagBlockMap != 0 {
@@ -707,7 +755,7 @@ func Analyse(m Measurement, at time.Time, catalogue []path.Profile) (path.Report
 	if !ok {
 		return path.Report{}, false
 	}
-	return path.ProbeReport(snd, catalogue)
+	return path.ProbeReport(snd, catalogue, m.InputPeak)
 }
 
 // ProfileName is this station's own name for a geometry, or "" when nothing in

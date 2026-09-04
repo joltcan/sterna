@@ -461,7 +461,16 @@ func (r *Radio) ProbeMeasurement() (probe.Measurement, bool) {
 	if !ok {
 		return probe.Measurement{}, false
 	}
-	return probe.Measure(snd)
+	m, ok := probe.Measure(snd)
+	if !ok {
+		return probe.Measurement{}, false
+	}
+	// State our own headroom alongside what we heard. Without it the far end
+	// can be handed a shaped verdict produced by our overloaded input and has
+	// no way to know — every other figure in the payload is relative to the
+	// frame's own median, which is exactly what hides overload.
+	m.InputPeak = r.peekPeak()
+	return m, true
 }
 
 // Profiles is the catalogue a probe result is analysed against — the same
