@@ -755,7 +755,18 @@ func Analyse(m Measurement, at time.Time, catalogue []path.Profile) (path.Report
 	if !ok {
 		return path.Report{}, false
 	}
-	return path.ProbeReport(snd, catalogue, m.InputPeak)
+	rep, ok := path.ProbeReport(snd, catalogue, m.InputPeak)
+	if !ok {
+		return path.Report{}, false
+	}
+	// No profile name ever travels on the wire — the geometry does, so a
+	// station running a layout this build has never heard of is still
+	// readable. But the renderer prints the name, and an empty one reads as a
+	// blank where an operator expects "anyradio". Resolve it locally, from
+	// numbers, which is what ProfileName is for; unknown geometries stay
+	// empty and that is the honest answer.
+	rep.ProfName = ProfileName(m.CarLo, m.CarHi, catalogue)
+	return rep, true
 }
 
 // ProfileName is this station's own name for a geometry, or "" when nothing in
