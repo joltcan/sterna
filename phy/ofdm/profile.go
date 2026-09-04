@@ -37,6 +37,7 @@ package ofdm
 import (
 	"math"
 	"math/cmplx"
+	"strconv"
 	"strings"
 )
 
@@ -215,6 +216,27 @@ func newProfile(name string, carLo, carHi int, bandwidth string) *Profile {
 	if (n-1)%pilotStride != 0 {
 		panic("ofdm: profile " + name + ": (nCar-1) must be a multiple of pilotStride, " +
 			"or the top carrier is a pilot next to another pilot")
+	}
+	// The header must fit. It is QPSK on every carrier, so a profile supplies
+	// 2*nCar cells for the 2*(16+16+tail) coded bits of headerSymbol, and
+	// narrower profiles wrap: bits[i] = coded[i%len(coded)]. Wrapping is
+	// deliberate and adds margin when there is room to spare, but when there
+	// is not it TRUNCATES, and the bits that fall off the end are the last of
+	// the CRC.
+	//
+	// The failure is silent and total. Such a profile modulates correctly,
+	// transmits correctly, and cannot be decoded by anything -- including
+	// another station running the same profile, and including itself in a
+	// loopback. Measured on a clean simulated channel at 30 dB: 36 carriers
+	// decode 5 of 5, 29 carriers decode 0 of 5, at every carLo tried.
+	//
+	// The tail bits may be lost, because they are known zeros. Everything
+	// before them may not.
+	if minCells := 2 * (16 + 16); 2*n < minCells {
+		panic("ofdm: profile " + name + ": too few carriers to carry the header; " +
+			"2*nCar must be at least " + strconv.Itoa(minCells) + " so the header's CRC is not " +
+			"truncated away, and a profile that cannot carry its own header is undecodable " +
+			"by every receiver including one running the same profile")
 	}
 	p := &Profile{
 		name:       name,
