@@ -251,14 +251,17 @@ either something ahead of each real burst is being gated (a squelch opening, a
 PTT transient — which would be sterna's bug rather than the radio's), or the
 receiver simply gated noise while it ran on past the transmissions.
 
-**No profile in the catalogue fits the usable band.** Bins 24..57 (1125–2672
-Hz) would need `(nCar-1) % 7 == 0` for pilot congruence and gives 34 carriers
-(33 % 7 = 5). The near misses are bins 29..57 (29 carriers, cutting more than
-necessary) and 24..59 (36 carriers, but 2672 Hz already reads marginal so
-pushing the top to 2766 is unlikely to help). This is a carrier-plan decision:
-nothing about a profile is negotiated, both ends must be configured out of
-band, and a plan fitted to one radio pair would sit badly with "no
-organisation-specific behaviour in the product".
+**No profile in the catalogue fits the usable band, and none can.** Bins
+24..57 (1125–2672 Hz) is 34 carriers, and a profile needs **at least 36** to
+carry its own header — a minimum discovered by building one that did not and
+watching it score 0 of 60 on the air with a healthy signal, then 0 of 5 on a
+clean simulated channel. `newProfile` now refuses such a geometry rather than
+letting it reach a transmitter. Every option therefore spends carriers above
+2672 Hz, which already reads marginal at −3.5/−4.2 dB; bins 24..59 is the
+least bad. This is a carrier-plan decision: nothing about a profile is
+negotiated, both ends must be configured out of band, and a plan fitted to one
+radio pair would sit badly with "no organisation-specific behaviour in the
+product". **The group-delay theory consequently remains untested.**
 
 One consistency check already points the right way. That same window logged
 **one** undecodable frame against 61 delivered. A frame that fails acquisition
