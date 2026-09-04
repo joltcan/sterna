@@ -145,6 +145,11 @@ type Event struct {
 	// The host interface reports the two callsigns in call order, so getting
 	// this wrong makes clients misroute the session.
 	Inbound bool
+	// Via names the digipeaters this session runs through, in the order a
+	// frame from us traverses them, or nil for a direct session. The host
+	// interface reports it in CONNECTED, because a client that cannot see the
+	// route cannot tell an operator which path their contact actually took.
+	Via []string
 	// CalledAs names which of our callsigns the peer used, for hosts that route
 	// an inbound session to an application by that name.
 	CalledAs string
@@ -395,6 +400,16 @@ var criticalExtensionsImplemented = map[uint8]bool{
 // reversePath turns an inbound route into the one an answer travels. The hops
 // are walked back in the opposite order, starting again at the beginning:
 // A -> D1 -> D2 -> B becomes B -> D2 -> D1 -> A.
+// route names this session's digipeaters, or nil when it is direct.
+func (s *Session) route() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.path.Hops) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.path.Hops...)
+}
+
 func reversePath(p wire.Path) wire.Path {
 	out := wire.Path{Hops: make([]string, 0, len(p.Hops))}
 	for i := len(p.Hops) - 1; i >= 0; i-- {
@@ -732,7 +747,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
 		s.setState(StateConnected, dst)
-		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall()})
+		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
 		return nil
 	}
 	s.setState(StateIdle, "")
@@ -1804,7 +1819,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		}
 		s.setState(StateConnected, f.Src)
 		_ = s.identify(ctx)
-		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true, CalledAs: called})
+		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
+			CalledAs: called, Via: s.route()})
 
 	case wire.TypeData:
 		if s.State() != StateConnected {

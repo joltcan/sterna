@@ -1069,14 +1069,23 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				// first, the called station second. Clients decide whether a
 				// session is theirs by matching their own callsign against a
 				// specific position, so this order is load-bearing.
+				// A routed session says so: CONNECTED src dst VIA d1 [d2] BW,
+				// which is VARA FM's own form. A client that cannot see the
+				// route cannot tell its operator which path the contact
+				// actually took, and "we got through" is a different fact
+				// from "we got through via the hilltop".
+				via := ""
+				if len(ev.Via) > 0 {
+					via = " VIA " + strings.Join(ev.Via, " ")
+				}
 				if ev.Inbound {
 					called := ev.CalledAs
 					if called == "" {
 						called = me
 					}
-					s.reply(fmt.Sprintf("CONNECTED %s %s %s", ev.Peer, called, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", ev.Peer, called, via, bw))
 				} else {
-					s.reply(fmt.Sprintf("CONNECTED %s %s %s", me, ev.Peer, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", me, ev.Peer, via, bw))
 				}
 			case arq.EventDisconnected:
 				s.reply("DISCONNECTED")

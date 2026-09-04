@@ -774,3 +774,38 @@ func TestConnectRefusesUnusablePaths(t *testing.T) {
 		})
 	}
 }
+
+// A routed session says so, in VARA FM's own form:
+// CONNECTED src dst VIA d1 [d2] BW.
+//
+// A client that cannot see the route cannot tell its operator which path the
+// contact actually took, and "we got through" is a different fact from "we got
+// through via the hilltop". It also matters for the log: a contact worked
+// through a relay is not evidence that the two stations can hear each other.
+func TestConnectedNamesTheRoute(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ",
+		Inbound: false, Via: []string{"SM2DIGI"}}
+	expect(t, r, "CONNECTED SM0ABC SM0XYZ VIA SM2DIGI "+bwNarrow)
+
+	// Two hops, and the bandwidth token stays last where the dialect puts it:
+	// a client splitting on whitespace reads it by position.
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ",
+		Inbound: false, Via: []string{"SM2DIGI", "SM3RLY"}}
+	expect(t, r, "CONNECTED SM0ABC SM0XYZ VIA SM2DIGI SM3RLY "+bwNarrow)
+
+	// Inbound, where the callsigns are in call order: caller first.
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ",
+		Inbound: true, CalledAs: "SM0ABC", Via: []string{"SM2DIGI"}}
+	expect(t, r, "CONNECTED SM0XYZ SM0ABC VIA SM2DIGI "+bwNarrow)
+
+	// And a direct session is unchanged: no VIA, nothing extra to parse.
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
+}
