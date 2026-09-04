@@ -189,10 +189,61 @@ capture picked through by hand — it is a grep over ordinary operation, and
 `ExcisionsPerMinute` turns it straight into a predicted loss to set against the
 observed one. The procedure is in [TESTING.md](TESTING.md).
 
-Its one blind spot is the case that matters most: an excision landing in the
-preamble produces no frame at all, so there is nothing to report against. That
-is consistent with the check below, and it means a low `timing_step` count
-alongside heavy loss is evidence *for* excisions rather than against them.
+Its one blind spot is that an excision landing in the preamble produces no
+frame to report against.
+
+#### The instrument was used, and it refuted the hypothesis
+
+An interleaved on-air run (2026-09-04, both stations on one build) measured
+61 % and 48 % delivery at 24–27 dB SNR. Every frame that arrived reported a
+healthy `timing_step` — the largest across both receivers was 1.6 samples,
+against the tens an excision produces. Zero overruns, zero undecodable frames.
+
+The refutation is quantitative rather than an absence of evidence. Excisions
+land uniformly in time and the preamble is roughly 40 % of these bursts, so
+killing ~40 % of frames by preamble hits implies ~60 % of excisions landing in
+payloads instead — where they would be plainly visible. **In 23 decoded
+frames, not one was.** Excisions are real, modelled, and rare; they are not
+this.
+
+#### What the loss actually is
+
+`Rx.Bursts` and `Rx.Undecoded` exist to separate the three ways a receiver can
+hear audio and produce nothing, and the run reads unambiguously:
+
+| instrument | reading | excludes |
+|---|---|---|
+| `above_gate` | 48.1 dB | level — the gate floor is −87 dBFS against a −26 dBFS signal |
+| `undecodable`, `blocks` | 0, `0 of 2 failed` | the payload — every frame that acquired decoded perfectly |
+| remainder | | **acquisition**: regions are gated and no header is found in them |
+
+And the modem diagnosed the path itself:
+
+```
+verdict: GROUP DELAY between 1031 and 1078 Hz.
+  Those carriers arrive at or above mid-band level and still do not
+  carry data. That is group delay past the cyclic prefix, not a level
+  problem. Turning gain down will not help; neither will turning it up.
+
+suggest: nothing — no catalogue profile avoids the failed carriers.
+  The usable run is 1125 to 2672 Hz; no profile the modem can build
+  fits inside it, and this report will not invent one.
+```
+
+The two lowest `anyradio` carriers arrive **+2.5 and +2.4 dB above mid-band**
+with MER of **−9.1 and −6.4 dB**: loud and unusable at once. This is
+`AnyRadio`'s own founding problem recurring one profile up — that profile
+exists because `DataPort`'s bottom carriers did exactly this. Bin 22 (1031 Hz)
+is a **pilot**, so the lowest pilot is the worst carrier on the path, which is
+a natural mechanism for a timing fit that fails at acquisition while decoded
+frames still look clean.
+
+Two leads follow, and the first is the more interesting: **20 transmissions
+produced 36 gated regions** on both receivers. If something ahead of each real
+burst — a squelch opening, a PTT transient — is being gated as a burst of its
+own, that is sterna's bug rather than the radio's. The second is that no
+profile in the catalogue fits the usable band, which is a carrier-plan decision
+for the maintainer and not one this document will make.
 
 One consistency check already points the right way. That same window logged
 **one** undecodable frame against 61 delivered. A frame that fails acquisition
