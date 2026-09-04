@@ -261,7 +261,15 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 // real client and would race with one for ownership of the command port.
 func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	// Generous on purpose. Three seconds was enough on an idle machine and
+	// not on a loaded one: under `go test -race ./...`, with phy/ofdm running
+	// its DSP suite alongside, this failed with "connection refused" while
+	// the listener was merely slow to bind, and passed 3/3 in isolation
+	// immediately after. A budget that assumes a quiet machine is the same
+	// fixed-timeout mistake CLAUDE.md's testing rules open by forbidding.
+	// Fifteen seconds still fails a listener that never binds at all, which
+	// is the only failure this actually guards.
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
@@ -560,7 +568,9 @@ func TestConnectViaIsRefusedRatherThanFlattened(t *testing.T) {
 	// weeks, which is exactly the failure mode of checking immediately.
 	send(t, c, "CONNECT SM0ABC SM0XYZ")
 	expect(t, r, "OK")
-	deadline := time.Now().Add(3 * time.Second)
+	// Same reasoning as dialCmd's budget above: this one already lost once on
+	// a slow CI runner, which is the comment directly overhead.
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		_, connects, _ := sess.snapshot()
 		if len(connects) == 1 && connects[0] == "SM0XYZ" {
