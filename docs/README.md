@@ -12,6 +12,9 @@ Documents that ship with the code and describe what it does:
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
 - `TESTING.md` — bench and on-air procedures. Not written yet.
+- [ALPHA-READINESS.md](ALPHA-READINESS.md) — what exists, what is measured,
+  and what stands between here and a first release. A snapshot with the
+  commands to retake it.
 
 ## What deliberately does not live here
 
