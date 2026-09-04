@@ -45,9 +45,16 @@ PROFILE=${PROFILE:-anyradio}
 DEV=${DEV:-plughw:CARD=AllInOneCable,DEV=0}
 PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
-# 400 printable bytes: a data-frame-sized payload rather than an ack-sized one,
-# because the two behave differently and the caller should say which is meant.
-TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 400))}
+# 60 printable bytes, which fits EVERY mode's payload -- BPSK-1/2 carries 64,
+# against QAM16-3/4's 448. A fixed payload is also what makes a comparison
+# across modes fair: same data, different modulation.
+#
+# The first version used 400 bytes and reported 0/40 at BPSK-1/2 while
+# QAM16-3/4 managed 75%, which reads as the robust mode being catastrophically
+# worse. It was not: every transmission failed to build, and the script threw
+# the transmitter's output away without looking. Override with TEXT= for a
+# full-size data frame on a mode that can carry one.
+TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 60))}
 
 die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
 
@@ -111,9 +118,19 @@ one_cell() {
   local tx=$1 rx=$2 log=$3
   local before after
   before=$(rx_count "$rx" "$log")
-  ssh "$tx" "timeout 300 $BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
-      -count $N -interval 1s -text '$TEXT' -in $DEV -out $DEV -ptt $PTT" \
-      >/dev/null 2>&1
+  # The transmitter's own count of what it put on the air, checked rather
+  # than assumed. A payload that does not fit the mode, a busy card or a
+  # keyer that will not open all report zero frames sent -- and a cell that
+  # silently transmitted nothing reads as a channel that heard nothing, which
+  # is the same number for the opposite reason.
+  local sent
+  sent=$(ssh "$tx" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
+      -count $N -interval 1s -text '$TEXT' -in $DEV -out $DEV -ptt $PTT 2>&1 \
+      | grep -c 'msg=sent'")
+  if [ "${sent:-0}" -ne "$N" ]; then
+    die "$tx put $sent of $N frames on the air at $MODE; the payload may not fit
+  the mode (BPSK-1/2 carries 64 bytes, QAM16-3/4 carries 448) or the card is busy"
+  fi
   after=$(rx_count "$rx" "$log")
   echo $((after - before))
 }
