@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#
+# Measure a link in BOTH directions, interleaved, with enough samples to mean
+# something.
+#
+# This exists because of an evening spent drawing conclusions from ten-frame
+# runs. On 2026-09-04 a sweep of transmit drive read "-4 dB is best" from 8/10
+# against 5/10, that setting was applied, and the link collapsed to 0/10 --
+# whereupon the same setting that had scored 8/10 scored 7/20 twenty minutes
+# later. The variance between identical runs was as large as the effect being
+# measured. Nothing was learnt except how to break a working link.
+#
+# Three rules follow, and this script is all three:
+#
+#   1. INTERLEAVE. A link drifts -- radios warm, batteries sag, somebody walks
+#      between the antennas. Measuring A then B attributes the drift to the
+#      direction. Measuring A B A B A B does not.
+#   2. ENOUGH SAMPLES. Ten frames cannot separate 60% from 80%. The default
+#      here is 20 frames per cell and three rounds, so each direction gets 60,
+#      and the per-round spread is printed so the reader can see the noise
+#      rather than take the mean on trust.
+#   3. WAIT FOR THE SQUELCH, NEVER SLEEP FOR IT. The gate reports "unlearned"
+#      until it has measured a noise floor and treats unmeasured as busy, so a
+#      station transmitted at too early is a station whose first frames are
+#      delayed by carrier sense. This waits for the condition.
+#
+# The receiving station is run with `-ptt none` so it CANNOT transmit. That
+# removes post-transmit deafness from the measurement entirely, which is worth
+# more than it costs: a direction that fails here fails without any turnaround
+# to blame.
+#
+# Usage:
+#   contrib/link-asymmetry.sh <host-A> <host-B> [frames] [rounds] [mode]
+#
+# Example:
+#   contrib/link-asymmetry.sh op@birch op@alder 20 3 QAM16-3/4
+set -uo pipefail
+
+A=${1:?station A, e.g. op@birch}
+B=${2:?station B, e.g. op@alder}
+N=${3:-20}
+ROUNDS=${4:-3}
+MODE=${5:-QAM16-3/4}
+PROFILE=${PROFILE:-anyradio}
+DEV=${DEV:-plughw:CARD=AllInOneCable,DEV=0}
+PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
+BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# 400 printable bytes: a data-frame-sized payload rather than an ack-sized one,
+# because the two behave differently and the caller should say which is meant.
+TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 400))}
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+
+for h in "$A" "$B"; do
+  ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
+  ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
+done
+# Same build at both ends or a difference between directions means nothing.
+va=$(ssh "$A" "$BIN version" | head -1)
+vb=$(ssh "$B" "$BIN version" | head -1)
+[ "$va" = "$vb" ] || die "different builds:
+  A: $va
+  B: $vb"
+for h in "$A" "$B"; do
+  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+    && die "$h already has sterna running; it holds the sound card"
+done
+echo "build: $va"
+echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds each way"
+echo
+
+# rx_start <host> <logfile> -- receive-only, then WAIT for a learned floor.
+rx_start() {
+  local h=$1 log=$2
+  ssh "$h" "setsid nohup $BIN rx -v -waveform ofdm -mode '$MODE' -profile $PROFILE \
+      -ptt none -in $DEV > $log 2>&1 < /dev/null & echo started" >/dev/null
+  ssh "$h" "for i in \$(seq 1 60); do
+              L=\$(grep 'msg=path' $log 2>/dev/null | tail -1)
+              case \"\$L\" in *unlearned*|'') ;; *) exit 0;; esac
+              sleep 2
+            done
+            exit 1" \
+    || die "$h never learned a noise floor; it will treat the channel as busy"
+}
+rx_count() { ssh "$1" "grep -c 'msg=frame ' $2 2>/dev/null || echo 0"; }
+# The loudest peak this receiver saw while frames were arriving, and its
+# median in-band SNR. Level and SNR together are what separate "too quiet"
+# from "overloaded" from "genuinely worse path": raising gain moves the peak
+# and leaves the SNR alone, so a direction that is down on SNR is not fixable
+# with a knob. Reported per cell because that is the pair of numbers this
+# script exists to put side by side.
+rx_quality() {
+  ssh "$1" "grep 'msg=path' $2 2>/dev/null | grep -o 'peak=\"[-0-9.]*' | tr -d 'peak=\"' | sort -n | tail -1 | tr -d '\n'
+            echo -n ' '
+            grep 'frame quality' $2 2>/dev/null | grep -o 'snr=\"[0-9.]*' | tr -d 'snr=\"' | sort -n | awk '{a[NR]=\$1} END{if(NR)printf \"%.1f\", a[int((NR+1)/2)]; else printf \"-\"}'"
+}
+rx_stop()  { ssh "$1" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
+
+# one_cell <tx-host> <rx-host> <rx-log> -- returns "decoded/N"
+one_cell() {
+  local tx=$1 rx=$2 log=$3
+  local before after
+  before=$(rx_count "$rx" "$log")
+  ssh "$tx" "timeout 300 $BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
+      -count $N -interval 1s -text '$TEXT' -in $DEV -out $DEV -ptt $PTT" \
+      >/dev/null 2>&1
+  after=$(rx_count "$rx" "$log")
+  echo $((after - before))
+}
+
+declare -a AB BA
+for r in $(seq 1 "$ROUNDS"); do
+  # A -> B
+  rx_stop "$B"; rx_start "$B" /tmp/asym-b.log
+  ab=$(one_cell "$A" "$B" /tmp/asym-b.log)
+  qab=$(rx_quality "$B" /tmp/asym-b.log)
+  rx_stop "$B"
+  # B -> A
+  rx_stop "$A"; rx_start "$A" /tmp/asym-a.log
+  ba=$(one_cell "$B" "$A" /tmp/asym-a.log)
+  qba=$(rx_quality "$A" /tmp/asym-a.log)
+  rx_stop "$A"
+  AB+=("$ab"); BA+=("$ba")
+  printf 'round %d:  A->B %2d/%d [peak %s dBFS, SNR %s dB]   B->A %2d/%d [peak %s dBFS, SNR %s dB]\n' \
+    "$r" "$ab" "$N" ${qab:-? ?} "$ba" "$N" ${qba:-? ?}
+done
+
+sum() { local t=0; for v in "$@"; do t=$((t+v)); done; echo "$t"; }
+tot=$((N * ROUNDS))
+sab=$(sum "${AB[@]}"); sba=$(sum "${BA[@]}")
+echo
+printf 'A -> B : %d/%d  (%d%%)   per round: %s\n' "$sab" "$tot" $((100*sab/tot)) "${AB[*]}"
+printf 'B -> A : %d/%d  (%d%%)   per round: %s\n' "$sba" "$tot" $((100*sba/tot)) "${BA[*]}"
+echo
+echo "Read the per-round figures before believing the totals. If the spread"
+echo "within one direction is as wide as the gap between directions, this run"
+echo "has not measured an asymmetry -- it has measured the noise, and the"
+echo "answer is more rounds rather than a conclusion."
