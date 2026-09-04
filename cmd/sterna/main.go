@@ -974,6 +974,10 @@ func soundingFields(n int, snd phy.Sounding) []any {
 		"n", n, "profile", snd.ProfName, "mode", snd.ModeName,
 		"snr", snr, "blocks", blocks,
 		"cfo", fmt.Sprintf("%+.1f Hz", snd.CFOHz),
+		// Always present rather than only when large, so that counting how
+		// often the capture chain lost samples is a grep over ordinary
+		// operation rather than a special measurement run.
+		"timing_step", fmt.Sprintf("%.1f samples", snd.TimingStepMax),
 	}
 }
 

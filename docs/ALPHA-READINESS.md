@@ -179,11 +179,19 @@ bursts of that length is nearer 1 %.
 So reported overruns are excluded, and the residual is either the unreported
 kind or a different mechanism entirely.
 
-**The remaining step is a measurement rather than a search:** take a `-record`
-capture on the current rig and count *unreported* excisions in it — the log
-cannot see them, so they have to be found in the audio. The rate then becomes a
-number, and `ExcisionsPerMinute` turns it straight into a predicted loss to set
-against the observed one.
+**The remaining step is a measurement rather than a search, and the
+instrument now exists.** The receiver reports the unreported kind itself: every
+frame's quality line carries `timing_step`, the largest jump in symbol timing
+the frame's own clock offset does not explain. A healthy capture reads 0.3
+samples; a chain that lost a run reads tens. So the rate no longer needs a
+capture picked through by hand — it is a grep over ordinary operation, and
+`ExcisionsPerMinute` turns it straight into a predicted loss to set against the
+observed one. The procedure is in [TESTING.md](TESTING.md).
+
+Its one blind spot is the case that matters most: an excision landing in the
+preamble produces no frame at all, so there is nothing to report against. That
+is consistent with the check below, and it means a low `timing_step` count
+alongside heavy loss is evidence *for* excisions rather than against them.
 
 One consistency check already points the right way. That same window logged
 **one** undecodable frame against 61 delivered. A frame that fails acquisition

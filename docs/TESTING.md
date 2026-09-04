@@ -229,16 +229,39 @@ sudo journalctl -u sterna --since "-7 days" --no-pager | grep -c "frame received
 Measured this way on the bench station, seven minutes of continuous reception
 delivered 61 frames against 4 overruns — 0.57 per minute.
 
-**Unreported excisions** no log can see: the capture chain seamlessly loses a
-run of samples, and what follows arrives early with nothing to mark the join.
-They have to be found in the audio, from a `-record` capture. A 238 s bench
-recording was measured to hold 5 of them, of 240 to 340 samples, across 24
+**Unreported excisions** the kernel never mentions: the capture chain
+seamlessly loses a run of samples, and what follows arrives early with nothing
+to mark the join. No gap, no click, no level change. A 238 s bench recording
+was measured to hold 5 of them, of 240 to 340 samples, across 24
 transmissions.
 
-Both are modelled by `channel.ExcisionsPerMinute` and `ExcisionSamples`, which
-convert a measured rate directly into an expected frame loss. The impairment
-is worth knowing about because its signature is unique: it costs **every mode
-the same**, so unlike anything noise does, rate control cannot answer it.
+They used to require picking through a capture. The receiver now reports them
+itself, on every frame, as `timing_step`:
+
+```bash
+sudo journalctl -u sterna --since "-7 days" --no-pager | grep -o 'timing_step="[0-9.]*' | cut -d'"' -f2 | sort -n | tail -5
+```
+
+A healthy capture reads **0.3 samples**. Anything in the tens means the chain
+lost a run of samples under that frame.
+
+Read the figure knowing what it is. Below about 50 samples it is a ruler —
+5, 20 and 50 spliced out come back as 4.9, 19.8 and 49.0 — and the frame still
+decodes every block. Above roughly 100 the per-symbol phase measurement wraps,
+so the figure saturates in the tens whatever the true size, and that is also
+where the frame stops decoding at all. **A large value means "samples were
+lost and this frame is gone", not "this many were lost".**
+
+The one thing it cannot see is an excision that lands in the preamble, because
+then there is no frame to report against — acquisition simply fails, silently.
+That is the direction to be suspicious in when frames go missing with nothing
+in the log at all.
+
+Both kinds are modelled by `channel.ExcisionsPerMinute` and
+`ExcisionSamples`, which turn a measured rate directly into an expected frame
+loss. The impairment is worth knowing about because its signature is unique:
+it costs **every mode the same**, so unlike anything noise does, rate control
+cannot answer it.
 
 ## On the air
 

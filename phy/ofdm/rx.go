@@ -127,15 +127,16 @@ type Rx struct {
 	// regionAt is the absolute energy start of the region nextBurst has just
 	// returned — the burst counter's identity, unaffected by scan-window
 	// clamping. See nextBurst.
-	regionAt  int64
-	ppm       float64
-	ppmCoarse float64
-	cfoHz     float64
-	blocks    BlockStatus
-	level     float64
-	frames    int
-	hdr       int // frames whose header decoded, whether or not the payload followed
-	bursts    int // energetic regions the gate handed to the demodulator
+	regionAt   int64
+	ppm        float64
+	ppmCoarse  float64
+	timingStep float64 // see phy.Sounding.TimingStepMax
+	cfoHz      float64
+	blocks     BlockStatus
+	level      float64
+	frames     int
+	hdr        int // frames whose header decoded, whether or not the payload followed
+	bursts     int // energetic regions the gate handed to the demodulator
 
 	// sounding is the whole-frame snapshot of the accessors above, emitted by
 	// value inside demod so that no caller can compose a report from fields of
@@ -585,6 +586,42 @@ const lineResidualLimit = 1.5
 // (smooth curves over roughly half a second and up), long enough that the
 // median still suppresses the ~1-sample noise of a single measurement.
 const medianTrackHalf = 8
+
+// timingStepMax reports the largest symbol-to-symbol timing change that the
+// frame's own clock offset does not account for, in samples. See
+// phy.Sounding.TimingStepMax for why it is published.
+//
+// The differences between consecutive timing measurements are, on a healthy
+// capture, all about the same: one sample clock running at a fixed ratio to
+// the other advances the timing by a constant per symbol. Their MEDIAN is that
+// constant, and it is a median rather than a mean so that the one step being
+// looked for cannot inflate the baseline it is being measured against. What
+// remains after subtracting it is measurement noise -- well under a sample --
+// except where the capture chain removed samples, which appears as a single
+// difference larger by the amount removed.
+//
+// Deliberately the maximum rather than a count: two excisions in one frame is
+// no worse than one, since either loses it, and the size is the datum that
+// says a step happened at all rather than the timing estimator being noisy.
+func timingStepMax(ty []float64) float64 {
+	// Two differences at minimum, or the median IS the single difference and
+	// the answer is trivially zero for any input.
+	if len(ty) < 4 {
+		return 0
+	}
+	d := make([]float64, len(ty)-1)
+	for i := range d {
+		d[i] = ty[i+1] - ty[i]
+	}
+	slope := medianOf(d)
+	worst := 0.0
+	for _, v := range d {
+		if a := math.Abs(v - slope); a > worst {
+			worst = a
+		}
+	}
+	return worst
+}
 
 // medianTrack is a running local median over the per-symbol timing
 // measurements: robust to the odd wild estimate, and able to bend where a
@@ -1452,6 +1489,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		}
 	}
 	r.ppm = -beta / symLen * 1e6
+	r.timingStep = timingStepMax(ty)
 
 	grid := make([]float64, nsym*per)
 	merNum := make([]float64, nCar)
@@ -1525,6 +1563,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		snd.SNRdB, snd.SNRValid = -10*math.Log10(linkNV), true
 	}
 	snd.ClockPPM = r.ppm
+	snd.TimingStepMax = r.timingStep
 
 	// --- descramble, deinterleave, decode blocks ---
 	descrambleLLR(grid, 0x7A5F)

@@ -114,6 +114,36 @@ type Sounding struct {
 	Blocks   BlockStatus // written before the all-blocks-verified gate
 	CFOHz    float64
 	ClockPPM float64
+
+	// TimingStepMax is the largest jump in symbol timing that the frame's own
+	// clock offset does not account for, in samples. It is how a receiver
+	// reports that the capture chain lost samples underneath it.
+	//
+	// A sound card that seamlessly drops a run of samples leaves no other
+	// trace: no gap, no click, no level change, and on Linux not necessarily
+	// even a kernel overrun. What it does leave is a step -- everything after
+	// the loss arrives early by exactly that much -- and symbol timing is the
+	// one measurement that sees it.
+	//
+	// A RULER BELOW ABOUT 50 SAMPLES AND A DETECTOR ABOVE IT. Measured by
+	// splicing known amounts out of a real burst: 5, 20 and 50 samples come
+	// back as 4.9, 19.8 and 49.0, and the frame decodes every block. From
+	// roughly 100 samples up the per-symbol phase measurement wraps -- it can
+	// only express a fraction of a symbol -- and the figure saturates in the
+	// tens whatever the true size, which is also where the frame stops
+	// decoding at all. So a large value means "the capture chain lost samples
+	// and this frame is gone", not "it lost exactly this many".
+	//
+	// Either way it is unmistakable: a healthy capture reads 0.3.
+	//
+	// It is worth publishing because the damage is invisible to every other
+	// quality figure. A step costs the frame outright and costs EVERY mode
+	// equally, so it shows up as loss that signal-to-noise does not explain
+	// and that stepping down the rate ladder does not fix -- which is a
+	// diagnosis an operator cannot otherwise reach.
+	//
+	// Zero when the frame has too few symbols to measure one.
+	TimingStepMax float64
 }
 
 // Sounder is an optional Receiver capability, discovered structurally so that
