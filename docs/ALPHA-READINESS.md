@@ -238,12 +238,27 @@ is a **pilot**, so the lowest pilot is the worst carrier on the path, which is
 a natural mechanism for a timing fit that fails at acquisition while decoded
 frames still look clean.
 
-Two leads follow, and the first is the more interesting: **20 transmissions
-produced 36 gated regions** on both receivers. If something ahead of each real
-burst — a squelch opening, a PTT transient — is being gated as a burst of its
-own, that is sterna's bug rather than the radio's. The second is that no
-profile in the catalogue fits the usable band, which is a carrier-plan decision
-for the maintainer and not one this document will make.
+Two leads follow.
+
+**20 transmissions produced 36 gated regions** on both receivers, and 2 of them
+before any frame arrived. Read this carefully before chasing it: `Rx.Process`
+documents that the counter is deliberately *not* one-per-transmission — its
+anchor is a region's energy start as seen from `r.done`, so a fused batch
+counts once per frame, and re-anchoring it to read one per transmission is
+"deliberately left to the maintainer". So 36 is not automatically evidence of
+spurious gating. What would settle it is a run that logs region boundaries:
+either something ahead of each real burst is being gated (a squelch opening, a
+PTT transient — which would be sterna's bug rather than the radio's), or the
+receiver simply gated noise while it ran on past the transmissions.
+
+**No profile in the catalogue fits the usable band.** Bins 24..57 (1125–2672
+Hz) would need `(nCar-1) % 7 == 0` for pilot congruence and gives 34 carriers
+(33 % 7 = 5). The near misses are bins 29..57 (29 carriers, cutting more than
+necessary) and 24..59 (36 carriers, but 2672 Hz already reads marginal so
+pushing the top to 2766 is unlikely to help). This is a carrier-plan decision:
+nothing about a profile is negotiated, both ends must be configured out of
+band, and a plan fitted to one radio pair would sit badly with "no
+organisation-specific behaviour in the product".
 
 One consistency check already points the right way. That same window logged
 **one** undecodable frame against 61 delivered. A frame that fails acquisition
