@@ -361,3 +361,38 @@ func TestTheRetiredFragmentBitIsStillCritical(t *testing.T) {
 		t.Fatalf("Encode emitted the retired fragment bit (%v); nothing may put on the air what every decoder refuses", err)
 	}
 }
+
+// IsBroadcast decides, in seven places across the tree, whether a destination
+// names one station or the channel. Every one of those callers reads it the
+// same way: a broadcast destination is never acknowledged, never retried, and
+// never accepted as this station's own callsign. It had no direct test.
+//
+// What is worth pinning is the normalisation, because the callers do not do
+// any of their own. `cq` arriving in lower case from a host command, or with
+// the trailing space a line-oriented protocol leaves behind, must still be
+// recognised — otherwise a session layer sets up an ARQ exchange against the
+// whole channel and waits for an acknowledgement that cannot come from
+// anyone in particular.
+func TestIsBroadcastNormalisesBeforeDeciding(t *testing.T) {
+	for _, dst := range []string{"CQ", "cq", "Cq", " CQ ", "\tcq\n", "ALL", "all", " All "} {
+		if !IsBroadcast(dst) {
+			t.Errorf("%q is not recognised as a broadcast; a caller would ARQ against the channel", dst)
+		}
+	}
+	// Not broadcasts. The near-misses matter more than the obvious ones: a
+	// station legitimately called CQ2ABC must not have its traffic silently
+	// treated as unaddressed, which a prefix match would do.
+	for _, dst := range []string{"", "SM0ABC", "CQ2ABC", "ALLEN", "CQ-7", "ALL0", "C", "A"} {
+		if IsBroadcast(dst) {
+			t.Errorf("%q is treated as a broadcast; traffic addressed to it would go unacknowledged", dst)
+		}
+	}
+	// A broadcast name is a valid callsign as far as ValidCallsign is
+	// concerned — it is well-formed. The two checks are therefore not
+	// interchangeable, and the callers that refuse a station named CQ must
+	// ask both. This asserts the overlap so that collapsing them into one
+	// check fails here rather than on the air.
+	if err := ValidCallsign("CQ"); err != nil {
+		t.Fatalf("ValidCallsign rejects %q (%v); the IsBroadcast checks beside it would be dead code", "CQ", err)
+	}
+}

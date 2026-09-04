@@ -11,11 +11,12 @@ The engineering is in better shape than the release plumbing is used. There
 are **no external dependencies**, **no `TODO`, `FIXME`, `XXX` or `HACK`
 markers anywhere in non-test code**, an Apache-2.0 licence, five CI workflows,
 a pre-push hook, and cross-platform builds already produced. Test code very
-nearly equals product code: **20,321 lines of tests against 22,100 of
+nearly equals product code: **21,106 lines of tests against 22,771 of
 product**.
 
 What is missing is not code quality. It is a normative protocol document, a
-module path that can be imported, and one open on-air fault.
+module path that can be imported, and a channel model that reproduces the
+failure a real link actually shows.
 
 ## What is here
 
@@ -32,21 +33,21 @@ bindings.
 | package | product | test | coverage |
 |---|---|---|---|
 | `phy` | 144 | 56 | **100.0 %** |
-| `phy/ofdm` | 3,759 | 3,754 | 94.5 % |
+| `phy/ofdm` | 3,772 | 3,754 | 94.5 % |
 | `phy/fsk` | 296 | 519 | 88.4 % |
-| `wire` | 661 | 424 | 74.0 % |
+| `wire` | 860 | 653 | 80.5 % |
 | `channel` | 1,009 | 1,258 | 83.9 % |
-| `internal/arq` | 3,205 | 3,913 | 85.3 % |
+| `internal/arq` | 3,497 | 4,165 | 84.4 % |
 | `internal/radio` | 1,319 | 1,210 | 80.7 % |
 | `internal/link` | 1,093 | 3,537 | **92.1 %** |
-| `internal/tnc` | 1,176 | 1,656 | 79.8 % |
-| `internal/path` | 1,052 | 756 | 81.6 % |
+| `internal/tnc` | 1,194 | 1,787 | 81.2 % |
+| `internal/path` | 1,065 | 756 | 81.6 % |
 | `internal/probe` | 1,254 | 1,025 | 90.9 % |
 | `internal/ptt` | 774 | 305 | 62.7 % |
 | `internal/rig` | 303 | 256 | 74.2 % |
 | `internal/bench` | 447 | 76 | 59.0 % |
 | `internal/audio` | 2,780 | 402 | **17.0 %** |
-| `cmd/sterna` | 2,828 | 1,174 | 24.1 % |
+| `cmd/sterna` | 2,964 | 1,347 | 25.4 % |
 
 Retake with `go test -cover ./...`.
 
@@ -89,31 +90,60 @@ is the `wire` package, whose tests are the conformance suite."
 That is defensible for a private tree and not for a release whose stated
 purpose is that **independent implementations can be written** — `wire` and
 `phy` are called public API commitments precisely for that reason. A draft
-exists outside the repo (`spec-draft-2026-08-11/SPEC.md`); promoting and
-finishing it is the single highest-value pre-alpha task.
+exists outside the repo (`spec-draft-2026-08-11/SPEC.md`) and it is
+substantial: 3,400 lines covering the frame layer, the OFDM waveform,
+numerology, profiles, worked examples and conformance. Promoting and finishing
+it is the single highest-value pre-alpha task.
+
+It is kept current as the code changes rather than left to rot: `ExtPath`
+(0x8E) was registered and fully specified there in the same pass that
+implemented digipeating, because the spec's own rule is that an extension's
+value format must be specified before any sender emits it. Promoting it into
+this repository makes it normative, which is a maintainer's decision rather
+than a mechanical one.
 
 `TESTING.md` is likewise unwritten, though `contrib/bench-link.sh` and the
 `internal/link` suite encode most of what it would say.
 
-### 3. One open on-air fault
+### 3. The channel model does not model what limits a real link
 
-Acknowledgement loss on the current radio pair: every rung reports 1.00
-first-try success while whole exchanges draw no reply at all, walking the rate
-ladder down for reasons that are not about the rung. Diagnosed but not fixed;
-see the session status file. An alpha can ship with a known issue, but not
-with an unnamed one.
+The on-air fault that stood here — acknowledgement loss walking the rate
+ladder down — was diagnosed and fixed. Its cause was an overloaded receive
+chain clipping in the *analog* domain, ahead of the converter, so no clipping
+check could see it while the preamble was being destroyed. Levels are
+corrected and the link works.
+
+What replaced it is more interesting, and is the genuine alpha concern:
+
+```
+simulator, QAM16-3/4:  0.00 at 6 dB SNR,  1.00 at 9 dB
+on air,    QAM16-3/4:  ~0.75-0.85 at 25 dB
+```
+
+Sixteen decibels past where the simulator calls the mode perfect, and roughly
+one frame in four still fails to acquire — mode-independently, so not a
+signal-to-noise phenomenon. Everything `channel/` does model (noise, clock
+offset, dispersion) has been excluded by measurement.
+
+**The eval ratchet is green and says nothing about the failure that actually
+limits a real link.** That is worth stating plainly before a release whose
+headline is a working modem. The way in is to drive the simulator with
+impairments derived from a real capture until it reproduces 75 % at 25 dB;
+whatever must be added to `channel/` to make that happen is the missing
+physics.
 
 ### 4. Smaller, known, and deliberate
 
 - **Stage 2 of the streaming decode** (a frames-remaining TLV) is designed and
   deliberately unbuilt: measurement showed its premise — that Stage 1 saves
   time on the poll frame — does not hold.
+- **Per-hop ARQ for digipeated routes.** Relaying is implemented and a relay
+  forwards opaquely, so a frame lost on the second hop costs a retransmission
+  over both hops. A speed question, not a correctness one.
 - **`wire.CRC16`** duplicates `phy.CRC16` on purpose, "so that an independent
   implementation has one definition to check against". As of 2026-09-04 it is
   tested against the published CRC-16/CCITT-FALSE check value *and* against
   the copy that verifies real frames, so the two cannot drift apart unnoticed.
-- **`wire.IsBroadcast`** is used by the session layer but has no direct unit
-  test.
 
 ## How to retake this inventory
 
