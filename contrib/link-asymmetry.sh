@@ -55,12 +55,18 @@ for h in "$A" "$B"; do
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
   ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
 done
-# Same build at both ends or a difference between directions means nothing.
+# Same build at both ends, or a difference between directions means nothing.
+#
+# Compared by checksum, not by the version string: that string embeds the
+# binary's mtime rendered in LOCAL time, so two hosts in different timezones
+# report different versions for byte-identical files. This check failed that
+# way on its first run, with birch on CEST and alder on BST three seconds apart.
+sa=$(ssh "$A" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+sb=$(ssh "$B" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+[ "$sa" = "$sb" ] || die "different builds:
+  A: $sa  $(ssh "$A" "$BIN version")
+  B: $sb  $(ssh "$B" "$BIN version")"
 va=$(ssh "$A" "$BIN version" | head -1)
-vb=$(ssh "$B" "$BIN version" | head -1)
-[ "$va" = "$vb" ] || die "different builds:
-  A: $va
-  B: $vb"
 for h in "$A" "$B"; do
   ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
     && die "$h already has sterna running; it holds the sound card"
@@ -82,7 +88,11 @@ rx_start() {
             exit 1" \
     || die "$h never learned a noise floor; it will treat the channel as busy"
 }
-rx_count() { ssh "$1" "grep -c 'msg=frame ' $2 2>/dev/null || echo 0"; }
+# Counted with awk, not `grep -c ... || echo 0`: grep prints "0" AND exits
+# non-zero when it matches nothing, so the fallback fires as well and the
+# caller receives two lines. That turned every cell into an arithmetic error
+# and every count into an empty string on this script's first real run.
+rx_count() { ssh "$1" "awk '/msg=frame /{n++} END{print n+0}' $2 2>/dev/null || echo 0"; }
 # The loudest peak this receiver saw while frames were arriving, and its
 # median in-band SNR. Level and SNR together are what separate "too quiet"
 # from "overloaded" from "genuinely worse path": raising gain moves the peak
