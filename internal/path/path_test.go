@@ -452,3 +452,82 @@ func TestTwoEdgeFaultsAreNotOneBandAcrossTheMiddle(t *testing.T) {
 			span, rep.BandLoHz, rep.BandHiHz)
 	}
 }
+
+// The verdict that was confidently wrong, and the night that produced it.
+//
+// 2026-09-03, two stations hearing the same transmissions over real RF. The
+// healthy one ran 16.0 dB of converter headroom and reported nothing wrong.
+// The faulty one ran 6.5 dB and reported GROUP DELAY between 1031 and
+// 1078 Hz — carriers arriving at full level and carrying no data, which is
+// the signature exactly — with the closing line "turning gain down will not
+// help; neither will turning it up."
+//
+// Turning gain down was the entire fix: 16 B/s to 195 B/s, the top rung held
+// with zero retransmissions, and the verdict went to NONE. An overloaded
+// converter intermodulates, the products land at the band edges, and in MER
+// shape alone that is indistinguishable from group delay.
+//
+// The shape must still be reported — it is what was measured — but a receiver
+// with less headroom than the waveform's own crest factor has not earned the
+// right to tell an operator their radio is at fault.
+func TestAnOverloadedReceiverDoesNotGetToBlameThePath(t *testing.T) {
+	shaped := func() phy.Sounding {
+		return synth("QPSK-1/2", 2, 18, badBottom(16), func(i int) float64 {
+			if i < 14 {
+				return 9 // loud and unusable at once: the group-delay signature
+			}
+			return 0
+		})
+	}
+
+	// 6.5 dB of headroom, the faulty station's own figure.
+	hot := NewAccumulator()
+	fill(hot, 8, shaped)
+	hot.NoteInputPeak(math.Pow(10, -6.5/20))
+	rep := hot.Report(testCatalogue)
+
+	if rep.Verdict != VerdictGroupDelay {
+		t.Fatalf("verdict = %s, want GROUPDELAY: the measured shape is still the measured shape", rep.Verdict.Token())
+	}
+	if rep.ConfHigh {
+		t.Error("a receiver with 6.5 dB of headroom reported GROUP DELAY at high confidence; " +
+			"an overloaded input fakes this shape and must be excluded before the verdict is trusted")
+	}
+	if !strings.Contains(rep.ConfNote, "headroom") {
+		t.Errorf("confidence note does not mention headroom, so the operator is not told what to check: %q", rep.ConfNote)
+	}
+	// The instruction not to touch the gain is the part that did the damage.
+	if txt := verdictText(rep); strings.Contains(txt, "Turning gain down will not help") {
+		t.Errorf("the report still tells the operator that gain is not the problem:\n%s", txt)
+	}
+
+	// 16.0 dB, the healthy station's figure: same shape, and now the verdict
+	// is earned. This half is what stops the guard from simply muting a real
+	// finding.
+	clean := NewAccumulator()
+	fill(clean, 8, shaped)
+	clean.NoteInputPeak(math.Pow(10, -16.0/20))
+	rep2 := clean.Report(testCatalogue)
+	if rep2.Verdict != VerdictGroupDelay {
+		t.Fatalf("verdict = %s, want GROUPDELAY", rep2.Verdict.Token())
+	}
+	if !rep2.ConfHigh {
+		t.Errorf("16 dB of headroom is more than the waveform's %.0f dB crest factor, "+
+			"so overload IS excluded and the verdict must stand: %q", CrestGuardDB, rep2.ConfNote)
+	}
+	if txt := verdictText(rep2); !strings.Contains(txt, "Turning gain down will not help") {
+		t.Errorf("a verdict that has ruled out overload should still say so:\n%s", txt)
+	}
+
+	// A station that never reported its level must not be treated as a good
+	// one: silence is not evidence of headroom.
+	quiet := NewAccumulator()
+	fill(quiet, 8, shaped)
+	rep3 := quiet.Report(testCatalogue)
+	if !rep3.ConfHigh {
+		t.Error("an unreported level downgraded the verdict; the guard must be silent when it knows nothing")
+	}
+	if rep3.HeadroomDB() != 0 {
+		t.Errorf("HeadroomDB() = %.1f with no level reported, want 0", rep3.HeadroomDB())
+	}
+}

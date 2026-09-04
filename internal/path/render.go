@@ -120,17 +120,30 @@ func verdictText(rep Report) string {
 	}
 	switch rep.Verdict {
 	case VerdictGroupDelay:
+		// The closing sentence is an instruction not to touch the gain, and it
+		// is only earned when the gain has been ruled out. Held back whenever
+		// confidence was downgraded: on 2026-09-03 this text was printed by an
+		// overloaded receiver, and turning the gain down was the entire fix.
+		cause := "    problem. Turning gain down will not help; neither will turning it up.\n"
+		if !rep.ConfHigh {
+			cause = "    problem — but see below before changing anything.\n"
+		}
 		return fmt.Sprintf("  verdict: GROUP DELAY between %.0f and %.0f Hz.\n"+
 			"    Those carriers arrive at or above mid-band level and still do not\n"+
 			"    carry data. That is group delay past the cyclic prefix, not a level\n"+
-			"    problem. Turning gain down will not help; neither will turning it up.\n%s",
-			rep.BandLoHz, rep.BandHiHz, conf)
+			"%s%s",
+			rep.BandLoHz, rep.BandHiHz, cause, conf)
 	case VerdictRollOff:
+		tail := "    equaliser amplifies noise as it corrects. Turning gain up will not\n" +
+			"    bring those carriers back.\n"
+		if !rep.ConfHigh {
+			tail = "    equaliser amplifies noise as it corrects — but see below before\n" +
+				"    changing anything.\n"
+		}
 		return fmt.Sprintf("  verdict: ROLL-OFF between %.0f and %.0f Hz.\n"+
 			"    The band stops there: level and quality fall together, and the\n"+
-			"    equaliser amplifies noise as it corrects. Turning gain up will not\n"+
-			"    bring those carriers back.\n%s",
-			rep.BandLoHz, rep.BandHiHz, conf)
+			"%s%s",
+			rep.BandLoHz, rep.BandHiHz, tail, conf)
 	case VerdictDistortion:
 		return fmt.Sprintf("  verdict: DISTORTION, flat across the band.\n"+
 			"    The path itself is clean (the SNR line says so) and every carrier is\n"+

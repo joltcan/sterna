@@ -25,6 +25,7 @@
 package path
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -246,6 +247,20 @@ type Report struct {
 	UsableLoHz, UsableHiHz float64
 
 	Blocks phy.BlockStatus // the newest block map, for the locator row
+
+	// InputPeak is the receiver's own converter level over the window,
+	// normalised to full scale; zero means the caller did not say. See
+	// HeadroomDB and CrestGuardDB.
+	InputPeak float64
+}
+
+// HeadroomDB is how far this receiver's converter stayed below full scale.
+// Positive, larger is safer; zero when InputPeak was never reported.
+func (r Report) HeadroomDB() float64 {
+	if r.InputPeak <= 0 {
+		return 0
+	}
+	return -20 * math.Log10(r.InputPeak)
 }
 
 // entry is one accepted sounding, already median-referenced. Per-frame
@@ -305,6 +320,12 @@ type Accumulator struct {
 	snrValid bool
 	snrAt    time.Time
 	blocks   phy.BlockStatus
+	// inputPeak is the loudest normalised converter level seen while this
+	// window was being measured, or zero if the caller never said. It is
+	// deliberately not derived from the soundings: every figure in them is
+	// relative to the frame's own median, which is exactly the normalisation
+	// that hides an overloaded front end.
+	inputPeak float64
 }
 
 // NewAccumulator returns an empty window.
@@ -312,6 +333,16 @@ func NewAccumulator() *Accumulator { return &Accumulator{} }
 
 // Frames reports how many measurement-bearing soundings have ever been added.
 func (a *Accumulator) Frames() int { return a.frames }
+
+// NoteInputPeak records the receiver's own converter level, normalised to
+// full scale, while this window was being measured. Callers that do not know
+// it say nothing and the headroom check stays silent, which is the honest
+// default: an unknown level must not read as a good one.
+func (a *Accumulator) NoteInputPeak(p float64) {
+	if p > a.inputPeak {
+		a.inputPeak = p
+	}
+}
 
 // Add folds one sounding in. StageAcquired soundings are ignored outright:
 // they carry a level shape and nothing that has passed a CRC, and no number
@@ -510,7 +541,9 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 
 	rep.Verdict, rep.BandLoHz, rep.BandHiHz = classify(mer, lvl, inc, rep.SNRdB, rep.SNRValid, a.carLo)
 	recommend(&rep, mer, catalogue)
+	rep.InputPeak = a.inputPeak
 	corroborate(&rep, inc, a.carLo, a.carHi)
+	checkHeadroom(&rep)
 	return rep
 }
 
@@ -685,6 +718,56 @@ func suggestion(p Profile, current *Profile) *Suggestion {
 	}
 	s.Reason = "the widest catalogue profile whose carriers all cleared the usable threshold"
 	return s
+}
+
+// CrestGuardDB is the headroom below full scale under which an overloaded
+// receiver front end cannot be excluded as the cause of a shaped verdict.
+//
+// It is the waveform's own crest factor, not a tuned number: an OFDM burst
+// measures 12 to 14.5 dB peak-to-RMS on this bench (debug/README.md's
+// evidence pair, and the level meter's own crest column). A converter with
+// less headroom than the signal's crest is being asked to hold peaks it
+// cannot, and the intermodulation that follows lands on the carriers nearest
+// the band edges — which is indistinguishable, in MER shape alone, from
+// group delay or roll-off.
+//
+// Measured 2026-09-03, on two stations hearing the same transmissions: the
+// healthy one ran 16.0 dB of headroom, the faulty one 6.5 dB. The faulty one
+// reported GROUP DELAY between 1031 and 1078 Hz, complete with "turning gain
+// down will not help; neither will turning it up". Turning gain down fixed it
+// completely — 16 B/s to 195 B/s, top rung held, verdict NONE. The verdict
+// was not merely uncertain; it was confidently wrong in the direction that
+// sends an operator at their hardware.
+const CrestGuardDB = 12.0
+
+// checkHeadroom downgrades a shaped verdict when this receiver was running on
+// too little headroom for it to be trusted.
+//
+// Only the shaped verdicts are affected. GROUP DELAY and ROLL-OFF are claims
+// about a band, and an overloaded converter fakes both. DISTORTION already
+// names overdrive, WEAK is an absolute-level claim that thin headroom
+// contradicts rather than mimics, and VerdictNone has nothing to downgrade.
+//
+// The check is silent when InputPeak is zero: a level nobody reported must
+// not read as a good one.
+func checkHeadroom(rep *Report) {
+	if rep.Verdict != VerdictGroupDelay && rep.Verdict != VerdictRollOff {
+		return
+	}
+	if rep.InputPeak <= 0 {
+		return
+	}
+	h := rep.HeadroomDB()
+	if h >= CrestGuardDB {
+		return
+	}
+	rep.ConfHigh = false
+	rep.ConfNote = fmt.Sprintf("this receiver peaked %.1f dB below full scale, "+
+		"less headroom than the waveform's own %.0f dB crest factor, so an "+
+		"overloaded input cannot be excluded — it depresses the band edges in "+
+		"the same shape. Reduce receive gain until the peak sits below "+
+		"-%.0f dBFS and read this verdict again before believing it",
+		h, CrestGuardDB, CrestGuardDB)
 }
 
 // corroborate checks the verdict against the block map. The interleaver

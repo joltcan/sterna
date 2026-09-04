@@ -342,6 +342,14 @@ func (r *Radio) Start(ctx context.Context) error {
 					}
 					r.pathMu.Lock()
 					r.pathAcc.Add(snd)
+					// The converter's own level, which nothing in the
+					// sounding carries: every figure in there is relative to
+					// the frame's own median, and that normalisation is
+					// exactly what hides an overloaded front end. Read
+					// without resetting the hold — PeakLevel's caller owns
+					// the reset — so this is the loudest level since the last
+					// status line, which is the window the frame arrived in.
+					r.pathAcc.NoteInputPeak(r.peekPeak())
 					r.lastSnd, r.haveSnd = snd, true
 					r.pathMu.Unlock()
 				}
@@ -530,6 +538,11 @@ func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
 // fresh measurement. This is the number to set receive gain by: it is the one
 // that saw the signal rather than the gaps between transmissions.
 func (r *Radio) PeakLevel() float64 { return math.Float64frombits(r.peak.Swap(0)) }
+
+// peekPeak reads the peak hold without resetting it, which PeakLevel cannot
+// do: the status line owns that reset, and a second consumer that also reset
+// it would leave whichever ran second reporting silence.
+func (r *Radio) peekPeak() float64 { return math.Float64frombits(r.peak.Load()) }
 
 // observePeak raises the peak hold. Only the capture goroutine calls this, but
 // PeakLevel resets it from another, so the update is a compare-and-swap loop
