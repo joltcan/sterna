@@ -250,19 +250,41 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// attenuation — a coupling network's high-pass corner spreads group delay
 	// past the cyclic prefix — so it is not something a stronger signal fixes.
 	//
-	// It costs 31% against the dataport profile on hardware that could have
-	// carried it, which is the price of a default that works everywhere. A
-	// station with a data port can still ask for dataport or dataport-wide.
+	// It costs 31% of throughput against the dataport profile on hardware that
+	// could have carried it, AND about 2 dB of sensitivity. The second figure
+	// was not stated here for a long time, and it changes the advice: an
+	// operator with a data port was being told they were choosing speed, when
+	// they are also choosing how far the link reaches.
+	//
+	// Measured offline, QPSK-1/2, 60-byte payload, 25 seeds per point, at the
+	// SNR each profile last delivers every frame:
+	//
+	//	anyradio       36 carriers   fails below ~8.5 dB
+	//	dataport       50 carriers   fails below ~6.5 dB
+	//	dataport-wide  99 carriers   fails below ~5.5 dB
+	//
+	// The ordering is the point and it is not a tuning artefact: acquisition
+	// correlates a sync symbol across the profile's own carriers, so the
+	// energy it has to work with scales with how many there are. A narrow
+	// profile is inherently harder to acquire, and 10*log10(50/36) is 1.4 dB
+	// of the 2 measured. TestSensitivityImprovesWithCarrierCount pins the
+	// ordering so a change that quietly costs sensitivity is caught.
+	//
+	// None of that makes anyradio the wrong default. On the hardware it exists
+	// for, dataport is not 2 dB better, it is unusable. A station with a data
+	// port can still ask for dataport or dataport-wide.
 	fs.StringVar(&r.ofdmProfile, "profile", defaultOFDMProfile.Name(),
 		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
 			"anyradio spans 1.0-2.7 kHz and is the default because it is the one that works "+
 			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
 			"spans 0.4-2.7 kHz "+
-			"and is about 39% faster, but only on a data port: on a microphone path its "+
-			"lowest carriers sit where the coupling network disperses them past the cyclic "+
-			"prefix, and it decoded 0 frames of 4 over the air where anyradio decoded 4. "+
+			"and is about 39% faster AND about 2 dB more sensitive, but only on a data "+
+			"port: on a microphone path its lowest carriers sit where the coupling network "+
+			"disperses them past the cyclic prefix, and it decoded 0 frames of 4 over the "+
+			"air where anyradio decoded 4. "+
 			"dataport-wide spans 0.4-5.3 kHz and needs the data port (the 9600 pin on the six-pin "+
-			"mini-DIN) — roughly twice dataport's speed, but the transmitted signal is about "+
+			"mini-DIN) — roughly twice dataport's speed and a further ~1 dB of sensitivity, "+
+			"but the transmitted signal is about "+
 			"20 kHz wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
 			"Both ends must be set the same: the profile is not negotiated, and a station "+
 			"cannot hear a foreign profile at all, so a mismatch is a dead link rather than "+

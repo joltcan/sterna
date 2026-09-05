@@ -31,27 +31,57 @@ licensing. It is slow because there is physically less room to work in.
 
 ```bash
 sterna run                                   # ofdm on the anyradio profile, the default
-sterna run -profile dataport                 # data port: about 16% faster
-sterna run -profile dataport-wide            # data port only, roughly twice dataport
+sterna run -profile dataport                 # data port: 21-37% faster, ~2 dB more sensitive
+sterna run -profile dataport-wide            # data port only, roughly twice dataport again
 ```
 
 The default is the microphone profile, because a profile is not negotiated and
 a mismatch costs the whole link rather than some throughput — so the default
 has to be the one that works on every kind of hardware. That is `anyradio`, not `dataport`.
 
-Narrow occupies 2.3 kHz of audio, from 375 Hz up. It is the right profile for a
-flat path — a cable, or a data port — and **it does not work through a radio's
-microphone path**: measured over the air through two handhelds, it decoded 0
-frames of 4 where the `mic` profile decoded 4. Use `mic` on a microphone path.
+`dataport` occupies 2.3 kHz of audio, from 375 Hz up. It is the right profile
+for a flat path — a cable, or a data port — and **it does not work through a
+radio's microphone path**: measured over the air through two handhelds, it
+decoded 0 frames of 4 where `anyradio` decoded 4. Use `anyradio` on a
+microphone path.
 
-The `mic` profile is narrow lifted to start at 1031 Hz instead of 375. A mic
+`anyradio` is `dataport` lifted to start at 1031 Hz instead of 375. A mic
 path high-passes around 300 Hz, and near that corner the group delay runs past
 the waveform's cyclic prefix, so the lowest carriers arrive smeared beyond what
 any equaliser can undo — they come in *louder* than mid-band and measure −2 to
 −4 dB MER against +15 at the top. Lifting the bottom carrier clear of the
 corner costs a quarter of the carriers and buys a working link: over the air it
 ran clean to QAM16-3/4.
-Wide occupies 4.9 kHz of audio and needs the data port. At the same mode it
+### What the default costs, and why it is still the default
+
+`anyradio` gives up two things for working on a microphone path, and both are
+worth knowing before you accept them:
+
+| | `anyradio` | `dataport` | `dataport-wide` |
+|---|---|---|---|
+| carriers | 36 | 50 | 99 |
+| airtime for the same data | — | **21-37% less** | less again |
+| acquisition floor | ~8.5 dB | **~6.5 dB** | ~5.5 dB |
+
+The airtime figure is a range because the four-symbol preamble is fixed: it is
+21% on a 60-byte frame and 37% on a full one, approaching the 40% ratio of
+their per-symbol payloads as frames get longer. So the gain is larger for file
+transfer than for chat.
+
+The sensitivity figure was not documented at all for a long time, and its
+absence changed advice: an operator with a data port was told they were
+choosing speed, when they are also choosing how far the link reaches.
+Acquisition correlates a sync symbol across the profile's own carriers, so the
+energy it has to work with scales with how many there are — a narrow profile is
+inherently harder to acquire, and 10·log₁₀(50/36) is 1.4 dB of the 2 dB
+measured.
+
+**None of that makes `anyradio` the wrong default.** On the hardware it exists
+for, `dataport` is not 2 dB worse, it is unusable — 0 frames of 4. You cannot
+spend sensitivity you never had. But if you have a data port, name it: you are
+leaving both speed and range on the table.
+
+`dataport-wide` occupies 4.9 kHz of audio and needs the data port. At the same mode it
 carries exactly twice the payload rate — 18.6 kbps at the top of the ladder
 against 9.5.
 
