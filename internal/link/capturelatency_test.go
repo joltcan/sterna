@@ -24,6 +24,13 @@ import (
 // equivalent, and it puts the boundary between 300 ms and 600 ms — inside what
 // an 800 ms ring can deliver.
 //
+// WHAT THIS IS NOT. It reproduces the on-air SYMPTOM but is probably not the
+// on-air CAUSE. Decoding both stations' recordings of the same failed transfer
+// showed the forward path delivering 12 frames and the return path 3 -- the
+// acknowledgements were never in the sender's audio to be decoded late. This
+// models a real failure class and guards against a regression into it; it does
+// not stand as an explanation of that afternoon.
+//
 // The assertion is deliberately one-sided. 300 ms must work, because that is
 // well inside what any sane capture path delivers and a regression there is a
 // real one. 600 ms is NOT asserted to fail: making the receiver survive it
