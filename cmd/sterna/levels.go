@@ -142,6 +142,57 @@ func cmdLevels(args []string) error {
 		staleAfter: max(2, int(floorStaleTime / *every)),
 	}
 
+	// perInterval is how many samples make one reading's worth of audio.
+	perInterval := max(1, int(float64(audio.SampleRate)*every.Seconds()))
+
+	// emit prints one reading and resets the interval. Shared by the wall
+	// clock and the audio-time trigger so the two cannot drift apart.
+	emit := func() {
+		bandRMS := math.Sqrt(bandSumSq / float64(n))
+		floor := floors.observe(bandRMS)
+
+		recent = append(recent, bandPeak)
+		if len(recent) > spanIntervals {
+			recent = recent[1:]
+		}
+		heardPeak := sig.observe(bandPeak, floor, time.Now())
+		spanLo, spanHi := recent[0], recent[0]
+		for _, v := range recent {
+			spanLo, spanHi = math.Min(spanLo, v), math.Max(spanHi, v)
+		}
+
+		// One number, one picture, one instruction. Everything else is
+		// diagnosis and lives behind -detail: an operator turning a knob
+		// needs to know where they are and which way to go, and a line
+		// with five figures on it makes them hunt for that. The figures
+		// that were there — converter peak, floor, crest — matter when
+		// something is wrong, and the verdict says so in words when it is.
+		// Point the gauge at whichever thing is being set. With a signal
+		// heard, the marker is that signal and the centre is where a
+		// signal belongs; with only hiss, both move down by the offset a
+		// signal will add.
+		mark, ideal := smoothed(recent), hissTarget
+		if heardPeak > 0 {
+			mark, ideal = heardPeak, gaugeIdeal
+		}
+		g := gauge(dbfsOf(mark), ideal)
+
+		line := fmt.Sprintf("%s dBFS  %s | %s", meterDB(mark), g,
+			verdict(peak, bandPeak, floor, bandRMS, heardPeak))
+		if *detail {
+			line = fmt.Sprintf("%s dBFS  peak %s  floor %s  crest %s  %s | %s",
+				meterDB(mark), meterDB(peak), meterDB(floor),
+				crestDB(bandPeak, bandRMS), g,
+				verdict(peak, bandPeak, floor, bandRMS, heardPeak))
+		}
+		if *plain {
+			fmt.Println(line)
+		} else {
+			fmt.Printf("\r\033[K%s", line)
+		}
+		peak, sumSq, bandPeak, bandSumSq, n = 0, 0, 0, 0, 0
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -149,6 +200,14 @@ func cmdLevels(args []string) error {
 			return nil
 		case chunk, ok := <-stream:
 			if !ok {
+				// Flush whatever the last partial interval holds before
+				// leaving, or a recording shorter than one interval reports
+				// nothing at all -- which is what it used to do. A capture is
+				// the only evidence a hardware fault leaves behind, and the
+				// tool that reads levels could not read one.
+				if n > 0 {
+					emit()
+				}
 				fmt.Fprintln(os.Stderr, "\naudio device closed")
 				return nil
 			}
@@ -170,53 +229,19 @@ func cmdLevels(args []string) error {
 				bandSumSq += b * b
 				n++
 			}
+			// Tick on AUDIO time, not only on the wall clock. Live they are
+			// the same thing and nothing changes; reading a file they are not,
+			// and a file streams through faster than any wall tick, so every
+			// reading was lost and the device simply closed. One reading per
+			// interval of audio is what a recording deserves.
+			if n >= perInterval {
+				emit()
+			}
 		case <-tick.C:
 			if n == 0 {
 				continue
 			}
-			bandRMS := math.Sqrt(bandSumSq / float64(n))
-			floor := floors.observe(bandRMS)
-
-			recent = append(recent, bandPeak)
-			if len(recent) > spanIntervals {
-				recent = recent[1:]
-			}
-			heardPeak := sig.observe(bandPeak, floor, time.Now())
-			spanLo, spanHi := recent[0], recent[0]
-			for _, v := range recent {
-				spanLo, spanHi = math.Min(spanLo, v), math.Max(spanHi, v)
-			}
-
-			// One number, one picture, one instruction. Everything else is
-			// diagnosis and lives behind -detail: an operator turning a knob
-			// needs to know where they are and which way to go, and a line
-			// with five figures on it makes them hunt for that. The figures
-			// that were there — converter peak, floor, crest — matter when
-			// something is wrong, and the verdict says so in words when it is.
-			// Point the gauge at whichever thing is being set. With a signal
-			// heard, the marker is that signal and the centre is where a
-			// signal belongs; with only hiss, both move down by the offset a
-			// signal will add.
-			mark, ideal := smoothed(recent), hissTarget
-			if heardPeak > 0 {
-				mark, ideal = heardPeak, gaugeIdeal
-			}
-			g := gauge(dbfsOf(mark), ideal)
-
-			line := fmt.Sprintf("%s dBFS  %s | %s", meterDB(mark), g,
-				verdict(peak, bandPeak, floor, bandRMS, heardPeak))
-			if *detail {
-				line = fmt.Sprintf("%s dBFS  peak %s  floor %s  crest %s  %s | %s",
-					meterDB(mark), meterDB(peak), meterDB(floor),
-					crestDB(bandPeak, bandRMS), g,
-					verdict(peak, bandPeak, floor, bandRMS, heardPeak))
-			}
-			if *plain {
-				fmt.Println(line)
-			} else {
-				fmt.Printf("\r\033[K%s", line)
-			}
-			peak, sumSq, bandPeak, bandSumSq, n = 0, 0, 0, 0, 0
+			emit()
 		}
 	}
 }

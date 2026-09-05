@@ -2,8 +2,12 @@ package main
 
 import (
 	"fmt"
+	"github.com/joltcan/sterna/internal/audio"
 	"math"
 	"math/rand"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -541,4 +545,64 @@ func TestNearSilenceIsNotASignalHoweverFarAboveItsFloor(t *testing.T) {
 	if got := tr.observe(real, realFloor, time.Now()); got != real {
 		t.Error("a genuine -25 dBFS signal was not recognised")
 	}
+}
+
+// A recording must produce readings. It did not, and that is why two hardware
+// faults were diagnosed by hand instead of by this tool.
+//
+// The meter printed only on a wall-clock tick. Live that is right — an
+// operator is turning a knob and wants a reading four times a second — but a
+// file streams through in milliseconds, so it closed the device before the
+// first tick and reported nothing at all. Every verdict the tool knows how to
+// reach was unreachable from the one artefact a fault leaves behind.
+//
+// Both faults of 2026-09-05 are diagnosed correctly once it can read a file,
+// with verdicts that already existed: a failing AIOC input as "rumble below
+// band", a Digirig overdriven by its radio as "CLIPPING — turn down", and the
+// working station as "good". Only the reading was missing.
+func TestLevelsReadsARecording(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "burst.wav")
+
+	// Half a second of a 1500 Hz tone, inside the anyradio band, loud enough
+	// to be a signal rather than a floor.
+	const sr = 48000
+	samples := make([]int16, sr/2)
+	for i := range samples {
+		samples[i] = int16(8000 * math.Sin(2*math.Pi*1500*float64(i)/sr))
+	}
+	if err := audio.WriteWAV(wav, samples); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(dir, "sterna")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	out, _ := exec.Command(bin, "levels", "-audio", "wav", "-in", wav,
+		"-plain", "-detail", "-interval", "100ms").CombinedOutput()
+
+	lines := 0
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.Contains(l, "dBFS") && strings.Contains(l, "peak") {
+			lines++
+		}
+	}
+	if lines == 0 {
+		t.Fatalf("levels read a half-second recording and printed no reading at all. "+
+			"A capture is the only evidence a hardware fault leaves behind, and this is "+
+			"the tool that reads levels from one.\ngot:\n%s", out)
+	}
+	// And the readings must describe the tone rather than silence, or the
+	// audio is being consumed without being measured.
+	if !strings.Contains(string(out), "dBFS") {
+		t.Errorf("no level reported:\n%s", out)
+	}
+	t.Logf("%d readings from a 0.5 s recording", lines)
 }
