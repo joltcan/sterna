@@ -136,6 +136,11 @@ type Sounding struct {
 	//
 	// Either way it is unmistakable: a healthy capture reads 0.3.
 	//
+	// The on-air figures in this comment predate 2026-09-06 and were measured
+	// across a link later found to be badly asymmetric — one interface had
+	// failed on its receive side. The SPLICING measurements are offline and
+	// sound; the on-air motivation is suspect.
+	//
 	// It is worth publishing because the damage is invisible to every other
 	// quality figure. A step costs the frame outright and costs EVERY mode
 	// equally, so it shows up as loss that signal-to-noise does not explain

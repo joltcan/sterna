@@ -14,7 +14,13 @@ import (
 // a frame whose header failed moved no counter at all. A link losing most of
 // its traffic there reported gated bursts, zero undecodable frames and no
 // failed blocks — which reads as a failure somewhere earlier, and on
-// 2026-09-05 was argued to be one.
+// 2026-09-05 was argued to be one.//
+// CAVEAT ON THE ON-AIR FIGURES ABOVE. They were measured before 2026-09-06,
+// between two stations whose link was later found to be badly asymmetric: one
+// interface had failed on its receive side, carrying 3 frames for every 12 the
+// other direction carried. Treat the on-air numbers as suspect and the offline
+// ones as sound. What is asserted below is measured in the simulator and owes
+// the radios nothing.
 func TestAFailedHeaderIsCounted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("modulates and demodulates twenty bursts")

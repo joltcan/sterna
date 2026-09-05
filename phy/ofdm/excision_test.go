@@ -22,7 +22,13 @@ import (
 // construction, so no combination of them could ever have reproduced it.
 //
 // Measured: a 238 s bench capture carries 24 data-frame transmissions of which
-// 5 contain an excision of 240 to 340 samples.
+// 5 contain an excision of 240 to 340 samples.//
+// CAVEAT ON THE ON-AIR FIGURES ABOVE. They were measured before 2026-09-06,
+// between two stations whose link was later found to be badly asymmetric: one
+// interface had failed on its receive side, carrying 3 frames for every 12 the
+// other direction carried. Treat the on-air numbers as suspect and the offline
+// ones as sound. What is asserted below is measured in the simulator and owes
+// the radios nothing.
 
 // The damage does not depend on the mode. This is the whole diagnostic value
 // of the finding: it says the residual loss cannot be fixed by rate control,
