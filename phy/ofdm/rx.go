@@ -299,10 +299,14 @@ func (r *Rx) Bursts() int { return r.bursts }
 // blocks, and the header was reasoned to be excluded. It was not excluded; it
 // was invisible.
 //
-// Settled regions only, like Bursts and unlike a raw attempt count: a region
-// still arriving is re-offered on every chunk, and counting those speculative
-// looks measures how often the receiver tried rather than how often a frame
-// died.
+// Settled regions whose reference symbols were strong enough to decode from —
+// not a raw attempt count. Two things inflate a naive counter and both did:
+// a region still arriving is re-offered on every chunk, and decodeBurst
+// attempts every candidate the matched filter offers, most of which are noise
+// that was never going to decode. A counter that ticks when nothing is wrong
+// is worse than none, because it sends the next investigation down a path the
+// evidence does not support — which is exactly what the first version of this
+// counter did.
 //
 // It deserves watching most on a narrow profile. The header is QPSK on every
 // carrier wrapped over 2*nCar cells, so its redundancy is a property of width:
@@ -1363,14 +1367,27 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// undecodable frames and no failed blocks — which reads exactly like a
 		// failure somewhere earlier, and was argued to be one.
 		//
-		// Settled regions only, exactly as r.hdr is counted above. A region
+		// Two gates, and both were paid for.
+		//
+		// Settled regions only, exactly as r.hdr is counted below: a region
 		// still growing is offered to the demodulator again on every chunk, so
-		// counting speculative attempts turns this into a measure of how often
-		// the receiver looked rather than of how often a frame died: the first
-		// on-air run with this counter read 148 header failures against 56
-		// gated bursts and 17 frames, which is not 148 lost frames and cannot
-		// be compared with anything.
-		if !r.pendingScan {
+		// counting speculative looks measures how often the receiver tried
+		// rather than how often a frame died.
+		//
+		// And a plausible reference SNR, because decodeBurst attempts EVERY
+		// candidate acquireStarts returns and most of those are noise. The
+		// matched filter deliberately offers several starts and lets the CRCs
+		// arbitrate, so a spurious candidate failing its header is the design
+		// working, not a frame being lost. Measured on a real capture, the
+		// true candidate read refSNR 29.4 dB while its companions read -4.8,
+		// -6.0, -6.1, -9.2 and -13.7: nothing whose reference symbols are
+		// buried below their own noise was ever going to decode.
+		//
+		// rn is a noise power relative to the reference, so rn >= 1 is refSNR
+		// <= 0 dB. Counting those turned the first on-air run into 148 failures
+		// against 56 gated regions and 17 frames — a number that could not be
+		// compared with anything, and which I nonetheless compared.
+		if !r.pendingScan && rn < 1 {
 			r.hdrFail++
 		}
 		return nil

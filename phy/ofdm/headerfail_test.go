@@ -61,16 +61,31 @@ func TestAFailedHeaderIsCounted(t *testing.T) {
 		t.Errorf("on a clean channel: %d of 10 frames and %d header failures, want 10 and 0", d, hf)
 	}
 
-	// Dispersion far past the cyclic prefix destroys the header, and the
-	// counter must say so rather than leaving the failure invisible.
+	// Dispersion far past the cyclic prefix destroys the frame, and SOME of
+	// those deaths are reported as header failures — but deliberately not all
+	// of them, and the difference is the point of the counter.
+	//
+	// At this severity the reference symbols are wrecked along with everything
+	// else, and a frame whose references are buried did not "fail at the
+	// header": it never had a readable preamble to decode a header from.
+	// Counting it here would blame the header for a channel that destroyed the
+	// whole burst, which is the same category error the counter was added to
+	// stop. So the plausible-reference gate excludes most of them, and what
+	// this counter measures is the narrower, more useful thing: a header that
+	// failed although its references arrived readable.
 	d, hf := run(120)
 	if d != 0 {
 		t.Errorf("at 120 samples of dispersion %d of 10 frames still decoded; the severity "+
-			"that used to break the header no longer does, so this test is measuring nothing", d)
+			"that used to break the frame no longer does, so this test is measuring nothing", d)
 	}
-	if hf < 8 {
-		t.Errorf("ten frames destroyed by dispersion produced %d header failures; the failure "+
-			"is not being counted and is therefore invisible to an operator", hf)
+	if hf == 0 {
+		t.Error("ten frames destroyed by dispersion produced no header failures at all; " +
+			"the failure is not being counted and is invisible to an operator")
+	}
+	if hf > 10 {
+		t.Errorf("ten frames produced %d header failures; more failures than frames means "+
+			"spurious acquisition candidates are being counted again, and the number "+
+			"cannot be compared with the frame count", hf)
 	}
 	t.Logf("clean: 10/10, no header failures. 120 samples dispersion: %d/10, %d header failures", d, hf)
 }
