@@ -189,12 +189,42 @@ as miswired. The audio cards enumerate under different names, so the wrong
 | | audio device | PTT |
 |---|---|---|
 | AIOC | `plughw:CARD=AllInOneCable,DEV=0` | `serial:/dev/ttyACM0:dtr-rts` |
-| Digirig Mobile | `plughw:CARD=digirig_m_dev,DEV=0` | `serial:/dev/ttyUSB0:rts` |
+| Digirig Mobile | `plughw:CARD=Device,DEV=0` | `serial:/dev/ttyUSB0:rts` |
 
-The Digirig card name comes from the udev rule in
-[`contrib/udev/`](../contrib/udev/), which renames `0d8c:0012` to
-`digirig_m_dev` so the name does not depend on enumeration order. Its serial
-side is a CP2102 (`10c4:ea60`), hence `ttyUSB` rather than `ttyACM`.
+**The Digirig's card name is generic, and that is a trap.** A unit measured on
+2026-09-05 enumerates as `0d8c:013c` — a stock C-Media CM108 descriptor shared
+by many cheap USB fobs — so it takes the name `Device`. Digirig's own packaged
+udev rule matches `0d8c:0012`, an older revision, and does not fire. The name
+works but is not stable: plug in a second USB audio device and the names can
+swap, and `-in plughw:CARD=Device,DEV=0` then addresses the wrong one. Run
+`sterna devices` to confirm which card is which, and see
+[`contrib/udev/`](../contrib/udev/) for an optional rule that pins the name.
+
+Its serial side is a CP2102 (`10c4:ea60`), hence `ttyUSB` rather than `ttyACM`.
+
+**CM108 PTT does not work on it, and the HID node's presence says nothing.**
+The `013c` descriptor means a `/dev/hidraw` node appears and opens cleanly, so
+`-ptt cm108:auto` looks plausible and fails silently. Measured on that unit:
+`cm108:auto` transmitted 3 frames and the far station decoded 0 of 3, while
+`serial:/dev/ttyUSB0:rts` decoded 3 of 3. The GPIO pin is simply not wired to
+the PTT circuit. Use RTS.
+
+**Turn Auto Gain Control off.** A CM108 fob ships with AGC enabled, and on the
+measured unit it pinned the capture at −0.6 dBFS with the mixer already at
+minimum — hard clipping, 241 samples at full scale, which destroys the
+preamble and decodes nothing. AGC is wrong for a modem in principle too: it
+moves the gain underneath the demodulator mid-burst.
+
+```bash
+amixer -c Device sset "Auto Gain Control" off
+amixer -c Device sset Mic 50%
+sudo alsactl store
+```
+
+That leaves the analog level to the radio's own volume, which is where it
+belongs. The Digirig measured about 15 dB more sensitive than the AIOC it
+replaced, so a setting that gave −15 dBFS through an AIOC hits the rail here.
+Aim for a received peak near −20 to −26 dBFS.
 
 Every harness in [`contrib/`](../contrib/) takes per-station overrides for
 this. They default to the shared `DEV`/`PTT`, so a matched pair needs nothing:

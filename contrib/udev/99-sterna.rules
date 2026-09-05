@@ -31,3 +31,25 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", GROUP="dial
 # radio interfaces.
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="7388", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+# --- Optional: a stable name for a Digirig Mobile's sound card -------------
+#
+# NOT enabled, and deliberately commented out, because the ID is not the
+# Digirig's own. A Digirig Mobile measured on 2026-09-05 enumerates as
+# 0d8c:013c, which is a stock C-Media CM108 descriptor shared by a great many
+# cheap USB sound fobs. A rule that renamed every 0d8c:013c to "digirig" would
+# rename other people's hardware and lie about what it is.
+#
+# Without a rule the card takes the generic name "Device", which works but is
+# not stable: plug in a second USB audio device and the names can swap, and
+# `-in plughw:CARD=Device,DEV=0` then addresses the wrong one.
+#
+# If this machine has exactly one such fob and it IS the Digirig, uncomment the
+# line below. Check first that nothing else answers to it:
+#
+#     lsusb | grep 0d8c
+#
+# Digirig's own packaged rule matches 0d8c:0012, an older revision, and will
+# not fire on 013c.
+#
+#SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="0d8c", ATTRS{idProduct}=="013c", ATTR{id}="digirig"
