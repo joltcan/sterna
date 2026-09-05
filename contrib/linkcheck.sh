@@ -42,6 +42,26 @@ BIN=${BIN:-'~/sterna-ab'}
 IN=${IN:-'plughw:CARD=AllInOneCable,DEV=0'}
 OUT=${OUT:-'plughw:CARD=AllInOneCable,DEV=0'}
 PTT=${PTT:-'serial:/dev/ttyACM0:dtr-rts'}
+
+# Per-station hardware, for a rig whose two ends are not the same interface.
+# A Digirig Mobile keys on RTS ONLY -- its DTR pin and HID GPIO are physically
+# unconnected -- so an AIOC's "dtr-rts" keys nothing and the run reads as a
+# dead link rather than a wiring mistake. Its audio card is named differently
+# too, and its transmit audio must be on the left channel.
+#
+#   AIOC     plughw:CARD=AllInOneCable,DEV=0   serial:/dev/ttyACM0:dtr-rts
+#   Digirig  plughw:CARD=digirig_m_dev,DEV=0   serial:/dev/ttyUSB0:rts
+IN_A=${IN_A:-$IN}
+OUT_A=${OUT_A:-$OUT}
+PTT_A=${PTT_A:-$PTT}
+IN_B=${IN_B:-$IN}
+OUT_B=${OUT_B:-$OUT}
+PTT_B=${PTT_B:-$PTT}
+
+# Map a station's ssh target to its own hardware, so a mixed rig works.
+infor()  { [ "$1" = "$A_SSH" ] && echo "$IN_A"  || echo "$IN_B"; }
+outfor() { [ "$1" = "$A_SSH" ] && echo "$OUT_A" || echo "$OUT_B"; }
+pttfor() { [ "$1" = "$A_SSH" ] && echo "$PTT_A" || echo "$PTT_B"; }
 TXGAIN_A=${TXGAIN_A:-6}
 TXGAIN_B=${TXGAIN_B:-0}
 HISTORY=${HISTORY:-$HOME/.sterna-linkcheck.tsv}
@@ -83,7 +103,7 @@ sleep 3
 # Idle levels first. A path whose noise floor has moved is a different path,
 # and every number below has to be read against it.
 levels() { # $1 ssh  -> "peak floor"
-  timeout 40 $SSH "$1" "$BIN levels -in '$IN' -plain -detail -interval 1s 2>&1 | head -4" 2>/dev/null |
+  timeout 40 $SSH "$1" "$BIN levels -in '$(infor "$1")' -plain -detail -interval 1s 2>&1 | head -4" 2>/dev/null |
     grep -oE '[-0-9]+\.[0-9] dBFS' | head -2 | tr '\n' ' '
 }
 A_IDLE=$(levels "$A_SSH"); B_IDLE=$(levels "$B_SSH")
@@ -94,10 +114,10 @@ say "-- idle B: ${B_IDLE:-unknown}"
 direction() { # $1 tx-ssh  $2 rx-ssh  $3 txgain  $4 label
   local txs=$1 rxs=$2 gain=$3 label=$4 out got snr
   timeout 20 $SSH "$rxs" "rm -f /tmp/linkcheck-rx.log; setsid nohup $BIN rx -waveform $WAVEFORM \
-      -in '$IN' -out '$OUT' -ptt none > /tmp/linkcheck-rx.log 2>&1 & echo started" >/dev/null 2>&1
+      -in '$(infor "$rxs")' -out '$(outfor "$rxs")' -ptt none > /tmp/linkcheck-rx.log 2>&1 & echo started" >/dev/null 2>&1
   sleep 4
   timeout 120 $SSH "$txs" "$BIN tx -waveform $WAVEFORM -count $FRAMES -interval 2s \
-      -in '$IN' -out '$OUT' -ptt '$PTT' -txgain $gain 2>&1 | tail -2" >/dev/null 2>&1
+      -in '$(infor "$txs")' -out '$(outfor "$txs")' -ptt '$(pttfor "$txs")' -txgain $gain 2>&1 | tail -2" >/dev/null 2>&1
   sleep 3
   out=$(timeout 20 $SSH "$rxs" "pkill -INT -f 'rx -waveform'; sleep 2; cat /tmp/linkcheck-rx.log" 2>/dev/null)
   got=$(printf '%s' "$out" | grep -c 'msg=frame ')

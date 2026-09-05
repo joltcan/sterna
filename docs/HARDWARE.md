@@ -178,6 +178,35 @@ level and the distortion floor. That is planned, not built.
 | Anything hamlib supports | `-ptt rig` or `-ptt rig:host:port` | Goes through `rigctld`, so the modem and your client can share one radio instead of fighting over the serial port. |
 | VOX, or receive only | `-ptt none` | |
 
+### A rig whose two ends are different interfaces
+
+Nothing requires both stations to run the same hardware, and once they do not,
+**every difference between the two is silent**. A Digirig keys on RTS only, so
+an AIOC's `dtr-rts` keys nothing at all and the link reads as dead rather than
+as miswired. The audio cards enumerate under different names, so the wrong
+`-in` fails to open a device that is plainly present.
+
+| | audio device | PTT |
+|---|---|---|
+| AIOC | `plughw:CARD=AllInOneCable,DEV=0` | `serial:/dev/ttyACM0:dtr-rts` |
+| Digirig Mobile | `plughw:CARD=digirig_m_dev,DEV=0` | `serial:/dev/ttyUSB0:rts` |
+
+The Digirig card name comes from the udev rule in
+[`contrib/udev/`](../contrib/udev/), which renames `0d8c:0012` to
+`digirig_m_dev` so the name does not depend on enumeration order. Its serial
+side is a CP2102 (`10c4:ea60`), hence `ttyUSB` rather than `ttyACM`.
+
+Every harness in [`contrib/`](../contrib/) takes per-station overrides for
+this. They default to the shared `DEV`/`PTT`, so a matched pair needs nothing:
+
+```bash
+DEV_A=plughw:CARD=digirig_m_dev,DEV=0 PTT_A=serial:/dev/ttyUSB0:rts contrib/link-asymmetry.sh op@birch op@alder
+```
+
+The role names differ with the script — `_A`/`_B` for `link-asymmetry.sh` and
+`linkcheck.sh`, `_TX`/`_RX` for `bench-link.sh`, `txdelay-sweep.sh` and
+`xfer-link.sh` — because that is what each one calls its two stations.
+
 On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/);
 serial PTT needs membership of the `dialout` group. Check your wiring into a
 dummy load before going on the air:

@@ -63,6 +63,18 @@ TXDELAY=${TXDELAY:-}
 # had failed. A plausible number from a broken setup costs more than an error
 # message, so PTT is now settable and a run that hears nothing says so.
 PTT=${PTT:-none}
+
+# Per-station hardware, for a rig whose two ends are not the same interface.
+# A Digirig Mobile keys on RTS ONLY -- its DTR pin and HID GPIO are physically
+# unconnected -- so an AIOC's "dtr-rts" keys nothing and the run reads as a
+# dead link. Its audio enumerates under a different card name too.
+#
+#   DEV=plughw:CARD=AllInOneCable,DEV=0   PTT=serial:/dev/ttyACM0:dtr-rts
+#   DEV=plughw:CARD=digirig_m_dev,DEV=0   PTT=serial:/dev/ttyUSB0:rts
+DEV_RX=${DEV_RX:-$DEV}
+DEV_TX=${DEV_TX:-$DEV}
+PTT_RX=${PTT_RX:-$PTT}
+PTT_TX=${PTT_TX:-$PTT}
 ADAPT=${ADAPT:-0}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
@@ -150,7 +162,7 @@ echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX
 
 # --- both modems up ----------------------------------------------------------
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
-  -audio alsa -in $DEV -out $DEV -ptt $PTT -record $RXWAV" \
+  -audio alsa -in $DEV_RX -out $DEV_RX -ptt $PTT_RX -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
 # Record at BOTH ends. In a session every station is a receiver — the sending
@@ -159,7 +171,7 @@ RX_SSH=$!
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
 rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
-  -audio alsa -in $DEV -out $DEV -ptt $PTT -record $TXWAV" \
+  -audio alsa -in $DEV_TX -out $DEV_TX -ptt $PTT_TX -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
 
@@ -259,9 +271,9 @@ else
     echo
     echo "  THE RECEIVING STATION HEARD NOTHING AT ALL: its burst gate never fired."
     echo "  That is not a link result. Check, in this order:"
-    echo "    - PTT. This run used -ptt $PTT. With radios in the loop \"none\" keys"
-    echo "      nothing, so the sender plays audio into a transmitter that never"
-    echo "      keys. Set PTT=serial:/dev/ttyACM0:dtr-rts or PTT=cm108:auto."
+    echo "    - PTT. This run used -ptt $PTT_RX / $PTT_TX. With radios in the loop"
+    echo "      \"none\" keys nothing, and a Digirig ignores dtr-rts entirely, so the"
+    echo "      sender plays audio into a transmitter that never keys."
     echo "    - that the two stations are on the same frequency and profile"
     echo "    - that the transmitting station's audio actually reaches its radio"
   fi

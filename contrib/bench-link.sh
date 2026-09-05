@@ -30,6 +30,17 @@ COUNT=${3:-10}
 WAVE=${4:-fsk1200}
 MODE=${5:-QPSK-1/2}
 DEV=${DEV:-plughw:CARD=Device,DEV=0}
+
+# Per-station hardware, for a rig whose two ends are not the same interface.
+# A Digirig Mobile keys on RTS ONLY -- its DTR pin and HID GPIO are physically
+# unconnected -- so an AIOC's "dtr-rts" keys nothing and the run reads as a
+# dead link rather than a wiring mistake. Its audio card is named differently
+# too, and its transmit audio must be on the left channel.
+#
+#   AIOC     plughw:CARD=AllInOneCable,DEV=0   serial:/dev/ttyACM0:dtr-rts
+#   Digirig  plughw:CARD=digirig_m_dev,DEV=0   serial:/dev/ttyUSB0:rts
+DEV_RX=${DEV_RX:-$DEV}
+DEV_TX=${DEV_TX:-$DEV}
 # Single-quoted so the tilde is not expanded here. This path is used on the
 # remote hosts, and a bare ~ expands against the *local* home at assignment —
 # which breaks whenever the local and remote usernames differ, and breaks as
@@ -57,7 +68,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   frames: $COUNT"
 
 # --- start the receiver and WAIT FOR IT TO BE READY --------------------------
-ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV -record /tmp/bench.wav" \
+ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_RX -record /tmp/bench.wav" \
   > "$WORK/rx.log" 2>&1 &
 RX_SSH=$!
 
@@ -75,7 +86,7 @@ done
 [ "${READY:-}" = 1 ] || { kill $RX_SSH 2>/dev/null; die "squelch never settled; check audio levels"; }
 
 # --- transmit, and wait for the SENDER to finish -----------------------------
-ssh "$TX_HOST" "$BIN tx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV -out $DEV \
+ssh "$TX_HOST" "$BIN tx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_TX -out $DEV_TX \
   -count $COUNT -interval 2s -text B" > "$WORK/tx.log" 2>&1
 SENT=$(grep -c 'msg=sent' "$WORK/tx.log")
 

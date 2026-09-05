@@ -71,6 +71,17 @@ MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
 DEV=${DEV:-plughw:CARD=AllInOneCable,DEV=0}
 PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
+
+# Per-station hardware, for a rig whose two ends are not the same interface.
+# A Digirig Mobile keys on RTS ONLY -- its DTR pin and HID GPIO are physically
+# unconnected -- so an AIOC's "dtr-rts" keys nothing and the run reads as a
+# dead link. Its audio enumerates under a different card name too.
+#
+#   DEV=plughw:CARD=AllInOneCable,DEV=0   PTT=serial:/dev/ttyACM0:dtr-rts
+#   DEV=plughw:CARD=digirig_m_dev,DEV=0   PTT=serial:/dev/ttyUSB0:rts
+DEV_TX=${DEV_TX:-$DEV}
+DEV_RX=${DEV_RX:-$DEV}
+PTT_TX=${PTT_TX:-$PTT}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 # Descending, so the first value tried in each round is the safe one. A round
 # that fails at 500 ms is a broken link, not a TXDelay finding.
@@ -99,7 +110,7 @@ echo
 RXLOG=/tmp/txdelay-rx.log
 rx_start() {
   ssh "$RX_HOST" "setsid nohup $BIN rx -v -waveform ofdm -mode '$MODE' -profile $PROFILE \
-      -ptt none -in $DEV > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null
+      -ptt none -in $DEV_RX > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null
   # Wait for a LEARNED floor. The gate treats unmeasured as busy, so a station
   # transmitted at too early has its first frames delayed by carrier sense --
   # which would be scored here as the TXDelay being too short.
@@ -123,7 +134,7 @@ for r in $(seq 1 "$ROUNDS"); do
     rx_stop; rx_start
     before=$(rx_count)
     sent=$(ssh "$TX_HOST" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
-        -count $N -interval 1s -txdelay $d -text '$TEXT' -in $DEV -out $DEV -ptt $PTT 2>&1 \
+        -count $N -interval 1s -txdelay $d -text '$TEXT' -in $DEV_TX -out $DEV_TX -ptt $PTT_TX 2>&1 \
         | grep -c 'msg=sent'")
     if [ "${sent:-0}" -ne "$N" ]; then
       rx_stop

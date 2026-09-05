@@ -44,6 +44,28 @@ MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
 DEV=${DEV:-plughw:CARD=AllInOneCable,DEV=0}
 PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
+
+# Per-station hardware. DEV and PTT stay the defaults for a matched pair; the
+# role-specific variables below override them when the two stations are NOT the
+# same interface -- which stopped being hypothetical when one AIOC's receive
+# side failed and was replaced by a Digirig Mobile.
+#
+# The two are not interchangeable and the differences are silent. A Digirig
+# keys on RTS ONLY: its DTR pin and its HID GPIO are physically unconnected, so
+# an AIOC's "dtr-rts" keys nothing at all and the run reads as a dead link. Its
+# audio also enumerates under a different card name, and its transmit audio
+# must be on the left channel.
+#
+#   DEV=plughw:CARD=AllInOneCable,DEV=0   PTT=serial:/dev/ttyACM0:dtr-rts
+#   DEV=plughw:CARD=digirig_m_dev,DEV=0   PTT=serial:/dev/ttyUSB0:rts
+DEV_A=${DEV_A:-$DEV}
+DEV_B=${DEV_B:-$DEV}
+PTT_A=${PTT_A:-$PTT}
+PTT_B=${PTT_B:-$PTT}
+
+# devfor/pttfor map a station to its own hardware.
+devfor() { [ "$1" = "$A" ] && echo "$DEV_A" || echo "$DEV_B"; }
+pttfor() { [ "$1" = "$A" ] && echo "$PTT_A" || echo "$PTT_B"; }
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 # 60 printable bytes, which fits EVERY mode's payload -- BPSK-1/2 carries 64,
 # against QAM16-3/4's 448. A fixed payload is also what makes a comparison
@@ -86,7 +108,7 @@ echo
 rx_start() {
   local h=$1 log=$2
   ssh "$h" "setsid nohup $BIN rx -v -waveform ofdm -mode '$MODE' -profile $PROFILE \
-      -ptt none -in $DEV > $log 2>&1 < /dev/null & echo started" >/dev/null
+      -ptt none -in $(devfor "$h") > $log 2>&1 < /dev/null & echo started" >/dev/null
   ssh "$h" "for i in \$(seq 1 60); do
               L=\$(grep 'msg=path' $log 2>/dev/null | tail -1)
               case \"\$L\" in *unlearned*|'') ;; *) exit 0;; esac
@@ -124,8 +146,10 @@ one_cell() {
   # silently transmitted nothing reads as a channel that heard nothing, which
   # is the same number for the opposite reason.
   local sent
+  local d p
+  d=$(devfor "$tx"); p=$(pttfor "$tx")
   sent=$(ssh "$tx" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
-      -count $N -interval 1s -text '$TEXT' -in $DEV -out $DEV -ptt $PTT 2>&1 \
+      -count $N -interval 1s -text '$TEXT' -in $d -out $d -ptt $p 2>&1 \
       | grep -c 'msg=sent'")
   if [ "${sent:-0}" -ne "$N" ]; then
     die "$tx put $sent of $N frames on the air at $MODE; the payload may not fit
