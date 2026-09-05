@@ -119,6 +119,16 @@ type Config struct {
 //     put every acknowledgement across the BROKEN direction. Its winning row
 //     is a single completed transfer.
 //
+// Worse, the comparison was self-contradicting and nobody noticed. It was
+// written up as "500 ms is the only value that finishes at all" while the same
+// link, the same afternoon, had already produced a 500 ms run that stalled at
+// the same 1740 bytes with 6 retries. And the kept harness logs show the arms
+// were separated by whether acknowledgements survived the weak direction, not
+// by forward delivery: the FORWARD path was healthier in both failing arms
+// (12 and 26 frames received, against 9 in the run that "passed"), while the
+// sender heard 0 and 2 acknowledgements against 5. The triple discriminated on
+// return-path luck.
+//
 // It remains true that a one-way harness cannot see a turnaround, which is why
 // the sweep was distrusted. It is no longer true that the transfer which
 // overruled it was measuring a healthy link. So both values have an argument
