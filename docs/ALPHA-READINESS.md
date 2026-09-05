@@ -14,8 +14,10 @@ a pre-push hook, and cross-platform builds already produced. Test code very
 nearly equals product code: **21,106 lines of tests against 22,771 of
 product**.
 
-What is missing is not code quality. It is a normative protocol document and a
-channel model that reproduces the failure a real link actually shows.
+What is missing is not code quality. It is a normative protocol document, and a
+re-measurement of the on-air behaviour: every such figure recorded here was
+taken over an interface that was failing, and the size of the real residual
+loss is currently unknown.
 
 ## What is here
 
@@ -105,29 +107,43 @@ than a mechanical one.
 given failure belongs to, the rule that governs all of them, and what none of
 them covers.
 
-### 3. The channel model does not model what limits a real link
+### 3. The on-air figures below were measured over failing hardware
 
-The on-air fault that stood here — acknowledgement loss walking the rate
-ladder down — was diagnosed and fixed. Its cause was an overloaded receive
-chain clipping in the *analog* domain, ahead of the converter, so no clipping
-check could see it while the preamble was being destroyed. Levels are
-corrected and the link works.
+**Read this before citing any on-air number in this document.**
 
-What replaced it is more interesting, and is the genuine alpha concern:
+Every on-air measurement taken up to 2026-09-05 was made between two stations
+whose link was later found to be badly asymmetric. One station's interface had
+failed on its receive side — its capture produced a staircase, a median
+sample-to-sample change of *zero* with 89 % of energy below 100 Hz, where
+nothing is transmitted. The forward path carried 12 frames for every 3 the
+return path carried, and acknowledgements travel on the return path.
+
+That fault is consistent with everything that was hard to explain: delivery
+swinging between 0 % and 90 % within minutes, sessions dying after exactly one
+window, and a residual loss that no modem-side hypothesis ever fit. The
+interface has been replaced and the forward path went from 61 % to 93–100 %
+immediately.
+
+**So the figures kept below are suspect, not established**, and are retained
+only because the shape of the question survives even if the numbers do not:
 
 ```
 simulator, QAM16-3/4:  0.00 at 6 dB SNR,  1.00 at 9 dB
-on air,    QAM16-3/4:  ~0.75-0.85 at 25 dB
+on air,    QAM16-3/4:  ~0.75-0.85 at 25 dB      <- measured over the fault
 ```
 
-Sixteen decibels past where the simulator calls the mode perfect, and roughly
-one frame in four still fails to acquire — mode-independently, so not a
-signal-to-noise phenomenon. Everything `channel/` does model (noise, clock
-offset, dispersion) has been excluded by measurement.
+The honest position is that **nobody yet knows how large the residual on-air
+loss is on healthy hardware**, and the first task after the rig is symmetric
+again is to re-measure it. It may be much smaller than a quarter, or absent.
 
-**The eval ratchet is green and says nothing about the failure that actually
-limits a real link.** That is worth stating plainly before a release whose
-headline is a working modem.
+What is NOT in doubt, because it was all measured offline in the simulator:
+the mode-independence of a timing step, the group-delay reproduction, the
+carrier-count sensitivity ordering, and the profile header-width floor. Those
+stand.
+
+**The eval ratchet is green and still says nothing about whatever limits a real
+link.** That remains worth stating before a release whose headline is a working
+modem — it is simply no longer clear that the limit is in the modem.
 
 #### The model gap is closed; the receiver survives what closed it
 
