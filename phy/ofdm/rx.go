@@ -299,6 +299,11 @@ func (r *Rx) Bursts() int { return r.bursts }
 // blocks, and the header was reasoned to be excluded. It was not excluded; it
 // was invisible.
 //
+// Settled regions only, like Bursts and unlike a raw attempt count: a region
+// still arriving is re-offered on every chunk, and counting those speculative
+// looks measures how often the receiver tried rather than how often a frame
+// died.
+//
 // It deserves watching most on a narrow profile. The header is QPSK on every
 // carrier wrapped over 2*nCar cells, so its redundancy is a property of width:
 // 2.61x at dataport-wide, 1.32x at dataport, and 0.947x at anyradio — the
@@ -1357,7 +1362,17 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// all: a link losing every frame here reported gated bursts, zero
 		// undecodable frames and no failed blocks — which reads exactly like a
 		// failure somewhere earlier, and was argued to be one.
-		r.hdrFail++
+		//
+		// Settled regions only, exactly as r.hdr is counted above. A region
+		// still growing is offered to the demodulator again on every chunk, so
+		// counting speculative attempts turns this into a measure of how often
+		// the receiver looked rather than of how often a frame died: the first
+		// on-air run with this counter read 148 header failures against 56
+		// gated bursts and 17 frames, which is not 148 lost frames and cannot
+		// be compared with anything.
+		if !r.pendingScan {
+			r.hdrFail++
+		}
 		return nil
 	}
 	if mode >= len(Modes) || length == 0 || length > 4095 {
