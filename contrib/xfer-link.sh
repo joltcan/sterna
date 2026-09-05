@@ -47,7 +47,15 @@ BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
 # negotiated and cannot be, so a mismatch is a dead link rather than a slow
 # one, and neither end is told why. That is exactly the failure this harness
 # should never produce by accident, hence one variable driving both ends.
-PROFILE=${PROFILE:-narrow}
+# anyradio, matching the modem's own default and the other harnesses here.
+# This said "narrow" long after the profiles were renamed, so the script could
+# not run at all without an override -- loudly, at least: the modem refuses an
+# unknown profile and lists the real ones.
+PROFILE=${PROFILE:-anyradio}
+# TXDelay for both stations, so the setting that costs the most airtime can be
+# compared end to end rather than by counting one-way frames. Empty keeps the
+# binary's own default.
+TXDELAY=${TXDELAY:-}
 ADAPT=${ADAPT:-0}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
@@ -58,6 +66,8 @@ TXCALL=${TXCALL:-TESTTX}
 # and now means "the modem's default", which changed to on: a screen written
 # before that change would have silently stopped measuring what it named.
 ADAPTFLAG="-adapt=false"
+TXDELAYFLAG=""
+[ -n "$TXDELAY" ] && TXDELAYFLAG="-txdelay $TXDELAY"
 [ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt=true"
 STAMP=$(date +%Y%m%d-%H%M%S)
 RXWAV=/tmp/xfer-rx-$STAMP.wav
@@ -132,7 +142,7 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 
 # --- both modems up ----------------------------------------------------------
-rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG \
+rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
@@ -141,7 +151,7 @@ RX_SSH=$!
 # receiver leaves the more likely failure with no audio to examine. That cost a
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
-rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG \
+rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV -out $DEV -ptt none -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
