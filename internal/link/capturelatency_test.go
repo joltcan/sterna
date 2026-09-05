@@ -32,8 +32,13 @@ func TestARQSurvivesLateCapturedAudio(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a multi-window transfer in real time")
 	}
+	// 2500 bytes is two windows at the default of four frames, which is the
+	// least that can show the failure: the first window always arrives, and
+	// it is the acknowledgement before the second that goes missing. Kept as
+	// small as that on purpose -- this runs in real time, and a slow test in
+	// this package loads the machine that its neighbours are timing against.
 	const (
-		total = 5000
+		total = 2500
 		txd   = 500 * time.Millisecond
 	)
 
