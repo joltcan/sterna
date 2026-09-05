@@ -206,6 +206,54 @@ frames**, which looks exactly like a broken decoder. That cost a session on
 Tests that read a capture skip when it is absent, so a fresh clone is green
 without the archive. See `debug/README.md` for what each file contains.
 
+### Diagnosing a hardware fault from a capture
+
+**Point `sterna levels` at the recording.** It reads a file as readily as a
+sound card, and it already knows how to name every fault below:
+
+```bash
+sterna levels -audio wav -in capture.wav -plain -detail -interval 1s
+```
+
+This is the single most useful thing in this document and it was learned the
+long way. On 2026-09-05 two separate hardware faults were diagnosed by hand,
+with ad-hoc scripts computing band energy and sample statistics, because the
+meter could only be pointed at live hardware — it printed on a wall clock, so a
+file streamed past and closed the device before the first reading. Every
+verdict it needed was already written and simply unreachable from the one
+artefact a fault leaves behind.
+
+What it says, on the recordings that produced each:
+
+| reading | fault |
+|---|---|
+| `rumble below band 12 dB` | a failing interface input: the radio's audio arriving as sub-audible wander, 89 % of it below 100 Hz where no carrier of ours sits |
+| `CLIPPING — turn down` | an interface overdriven by the radio's volume, samples pinned at full scale, preamble destroyed |
+| `good — -26 dBFS` | the station that decoded everything |
+
+**Record both ends.** In a session every station is a receiver — the sender has
+to decode acknowledgements — so recording only the nominal receiver leaves the
+more likely failure with no audio to examine. `contrib/xfer-link.sh` does this
+automatically.
+
+**Compare the two directions before blaming the modem.** Decoding each end's
+capture of the *same* exchange is what exposed the fault: 12 frames one way
+against 3 the other, on a link that had been read as a modem problem for hours.
+A one-sided measurement cannot see an asymmetry, and an asymmetric link
+produces symptoms that look like everything except what they are.
+
+Three numbers separate a broken audio path from a quiet one, and the third is
+the one that settles it:
+
+- **Band share.** A healthy path's energy is in the audio band. A broken one's
+  is under 100 Hz, where nothing is transmitted.
+- **Peak against full scale.** Samples at 32767 are clipping, and no gain
+  setting downstream can undo it.
+- **Sample-to-sample change.** Real audio moves smoothly. A median change of
+  *zero* with occasional huge jumps is a staircase — an open or intermittent
+  connection, not a signal. That measurement is what condemned an interface
+  whose level meter looked perfectly healthy.
+
 ## Measuring what the capture chain loses
 
 The sound card can take samples away, and the two ways it does so need
