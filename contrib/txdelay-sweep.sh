@@ -2,6 +2,35 @@
 #
 # Find the shortest TXDelay this pair of radios actually needs.
 #
+# ############################################################################
+# # READ THIS FIRST: THIS SCRIPT CANNOT ANSWER THE QUESTION ON ITS OWN.      #
+# ############################################################################
+#
+# It counts ONE-WAY frames: the receiver runs with -ptt none and never
+# replies. So it never has to recover from its own transmission -- and that
+# recovery is exactly what TXDelay buys at the FAR end. A station that has
+# just unkeyed is still flushing audio captured during its own transmission
+# into a freshly reset demodulator, which is why an acknowledgement arriving
+# too soon is lost.
+#
+# The consequence, measured on 2026-09-05 and not hypothetical: this script
+# reported shorter as dramatically better across NINE consistent interleaved
+# rounds (500 ms 23-55%, 150 ms 73-85%), the default was lowered on that
+# evidence, and contrib/xfer-link.sh then moved a real file through ARQ and
+# said the opposite --
+#
+#	200 ms   1740 of 2000 bytes in 136 s, 5 retries, never completed
+#	500 ms   2000 of 2000 bytes in  19 s, 0 retries, completed
+#
+# -- seven times faster, and the only value that finished. The default was put
+# back. Nine consistent rounds of the wrong measurement are still the wrong
+# measurement.
+#
+# USE THIS ONLY to find the CLIFF -- the delay below which the preamble is
+# clipped and frames vanish silently, which it does measure honestly (100 ms
+# on that pair). Then choose a working value with contrib/xfer-link.sh, which
+# has a turnaround in it.
+#
 # TXDelay is the single largest speed lever in the modem and it is pure
 # overhead. Every transmission pays it, including every acknowledgement, so it
 # is charged twice per round trip:

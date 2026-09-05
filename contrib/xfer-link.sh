@@ -56,6 +56,13 @@ PROFILE=${PROFILE:-anyradio}
 # compared end to end rather than by counting one-way frames. Empty keeps the
 # binary's own default.
 TXDELAY=${TXDELAY:-}
+# How each station keys its transmitter. "none" means VOX or receive-only and
+# is right for a cabled bench, which is what this harness was written for -- and
+# it was HARD-CODED, so the moment radios entered the loop the script keyed
+# nothing, transmitted nothing, and reported "0 of N bytes" as though the link
+# had failed. A plausible number from a broken setup costs more than an error
+# message, so PTT is now settable and a run that hears nothing says so.
+PTT=${PTT:-none}
 ADAPT=${ADAPT:-0}
 RXCALL=${RXCALL:-TESTRX}
 TXCALL=${TXCALL:-TESTTX}
@@ -143,7 +150,7 @@ echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX
 
 # --- both modems up ----------------------------------------------------------
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
-  -audio alsa -in $DEV -out $DEV -ptt none -record $RXWAV" \
+  -audio alsa -in $DEV -out $DEV -ptt $PTT -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
 RX_SSH=$!
 # Record at BOTH ends. In a session every station is a receiver — the sending
@@ -152,7 +159,7 @@ RX_SSH=$!
 # diagnosis: the sender heard every acknowledgement at a healthy level and
 # decoded none of them, and there was no recording of the one path that mattered.
 rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
-  -audio alsa -in $DEV -out $DEV -ptt none -record $TXWAV" \
+  -audio alsa -in $DEV -out $DEV -ptt $PTT -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
 TX_SSH=$!
 
@@ -242,6 +249,22 @@ else
   echo "FAIL — sha256 differs or no file arrived"
   echo "  sent     $WANT"
   echo "  received ${GOT:-<nothing>}"
+  # Name the commonest broken setup before offering a protocol diagnosis. A
+  # receiving station whose burst counter never moved did not hear a weak or
+  # corrupt signal, it heard NOTHING, and no amount of offline decoding of its
+  # recording will show otherwise. The usual cause with radios in the loop is
+  # PTT: this harness defaults to "none", which keys nothing.
+  rxb=$(grep -o 'bursts=[0-9]*' "$WORK/rx-modem.log" 2>/dev/null | tail -1 | cut -d= -f2)
+  if [ "${rxb:-0}" = "0" ]; then
+    echo
+    echo "  THE RECEIVING STATION HEARD NOTHING AT ALL: its burst gate never fired."
+    echo "  That is not a link result. Check, in this order:"
+    echo "    - PTT. This run used -ptt $PTT. With radios in the loop \"none\" keys"
+    echo "      nothing, so the sender plays audio into a transmitter that never"
+    echo "      keys. Set PTT=serial:/dev/ttyACM0:dtr-rts or PTT=cm108:auto."
+    echo "    - that the two stations are on the same frequency and profile"
+    echo "    - that the transmitting station's audio actually reaches its radio"
+  fi
   echo
   echo "Logs kept for inspection:"
   echo "  $KEEP"

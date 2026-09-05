@@ -203,11 +203,13 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"is at the front, such a burst arrives loud and decodes as nothing. "+
 			"It is also the most expensive setting here: every transmission pays "+
 			"it and so does every acknowledgement, so a round trip is charged "+
-			"twice. Measured over the radios, longer is WORSE as well as slower — "+
-			"500 ms delivered 23-55% where 150-200 ms delivered 66-85%, in all "+
-			"nine interleaved rounds — but 100 ms delivered nothing at all. "+
-			"Measure your own pair with contrib/txdelay-sweep.sh rather than "+
-			"moving it on faith, and turn battery save OFF on both radios, which "+
+			"twice. It is nonetheless worth what it costs: measured end to end "+
+			"with contrib/xfer-link.sh, 500 ms moved a 2000-byte file in 19 s "+
+			"while 200 ms never finished it at all, because the far station "+
+			"needs this long to recover from its own transmission before it can "+
+			"hear your reply. Measure your own pair the same way — with a real "+
+			"transfer, never by counting one-way frames, which cannot see a "+
+			"turnaround — and turn battery save OFF on both radios, which "+
 			"docs/FIELD-TEST.md requires anyway")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
 		"longest single transmission; frame groups are trimmed to fit it. "+

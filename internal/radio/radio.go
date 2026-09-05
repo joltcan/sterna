@@ -102,43 +102,45 @@ type Config struct {
 	Monitor bool
 }
 
-// DefaultTXDelay is how long PTT is held before audio starts, and it is the
-// most expensive number in the modem: every transmission pays it and so does
-// every acknowledgement, so a round trip is charged twice. At the 500 ms this
-// used to ship in the sterna command it was 43% of a full-frame exchange and
-// 67% of a short one.
+// DefaultTXDelay is how long PTT is held before audio starts. It is the most
+// expensive number in the modem -- every transmission pays it and so does
+// every acknowledgement, so a round trip is charged twice -- and it is
+// nonetheless 500 ms, because that is what MEASURED FASTEST end to end.
 //
-// It was never measured, and three values coexisted — 500 ms in the command,
-// 150 ms here, and a comment recommending 100 ms. contrib/txdelay-sweep.sh
-// measured it, interleaved because this link swings between 0% and 90% within
-// minutes. Over the radios, QAM16-3/4, 10 frames per cell:
+// The story is worth keeping, because the obvious measurement gave the
+// opposite answer and was wrong.
 //
-//	500 ms   23%, 28%, 55%      always the worst value in its round
-//	300 ms   36%
+// contrib/txdelay-sweep.sh counts one-way frames: one station transmits, the
+// other receives with -ptt none and never replies. By that measure shorter is
+// dramatically better, in all nine interleaved rounds --
+//
+//	500 ms   23%, 28%, 55%
 //	200 ms   66%
 //	150 ms   73%, 85%, 85%
-//	100 ms    0%                 the preamble-clipping cliff
+//	100 ms    0%   (the preamble-clipping cliff)
 //
-// Longer is WORSE, in all nine interleaved rounds, which is the opposite of
-// what the old default assumed. The cliff at 100 ms is real and is the reason
-// this is not lower still: too little takes the front off the burst, the
-// synchronisation symbol is at the front, and such a burst arrives at full
-// strength and decodes as nothing — no error, no counter, indistinguishable
-// from a frame never sent.
+// -- and on that evidence this constant was set to 200 ms. Then
+// contrib/xfer-link.sh moved a real 2000-byte file through ARQ, interleaved
+// 200/500/200:
 //
-// 200 ms sits inside the measured-good region with twice the margin above the
-// cliff that 150 ms has. It is a 2.5x reduction from 500 ms, worth roughly a
-// third of a round trip.
+//	200 ms   1740 of 2000 bytes in 136 s, 5 retries, never completed
+//	500 ms   2000 of 2000 bytes in  19 s, 0 retries, completed
+//	200 ms   1740 of 2000 bytes in 143 s, 5 retries, never completed
 //
-// WHAT IS NOT KNOWN: why longer is worse. Every modem-side explanation has
-// been tested offline and killed — the gate's learned floor is identical at
-// both values on the air, and a quieted-carrier period of up to 800 ms, a
-// gain settle of up to 10 dB across the burst, dispersion past three cyclic
-// prefixes, clock offset, an EVM floor and a carrier offset all decode 20 of
-// 20. Whatever punishes a long key-up lives in the radio, not here. So this
-// is one measurement on one pair of radios, and an operator whose hardware
-// disagrees should measure their own with the sweep.
-const DefaultTXDelay = 200 * time.Millisecond
+// Seven times faster, and the only value that finishes at all.
+//
+// THE ONE-WAY HARNESS CANNOT MEASURE THIS SETTING. Its receiver never
+// transmits, so it never has to recover from its own transmission -- and
+// recovery is precisely what TXDelay buys at the far end. A station that has
+// just unkeyed is still flushing audio captured during its own transmission
+// into a freshly reset demodulator; that is failure class 1 in
+// internal/link's design notes, and it is why an acknowledgement arriving too
+// soon is lost. Shortening TXDelay makes every reply arrive sooner.
+//
+// So a frame-count harness measures the wrong thing here however many rounds
+// it runs, and nine consistent rounds of it were still nine rounds of the
+// wrong measurement.
+const DefaultTXDelay = 500 * time.Millisecond
 
 // DefaultConfig returns settings that are safe on typical VHF hardware.
 func DefaultConfig() Config {
