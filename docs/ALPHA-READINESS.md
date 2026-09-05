@@ -258,10 +258,21 @@ watching it score 0 of 60 on the air with a healthy signal, then 0 of 5 on a
 clean simulated channel. `newProfile` now refuses such a geometry rather than
 letting it reach a transmitter. Every option therefore spends carriers above
 2672 Hz, which already reads marginal at −3.5/−4.2 dB; bins 24..59 is the
-least bad. This is a carrier-plan decision: nothing about a profile is
-negotiated, both ends must be configured out of band, and a plan fitted to one
-radio pair would sit badly with "no organisation-specific behaviour in the
-product". **The group-delay theory consequently remains untested.**
+least bad. **A new profile is the last resort, not the neutral option.** Nothing about a
+profile is negotiated, so both ends must be configured identically out of band
+— and sterna's users are people arriving from software that mostly just works.
+Every setting they must understand is a reason not to switch. Configuration is
+for hardware the modem cannot detect (which sound card, which PTT wiring), not
+for a channel it could measure itself — and it demonstrably can, because it
+printed the GROUPDELAY verdict unaided.
+
+**So the work is receiver-side robustness.** Three of the six pilots on this
+path are damaged and the worst carrier of all is the lowest pilot — the
+receiver's own reference. A receiver that noticed an untrustworthy pilot and
+stopped leaning on it would need no configuration, no agreement with the far
+station, and would help every station on every dispersive path. That is the
+route being taken; **the group-delay theory itself remains untested until it
+lands.**
 
 One consistency check already points the right way. That same window logged
 **one** undecodable frame against 61 delivered. A frame that fails acquisition
