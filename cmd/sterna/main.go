@@ -253,7 +253,7 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// It costs 31% against the dataport profile on hardware that could have
 	// carried it, which is the price of a default that works everywhere. A
 	// station with a data port can still ask for dataport or dataport-wide.
-	fs.StringVar(&r.ofdmProfile, "profile", ofdm.AnyRadio.Name(),
+	fs.StringVar(&r.ofdmProfile, "profile", defaultOFDMProfile.Name(),
 		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
 			"anyradio spans 1.0-2.7 kHz and is the default because it is the one that works "+
 			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
@@ -1293,6 +1293,14 @@ func cmdRig(args []string) error {
 	return nil
 }
 
+// defaultOFDMProfile is the profile every command defaults to, named once so
+// that `run`, `bench` and `eval` cannot drift apart. They had: `run` moved to
+// anyradio on measured evidence and `bench` stayed on dataport, so the
+// capability record described a waveform the station never transmitted.
+//
+// The reasoning for the value itself is at the -profile flag.
+var defaultOFDMProfile = ofdm.AnyRadio
+
 // benchModems picks what to measure.
 //
 // The default is everything, because the capability record is per-waveform and
@@ -1301,15 +1309,23 @@ func cmdRig(args []string) error {
 // than "not tried". This used to measure fsk1200 alone, so a station that had
 // run bench still had no figure for the waveform it would actually use.
 //
-// "Everything" stops at the narrow profile, which is what a station runs
-// unless its operator says otherwise. A wide symbol carries twice the cells
-// and costs proportionally more to demodulate, and the two profiles are
-// recorded under different waveform names precisely so one measurement cannot
-// stand in for the other — so measuring both by default would double every
-// run to file a figure most stations will never use. An operator who has a
-// data port names it here, the same way they name it on `run`.
+// "Everything" stops at ONE profile — the one `run` defaults to, so that the
+// figures describe the waveform this station will actually key a transmitter
+// with. Profiles are recorded under different waveform names precisely so one
+// measurement cannot stand in for another, so measuring them all by default
+// would multiply every run to file figures most stations never use. An
+// operator who has a data port names it here, the same way they name it on
+// `run`.
+//
+// It used to default to dataport while `run` defaulted to anyradio, and the
+// mismatch was not harmless. The capability record gates which modes a station
+// advertises, so it was filed against a profile the station never transmits —
+// and dataport is the wider of the two at 50 carriers against 36, so it costs
+// MORE to demodulate. A Pi that benched dataport and ran anyradio was
+// therefore talked out of modes it could in fact carry, which is a default
+// quietly costing throughput rather than merely describing the wrong thing.
 func benchModems(waveform, mode, profile string) ([]phy.Modem, error) {
-	profiles := []*ofdm.Profile{ofdm.DataPort}
+	profiles := []*ofdm.Profile{defaultOFDMProfile}
 	if profile != "" {
 		p, ok := ofdm.ProfileByName(profile)
 		if !ok {

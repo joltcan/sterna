@@ -10,7 +10,14 @@ package ofdm
 // path, not of the modem, and it has to be chosen when the modem is built.
 // docs/HARDWARE.md is the operator-facing version of this.
 //
-// DataPort is the default everywhere and must stay so, for two reasons that are
+// DataPort is the default of the LIBRARY constructor NewWaveform, and is not
+// the default of the sterna command, which is AnyRadio — see the -profile flag
+// for the measurement that chose it. The two differ deliberately: recorded
+// captures and the measurements taken from them are dataport, so a constructor
+// that quietly changed under them would invalidate figures nobody rechecked.
+// Anything choosing a profile for a real link should name one.
+//
+// DataPort remains the right answer for a data port, for two reasons that are
 // independent of each other. A wide signal occupies about 20 kHz of channel,
 // which does not fit IARU Region 1's 12.5 kHz 2 m plan at all. And a station
 // on a microphone path cannot usefully receive one: measured through a
@@ -144,8 +151,9 @@ type Profile struct {
 	chanSmooth int
 }
 
-// The two profiles. DataPort is the default in every constructor, every flag and
-// every default configuration.
+// The three profiles. DataPort is what NewWaveform builds when no profile is
+// named; the sterna command defaults to AnyRadio instead, and says why at its
+// -profile flag.
 var (
 	// DataPort occupies bins 8..57, 375.0 to 2671.9 Hz — 2343.8 Hz, which fits
 	// the microphone path of any FM radio and any band plan in the world.

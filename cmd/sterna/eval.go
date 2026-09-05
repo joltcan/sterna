@@ -38,7 +38,7 @@ func cmdEval(args []string) error {
 	note := fs.String("note", "", "what was being tried, recorded alongside the results")
 	dir := fs.String("dir", "eval", "where baselines and results live")
 	seeds := fs.Int("seeds", 5, "runs per point; the median is compared, so seed noise does not trip the ratchet")
-	profile := fs.String("profile", ofdm.AnyRadio.Name(), "carrier profile to measure")
+	profile := fs.String("profile", defaultOFDMProfile.Name(), "carrier profile to measure")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
