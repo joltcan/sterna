@@ -131,6 +131,7 @@ type Rx struct {
 	ppm        float64
 	ppmCoarse  float64
 	timingStep float64 // see phy.Sounding.TimingStepMax
+	hdrFail    int     // see HeaderFails
 	cfoHz      float64
 	blocks     BlockStatus
 	level      float64
@@ -282,6 +283,28 @@ func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 // say only that the frame counter had stopped. See the private archive,
 // deaf-receiver-2026-08-16.
 func (r *Rx) Bursts() int { return r.bursts }
+
+// HeaderFails counts frames whose header was read and failed its CRC.
+//
+// It completes the set beside Bursts and Undecoded, and it is the one that was
+// missing when it was most needed. The three-way split those two document —
+// nothing gated, gated but not acquired, acquired but the payload died — has a
+// fourth case hidden inside "gated but not acquired": the burst was found, the
+// preamble was read, and the header itself failed. From outside, that was
+// indistinguishable from never having found a frame at all, because Undecoded
+// is hdr-frames and hdr only rises after a header has already decoded.
+//
+// That gap produced a wrong conclusion on 2026-09-05: a link delivering half
+// its frames showed gated bursts, zero undecodable frames and no failed
+// blocks, and the header was reasoned to be excluded. It was not excluded; it
+// was invisible.
+//
+// It deserves watching most on a narrow profile. The header is QPSK on every
+// carrier wrapped over 2*nCar cells, so its redundancy is a property of width:
+// 2.61x at dataport-wide, 1.32x at dataport, and 0.947x at anyradio — the
+// default for a handheld's microphone path, where every coded bit is carried
+// exactly once and four are never sent at all.
+func (r *Rx) HeaderFails() int { return r.hdrFail }
 
 // Floor is the tracked noise floor and whether it has measured a real channel
 // rather than holding its default.
@@ -1328,6 +1351,13 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		fmt.Printf("  [dbg] refSNR=%.1f dB hdrOK=%v mode=%d len=%d\n", -10*math.Log10(rn), ok, mode, length)
 	}
 	if !ok {
+		// Counted, because until now it was not, and that invisibility caused
+		// a wrong diagnosis. Undecoded() is hdr-frames and hdr only rises
+		// AFTER a header decodes, so a header CRC failure moved no counter at
+		// all: a link losing every frame here reported gated bursts, zero
+		// undecodable frames and no failed blocks — which reads exactly like a
+		// failure somewhere earlier, and was argued to be one.
+		r.hdrFail++
 		return nil
 	}
 	if mode >= len(Modes) || length == 0 || length > 4095 {

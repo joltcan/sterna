@@ -836,6 +836,14 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			gateMargin := math.NaN()
 			if bursts, floor, learned, ok := r.GateState(); ok {
 				fields = append(fields, "bursts", bursts)
+				// Headers that were read and failed their CRC. Reported
+				// because its absence produced a wrong diagnosis: a header
+				// failure moved no counter anywhere, so a link losing every
+				// frame there looked identical to one that never found a
+				// frame at all, and was argued to be one.
+				if hf, hok := r.HeaderFails(); hok {
+					fields = append(fields, "header_fails", hf)
+				}
 				if learned {
 					fields = append(fields, "gate_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)))
 					// How far the loudest thing heard sits above the level at

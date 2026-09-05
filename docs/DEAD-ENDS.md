@@ -181,3 +181,49 @@ second time a conclusion has been drawn across that gap.
 
 *Add to this file rather than deleting a failed experiment's comment. The
 measurement is the value; the conclusion may not survive.*
+
+## Per-carrier confidence weighting in the header decode (2026-09-05)
+
+**Built, measured, removed. It changed nothing.**
+
+The reasoning was sound and the defect it targeted is real. `decodeHeader`
+equalises each carrier and computes its LLR against a **single scalar noise
+variance for the whole band**, so a carrier smeared by group delay is judged by
+the same yardstick as a clean one. That is worse than it sounds: dispersion
+past the cyclic prefix does not attenuate a carrier, it *moves* it, so `|z|`
+grows and the max-log metric reads the growth as **certainty**. On the real
+path's numbers the worst carrier produced about 2.4x the confidence of a
+healthy one with its sign correct 64 % of the time — a confident lie, which
+costs a convolutional decoder far more than an erasure would.
+
+It is worse again on `anyradio`, which is the profile most links run: 36
+carriers give 72 cells for a 76-bit codeword, so the wrap-around repetition
+never wraps. Every coded bit is carried exactly once, four are never sent, and
+a poisoned carrier has nothing to be outvoted by.
+
+The fix was a one-sided per-carrier weight — believe a carrier less when its
+own reference residual is worse than the band median, never more — plus a
+median rather than a mean for the band figure, since the mean is dragged up by
+the very carriers it is meant to judge.
+
+**Measured A/B, 40 runs per cell, QAM16-3/4 on `anyradio`, across SNR 7–26 dB
+and dispersion 0–120 samples: byte-for-byte identical results.** Not a small
+gain — no gain.
+
+The reason is visible in the same table. Where a few carriers are damaged and
+the rest are healthy (dispersion 30–60, which reproduces the on-air MER shape),
+the header decodes anyway: a rate-1/2 K=7 Viterbi absorbs the two or three bad
+bit-pairs without help. Where the header does fail (dispersion 120), *most*
+carriers are damaged, so down-weighting the worst leaves nothing good to lean
+on. There is no severity in between at which the weighting is what makes the
+difference.
+
+Kept from the attempt: `Rx.HeaderFails`, which counts the failure that was
+previously invisible, and a correction to `headerSymbol`'s comment, which
+claimed the header "gets stronger, never weaker, as the profile widens" — false
+for `anyradio` at 0.947x, and it is the default for a handheld's microphone
+path.
+
+If a path ever appears where a *minority* of carriers are destroyed while the
+header still fails, this becomes worth building. Nothing measured so far is
+that path.

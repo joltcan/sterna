@@ -718,11 +718,27 @@ func (w *Waveform) headerSymbol(length int) []complex128 {
 		info[16+i] = uint8(c>>(15-uint(i))) & 1
 	}
 	coded := convEncode(info) // 76 bits
-	// QPSK on every carrier of this profile, so the repetition factor rises
-	// with the width: 1.32x narrow, 2.37x wide. The header therefore gets
-	// stronger, never weaker, as the profile widens — but it is unambiguously
-	// keyed to nCar, which is why a foreign-profile receiver cannot read it
-	// even in the impossible case that it acquired the burst.
+	// QPSK on every carrier of this profile, so the redundancy the header gets
+	// is a property of the width — 2*nCar cells for a 76-bit codeword:
+	//
+	//	dataport-wide  99 carriers  198 cells  2.61x
+	//	dataport       50 carriers  100 cells  1.32x
+	//	anyradio       36 carriers   72 cells  0.947x
+	//
+	// This comment used to say the header "gets stronger, never weaker, as the
+	// profile widens". That was written before AnyRadio existed and is FALSE
+	// for it, which matters because anyradio is the default for a handheld's
+	// microphone path and is the profile most links actually run. At 0.947x
+	// the wrap never wraps: every coded bit is carried exactly once, nothing
+	// outvotes anything, and coded[72..75] — the last two trellis steps — are
+	// never transmitted at all. A couple of damaged carriers there have no
+	// redundancy to be corrected by, which is why decodeHeader weights each
+	// carrier's confidence by its own measured residual rather than by a band
+	// average.
+	//
+	// It is unambiguously keyed to nCar either way, which is why a
+	// foreign-profile receiver cannot read it even in the impossible case that
+	// it acquired the burst.
 	bits := make([]uint8, w.prof.nCar*2)
 	for i := range bits {
 		bits[i] = coded[i%len(coded)] // wrap: the tail repeats, adding margin

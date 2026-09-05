@@ -975,21 +975,36 @@ type undecodedCounter interface {
 type gateReporter interface {
 	Bursts() int
 	Floor() (float64, bool)
+	HeaderFails() int
 }
 
 // GateState reports the burst gate's own view, for the diagnostic that
-// separates "nothing was gated" from "everything gated failed to acquire".
+// separates "nothing was gated" from "everything gated failed to acquire" —
+// and, since hdrFails was added, from "acquired and the header died", which
+// used to be indistinguishable from never having found the frame.
 // ok is false on a modem without a gate.
 func (r *Radio) GateState() (bursts int, floor float64, learned, ok bool) {
+	b, f, l, _, o := r.gateStateFull()
+	return b, f, l, o
+}
+
+// HeaderFails reports headers that failed their CRC. Separate accessor rather
+// than a fifth return on GateState, so no existing caller has to change.
+func (r *Radio) HeaderFails() (int, bool) {
+	_, _, _, hf, ok := r.gateStateFull()
+	return hf, ok
+}
+
+func (r *Radio) gateStateFull() (bursts int, floor float64, learned bool, hdrFails int, ok bool) {
 	r.mu.Lock()
 	rx := r.rx
 	r.mu.Unlock()
 	g, is := rx.(gateReporter)
 	if !is {
-		return 0, 0, false, false
+		return 0, 0, false, 0, false
 	}
 	f, l := g.Floor()
-	return g.Bursts(), f, l, true
+	return g.Bursts(), f, l, g.HeaderFails(), true
 }
 
 // TxMode names the modem's current transmit mode, or "" for a modem with no
