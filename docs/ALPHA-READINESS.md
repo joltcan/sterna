@@ -129,7 +129,36 @@ offset, dispersion) has been excluded by measurement.
 limits a real link.** That is worth stating plainly before a release whose
 headline is a working modem.
 
-#### One impairment found, and it is not yet enough
+#### The model gap is closed; the receiver survives what closed it
+
+`channel` could not express **group delay without attenuation**. Every filter
+in it is minimum-phase, and in a minimum-phase filter delay and roll-off are
+two views of one thing — so the simulator delivered quiet-and-broken carriers
+while the radios deliver loud-and-broken ones. The modem's own diagnosis
+separates those cases and prescribes different remedies, so a receiver screened
+against the model was never tested on the channel it meets.
+
+`channel.DispersionSamples` (an all-pass cascade) fixes that. At 30 samples
+aimed at 1031 Hz the bottom two carriers come out at **−9.1 and −7.3 dB MER
+with their level flat**, against the radios' −9.1 and −6.4 at +2.5 dB. The
+fault is reproduced.
+
+**And the receiver loses nothing to it** — 10/10 in every mode at every
+severity up to three cyclic prefixes, combined with clock offset, an EVM floor,
+a carrier offset and a realistic noise floor. Three independent attempts to
+find a demodulator fix (per-carrier LLR weighting, a robust CFO unwrap, and an
+exhaustive 25-position header-window oracle) each recovered **zero** frames.
+Everything downstream of acquisition is now excluded by measurement rather than
+by argument. See `docs/DEAD-ENDS.md`.
+
+**A correction to what stood here.** The earlier claim that "zero undecodable
+excludes the payload, so the loss is acquisition" over-reached. `Undecoded()`
+is `hdr − frames` and `hdr` rises only *after* a header decodes, so a header CRC
+failure moved no counter at all — zero undecodable is precisely what a header
+failure produces. `Rx.HeaderFails` now counts it and it appears on the path
+line as `header_fails`.
+
+#### One impairment found, and it is not enough either
 
 `channel` had no way to express a **seamless sample excision** — the capture
 chain losing a run of samples outright, with no gap, no click and no level
