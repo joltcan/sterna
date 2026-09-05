@@ -102,8 +102,35 @@ type Config struct {
 	Monitor bool
 }
 
-// DefaultTXDelay is how long PTT is held before audio starts. It is the most
-// expensive number in the modem -- every transmission pays it and so does
+// DefaultTXDelay is how long PTT is held before audio starts.
+//
+// ###########################################################################
+// # THIS VALUE IS NOT CURRENTLY SUPPORTED BY A SOUND MEASUREMENT.           #
+// ###########################################################################
+//
+// Everything below was measured on 2026-09-05 between two stations whose link
+// was later found to be badly asymmetric: one radio's audio was distorted
+// enough that the return path carried 3 frames for every 12 the forward path
+// carried. The two harnesses sat on opposite sides of that fault.
+//
+//   - The ONE-WAY SWEEP ran in the HEALTHY direction. Its numbers are sound,
+//     and they say 150-200 ms delivers 66-85% where 500 ms delivers 23-55%.
+//   - The ARQ TRANSFER, which overruled the sweep and chose the 500 ms below,
+//     put every acknowledgement across the BROKEN direction. Its winning row
+//     is a single completed transfer.
+//
+// It remains true that a one-way harness cannot see a turnaround, which is why
+// the sweep was distrusted. It is no longer true that the transfer which
+// overruled it was measuring a healthy link. So both values have an argument
+// and neither has a clean measurement; 500 ms is kept only because it is the
+// value that has been shipped and shortening a safety margin on the strength
+// of a contaminated comparison is the worse mistake.
+//
+// TO SETTLE IT: re-run contrib/xfer-link.sh interleaved at 200/500/200 on a
+// link whose BOTH directions have been proven with contrib/link-asymmetry.sh
+// first. That precondition is the thing nobody checked.
+//
+// It is the most expensive number in the modem -- every transmission pays it and so does
 // every acknowledgement, so a round trip is charged twice -- and it is
 // nonetheless 500 ms, because that is what MEASURED FASTEST end to end.
 //

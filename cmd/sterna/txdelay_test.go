@@ -15,16 +15,11 @@ import (
 // a comment recommending 100 ms. Three numbers for the most expensive setting
 // in the modem — charged once per transmission and so twice per round trip.
 //
-// The value itself is 500 ms because that is what measured FASTEST end to end,
-// and the story is worth knowing before anyone lowers it again. Counting
-// one-way frames says shorter is far better, consistently, over nine
-// interleaved rounds. Moving a real file through ARQ says the opposite and
-// says it decisively: 500 ms delivered 2000 bytes in 19 s where 200 ms never
-// finished, stalling at 1740 with retries, in both interleaved positions.
-//
-// The one-way harness cannot see this setting. Its receiver never transmits,
-// so it never has to recover from its own transmission — which is exactly what
-// TXDelay buys at the far end.
+// The value itself is 500 ms and is NOT currently supported by a sound
+// measurement — see radio.DefaultTXDelay. The ARQ transfer that chose it ran
+// its acknowledgements across a path later found to be badly distorted, while
+// the one-way sweep that argued for 150-200 ms ran in the healthy direction.
+// Both values have an argument; neither has a clean measurement.
 func TestTXDelayIsOneMeasuredNumber(t *testing.T) {
 	var rf radioFlags
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -42,15 +37,30 @@ func TestTXDelayIsOneMeasuredNumber(t *testing.T) {
 		t.Errorf("radio.DefaultConfig uses %v rather than DefaultTXDelay %v", got, radio.DefaultTXDelay)
 	}
 
-	// Bracketed by what an END-TO-END transfer validated, not by the one-way
-	// sweep. A real 2000-byte ARQ transfer completed at 500 ms in 19 s and
-	// never completed at 200 ms; no value below 500 has been shown to carry a
-	// session on this hardware, however good its one-way frame count looks.
-	if radio.DefaultTXDelay < 500*time.Millisecond {
-		t.Errorf("TXDelay default %v is below the only value shown to complete an ARQ "+
-			"transfer. Counting one-way frames will tell you shorter is better and it "+
-			"is measuring the wrong thing: the far station needs this long to recover "+
-			"from its own transmission before it can hear a reply. Lower it only "+
-			"against contrib/xfer-link.sh.", radio.DefaultTXDelay)
+	// NOT bracketed by a measurement, because there is not currently a sound
+	// one, and a test that enforces an unjustified number is worse than a test
+	// that enforces none.
+	//
+	// The 500 ms default rests on three interleaved ARQ transfers of
+	// 2026-09-05 in which 200 ms never completed. Every acknowledgement in
+	// those transfers crossed the alder->birch path, which was later found to be
+	// carrying 3 frames for every 12 the forward path carried, because one
+	// radio's audio was badly distorted. The winning 500 ms row is a single
+	// completed transfer over that link.
+	//
+	// The one-way sweep that said the opposite — 150 to 200 ms delivering
+	// 66-85% where 500 ms delivered 23-55% — ran in the healthy direction, so
+	// its numbers are the sound ones and its conclusion is the one currently
+	// unrefuted. It remains true that the sweep cannot see a turnaround; it is
+	// no longer true that the transfer which overruled it was trustworthy.
+	//
+	// So both values have an argument and neither has a clean measurement.
+	// This only holds the two constants together and keeps the value inside
+	// the range anything has ever been measured at, until someone re-runs
+	// contrib/xfer-link.sh on a link with both directions proven.
+	if radio.DefaultTXDelay < 100*time.Millisecond || radio.DefaultTXDelay > 1*time.Second {
+		t.Errorf("TXDelay default %v is outside every range this project has measured. "+
+			"Below 100 ms the preamble is clipped and frames vanish silently; above a "+
+			"second it is most of a round trip.", radio.DefaultTXDelay)
 	}
 }
