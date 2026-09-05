@@ -33,8 +33,10 @@ import (
 // Config describes the local station's radio interface.
 type Config struct {
 	// TXDelay is how long to hold PTT before sending audio, covering the
-	// radio's PLL lock and PA ramp. 100 ms is the usual gateway setting;
-	// handhelds and VOX interfaces often need more.
+	// radio's PLL lock and PA ramp, and the time the far end needs before it
+	// can hear. See DefaultTXDelay for why it is what it is; it is the most
+	// expensive setting here, charged once per transmission and therefore
+	// twice per round trip.
 	TXDelay time.Duration
 	// TXTail is a short delay after the audio ends, before unkeying.
 	TXTail time.Duration
@@ -100,10 +102,48 @@ type Config struct {
 	Monitor bool
 }
 
+// DefaultTXDelay is how long PTT is held before audio starts, and it is the
+// most expensive number in the modem: every transmission pays it and so does
+// every acknowledgement, so a round trip is charged twice. At the 500 ms this
+// used to ship in the sterna command it was 43% of a full-frame exchange and
+// 67% of a short one.
+//
+// It was never measured, and three values coexisted — 500 ms in the command,
+// 150 ms here, and a comment recommending 100 ms. contrib/txdelay-sweep.sh
+// measured it, interleaved because this link swings between 0% and 90% within
+// minutes. Over the radios, QAM16-3/4, 10 frames per cell:
+//
+//	500 ms   23%, 28%, 55%      always the worst value in its round
+//	300 ms   36%
+//	200 ms   66%
+//	150 ms   73%, 85%, 85%
+//	100 ms    0%                 the preamble-clipping cliff
+//
+// Longer is WORSE, in all nine interleaved rounds, which is the opposite of
+// what the old default assumed. The cliff at 100 ms is real and is the reason
+// this is not lower still: too little takes the front off the burst, the
+// synchronisation symbol is at the front, and such a burst arrives at full
+// strength and decodes as nothing — no error, no counter, indistinguishable
+// from a frame never sent.
+//
+// 200 ms sits inside the measured-good region with twice the margin above the
+// cliff that 150 ms has. It is a 2.5x reduction from 500 ms, worth roughly a
+// third of a round trip.
+//
+// WHAT IS NOT KNOWN: why longer is worse. Every modem-side explanation has
+// been tested offline and killed — the gate's learned floor is identical at
+// both values on the air, and a quieted-carrier period of up to 800 ms, a
+// gain settle of up to 10 dB across the burst, dispersion past three cyclic
+// prefixes, clock offset, an EVM floor and a carrier offset all decode 20 of
+// 20. Whatever punishes a long key-up lives in the radio, not here. So this
+// is one measurement on one pair of radios, and an operator whose hardware
+// disagrees should measure their own with the sweep.
+const DefaultTXDelay = 200 * time.Millisecond
+
 // DefaultConfig returns settings that are safe on typical VHF hardware.
 func DefaultConfig() Config {
 	return Config{
-		TXDelay:       150 * time.Millisecond,
+		TXDelay:       DefaultTXDelay,
 		TXTail:        30 * time.Millisecond,
 		InterFrameGap: 50 * time.Millisecond,
 		// BusyThreshold deliberately left zero: measured, not configured.

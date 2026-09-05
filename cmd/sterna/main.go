@@ -190,20 +190,10 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"default of 50 ms. It is pure airtime — the receiver decodes several "+
 			"frames from one burst and needs no silence to tell them apart — so "+
 			"raise it only for a radio whose AGC disagrees with that")
-	// The single largest speed lever in the modem, and pure overhead: every
-	// transmission pays it, acknowledgements included, so a round trip is
-	// charged twice. At 500 ms that is 43% of a full-frame exchange and 67% of
-	// a short one, and dropping it to 150 ms would be worth about +44% of
-	// throughput. It is therefore worth measuring rather than guessing —
-	// contrib/txdelay-sweep.sh does that, interleaved, because this link has
-	// been seen swinging between 0% and 90% within minutes.
-	//
-	// It stays at 500 ms until such a measurement says otherwise, because the
-	// failure mode is the expensive one: too little takes the front off the
-	// burst, the synchronisation symbol is at the front, and the burst then
-	// arrives at full strength and decodes as NOTHING. No error, no partial
-	// frame, no counter — indistinguishable from a frame never sent.
-	fs.DurationVar(&r.txDelay, "txdelay", 500*time.Millisecond,
+	// One number, shared with the radio package, measured rather than guessed.
+	// See radio.DefaultTXDelay for the sweep that chose it and for what is
+	// still not understood about it.
+	fs.DurationVar(&r.txDelay, "txdelay", radio.DefaultTXDelay,
 		"delay between keying the transmitter and sending audio. It has to cover "+
 			"two things, and the second is easy to forget: this radio's own ramp, "+
 			"and the time the far end needs before it can hear — a closed squelch "+
@@ -212,11 +202,13 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"takes the front off every burst, and since the synchronisation symbol "+
 			"is at the front, such a burst arrives loud and decodes as nothing. "+
 			"It is also the most expensive setting here: every transmission pays "+
-			"it and so does every acknowledgement, which is 43% of a full-frame "+
-			"round trip at this default. Measure yours with "+
-			"contrib/txdelay-sweep.sh rather than lowering it on faith — and turn "+
-			"battery save OFF on both radios first, which this default is sized to "+
-			"tolerate and docs/FIELD-TEST.md requires anyway")
+			"it and so does every acknowledgement, so a round trip is charged "+
+			"twice. Measured over the radios, longer is WORSE as well as slower — "+
+			"500 ms delivered 23-55% where 150-200 ms delivered 66-85%, in all "+
+			"nine interleaved rounds — but 100 ms delivered nothing at all. "+
+			"Measure your own pair with contrib/txdelay-sweep.sh rather than "+
+			"moving it on faith, and turn battery save OFF on both radios, which "+
+			"docs/FIELD-TEST.md requires anyway")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
 		"longest single transmission; frame groups are trimmed to fit it. "+
 			"0 disables the software cap and trusts the radio's own time-out timer. "+
