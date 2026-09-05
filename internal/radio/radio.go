@@ -236,6 +236,11 @@ type Radio struct {
 	peak      atomic.Uint64 // float64 bits
 	resetWant atomic.Bool
 
+	// inband compares what the converter received against what the modem can
+	// use. See inband.go — it exists because a healthy-looking level meter hid
+	// a broken audio path for an afternoon.
+	inband inbandWatch
+
 	busy   atomic.Bool
 	sq     *squelch
 	frames chan []byte
@@ -442,6 +447,16 @@ func (r *Radio) Start(ctx context.Context) error {
 				busySamples += len(chunk)
 			}
 			lvl := r.rx.Level()
+			// The converter's own peak for this chunk, unfiltered. lvl above
+			// is what survives the receiver's high-pass, so the pair says how
+			// much of the arriving audio is in the band the modem listens to.
+			var rawPk float64
+			for _, v := range chunk {
+				if a := math.Abs(float64(v)); a > rawPk {
+					rawPk = a
+				}
+			}
+			r.inband.observe(rawPk/32768, lvl)
 			r.level.Store(math.Float64bits(lvl))
 			r.observePeak(lvl)
 			// Only sampled while not transmitting, so our own signal never
@@ -1065,6 +1080,23 @@ type gateReporter interface {
 func (r *Radio) GateState() (bursts int, floor float64, learned, ok bool) {
 	b, f, l, _, o := r.gateStateFull()
 	return b, f, l, o
+}
+
+// InbandDeficit reports how far the in-band level sat below the converter's
+// over the interval just ended, in decibels, and whether that is bad enough to
+// call the audio path broken. Reading it resets the interval.
+//
+// ok is false when nothing arrived worth judging — an idle station has no
+// ratio, and accusing one of a fault would be worse than saying nothing.
+func (r *Radio) InbandDeficit() (belowDB float64, bad, ok bool) {
+	_, floor, learned, _, _ := r.gateStateFull()
+	// Judge only audio meaningfully above this station's own noise floor.
+	// Below that the ratio is measuring the shape of the noise.
+	quiet := 0.002
+	if learned && floor > 0 {
+		quiet = floor * 4
+	}
+	return r.inband.verdict(quiet)
 }
 
 // HeaderFails reports headers that failed their CRC. Separate accessor rather

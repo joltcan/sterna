@@ -879,6 +879,25 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 				if hf, hok := r.HeaderFails(); hok {
 					fields = append(fields, "header_fails", hf)
 				}
+				// How much of the arriving audio is in the band the modem
+				// listens to. Reported because a level meter alone cannot
+				// tell "loud" from "loud and useless", and on 2026-09-05 a
+				// station read a healthy -15.4 dBFS while 89% of that energy
+				// sat below 100 Hz, where the signal has none. Its audio
+				// cable or its interface had failed, and every explanation
+				// tried first was a modem one.
+				if below, bad, iok := r.InbandDeficit(); iok {
+					fields = append(fields, "in_band", fmt.Sprintf("-%.0f dB", below))
+					if bad {
+						logger.Warn("audio: almost none of what is arriving is in the band this "+
+							"modem listens to — check the receive cable and the interface, not the modem",
+							"in_band_deficit", fmt.Sprintf("-%.0f dB", below),
+							"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)),
+							"meaning", "a healthy path loses only a few dB through the receiver's "+
+								"high-pass; tens of dB means the audio is arriving outside the "+
+								"profile's carriers, which no gain setting can fix")
+					}
+				}
 				if learned {
 					fields = append(fields, "gate_floor", fmt.Sprintf("%.1f dBFS", dbfs(floor)))
 					// How far the loudest thing heard sits above the level at
