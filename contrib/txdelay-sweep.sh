@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+#
+# Find the shortest TXDelay this pair of radios actually needs.
+#
+# TXDelay is the single largest speed lever in the modem and it is pure
+# overhead. Every transmission pays it, including every acknowledgement, so it
+# is charged twice per round trip:
+#
+#   full frame QAM16-3/4:  500 ms of TXDelay in a 2299 ms round trip -- 43%
+#   60-byte frame:         500 ms in 1494 ms                         -- 67%
+#
+# Dropping 500 ms to 150 ms is worth about +44% of throughput on full frames.
+# So the default is worth measuring rather than guessing, and it has been a
+# guess: the flag ships 500 ms sized for "a receiver in battery-save asleep
+# until its next wake", while docs/FIELD-TEST.md's first precondition is that
+# battery save is OFF on every radio. The library default alongside it is
+# 150 ms. Three numbers, no measurement.
+#
+# WHAT FAILURE LOOKS LIKE, and why this must be measured rather than reasoned
+# about: too little TXDelay takes the front off the burst, and the
+# synchronisation symbol is at the front. Such a burst arrives at full
+# strength and decodes as NOTHING -- no error, no partial frame, no counter.
+# It is indistinguishable from a frame that was never sent, which is exactly
+# the signature this project has chased more than once.
+#
+# The rules from CLAUDE.md apply and are encoded here: wait for the squelch to
+# learn a floor rather than sleeping for a guess, never put a fixed timeout on
+# the receiver, verify the transmitter actually put frames on the air, and
+# INTERLEAVE -- this link has been measured swinging between 0% and 90% within
+# minutes, so testing 500 ms then 150 ms in sequence would attribute that drift
+# to the setting.
+#
+# Usage:
+#   contrib/txdelay-sweep.sh <tx-host> <rx-host> [frames] [rounds] [mode]
+set -uo pipefail
+
+TX_HOST=${1:?tx host, e.g. op@birch}
+RX_HOST=${2:?rx host, e.g. op@alder}
+N=${3:-10}
+ROUNDS=${4:-3}
+MODE=${5:-QAM16-3/4}
+PROFILE=${PROFILE:-anyradio}
+DEV=${DEV:-plughw:CARD=AllInOneCable,DEV=0}
+PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
+BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# Descending, so the first value tried in each round is the safe one. A round
+# that fails at 500 ms is a broken link, not a TXDelay finding.
+DELAYS=${DELAYS:-"500ms 300ms 200ms 150ms 100ms"}
+TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 60))}
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+
+for h in "$TX_HOST" "$RX_HOST"; do
+  ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
+  ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
+  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+    && die "$h already has sterna running; it holds the sound card"
+done
+# Same build at both ends, by checksum: the version string embeds a local-time
+# mtime, so two hosts in different timezones differ on identical files.
+sa=$(ssh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+sb=$(ssh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+[ "$sa" = "$sb" ] || die "different builds: tx $sa, rx $sb"
+
+echo "build: $(ssh "$TX_HOST" "$BIN version" | head -1)"
+echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value"
+echo "delays: $DELAYS"
+echo
+
+RXLOG=/tmp/txdelay-rx.log
+rx_start() {
+  ssh "$RX_HOST" "setsid nohup $BIN rx -v -waveform ofdm -mode '$MODE' -profile $PROFILE \
+      -ptt none -in $DEV > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null
+  # Wait for a LEARNED floor. The gate treats unmeasured as busy, so a station
+  # transmitted at too early has its first frames delayed by carrier sense --
+  # which would be scored here as the TXDelay being too short.
+  ssh "$RX_HOST" "for i in \$(seq 1 60); do
+                    L=\$(grep 'msg=path' $RXLOG 2>/dev/null | tail -1)
+                    case \"\$L\" in *unlearned*|'') ;; *) exit 0;; esac
+                    sleep 2
+                  done
+                  exit 1" \
+    || die "$RX_HOST never learned a noise floor; it treats the channel as busy"
+}
+rx_count() { ssh "$RX_HOST" "awk '/msg=frame /{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
+rx_stop() { ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
+
+declare -A GOT
+for d in $DELAYS; do GOT[$d]=""; done
+
+for r in $(seq 1 "$ROUNDS"); do
+  line="round $r:"
+  for d in $DELAYS; do
+    rx_stop; rx_start
+    before=$(rx_count)
+    sent=$(ssh "$TX_HOST" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
+        -count $N -interval 1s -txdelay $d -text '$TEXT' -in $DEV -out $DEV -ptt $PTT 2>&1 \
+        | grep -c 'msg=sent'")
+    if [ "${sent:-0}" -ne "$N" ]; then
+      rx_stop
+      die "$TX_HOST put $sent of $N frames on the air at txdelay $d"
+    fi
+    after=$(rx_count)
+    # The receiver's own view of this cell, saved before the next cell
+    # truncates the log. Without it a surprising result -- and this sweep
+    # produced one on its first run -- cannot be explained without
+    # transmitting all over again.
+    ssh "$RX_HOST" "grep 'msg=path' $RXLOG 2>/dev/null | tail -1 > ${RXLOG}.$d.r$r" 2>/dev/null
+    rx_stop
+    n=$((after - before))
+    GOT[$d]="${GOT[$d]} $n"
+    line="$line  ${d}=${n}/${N}"
+  done
+  echo "$line"
+done
+
+echo
+tot=$((N * ROUNDS))
+for d in $DELAYS; do
+  s=0; for v in ${GOT[$d]}; do s=$((s+v)); done
+  printf '%-8s %2d/%d  (%3d%%)   per round:%s\n' "$d" "$s" "$tot" $((100*s/tot)) "${GOT[$d]}"
+done
+echo
+echo "--- what the receiver saw (last path line of each cell) ---"
+for d in $DELAYS; do
+  for r in $(seq 1 "$ROUNDS"); do
+    l=$(ssh "$RX_HOST" "cat ${RXLOG}.$d.r$r 2>/dev/null" |
+        grep -oE 'frames=[0-9]+|bursts=[0-9]+|header_fails=[0-9]+|above_gate="[^"]*"|gate_floor="[^"]*"' |
+        tr '\n' ' ')
+    [ -n "$l" ] && echo "  $d round $r: $l"
+  done
+done
+echo
+echo "Read the per-round spread before believing the totals. This link has been"
+echo "measured swinging between 0% and 90% within minutes, so a value is only"
+echo "worse than another if it is worse in most rounds, not on the mean."
