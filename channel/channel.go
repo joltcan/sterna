@@ -306,6 +306,29 @@ type Config struct {
 	// the step happens at all, not how big it is.
 	ExcisionSamples int
 
+	// DispersionSamples and DispersionHz model group delay WITHOUT
+	// attenuation: the low end of a radio's audio path smearing carriers in
+	// time while delivering them at full strength. See dispersion.go for why
+	// nothing else here can express that, and for the on-air measurement that
+	// made it necessary.
+	//
+	// DispersionSamples is the extra group delay wanted at DispersionHz,
+	// in samples. Compare it against the 20-sample cyclic prefix, which is the
+	// only number that matters: inside the prefix, delay spread is absorbed
+	// completely and costs nothing; past it, symbols overlap their neighbours
+	// and the carrier is destroyed however loud it arrives. The impairment has
+	// a cliff, not a slope.
+	//
+	// DispersionHz is where the delay is aimed — a coupling network's corner.
+	// The delivered curve falls monotonically from there to the top of the
+	// band, which is a coupling network's shape and not an arbitrary one.
+	//
+	// Check what was actually delivered with Channel.GroupDelaySamples rather
+	// than trusting the request; TestDispersionDeliversTheDelayItClaims
+	// records the curve.
+	DispersionSamples float64
+	DispersionHz      float64
+
 	// Seed makes a run reproducible. A failure that cannot be reproduced
 	// cannot be fixed, so every result should carry the seed that produced it.
 	Seed int64
@@ -329,7 +352,8 @@ type Channel struct {
 	tiltX2    float64
 	tiltZ1    float64
 	tiltZ2    float64
-	band      []biquad // audio-path band limit; each section carries its own state
+	band      []biquad  // audio-path band limit; each section carries its own state
+	disperse  []allPass // all-pass group delay; see dispersion.go
 	fadePhase float64
 	elapsed   float64 // seconds, for drift
 	burstLeft int
@@ -361,6 +385,7 @@ func New(cfg Config, sampleRate int) *Channel {
 		rng:        rand.New(rand.NewSource(cfg.Seed)), //nolint:gosec // reproducible noise, not a secret
 		sampleRate: sampleRate,
 		band:       buildBandLimit(cfg, sampleRate),
+		disperse:   buildDispersion(cfg, sampleRate),
 		rxBand: buildBandLimit(Config{
 			PassbandLowHz:  cfg.RxPassbandLowHz,
 			PassbandHighHz: cfg.RxPassbandHighHz,
@@ -431,6 +456,13 @@ func (c *Channel) Apply(in []int16) []int16 {
 	// representable range is skipped here too instead of half-applied.
 	if len(c.band) > 0 {
 		c.applyBandLimit(work)
+	}
+	// With the band limit, and for the same reason: a coupling network is part
+	// of the path's frequency response. It is all-pass, so it commutes with
+	// the band limit in magnitude and the order between them does not change
+	// the result.
+	if len(c.disperse) > 0 {
+		c.applyDispersion(work)
 	}
 	if c.cfg.Gain != 1 {
 		for i := range work {
