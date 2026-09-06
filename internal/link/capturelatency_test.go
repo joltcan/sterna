@@ -24,12 +24,21 @@ import (
 // equivalent, and it puts the boundary between 300 ms and 600 ms — inside what
 // an 800 ms ring can deliver.
 //
-// WHAT THIS IS NOT. It reproduces the on-air SYMPTOM but is probably not the
-// on-air CAUSE. Decoding both stations' recordings of the same failed transfer
-// showed the forward path delivering 12 frames and the return path 3 -- the
-// acknowledgements were never in the sender's audio to be decoded late. This
-// models a real failure class and guards against a regression into it; it does
-// not stand as an explanation of that afternoon.
+// THE DEMOTION ABOVE THIS LINE WAS WRONG, AND IS WITHDRAWN. This comment used
+// to say the reproduction was probably not the on-air cause, on the grounds
+// that the acknowledgements were never in the sender's audio -- which was true,
+// but only because one station's interface had failed and the return path was
+// carrying 3 frames for every 12 the other way.
+//
+// That hardware was replaced on 2026-09-06 and the link now measures 100% and
+// 96% one-way in the two directions. The stall did not go with it: an ARQ
+// transfer still stops at exactly 1740 bytes, one window of four frames, with
+// the receiver logging nothing undecodable and the sender retrying five or six
+// times and giving up. The acknowledgement is lost at the turnaround on a link
+// whose one-way delivery is essentially perfect.
+//
+// So this reproduces the real thing after all, and it is the only place the
+// failure can be studied without radios.
 //
 // The assertion is deliberately one-sided. 300 ms must work, because that is
 // well inside what any sane capture path delivers and a regression there is a
