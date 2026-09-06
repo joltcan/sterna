@@ -1,20 +1,26 @@
 # Testing
 
-Five layers, each able to see something the one below it cannot, and each
-blind to something the one above it catches. The value of the arrangement is
-knowing which layer a failure belongs to before spending an evening in the
-wrong one.
+Six layers, each able to see something the one below it cannot, and each blind
+to something the one above it catches. The value of the arrangement is knowing
+which layer a failure belongs to before spending an evening in the wrong one.
 
 | layer | what it proves | what it cannot see |
 |---|---|---|
+| **the interface** | **that audio and PTT physically work, in both directions** | **nothing above it — but it is the layer everything else assumes** |
 | package tests | logic, encodings, refusals | anything about time or hardware |
 | `internal/link` | two full stations over a simulated cable, in real time | a real converter, a real radio |
 | `sterna eval` | the waveform against a deterministic channel, seed by seed | whatever the channel model does not model |
 | `contrib/*.sh` | two machines, two sound cards, real audio | a real transmitter and a real path |
 | on air | everything | nothing — but it is the slowest and least repeatable |
 
-The rule that governs all five is at the bottom of this document, under
-[The one rule](#the-one-rule). It has been paid for three times.
+**The first row was not here, and its absence cost a day.** Every other row is
+a layer of the software, so a reader working down this table could never land
+on "the interface has failed" — and on 2026-09-05 one had. A reader in trouble
+starts at the top of this table, which is why the hardware belongs there.
+
+Two rules govern all six, both at the bottom and both paid for:
+[suspect the hardware first](#when-the-numbers-stop-making-sense-suspect-the-hardware-first),
+and [never sleep for a guess](#the-one-rule).
 
 ## Running the suite
 
@@ -320,6 +326,41 @@ silently wasted an evening at least once — battery save, squelch, levels.
 Transmitting is a licensed activity. Every step there assumes an operator is
 present and responsible for what goes out.
 
+## When the numbers stop making sense, suspect the hardware first
+
+**Connectivity, then the audio path, then levels, then the modem. In that
+order, and do not skip ahead.**
+
+1. **Connectivity.** Both hosts reachable, the *same build* at each end, no
+   stale process holding the sound card. The harnesses check all of it and fail
+   loudly; an ad-hoc `ssh` command does not, and one reported silence as a
+   level reading during the session that produced this rule. The service binary
+   is named `sterna-ab`, so `pgrep -x sterna` misses it.
+2. **The audio path.** `sterna levels -audio wav -in capture.wav -plain
+   -detail` reads a recording and says `rumble below band` or `CLIPPING — turn
+   down` outright. See [Diagnosing a hardware fault from a
+   capture](#diagnosing-a-hardware-fault-from-a-capture).
+3. **Levels.** Clipping, headroom, gain structure.
+4. **Only then the modem.**
+
+**A failing interface stays high on the list, not last.** It is not an exotic
+explanation; it has happened twice.
+
+The tell is a number that does not make sense — a healthy level with nothing
+decoding, delivery swinging between 0 % and 90 % within minutes, one direction
+far worse than the other. **Decode both ends' captures of the same exchange**:
+a one-sided measurement cannot see an asymmetry, and that is exactly why one of
+these days went to modem hypotheses for hours.
+
+Paid for twice. On 2026-08-17, eight refuted hypotheses in a day while the
+audio path moved underneath the measurements — which is what
+[FIELD-TEST.md](FIELD-TEST.md)'s step 0 was written for. And on 2026-09-05,
+when one station's interface had failed on its receive side: hypotheses about
+sample excisions, damaged pilots, per-carrier confidence weighting, timing
+estimation, capture latency and header redundancy were built and discarded,
+several reached code and were reverted, and a shipped default was changed and
+changed back on contaminated measurements.
+
 ## The one rule
 
 **Never sleep for a guess. Wait for the condition.**
@@ -359,13 +400,16 @@ Four corollaries, each of which has bitten:
 Stated plainly, because a green suite that is silent about a real failure is
 worse than a red one.
 
-- **The channel model does not yet reproduce what limits a real link.** The
-  simulator calls QAM16-3/4 perfect at 9 dB SNR; on air the same mode loses
-  roughly one frame in four at 25 dB, mode-independently. One missing
-  impairment has since been found and modelled — a seamless sample excision,
-  `channel.ExcisionsPerMinute` — and it has exactly the right signature, but
-  at the rate so far measured it predicts a few per cent rather than 25.
-  `sterna eval` is green and still says nothing about this. See
+- **Whether the channel model misses something is no longer established.** The
+  simulator calls QAM16-3/4 perfect at 9 dB SNR, and on air the same mode
+  appeared to lose roughly one frame in four at 25 dB. **That measurement was
+  taken over an interface that had failed on its receive side**, carrying 3
+  frames for every 12 the other direction carried, so the size of the real
+  residual is currently unknown and may be nil. One impairment found along the
+  way — a seamless sample excision, `channel.ExcisionsPerMinute` — is modelled
+  and has the right signature, but never accounted for the magnitude. `sterna
+  eval` is green and still says nothing about whatever limits a real link; it
+  is simply no longer clear that anything does. See
   [ALPHA-READINESS.md](ALPHA-READINESS.md).
 - **`internal/audio` is 17 % covered** and will stay that way. It is
   overwhelmingly ALSA ioctls, CoreAudio and winmm — code that cannot execute

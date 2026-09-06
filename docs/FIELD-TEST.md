@@ -111,6 +111,25 @@ minutes.
     night: the fault arrived spontaneously mid-session, every call was
     "answered" by a silent carrier, and it looked exactly like a protocol
     regression until the far meter showed quieting instead of signal.
+
+    **And prove the RECEIVE side too, which this step does not.** The
+    transmit-side twin of that fault happened on 2026-09-05 and is invisible
+    to everything above: the far meter reads a perfectly healthy level while
+    the interface's own capture delivers nothing usable. That one's capture was
+    a staircase — a median sample-to-sample change of *zero* with 89 % of its
+    energy below 100 Hz, where no carrier of ours sits — and the link carried
+    3 frames one way for every 12 the other. Record a few frames at each end
+    and read them back:
+
+    ```bash
+    sterna levels -audio wav -in capture.wav -plain -detail -interval 1s
+    ```
+
+    It says `rumble below band` or `CLIPPING — turn down` outright, and it
+    would have found both of that day's faults in seconds. A one-sided
+    measurement cannot see an asymmetry, so decode **both** ends' captures of
+    the same exchange — that comparison is what finally caught it, after hours
+    spent on modem explanations.
 11. **Close the squelch on every radio that has one.** This is the single
     cheapest robustness setting on the bench, and it was learned the
     expensive way. With the squelch open, the receiver idles on hiss and

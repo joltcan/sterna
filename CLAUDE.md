@@ -182,6 +182,45 @@ figure — not what the code plainly does. Match the surrounding density; this
 codebase is deliberately well-commented because much of it encodes constraints
 that are invisible from the code alone.
 
+## When the numbers stop making sense, suspect the hardware first
+
+**Check in this order. Do not skip ahead, and do not reach for an explanation
+that requires the modem to be subtly wrong until the interface has been
+cleared.**
+
+1. **Connectivity.** Both hosts reachable, the *same build* at each end, no
+   stale process holding the sound card. Use the `contrib/` harnesses — they
+   check all of it and fail loudly. An ad-hoc `ssh` command does not, and one
+   reported silence as a level reading during the session that produced this
+   rule. The service binary is named `sterna-ab`, so `pgrep -x sterna` misses
+   it.
+2. **The audio path.** Is the arriving signal in the band the modem uses?
+   `sterna levels -audio wav -in capture.wav -plain -detail` reads a recording
+   and says `rumble below band` or `CLIPPING — turn down` outright.
+3. **Levels.** Clipping, headroom, gain structure.
+4. **Only then the modem.**
+
+**A failing interface stays high on the list of hypotheses, not last.** It is
+not an exotic explanation; it has now happened twice.
+
+The tell is a number that does not make sense: a healthy level with nothing
+decoding, delivery swinging between 0% and 90% within minutes, an asymmetry
+between directions. **Decode both ends' captures of the same exchange** — a
+one-sided measurement cannot see an asymmetry, and that is why one of these
+days went to modem hypotheses for hours.
+
+This was paid for on 2026-09-05/06. One station's AIOC had failed on its
+receive side — its capture was a staircase, a median sample-to-sample change of
+*zero* with 89% of its energy below 100 Hz where nothing is transmitted — and
+the link carried 3 frames one way for every 12 the other. Before anyone
+suspected the hardware, hypotheses about sample excisions, damaged pilots,
+per-carrier LLR weighting, timing estimation, capture latency and header
+redundancy were built and discarded; several reached code and were reverted,
+and a shipped default was changed and changed back on contaminated
+measurements. It had already happened on 2026-08-17: eight refuted hypotheses
+in a day while the audio path moved underneath the measurements, which is what
+`docs/FIELD-TEST.md` step 0 was written for.
+
 ## Testing the link — rules paid for three times
 
 Every false result this project has chased came from the same mistake: **a test
