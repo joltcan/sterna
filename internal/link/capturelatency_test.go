@@ -24,21 +24,29 @@ import (
 // equivalent, and it puts the boundary between 300 ms and 600 ms — inside what
 // an 800 ms ring can deliver.
 //
-// THE DEMOTION ABOVE THIS LINE WAS WRONG, AND IS WITHDRAWN. This comment used
-// to say the reproduction was probably not the on-air cause, on the grounds
-// that the acknowledgements were never in the sender's audio -- which was true,
-// but only because one station's interface had failed and the return path was
-// carrying 3 frames for every 12 the other way.
+// WHAT THIS DOES AND DOES NOT PROVE. It models a real failure class -- late
+// captured audio costing acknowledgements -- and guards against a regression
+// into it. It has never been shown to explain an observed on-air failure, and
+// the history of trying to make it do so is worth recording, because the same
+// number was read three ways.
 //
-// That hardware was replaced on 2026-09-06 and the link now measures 100% and
-// 96% one-way in the two directions. The stall did not go with it: an ARQ
-// transfer still stops at exactly 1740 bytes, one window of four frames, with
-// the receiver logging nothing undecodable and the sender retrying five or six
-// times and giving up. The acknowledgement is lost at the turnaround on a link
-// whose one-way delivery is essentially perfect.
+// On-air transfers stalled repeatedly at exactly 1740 bytes, one window of
+// four frames, which looked like a clean protocol signature. It was first
+// attributed to this failure class; then withdrawn when both stations'
+// recordings showed one interface had failed and the return path was carrying
+// 3 frames for every 12; then reinstated when the stall survived replacing
+// that hardware.
 //
-// So this reproduces the real thing after all, and it is the only place the
-// failure can be studied without radios.
+// It was none of them. The reinstating runs were made while a systemd unit was
+// still running on one station, holding its sound card, because the harness
+// checked for a process named "sterna" and the unit runs the binary as
+// "sterna-ab". With the unit actually stopped, transfers complete: two of
+// three at 4000 bytes, and the one failure stopped at 3480 -- two windows, not
+// one. The exact-one-window signature was two processes competing for a
+// converter.
+//
+// So the on-air stall is explained and it is not this. This test stands on its
+// own offline evidence and claims nothing about the radios.
 //
 // The assertion is deliberately one-sided. 300 ms must work, because that is
 // well inside what any sane capture path delivers and a regression there is a

@@ -127,7 +127,7 @@ cleanup() {
   cp "$WORK"/*.log "$KEEP/" 2>/dev/null
   for h in "$RX_HOST" "$TX_HOST"; do
     rsh "$h" 'pkill -INT -x sterna 2>/dev/null;
-      for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
+      for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
   done
   rm -rf "$WORK"
 }
@@ -144,7 +144,13 @@ a=$(rsh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
 b=$(rsh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
 [ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
 for h in "$RX_HOST" "$TX_HOST"; do
-  rsh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
+  # Both names. The systemd unit runs the binary as "sterna-ab", so a check
+  # for "sterna" alone misses the very process most likely to be holding the
+  # card -- and the run then fails much later with "squelch never settled",
+  # which sends the reader after audio levels instead of a running service.
+  # That cost a run on 2026-09-06.
+  rsh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+    && die "$h already has sterna running (check for the sterna-ab service too); it holds the sound card"
 done
 
 # A station that cannot decode the waveform faster than it arrives will fall

@@ -227,3 +227,40 @@ path.
 If a path ever appears where a *minority* of carriers are destroyed while the
 header still fails, this becomes worth building. Nothing measured so far is
 that path.
+
+## The "stalls at exactly one window" ARQ bug (2026-09-06) — it was not a bug
+
+**Three explanations, two of them wrong, and the real cause was a second
+process.**
+
+On-air ARQ transfers stalled repeatedly at exactly **1740 bytes** — `448
+MaxPayload − 13 overhead = 435`, times the default window of 4. Such a clean
+number looks like a protocol signature, and it was treated as one.
+
+It was attributed, in order, to:
+
+1. **Acknowledgements lost at rapid turnaround**, the failure class
+   `internal/link` was built for. Withdrawn when decoding both stations'
+   recordings showed one interface had failed and the return path was carrying
+   3 frames for every 12.
+2. **Path asymmetry from that failed interface.** Withdrawn when the stall
+   survived replacing the cable and the interface, on a link then measuring
+   100 % and 96 % one-way.
+3. **Nothing.** With the systemd unit actually stopped on one station,
+   transfers complete: two of three at 4000 bytes, and the one failure stopped
+   at 3480 — *two* windows, not one.
+
+**The harness was checking for a process named `sterna` while the unit runs the
+binary as `sterna-ab`.** Two instances were competing for one sound card
+through every failing run. The exact-one-window signature was two processes
+taking turns on a converter, and it was mistaken for a protocol invariant
+because it was so precise.
+
+Fixed in `contrib/xfer-link.sh`, which now checks both names — as
+`link-asymmetry.sh` already did.
+
+**What to take from it.** A suspiciously exact number is not evidence of a
+protocol cause; it is equally consistent with a mechanical one. And a
+precondition check that names a process is only as good as the name: the same
+`sterna` / `sterna-ab` trap caught an ad-hoc command earlier the same day, was
+diagnosed, and was not then looked for in the harnesses.
