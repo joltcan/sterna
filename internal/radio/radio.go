@@ -139,7 +139,20 @@ type Config struct {
 //
 // TO SETTLE IT: re-run contrib/xfer-link.sh interleaved at 200/500/200 on a
 // link whose BOTH directions have been proven with contrib/link-asymmetry.sh
-// first. That precondition is the thing nobody checked.
+// first -- AND whose forward path stays quiet for the whole run. That last
+// clause is the second thing nobody checked, learned 2026-09-08 by trying it:
+// an interleaved 500/350/500/350 run on the repaired rig came back 350 PASS /
+// 500 FAIL twice each, which looks decisive and is not. The failing arms
+// carried 12 and 6 undecodable frames at the RECEIVER against 0 and 4 on the
+// passing arms, and TXDelay -- PTT hold before audio -- cannot change whether
+// the far end decodes a forward frame. So the arms were separated by
+// forward-path channel activity, not by the setting, exactly as the 2026-09-05
+// run was separated by return-path luck. The tell of a clean run is undecodable
+// counts that are LOW and COMPARABLE across every arm, so that completion and
+// tx-retries are the only things that move; discard any arm with undecodables
+// and re-run, rather than reading its pass/fail. Longer TXDelay can only give
+// the answerer MORE recovery time, so a clean result showing shorter is safe
+// would be a real finding -- this was not it.
 //
 // It is the most expensive number in the modem -- every transmission pays it and so does
 // every acknowledgement, so a round trip is charged twice -- and it is
