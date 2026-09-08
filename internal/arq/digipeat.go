@@ -110,11 +110,28 @@ func (s *Session) relay(ctx context.Context, f *wire.Frame) bool {
 	}
 
 	now := time.Now()
-	k := relayKey{session: f.Session, typ: f.Type, seq: f.Seq,
-		src: f.Src, dst: f.Dst, next: p.Next}
-	if s.relayed.seenRecently(k, now) {
-		s.log.Debug("already repeated this frame", "src", f.Src, "dst", f.Dst, "type", f.Type)
-		return true
+	// The 30-second duplicate memo suppresses a sender's retransmission of a
+	// frame it believes was lost. That is right for a handshake CONNECT — a
+	// relay can assume it already carried it — and wrong for a routed
+	// session's DATA/ACK/SREJ. The relay is the endpoints' only path and never
+	// learns whether its forward arrived, so a retransmit after a dropped
+	// second hop is exactly the frame that must be carried again, not swallowed
+	// for 30 s while the sender's retry budget expires. It cannot be keyed
+	// apart either: an ARQ retransmit is byte-identical to its first send
+	// (same session, seq, ack, blank src/dst, same path position), so no field
+	// added to relayKey distinguishes it from a true duplicate. A genuine
+	// double-decode that slips through is dropped harmlessly at the endpoint
+	// (accept: already-delivered or pending-dup), so the only cost of
+	// forwarding one is airtime. Loop safety does not rest on this memo — it
+	// rests on Path.Advance/Delivered/Validate and the origin check — so
+	// dropping it for these types loses no protection.
+	if f.Type.CarriesCallsigns() {
+		k := relayKey{session: f.Session, typ: f.Type, seq: f.Seq,
+			src: f.Src, dst: f.Dst, next: p.Next}
+		if s.relayed.seenRecently(k, now) {
+			s.log.Debug("already repeated this frame", "src", f.Src, "dst", f.Dst, "type", f.Type)
+			return true
+		}
 	}
 
 	out := *f

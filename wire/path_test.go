@@ -8,11 +8,11 @@ import (
 
 func TestPathRoundTrips(t *testing.T) {
 	for _, p := range []Path{
-		{Hops: []string{"SM0ABC"}, Next: 0},
-		{Hops: []string{"SM0ABC"}, Next: 1},
-		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 0},
-		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 1},
-		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 2},
+		{Hops: []string{"SM0ABC"}, Next: 0, Origin: "SM9ORG"},
+		{Hops: []string{"SM0ABC"}, Next: 1, Origin: "SM9ORG-1"},
+		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 0, Origin: "SM9ORG"},
+		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 1, Origin: "SM9ORG"},
+		{Hops: []string{"SM0ABC", "SM1XYZ-7"}, Next: 2, Origin: "SM9ORG"},
 	} {
 		tlv, err := EncodePath(p)
 		if err != nil {
@@ -28,6 +28,9 @@ func TestPathRoundTrips(t *testing.T) {
 		}
 		if got.Next != p.Next || len(got.Hops) != len(p.Hops) {
 			t.Fatalf("round trip changed %+v into %+v", p, got)
+		}
+		if got.Origin != p.Origin {
+			t.Errorf("origin round-tripped %q as %q", p.Origin, got.Origin)
 		}
 		for i := range p.Hops {
 			if got.Hops[i] != p.Hops[i] {
@@ -46,16 +49,20 @@ func TestPathRefusesWhatItCannotActOn(t *testing.T) {
 		p    Path
 		want string
 	}{
-		{"no hops", Path{Hops: nil}, "direct call"},
-		{"too many hops", Path{Hops: []string{"A", "B", "C"}}, "exceeds"},
-		{"next past the end", Path{Hops: []string{"SM0ABC"}, Next: 2}, "outside"},
-		{"negative next", Path{Hops: []string{"SM0ABC"}, Next: -1}, "outside"},
-		{"empty callsign", Path{Hops: []string{""}}, "empty"},
-		{"whitespace in a callsign", Path{Hops: []string{"SM0 ABC"}}, "whitespace"},
+		{"no hops", Path{Hops: nil, Origin: "SM9ORG"}, "direct call"},
+		{"too many hops", Path{Hops: []string{"A", "B", "C"}, Origin: "SM9ORG"}, "exceeds"},
+		{"next past the end", Path{Hops: []string{"SM0ABC"}, Next: 2, Origin: "SM9ORG"}, "outside"},
+		{"negative next", Path{Hops: []string{"SM0ABC"}, Next: -1, Origin: "SM9ORG"}, "outside"},
+		{"empty callsign", Path{Hops: []string{""}, Origin: "SM9ORG"}, "empty"},
+		{"whitespace in a callsign", Path{Hops: []string{"SM0 ABC"}, Origin: "SM9ORG"}, "whitespace"},
 		// A station appearing twice is a loop the hop count cannot see: the
 		// frame returns to a relay that has already handled it, and each pass
 		// looks like a fresh one.
-		{"a station twice", Path{Hops: []string{"SM0ABC", "sm0abc"}}, "twice"},
+		{"a station twice", Path{Hops: []string{"SM0ABC", "sm0abc"}, Origin: "SM9ORG"}, "twice"},
+		// The origin has to be a real, attributable callsign, or the frame it
+		// rides cannot be told apart from the peer's.
+		{"no origin", Path{Hops: []string{"SM0ABC"}}, "origin"},
+		{"whitespace origin", Path{Hops: []string{"SM0ABC"}, Origin: "SM9 ORG"}, "origin"},
 	} {
 		if _, err := EncodePath(tc.p); err == nil {
 			t.Errorf("%s: encoded without complaint", tc.name)
@@ -68,7 +75,7 @@ func TestPathRefusesWhatItCannotActOn(t *testing.T) {
 // A malformed path on the air is refused whole rather than repaired. The rule
 // is the tree's: a bad decode must be silent, never wrong.
 func TestPathDecodeRefusesMalformedValues(t *testing.T) {
-	good, err := EncodePath(Path{Hops: []string{"SM0ABC", "SM1XYZ"}, Next: 1})
+	good, err := EncodePath(Path{Hops: []string{"SM0ABC", "SM1XYZ"}, Next: 1, Origin: "SM9ORG"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +84,16 @@ func TestPathDecodeRefusesMalformedValues(t *testing.T) {
 		v    []byte
 	}{
 		{"empty", []byte{}},
-		{"header only", []byte{0, 1}},
-		{"zero hops", []byte{0, 0}},
-		{"three hops", []byte{0, 3, 1, 'A', 1, 'B', 1, 'C'}},
-		{"a hop of zero length", []byte{0, 1, 0}},
-		{"a hop longer than the value", []byte{0, 1, 9, 'A'}},
+		{"origin length only", []byte{3}},
+		{"origin runs past the value", []byte{9, 'O', 'R', 'G'}},
+		{"zero-length origin", []byte{0, 0, 1, 1, 'A'}},
+		{"header only", []byte{3, 'O', 'R', 'G', 0, 1}},
+		{"zero hops", []byte{3, 'O', 'R', 'G', 0, 0}},
+		{"three hops", []byte{3, 'O', 'R', 'G', 0, 3, 1, 'A', 1, 'B', 1, 'C'}},
+		{"a hop of zero length", []byte{3, 'O', 'R', 'G', 0, 1, 0}},
+		{"a hop longer than the value", []byte{3, 'O', 'R', 'G', 0, 1, 9, 'A'}},
 		{"trailing octet", append(append([]byte(nil), good.Value...), 0)},
-		{"next hop past the end", []byte{5, 1, 6, 'S', 'M', '0', 'A', 'B', 'C'}},
+		{"next hop past the end", []byte{3, 'O', 'R', 'G', 5, 1, 6, 'S', 'M', '0', 'A', 'B', 'C'}},
 	} {
 		if _, err := DecodePath(TLV{Type: ExtPath, Value: tc.v}); err == nil {
 			t.Errorf("%s: decoded without complaint", tc.name)
@@ -135,7 +145,7 @@ func TestPathSurvivesAFrameRoundTrip(t *testing.T) {
 		Dst:     "SM1XYZ",
 		Session: 0x11223344,
 	}
-	want := Path{Hops: []string{"SM2DIGI"}, Next: 0}
+	want := Path{Hops: []string{"SM2DIGI"}, Next: 0, Origin: "SM0ABC"}
 	if err := SetPath(f, want); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +164,7 @@ func TestPathSurvivesAFrameRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("the path did not survive the frame round trip")
 	}
-	if len(got.Hops) != 1 || got.Hops[0] != "SM2DIGI" || got.Next != 0 {
+	if len(got.Hops) != 1 || got.Hops[0] != "SM2DIGI" || got.Next != 0 || got.Origin != "SM0ABC" {
 		t.Fatalf("path came back as %+v", got)
 	}
 

@@ -110,3 +110,73 @@ func TestAStationDoesNotMistakeItselfForAnotherStation(t *testing.T) {
 		}
 	})
 }
+
+// A routed session frame naming us as its origin is our own transmission come
+// back off the relay, and forMe must refuse it directly — not rely on a
+// sequence-number coincidence downstream in accept(). Tested at forMe because
+// that is where the guard lives and where an end-to-end test is confounded: an
+// origin's own first DATA (seq 0) collides with its rxSeq (0) and accept()
+// drops it as a duplicate regardless, which would hide a missing guard.
+func TestForMeRefusesOurOwnRelayedSessionFrame(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "SM0ABC", ea)
+	s.mu.Lock()
+	s.state, s.peer, s.sessID = StateConnected, "SM1XYZ", 0x99
+	s.mu.Unlock()
+
+	mk := func(origin string, delivered bool) *wire.Frame {
+		f := &wire.Frame{Type: wire.TypeData, Session: 0x99, Seq: 5}
+		next := 0
+		if delivered {
+			next = 1
+		}
+		if err := wire.SetPath(f, wire.Path{Hops: []string{"SM2DIGI"}, Next: next, Origin: origin}); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	// Our own frame, relayed onward and delivered back within our earshot.
+	if s.forMe(mk("SM0ABC", true)) {
+		t.Error("forMe accepted a routed DATA frame that names us as its origin: that is our " +
+			"own transmission off the relay, and acting on it files our payload into our own " +
+			"receive stream")
+	}
+	// The peer's frame over the same route, delivered, is ours to act on.
+	if !s.forMe(mk("SM1XYZ", true)) {
+		t.Error("forMe refused a delivered routed DATA frame from the peer")
+	}
+	// A frame still in transit (not yet relayed the whole way) is not ours to
+	// act on yet, mirroring the CONNECT handler's in-transit refusal.
+	if s.forMe(mk("SM1XYZ", false)) {
+		t.Error("forMe accepted a routed DATA frame still in transit; only the relay should " +
+			"act on it until it is delivered")
+	}
+}
+
+// A routed session must leave room in every frame for its path, or a chunk
+// sized to the payload ceiling plus the path overflows the frame and the send
+// fails mid-session. chunkLimit reserves exactly the encoded path.
+func TestChunkLimitReservesTheRoutedPath(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "SM0ABC", ea)
+
+	direct := s.chunkLimit()
+	if direct != s.cfg.MaxPayload {
+		t.Fatalf("a direct session's chunk limit is %d, want the full MaxPayload %d", direct, s.cfg.MaxPayload)
+	}
+
+	s.mu.Lock()
+	s.path = wire.Path{Hops: []string{"SM2DIGI"}, Next: 0}
+	s.mu.Unlock()
+
+	over := s.routedPathOverhead()
+	if over <= 0 {
+		t.Fatal("a routed session reported no path overhead")
+	}
+	if got := s.chunkLimit(); got != direct-over {
+		t.Errorf("a routed session's chunk limit is %d, want %d (%d less the %d-octet path); "+
+			"without the reservation a full-ceiling chunk plus the path overflows the frame",
+			got, direct-over, direct, over)
+	}
+}

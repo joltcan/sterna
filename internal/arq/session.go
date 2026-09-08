@@ -1134,6 +1134,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 	window := max(1, s.cfg.Window)
 	confirmed := make([]bool, len(chunks))
 	base := 0 // the first chunk the far end has not confirmed
+	// Route length is fixed for the life of the session, so read it once. It
+	// scales the acknowledgement wait: each relay a reply crosses adds two
+	// turnarounds to the round trip.
+	s.mu.Lock()
+	hops := len(s.path.Hops)
+	s.mu.Unlock()
 
 	for base < len(chunks) {
 		// Everything still outstanding inside the window, oldest first. A
@@ -1244,7 +1250,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
 					"attempt", attempt+1,
-					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch)),
+					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch))*time.Duration(1+hops),
 					"backoff", wait.Round(time.Millisecond))
 				select {
 				case <-ctx.Done():
@@ -1262,7 +1268,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// on a receiver with little headroom takes most of the group's own
 			// airtime again. Measured: a four-frame QAM64-1/2 group is 5.0 s on
 			// the air and a fixed 4 s wait expired before every single reply.
-			timeout := s.cfg.AckTimeout * time.Duration(len(batch))
+			// One hop is two turnarounds; each relay adds two more, so a
+			// routed reply takes proportionally longer to come back. Without
+			// this a healthy routed link times out every group and walks its
+			// rung ladder down for nothing. hops is snapshotted under the lock
+			// with everything else this loop reads.
+			timeout := s.cfg.AckTimeout * time.Duration(len(batch)) * time.Duration(1+hops)
 			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
 			if err != nil || f == nil {
 				// No acknowledgement of its own arrived — but on a link
@@ -1336,19 +1347,42 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 // fallen below the capacity — which keeps the header allowance intact without
 // this layer needing to know its size.
 func (s *Session) chunkLimit() int {
-	h, ok := s.tx.(PayloadHinter)
-	if !ok {
-		return s.cfg.MaxPayload
+	limit := s.cfg.MaxPayload
+	if h, ok := s.tx.(PayloadHinter); ok {
+		if preferred, maximum := h.PayloadHint(); preferred < maximum && maximum > 0 {
+			limit = s.cfg.MaxPayload - (maximum - preferred)
+		}
 	}
-	preferred, maximum := h.PayloadHint()
-	if preferred >= maximum || maximum <= 0 {
-		return s.cfg.MaxPayload
+	// A routed session spends part of every frame on its path extension, which
+	// is not in the fixed overhead MaxPayload is measured against. Reserve it,
+	// or a chunk sized to the ceiling plus the path overflows the frame and
+	// Send fails mid-session — the dead link with nothing wrong with the
+	// channel that BatchBudget's comment warns about, in the payload dimension.
+	if over := s.routedPathOverhead(); over > 0 {
+		limit -= over
 	}
-	n := s.cfg.MaxPayload - (maximum - preferred)
-	if n < 1 {
-		n = 1
+	if limit < 1 {
+		limit = 1
 	}
-	return n
+	return limit
+}
+
+// routedPathOverhead is the on-air cost of this session's path extension, or 0
+// for a direct session. It is the encoded ExtPath the frame will carry, TLV
+// header included, computed rather than estimated so it tracks the encoder.
+func (s *Session) routedPathOverhead() int {
+	s.mu.Lock()
+	path := s.path
+	path.Origin = s.cfg.MyCall
+	s.mu.Unlock()
+	if len(path.Hops) == 0 {
+		return 0
+	}
+	t, err := wire.EncodePath(path)
+	if err != nil {
+		return 0
+	}
+	return len(t.Value) + 2 // + TLV type and length octets
 }
 
 // notePeerAck remembers the cumulative acknowledgement riding on a frame the
@@ -1606,6 +1640,27 @@ func (s *Session) forMe(f *wire.Frame) bool {
 	s.mu.Unlock()
 
 	if !f.Type.CarriesCallsigns() {
+		// A routed session frame carries no Src, but its path names the
+		// station that first sent it. If that is us, this is our own frame
+		// come back off a relay — never the peer's — and acting on it would
+		// file our own payload into our receive stream and mis-advance our
+		// window. The radio echo filter cannot catch this one: a relay
+		// re-encodes with the path advanced, so the bytes differ from what we
+		// sent. Refusing here also keeps it out of heard(), so our own traffic
+		// cannot hold the liveness backstop open.
+		if p, ok, err := wire.PathOf(f); err == nil && ok {
+			if s.answersTo(p.Origin) {
+				return false
+			}
+			if !p.Delivered() {
+				// Still in transit: overheard before the relay has carried it
+				// the rest of the way. Not ours to act on yet, exactly as a
+				// call still in transit is refused in the CONNECT handler. Our
+				// own relay() ran before this and declined it, so this is a
+				// bystander hearing a frame mid-route.
+				return false
+			}
+		}
 		return live && sess != 0 && f.Session == sess
 	}
 	if f.Dst == "" || wire.IsBroadcast(f.Dst) {
@@ -1943,16 +1998,19 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 	s.mu.Lock()
 	sess := s.sessID
 	path := s.path
+	mycall := s.cfg.MyCall
 	s.mu.Unlock()
 	f := &wire.Frame{
 		Type: t, Session: sess, Reason: reason,
-		Src: s.myCall(), Dst: dst, Payload: payload,
+		Src: mycall, Dst: dst, Payload: payload,
 	}
-	// A routed session puts its route on every addressed frame, not only on
-	// the CONNECT. The relay has to recognise the acknowledgements as its
-	// business too; a path that travels one way only leaves the reply half
-	// with no route home.
-	if len(path.Hops) > 0 && t.CarriesCallsigns() {
+	// A routed session puts its route on every frame, not only on the CONNECT.
+	// The relay decides what to repeat from the path alone, so the reply half
+	// needs it too or it has no route home. Origin is this station: a relayed
+	// frame carries who first sent it, so the far end (and we ourselves,
+	// hearing it come back off the relay) can tell whose it is.
+	if len(path.Hops) > 0 {
+		path.Origin = mycall
 		if err := wire.SetPath(f, path); err != nil {
 			return err
 		}
@@ -1977,7 +2035,22 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 	s.mu.Lock()
 	f.Session, f.Ack = s.sessID, s.rxSeq
+	path := s.path
+	mycall := s.cfg.MyCall
 	s.mu.Unlock()
+	// A routed session's DATA has to carry the route, or the relay — which
+	// decides what to repeat from the path alone, independent of frame type —
+	// never sees it, and the data half of the session moves nothing. No
+	// CarriesCallsigns gate: this function encodes exactly the types for which
+	// that returns false, which is precisely why they were invisible to the
+	// relay. Origin is stamped so the frame is attributable despite carrying
+	// no Src on the wire.
+	if len(path.Hops) > 0 {
+		path.Origin = mycall
+		if err := wire.SetPath(f, path); err != nil {
+			return nil, err
+		}
+	}
 	return f.Encode()
 }
 
@@ -2071,6 +2144,8 @@ func (s *Session) replyUnheard() bool {
 func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	s.mu.Lock()
 	sess, rx := s.sessID, s.rxSeq
+	path := s.path
+	mycall := s.cfg.MyCall
 	var highest uint16
 	var holes bool
 	for seq := range s.pending {
@@ -2095,6 +2170,16 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 		t = wire.TypeSREJ
 	}
 	f := &wire.Frame{Type: t, Session: sess, Ack: rx, Payload: bitmap}
+	// The reply half of a routed session travels the route too. Attached here
+	// rather than through encodeSession on purpose: encodeSession re-reads
+	// rxSeq under a fresh lock and would stamp an Ack newer than the rx this
+	// bitmap was sized against, desyncing the two. Origin is this station.
+	if len(path.Hops) > 0 {
+		path.Origin = mycall
+		if err := wire.SetPath(f, path); err != nil {
+			return err
+		}
+	}
 	raw, err := f.Encode()
 	if err != nil {
 		return err

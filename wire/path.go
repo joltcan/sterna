@@ -51,6 +51,15 @@ const (
 type Path struct {
 	Hops []string
 	Next int
+	// Origin names the station that first sent this frame. It rides the path
+	// because a session frame (DATA/ACK/SREJ) carries no Src on the wire, so
+	// without it a routed frame cannot be attributed to a sender — and the one
+	// attribution that matters most is a station recognising its OWN frame
+	// coming back off a relay. It does not appear in a route a caller merely
+	// requests (connect's via list); it is stamped when the frame is encoded,
+	// stays fixed as the frame is relayed (Advance copies it), and is required
+	// on the air by EncodePath. A relay never rewrites it.
+	Origin string
 }
 
 // Delivered reports whether every hop has been traversed, so the next station
@@ -71,7 +80,7 @@ func (p Path) NextHop() string {
 // received, because the frame it heard may still need to be matched against
 // what it forwards — duplicate suppression compares them.
 func (p Path) Advance() Path {
-	out := Path{Hops: append([]string(nil), p.Hops...), Next: p.Next}
+	out := Path{Hops: append([]string(nil), p.Hops...), Next: p.Next, Origin: p.Origin}
 	if !out.Delivered() {
 		out.Next++
 	}
@@ -110,17 +119,32 @@ func (p Path) Validate() error {
 
 // EncodePath builds the extension carrying a path.
 //
-// Layout: one octet of next-hop index, one octet of hop count, then each hop
-// as a length octet followed by its callsign. Lengths travel because a
-// callsign has no fixed width, and the count travels so the decoder knows
-// when it is done rather than reading to the end of the value — a trailing
-// octet then means the two ends disagree about the layout, which is refused
-// rather than guessed at.
+// Layout: one octet of origin-callsign length and the origin, then one octet
+// of next-hop index, one octet of hop count, then each hop as a length octet
+// followed by its callsign. Lengths travel because a callsign has no fixed
+// width, and the count travels so the decoder knows when it is done rather
+// than reading to the end of the value — a trailing octet then means the two
+// ends disagree about the layout, which is refused rather than guessed at.
+//
+// The origin leads the value deliberately. It changed the layout from an
+// earlier version that carried no origin, and a station running that version
+// reads this one's origin-length octet where it expects the next-hop index
+// and refuses the frame at DecodePath. That is the intended behaviour: origin
+// attribution is what stops a relayed frame being mistaken for the peer's or
+// for one's own, so a station that cannot read it must not act on the frame.
+// Routing stations therefore upgrade together; a mixed pair simply never forms
+// a routed session, and direct sessions are unaffected because they carry no
+// path at all.
 func EncodePath(p Path) (TLV, error) {
 	if err := p.Validate(); err != nil {
 		return TLV{}, err
 	}
-	v := make([]byte, 0, 2+len(p.Hops)*8)
+	if err := ValidCallsign(p.Origin); err != nil {
+		return TLV{}, fmt.Errorf("path origin: %w", err)
+	}
+	v := make([]byte, 0, 3+len(p.Origin)+len(p.Hops)*8)
+	v = append(v, uint8(len(p.Origin))) //nolint:gosec // bounded by ValidCallsign
+	v = append(v, p.Origin...)
 	v = append(v, uint8(p.Next), uint8(len(p.Hops))) //nolint:gosec // bounded by Validate
 	for _, h := range p.Hops {
 		v = append(v, uint8(len(h))) //nolint:gosec // bounded by ValidCallsign
@@ -139,14 +163,21 @@ func DecodePath(t TLV) (Path, error) {
 		return Path{}, fmt.Errorf("%w: extension 0x%02x is not a path", ErrMalformed, t.Type)
 	}
 	v := t.Value
-	if len(v) < 2 {
-		return Path{}, fmt.Errorf("%w: path is %d octets, needs at least 2", ErrMalformed, len(v))
+	if len(v) < 1 {
+		return Path{}, fmt.Errorf("%w: path is empty", ErrMalformed)
 	}
+	ol := int(v[0])
+	if ol == 0 || len(v) < 1+ol+2 {
+		return Path{}, fmt.Errorf("%w: path origin claims %d octets in a %d-octet value",
+			ErrMalformed, ol, len(v))
+	}
+	origin := string(v[1 : 1+ol])
+	v = v[1+ol:]
 	next, n := int(v[0]), int(v[1])
 	if n < 1 || n > MaxPathHops {
 		return Path{}, fmt.Errorf("%w: %d hops is outside 1..%d", ErrMalformed, n, MaxPathHops)
 	}
-	p := Path{Hops: make([]string, 0, n), Next: next}
+	p := Path{Hops: make([]string, 0, n), Next: next, Origin: origin}
 	rest := v[2:]
 	for i := 0; i < n; i++ {
 		if len(rest) < 1 {
@@ -165,6 +196,9 @@ func DecodePath(t TLV) (Path, error) {
 	}
 	if err := p.Validate(); err != nil {
 		return Path{}, err
+	}
+	if err := ValidCallsign(p.Origin); err != nil {
+		return Path{}, fmt.Errorf("path origin: %w", err)
 	}
 	return p, nil
 }
