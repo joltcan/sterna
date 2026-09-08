@@ -298,10 +298,6 @@ type Session struct {
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
 	lastIDAt   time.Time
-	// relayed remembers what this station has repeated, so a frame heard
-	// twice is put on the air once. Its own lock: relaying runs on the
-	// receive path and must not queue behind session state.
-	relayed relayMemo
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.

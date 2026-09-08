@@ -2,7 +2,6 @@ package arq
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/joltcan/sterna/wire"
@@ -19,65 +18,6 @@ import (
 //
 // It is off by default. A station does not start repeating other people's
 // traffic because it was upgraded.
-
-// dupWindow is how long a relayed frame is remembered, so the same frame
-// heard twice is repeated once.
-//
-// Long enough to cover a sender's retry of a frame it believes was lost —
-// which is the common duplicate and the one that matters, because repeating
-// it doubles the airtime a struggling exchange costs the channel. Short
-// enough that a genuinely new frame reusing the same identity after a session
-// restart is not swallowed.
-const dupWindow = 30 * time.Second
-
-// dupLimit bounds the memory a relay spends on duplicate suppression. A relay
-// on a busy channel must not grow without limit; the oldest entries are
-// dropped, which at worst repeats a very old duplicate.
-const dupLimit = 512
-
-type relayMemo struct {
-	mu   sync.Mutex
-	seen map[relayKey]time.Time
-}
-
-// relayKey identifies a frame closely enough that repeating it twice is
-// wrong, and loosely enough that two genuinely different frames never
-// collide. The path position is part of it: the same frame at a different
-// point in its route is a different transmission and must be repeated.
-type relayKey struct {
-	session uint32
-	typ     wire.Type
-	seq     uint16
-	src     string
-	dst     string
-	next    int
-}
-
-func (m *relayMemo) seenRecently(k relayKey, now time.Time) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.seen == nil {
-		m.seen = make(map[relayKey]time.Time)
-	}
-	if at, ok := m.seen[k]; ok && now.Sub(at) < dupWindow {
-		return true
-	}
-	if len(m.seen) >= dupLimit {
-		for key, at := range m.seen {
-			if now.Sub(at) >= dupWindow {
-				delete(m.seen, key)
-			}
-		}
-		// Still full: the channel is busier than the budget. Drop everything
-		// rather than stop suppressing, because an empty memo repeats at most
-		// one duplicate per frame while a frozen one repeats them forever.
-		if len(m.seen) >= dupLimit {
-			m.seen = make(map[relayKey]time.Time)
-		}
-	}
-	m.seen[k] = now
-	return false
-}
 
 // relay forwards a frame this station is named to carry, and reports whether
 // it handled it. A false result means the frame is not this station's to
@@ -110,29 +50,21 @@ func (s *Session) relay(ctx context.Context, f *wire.Frame) bool {
 	}
 
 	now := time.Now()
-	// The 30-second duplicate memo suppresses a sender's retransmission of a
-	// frame it believes was lost. That is right for a handshake CONNECT — a
-	// relay can assume it already carried it — and wrong for a routed
-	// session's DATA/ACK/SREJ. The relay is the endpoints' only path and never
-	// learns whether its forward arrived, so a retransmit after a dropped
-	// second hop is exactly the frame that must be carried again, not swallowed
-	// for 30 s while the sender's retry budget expires. It cannot be keyed
-	// apart either: an ARQ retransmit is byte-identical to its first send
-	// (same session, seq, ack, blank src/dst, same path position), so no field
-	// added to relayKey distinguishes it from a true duplicate. A genuine
-	// double-decode that slips through is dropped harmlessly at the endpoint
-	// (accept: already-delivered or pending-dup), so the only cost of
-	// forwarding one is airtime. Loop safety does not rest on this memo — it
-	// rests on Path.Advance/Delivered/Validate and the origin check — so
-	// dropping it for these types loses no protection.
-	if f.Type.CarriesCallsigns() {
-		k := relayKey{session: f.Session, typ: f.Type, seq: f.Seq,
-			src: f.Src, dst: f.Dst, next: p.Next}
-		if s.relayed.seenRecently(k, now) {
-			s.log.Debug("already repeated this frame", "src", f.Src, "dst", f.Dst, "type", f.Type)
-			return true
-		}
-	}
+	// There is deliberately NO duplicate suppression here. A relay is the two
+	// endpoints' only path and never learns whether its repeat arrived, so a
+	// frame it hears again is far more likely a retransmission it must carry
+	// than a copy it already delivered. This was measured, not argued: with a
+	// 30 s memo, ONE lost onward copy of a CONNECT killed the whole routed call
+	// -- the caller retransmitted seven times and the memo swallowed every one
+	// ("did not answer after 7 attempts"). The same held for DATA, whose ARQ
+	// retransmit is byte-identical to the original and could never be keyed
+	// apart from a duplicate anyway. The endpoint already tolerates a genuine
+	// repeat: an in-session CONNECT is answered again without touching state,
+	// and a repeated DATA is dropped by ordinary sequence reassembly. So the
+	// only cost of repeating a true duplicate is airtime, and the cost of
+	// suppressing a retransmission is the session. Loop safety rests on
+	// Path.Advance/Delivered/Validate and the origin and own-frame checks
+	// above, not on suppression.
 
 	out := *f
 	out.Extensions = append([]wire.TLV(nil), f.Extensions...)

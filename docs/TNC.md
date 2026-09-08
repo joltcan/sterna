@@ -278,15 +278,17 @@ contact, so carrier sense, the transmit guard and station identification all
 apply to a repeated frame exactly as they do to the station's own — and the
 operator is responsible for what it repeats.
 
-A handshake frame heard twice is repeated once; the same frame at a different
-point in its route is a different transmission and is repeated again. A
-session's data and acknowledgements are the exception and are repeated every
-time: an ARQ retransmission is byte-identical to the original, and a relay
-that swallowed it as a duplicate would strand the session while the sender's
-retry budget ran out — the relay is the two ends' only path and never learns
-whether its earlier repeat arrived. A route this station cannot read is not
-repeated at all, because a relay that guesses at a route delivers a frame
-somewhere nobody chose.
+A frame the relay is named to carry is repeated every time it is heard —
+there is no duplicate suppression. The relay is the two ends' only path and
+never learns whether its earlier repeat arrived, so a frame heard again is a
+retransmission to carry, not a copy already delivered. Measured: a
+suppression window let a single lost onward copy of a call swallow every
+retry and kill the routed session. The far end already tolerates a repeat —
+a call it has answered is answered again, and a data frame it already holds
+is dropped by sequence reassembly — so repeating a true duplicate costs only
+airtime, where suppressing a retransmission costs the session. A route this
+station cannot read is not repeated at all, because a relay that guesses at a
+route delivers a frame somewhere nobody chose.
 
 Every routed frame names the station that first sent it, so a station hearing
 its own traffic come back off a relay recognises it and does not act on it —

@@ -21,6 +21,15 @@ type airwaves struct {
 	// a topology where the endpoints are out of each other's range and only
 	// the relay bridges them, or the relay is never actually exercised.
 	reach map[string]bool
+	// drop, keyed "FROM>TO>type" (type "*" for any), is how many of the next
+	// frames of that type on that link are lost. Type-aware on purpose: a
+	// relay identifies itself before its first repeat, so "drop the next
+	// frame" would lose the ID and let the frame under test through — a test
+	// that passes because it did not do what it says.
+	drop map[string]int
+	// dropped counts what actually vanished, so a test can prove its loss
+	// happened rather than assume it.
+	dropped map[string]int
 }
 
 type airPort struct {
@@ -49,6 +58,23 @@ func (a *airwaves) link(x, y string) {
 	a.mu.Unlock()
 }
 
+// loseType makes the next n frames of type typ from x to y vanish on the air.
+func (a *airwaves) loseType(x, y string, typ wire.Type, n int) {
+	a.mu.Lock()
+	if a.drop == nil {
+		a.drop = map[string]int{}
+	}
+	a.drop[x+">"+y+">"+typ.String()] += n
+	a.mu.Unlock()
+}
+
+// lostCount reports how many frames of typ from x to y were actually lost.
+func (a *airwaves) lostCount(x, y string, typ wire.Type) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dropped[x+">"+y+">"+typ.String()]
+}
+
 func (p *airPort) Send(_ context.Context, frame []byte) error {
 	p.air.mu.Lock()
 	ports := append([]*airPort(nil), p.air.ports...)
@@ -60,6 +86,23 @@ func (p *airPort) Send(_ context.Context, frame []byte) error {
 		}
 		if reach != nil && !reach[p.name+">"+q.name] {
 			continue // out of range
+		}
+		lost := false
+		if f, err := wire.Decode(frame); err == nil {
+			key := p.name + ">" + q.name + ">" + f.Type.String()
+			p.air.mu.Lock()
+			if p.air.drop[key] > 0 {
+				p.air.drop[key]--
+				if p.air.dropped == nil {
+					p.air.dropped = map[string]int{}
+				}
+				p.air.dropped[key]++
+				lost = true
+			}
+			p.air.mu.Unlock()
+		}
+		if lost {
+			continue // this copy did not make it
 		}
 		cp := append([]byte(nil), frame...)
 		select {
@@ -231,39 +274,6 @@ func TestAStationDoesNotRelayUnlessAsked(t *testing.T) {
 	}
 }
 
-// The frame a relay hears twice goes on the air once. A sender retrying a
-// frame it believes lost is the common duplicate, and repeating it doubles
-// what a struggling exchange costs the channel.
-func TestARelayRepeatsAFrameOnlyOnce(t *testing.T) {
-	// A CONNECT, deliberately: the memo now suppresses only callsign-carrying
-	// frames (see relay). A routed session's DATA/ACK are NOT deduped — a
-	// retransmit of them is byte-identical and must be carried again, which
-	// TestRoutedDataSurvivesADroppedSecondHop owns.
-	var m relayMemo
-	now := time.Now()
-	k := relayKey{session: 7, typ: wire.TypeConnect, seq: 0, src: "A", dst: "B", next: 0}
-
-	if m.seenRecently(k, now) {
-		t.Fatal("a frame never heard before was reported as a duplicate")
-	}
-	if !m.seenRecently(k, now.Add(time.Second)) {
-		t.Error("the same frame a second later was not recognised as a duplicate")
-	}
-	// The same frame further along its route is a different transmission and
-	// must be repeated.
-	onward := k
-	onward.next = 1
-	if m.seenRecently(onward, now.Add(time.Second)) {
-		t.Error("the same frame at the next hop was suppressed; that is a different " +
-			"transmission and dropping it breaks a two-hop route")
-	}
-	// And after the window it is new again, so a session reusing an identity
-	// is not swallowed forever.
-	if m.seenRecently(k, now.Add(dupWindow+time.Second)) {
-		t.Error("a frame outside the duplicate window was still suppressed")
-	}
-}
-
 // recordingTx counts what a station transmits, for driving relay() directly.
 type recordingTx struct {
 	mu   sync.Mutex
@@ -298,12 +308,12 @@ func (r *recordingTx) countType(typ wire.Type) int {
 	return n
 }
 
-// The duplicate memo must NOT suppress a routed session frame. A sender's ARQ
-// retransmit of DATA is byte-identical to its first send, and the relay is the
-// only path to the far end, so swallowing the retransmit for 30 s strands the
-// session — the first second-hop loss would end it. A CONNECT, by contrast, is
-// still deduped: the relay may assume it carried the first copy.
-func TestARelayForwardsSessionRetransmitsButDedupesHandshakes(t *testing.T) {
+// A relay repeats every frame it is named to carry, every time it hears it.
+// It never learns whether an earlier repeat arrived, so a frame heard again is
+// a retransmission to carry, not a duplicate to drop -- for a CONNECT exactly
+// as for DATA. TestARoutedCallSurvivesALostSecondHopCopy is the measurement
+// behind this: one lost onward copy with a 30 s memo killed the whole call.
+func TestARelayForwardsEveryRetransmit(t *testing.T) {
 	newRelay := func() (*Session, *recordingTx) {
 		tx := &recordingTx{}
 		cfg := DefaultConfig()
@@ -337,7 +347,7 @@ func TestARelayForwardsSessionRetransmitsButDedupesHandshakes(t *testing.T) {
 		}
 	})
 
-	t.Run("a CONNECT is forwarded only once", func(t *testing.T) {
+	t.Run("a CONNECT retransmit is forwarded again", func(t *testing.T) {
 		s, tx := newRelay()
 		mk := func() *wire.Frame {
 			return routed(&wire.Frame{Type: wire.TypeConnect, Src: "SM0ABC", Dst: "SM1XYZ", Session: 7}, 0)
@@ -345,8 +355,45 @@ func TestARelayForwardsSessionRetransmitsButDedupesHandshakes(t *testing.T) {
 		if !s.relay(context.Background(), mk()) || !s.relay(context.Background(), mk()) {
 			t.Fatal("the relay declined a CONNECT it should carry")
 		}
-		if tx.countType(wire.TypeConnect) != 1 {
-			t.Errorf("a duplicate CONNECT was forwarded %d times, want 1", tx.countType(wire.TypeConnect))
+		if tx.countType(wire.TypeConnect) != 2 {
+			t.Errorf("a retransmitted CONNECT was forwarded %d times, want 2: the relay "+
+				"cannot know its first repeat arrived, and one lost onward copy must not "+
+				"strand the caller's retries", tx.countType(wire.TypeConnect))
 		}
 	})
+}
+
+// Does a routed call survive the relay's FIRST onward copy being lost?
+//
+// The relay's 30 s duplicate memo suppresses a repeat of the same CONNECT, on
+// the reasoning that it already carried it. But the relay never learns whether
+// that copy arrived. If the onward hop dropped it, the caller's retransmissions
+// are the only way the call can complete — and if the memo swallows them for
+// 30 s while the caller's retry budget is a few seconds, one lost frame kills
+// the whole routed handshake. The DATA path was fixed for exactly this;
+// whether CONNECT needs the same is what this measures rather than argues.
+func TestARoutedCallSurvivesALostSecondHopCopy(t *testing.T) {
+	air := &airwaves{}
+	aPort, dPort, bPort := air.join("SM0ABC"), air.join("SM2DIGI"), air.join("SM1XYZ")
+	air.link("SM0ABC", "SM2DIGI")
+	air.link("SM2DIGI", "SM1XYZ")
+	// The relay's first repeat of the CONNECT toward B is lost on the air.
+	// Specifically the CONNECT: the relay identifies itself first, and losing
+	// that instead would let the call through untested.
+	air.loseType("SM2DIGI", "SM1XYZ", wire.TypeConnect, 1)
+
+	caller := newDigiStation(t, "SM0ABC", aPort, false, false)
+	_ = newDigiStation(t, "SM2DIGI", dPort, false, true)
+	_ = newDigiStation(t, "SM1XYZ", bPort, true, false)
+
+	err := caller.sess.Connect("SM1XYZ", "SM2DIGI")
+	if got := air.lostCount("SM2DIGI", "SM1XYZ", wire.TypeConnect); got != 1 {
+		t.Fatalf("the test lost %d CONNECT copies on the second hop, want exactly 1; "+
+			"whatever it measured, it was not a lost second-hop copy", got)
+	}
+	if err != nil {
+		t.Fatalf("a routed call died after ONE lost second-hop copy: %v. The relay's "+
+			"duplicate memo is swallowing the caller's retransmissions of the CONNECT "+
+			"for 30 s, so the far end never hears any copy", err)
+	}
 }
