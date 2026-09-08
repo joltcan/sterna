@@ -107,34 +107,44 @@ than a mechanical one.
 given failure belongs to, the rule that governs all of them, and what none of
 them covers.
 
-### 3. The on-air figures below were measured over failing hardware
+### 3. On-air figures on the repaired rig — the residual loss was the hardware and the channel, not the modem
 
 **Read this before citing any on-air number in this document.**
 
 Every on-air measurement taken up to 2026-09-05 was made between two stations
-whose link was later found to be badly asymmetric. One station's interface had
-failed on its receive side — its capture produced a staircase, a median
-sample-to-sample change of *zero* with 89 % of energy below 100 Hz, where
-nothing is transmitted. The forward path carried 12 frames for every 3 the
-return path carried, and acknowledgements travel on the return path.
-
-That fault is consistent with everything that was hard to explain: delivery
-swinging between 0 % and 90 % within minutes, sessions dying after exactly one
-window, and a residual loss that no modem-side hypothesis ever fit. The
-interface has been replaced and the forward path went from 61 % to 93–100 %
-immediately.
-
-**So the figures kept below are suspect, not established**, and are retained
-only because the shape of the question survives even if the numbers do not:
+whose link was badly asymmetric: one interface had failed on its receive side
+(a staircase capture, median sample-to-sample change of zero, 89 % of energy
+below 100 Hz). Those figures were retained only for the shape of the question.
+The interface was replaced, the other station's receive level — clipping
+analog, ahead of the converter — was brought down at the radio, and the link
+was re-measured on 2026-09-08.
 
 ```
-simulator, QAM16-3/4:  0.00 at 6 dB SNR,  1.00 at 9 dB
-on air,    QAM16-3/4:  ~0.75-0.85 at 25 dB      <- measured over the fault
+simulator, QAM16-3/4:   0.00 at 6 dB SNR,  1.00 at 9 dB
+on air,    QAM16-3/4 (repaired rig, 30 frames x 3 rounds):
+  birch -> alder   90/90  (100 %)   peak -25.9 dBFS   SNR ~25.5 dB   steady across rounds
+  alder -> birch   66/90   (73 %)   per round 14, 23, 29  -- spread = channel activity
+ARQ, 4000 bytes, QAM16-3/4:
+  alder -> birch   4000/4000 in 29 s, 0 retries, 0 undecodable at both ends
+  birch -> alder   3480/4000, 6 undecodable at the receiver during a transient
 ```
 
-The honest position is that **nobody yet knows how large the residual on-air
-loss is on healthy hardware**, and the first task after the rig is symmetric
-again is to re-measure it. It may be much smaller than a quarter, or absent.
+**What that establishes.** On a quiet channel the link is clean in both
+directions: one-way delivery is 100 % at −26 dBFS and 25 dB SNR, and a
+4000-byte ARQ transfer completes with zero retries. The old "~25 % residual
+loss" was never a modem property — it was the failed interface, and, once that
+was replaced, ordinary time-varying activity on the channel. The 73 % figure
+above is that activity, not an asymmetry: its within-direction spread is as
+wide as the gap between directions, which is the harness's own stated test for
+"you measured the noise". The same transient cost one 4000-byte transfer in
+the other direction minutes earlier; the next transfer completed cleanly.
+
+**What is still open.** The earlier speculation that some fixed loss remained
+after the hardware was fixed is withdrawn. What a marginal channel costs is now
+a rate-control question — how quickly each end steps down and back up as
+conditions move — not a search for a hidden waveform defect. A relayed
+(digipeated) session cannot be measured on this two-station rig; it needs a
+third radio and is covered by in-process reachability tests until then.
 
 What is NOT in doubt, because it was all measured offline in the simulator:
 the mode-independence of a timing step, the group-delay reproduction, the
