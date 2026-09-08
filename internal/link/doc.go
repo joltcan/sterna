@@ -11,7 +11,14 @@
 //
 //  1. Acknowledgements lost at rapid turnaround: audio recorded during our
 //     own transmission is delivered after unkey, into a freshly reset
-//     demodulator (EndpointSpec.CaptureLatency, EndpointSpec.TXLeak).
+//     demodulator (EndpointSpec.CaptureLatency, EndpointSpec.TXLeak). The
+//     same two knobs reproduce the worse outcome that class hides. Once a
+//     whole frame fits in the post-unkey backlog, a station demodulates its
+//     own data, accepts it — session frames carry no callsign, so arq.forMe
+//     can only check a session identifier both ends share — acknowledges it
+//     to itself, and reports the transfer to its application as delivered
+//     while the far end received nothing. A lost acknowledgement is a slow
+//     link; this one is a false one. See TestStationDoesNotAcknowledgeItself.
 //  2. A silently dead transmit path: the far station keys and "replies" and
 //     nothing arrives (SetGain to zero); the datum is a capture level that
 //     never leaves the floor (Tap.MaxLevel).

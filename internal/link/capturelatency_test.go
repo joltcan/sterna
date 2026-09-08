@@ -37,16 +37,28 @@ import (
 // 3 frames for every 12; then reinstated when the stall survived replacing
 // that hardware.
 //
-// It was none of them. The reinstating runs were made while a systemd unit was
-// still running on one station, holding its sound card, because the harness
-// checked for a process named "sterna" and the unit runs the binary as
-// "sterna-ab". With the unit actually stopped, transfers complete: two of
-// three at 4000 bytes, and the one failure stopped at 3480 -- two windows, not
-// one. The exact-one-window signature was two processes competing for a
-// converter.
+// It was none of them, and the fourth answer was that there was no signature to
+// explain. The reinstating runs were made while a systemd unit was still
+// running on one station, holding its sound card, because the harness checked
+// for a process named "sterna" and the unit runs the binary as "sterna-ab".
+// Stopping it made transfers complete, which looked like the answer.
 //
-// So the on-air stall is explained and it is not this. This test stands on its
-// own offline evidence and claims nothing about the radios.
+// It was not. With the unit confirmed stopped on both stations, 4000-byte
+// transfers still fail, and they stop at 1740, 2610, 3045 and 3480 bytes as
+// well as completing -- every multiple of the 435-byte frame, wherever the
+// retry budget happens to run out. 1740 was one sample from that spread and
+// nothing more. Reading it as "exactly one window" invented a protocol
+// signature out of a number that varies, and then three separate mechanisms
+// were proposed to explain a constant that was never constant. The contention
+// was real and worth fixing; it explained nothing.
+//
+// What the failing runs do show is the receiver hearing frames it cannot
+// decode -- five to seven per transfer, with zero overruns and zero retries on
+// its side -- while the sender retransmits. That is forward-path quality, and
+// it is not what this test models.
+//
+// So the on-air stall is NOT explained. This test stands on its own offline
+// evidence and claims nothing about the radios.
 //
 // The assertion is deliberately one-sided. 300 ms must work, because that is
 // well inside what any sane capture path delivers and a regression there is a

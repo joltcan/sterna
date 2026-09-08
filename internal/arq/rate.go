@@ -31,6 +31,27 @@ type ModeStepper interface {
 	StepUp() bool
 }
 
+// AckRungCapper is an optional Transceiver capability: run a send with the
+// transmit rung held no higher than the rung the far station's data most
+// recently decoded at. The session wraps its one acknowledgement send in it.
+//
+// Why the ack path needs its own rung control at all: everything in the rater
+// above observes the fate of frames THIS station sent as bulk data, and a
+// station that is only receiving sends none, so its rater never moves and its
+// acknowledgements go out at the operator's ceiling. On a marginal link that
+// is the rung least likely to reach the caller, and the caller's retry budget
+// is spent before the rater's own stale-frame step-down can fire. Capping the
+// ack to the rung we could actually decode the caller at is the forward
+// evidence used for the reverse frame — imperfect, but it is the evidence in
+// hand, and it turns a measured 26% acknowledgement into a near-certain one.
+//
+// The ordering knowledge stays with the modem that owns the ladder; a modem
+// without the capability leaves the ack at the current rung, which is the
+// behaviour before this existed.
+type AckRungCapper interface {
+	AtRxCappedRung(fn func() error) error
+}
+
 const (
 	// rateStepDownBelow is the first-try success rate under which the next
 	// rung down earns its keep. From measurement, not theory: the goodput

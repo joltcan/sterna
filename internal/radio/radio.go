@@ -9,6 +9,7 @@
 package radio
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -236,6 +237,30 @@ type Radio struct {
 	peak      atomic.Uint64 // float64 bits
 	resetWant atomic.Bool
 
+	// echo is the exact bytes of the most recent transmission, kept so this
+	// station can recognise its own signal arriving back through its own
+	// receiver. Capture is delivered late — the ALSA ring this package opens
+	// holds eight 100 ms periods — so audio recorded while keyed is still
+	// coming out of the buffer after unkey, when the "ignore what we hear
+	// while transmitting" test above has already gone false. Whatever leaks
+	// from transmit into receive inside the rig is then demodulated as though
+	// a peer had sent it.
+	//
+	// That is not a theoretical hazard. A station doing this accepts its own
+	// data frames — session frames carry no callsign, so arq.forMe can only
+	// check the session identifier, and both ends of a session share it —
+	// acknowledges them to itself, and reports the transfer to its
+	// application as delivered while the peer received nothing at all.
+	//
+	// Byte equality is what makes the test safe. These are the frames this
+	// station put on the air moments ago, CRC-checked on the way back in, so
+	// a match is our own signal and not a judgement about it. Each match is
+	// consumed because one transmission can only be heard once.
+	echoMu     sync.Mutex
+	echo       [][]byte
+	echoLeft   int
+	echoWarned bool
+
 	busy   atomic.Bool
 	sq     *squelch
 	frames chan []byte
@@ -255,6 +280,13 @@ type Radio struct {
 	// probe answer describes one frame, and the window describes a station.
 	lastSnd phy.Sounding
 	haveSnd bool
+	// rxMode is the rung the most recently DECODED frame arrived on — a
+	// StagePayload sounding's mode, never a failed frame's. It is the forward
+	// path's demonstrated capability, and the answering station's
+	// acknowledgements are capped to it: see AtRxCappedRung. Guarded by pathMu
+	// with the soundings above because it is written by the capture goroutine
+	// and read by the session goroutine. Empty until one frame has decoded.
+	rxMode string
 }
 
 // SetLogger routes the radio's diagnostics to l. Debug level records every
@@ -430,6 +462,14 @@ func (r *Radio) Start(ctx context.Context) error {
 					// status line, which is the window the frame arrived in.
 					r.pathAcc.NoteInputPeak(r.peekPeak())
 					r.lastSnd, r.haveSnd = snd, true
+					if snd.Stage == phy.StagePayload && snd.ModeName != "" {
+						// Only a frame that fully decoded is evidence of a
+						// rung the far end can reach us on. A header-stage
+						// sounding is a frame that died, and capping our
+						// acknowledgements to a rung we could not decode would
+						// be capping to noise.
+						r.rxMode = snd.ModeName
+					}
 					r.pathMu.Unlock()
 				}
 			}
@@ -474,6 +514,9 @@ func (r *Radio) Start(ctx context.Context) error {
 				}
 			}
 			for _, f := range frames {
+				if r.ownEcho(f) {
+					continue
+				}
 				r.log.Debug("frame demodulated", "bytes", len(f), "level", fmt.Sprintf("%.4f", lvl))
 				select {
 				case r.frames <- f:
@@ -485,6 +528,9 @@ func (r *Radio) Start(ctx context.Context) error {
 					r.log.Warn("frame dropped: link layer not consuming", "bytes", len(f))
 				}
 			}
+			// Last, so this chunk's own frames were judged against the budget
+			// as it stood when the chunk arrived.
+			r.drainEcho(len(chunk))
 		}
 	}()
 	return nil
@@ -839,6 +885,126 @@ func (r *Radio) verifyTransmission() {
 // interface may do on any given keyup.
 const silentKeyupsBeforeWarning = 3
 
+// echoWindowSeconds is how much CAPTURED AUDIO after unkey may still hold this
+// station's own transmission, coming out of the buffer.
+//
+// Seconds of audio, counted in delivered samples — not seconds on the clock.
+// That distinction is the whole of it. The quantity being bounded is a buffer
+// depth, and a buffer drains at the sample rate no matter what the machine is
+// doing. Wall time does not: when the host falls behind, the backlog grows and
+// the clock runs on, so a wall-clock window expires early in exactly the
+// circumstance that produced the deep backlog it was meant to cover.
+//
+// This was written as a wall-clock deadline first, and it passed. Running the
+// same test under -race — which slows everything and changes no audio — put it
+// straight back to acknowledging its own transmissions. A loaded Raspberry Pi
+// is the same experiment with worse consequences.
+//
+// Three seconds, and the number is a ceiling on the deepest buffer any backend
+// here can hand over — not a tuned value. Nothing about a link changes it, and
+// no length performs better; it either covers the hardware or it does not.
+//
+// The arithmetic, per backend, is the ring plus the eight-deep Go channel that
+// sits behind every one of them (alsa_linux.go, coreaudio_darwin.go,
+// winmm_windows.go, exec.go all buffer 8 chunks). An earlier version of this
+// comment counted only the ring and so understated every platform:
+//
+//	ALSA      8 periods x 100 ms  + 8 chunks = 1.6 s   and bounded, see below
+//	CoreAudio 16 chunks x 100 ms  + 8 chunks = 2.4 s
+//	exec/sox  arecord's own buffer + a pipe + 8 chunks = not knowable from here
+//
+// ALSA is bounded by construction rather than by luck: openPCM sets
+// stopThreshold to the buffer size, so an overrun stops the stream and the
+// samples are destroyed with a logged EPIPE instead of being delivered late.
+// Audio older than the ring therefore cannot arrive at all on Linux. CoreAudio
+// does the opposite — its ring drops its oldest chunk and keeps running — so
+// stale audio DOES arrive there, and 2.4 s is reachable. That platform, not
+// the one this was developed on, is what sets the constant.
+//
+// The cost of being generous is near zero, which is why the deepest backend
+// wins rather than the commonest. keyAndPlay truncates the ledger at the start
+// of the next keyup, so during an exchange it lives one turnaround however
+// large this is; the budget only runs while the station is waiting for a reply.
+//
+// If a backend ever buffers deeper than this, raise it. The honest long-term
+// answer is for internal/audio to report its own depth instead, so this
+// becomes a fact rather than a constant — worth doing if a third backend ever
+// surprises us, and not before.
+//
+// A peer's reply CAN land inside it, and that is worth stating plainly rather
+// than assuming away. The earliest a peer can answer is its own turnaround
+// plus its TXDelay, which ships at 500 ms — inside 800 ms of ring. So the
+// window that covers our own echo necessarily overlaps the window a reply
+// arrives in, and no choice of length separates them. The overlap is a
+// property of the hardware, not of this constant.
+//
+// What limits the damage is that the test is byte equality against frames this
+// station really did transmit, and a match is consumed. Session frames carry
+// no callsign — only a session identifier and an acknowledgement number — so
+// two stations that have received the same number of frames encode an
+// identical acknowledgement, and that is the one frame of a peer's this can
+// swallow. It costs a retransmission, which ARQ already owes.
+//
+// That is the trade, and it is not close: the alternative is a station
+// acknowledging its own data and reporting a transfer as delivered that never
+// left the room.
+const echoWindowSeconds = 3
+
+// drainEcho spends n captured samples of the post-unkey budget. The capture
+// goroutine calls it once per chunk it did not discard as our own keyup.
+func (r *Radio) drainEcho(n int) {
+	r.echoMu.Lock()
+	defer r.echoMu.Unlock()
+	if r.echoLeft <= 0 {
+		return
+	}
+	r.echoLeft -= n
+	if r.echoLeft <= 0 {
+		r.echoLeft = 0
+		r.echo = r.echo[:0]
+	}
+}
+
+// ownEcho reports whether a demodulated frame is this station's own
+// transmission, heard through its own receiver, and consumes the match.
+//
+// See the echo fields on Radio for why this is needed and why byte equality is
+// the right test.
+func (r *Radio) ownEcho(f []byte) bool {
+	r.echoMu.Lock()
+	defer r.echoMu.Unlock()
+	if len(r.echo) == 0 {
+		return false
+	}
+	if r.echoLeft <= 0 {
+		// Past the buffer's reach, so anything arriving now came off the air.
+		r.echo = r.echo[:0]
+		return false
+	}
+	for i, sent := range r.echo {
+		if !bytes.Equal(sent, f) {
+			continue
+		}
+		r.echo = append(r.echo[:i], r.echo[i+1:]...)
+		if !r.echoWarned {
+			r.echoWarned = true
+			// Worth saying once. The frame is discarded correctly from here
+			// on, but a station that can hear itself is spending part of
+			// every turnaround listening to its own transmitter, and on an
+			// interface that leaks this much the operator usually wants to
+			// know.
+			r.log.Warn("this station demodulated its own transmission: audio "+
+				"recorded while keyed is arriving after unkey and the transmit "+
+				"side is leaking into the receive side. The frame was discarded "+
+				"rather than treated as a peer's, so the link is correct, but "+
+				"check the interface wiring and the receive gain",
+				"bytes", len(f))
+		}
+		return true
+	}
+	return false
+}
+
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
@@ -855,6 +1021,15 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 	r.mu.Lock()
 	r.transmitting = true
 	r.mu.Unlock()
+	r.echoMu.Lock()
+	// Copied, not referenced. A window is four frames of a few hundred bytes,
+	// so the cost is nothing, and it means this cannot quietly stop working if
+	// a caller ever starts reusing the buffers it hands down.
+	r.echo = r.echo[:0]
+	for _, p := range payloads {
+		r.echo = append(r.echo, append([]byte(nil), p...))
+	}
+	r.echoMu.Unlock()
 	if r.onPTT != nil {
 		r.onPTT(true)
 	}
@@ -865,6 +1040,9 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 		r.mu.Lock()
 		r.transmitting = false
 		r.mu.Unlock()
+		r.echoMu.Lock()
+		r.echoLeft = echoWindowSeconds * r.modem.SampleRate()
+		r.echoMu.Unlock()
 		r.verifyTransmission()
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
@@ -935,6 +1113,77 @@ type modeLadder interface {
 	TxMode() string
 	StepDown() bool
 	StepUp() bool
+}
+
+// modeIndexer is an optional modem capability: the rung ladder addressed by
+// index, so two rungs can be compared by robustness. ofdm.Waveform has it; a
+// modem without a ladder does not, and AtRxCappedRung then caps nothing.
+type modeIndexer interface {
+	TxModeIndex() int
+	ModeIndex(name string) (int, bool)
+}
+
+// RxMode reports the rung the most recently decoded frame arrived on, or ""
+// before any frame has decoded. It is the forward path's demonstrated
+// capability — what the far station's signal actually reaches this receiver
+// at — read from the same guarded snapshot the soundings publish.
+func (r *Radio) RxMode() (string, bool) {
+	r.pathMu.Lock()
+	defer r.pathMu.Unlock()
+	return r.rxMode, r.rxMode != ""
+}
+
+// AtRxCappedRung runs fn with the transmit rung held no higher than the rung
+// the far station's data most recently decoded at, restoring the rung
+// afterwards.
+//
+// It exists for one caller — the acknowledgement send — and one measured
+// failure. An answering station transmits its acknowledgements at the ceiling
+// its operator configured, because a pure receiver observes no outcomes of its
+// own and its rate controller therefore never moves. On a channel poor enough
+// that the caller's data only decodes after walking most of the ladder down,
+// an acknowledgement sent back at that untouched ceiling decodes at the caller
+// about a quarter of the time, where one rung down it is near-certain — and
+// the caller's retry budget runs out before the answerer's own slow step-down
+// signal (two stale frames) can ever fire. Capping the acknowledgement to the
+// rung we could actually hear the far end at closes that gap with the evidence
+// already in hand, and needs no new configuration.
+//
+// The cap only ever lowers: a transmit rung already at or below the received
+// rung is left alone, so this never overrides a step-down the rate controller
+// has already made. The step down goes through the radio's own guarded
+// StepDown, so the transmit-time limit still has the last word; if a step is
+// refused the cap does as much as it safely can and no more. Driven from the
+// session's single send goroutine, exactly as atTheCallingRung's stepping is.
+func (r *Radio) AtRxCappedRung(fn func() error) error {
+	ix, okIx := r.modem.(modeIndexer)
+	_, okLadder := r.modem.(modeLadder)
+	if !okIx || !okLadder {
+		return fn()
+	}
+	r.pathMu.Lock()
+	rxMode := r.rxMode
+	r.pathMu.Unlock()
+	if rxMode == "" {
+		return fn()
+	}
+	target, ok := ix.ModeIndex(rxMode)
+	if !ok {
+		return fn()
+	}
+	steps := 0
+	for ix.TxModeIndex() > target {
+		if !r.StepDown() {
+			break
+		}
+		steps++
+	}
+	defer func() {
+		for i := 0; i < steps; i++ {
+			r.StepUp()
+		}
+	}()
+	return fn()
 }
 
 // undecodedCounter is an optional Receiver capability: frames whose header

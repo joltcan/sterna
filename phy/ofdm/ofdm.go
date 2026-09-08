@@ -438,6 +438,24 @@ func (w *Waveform) Bandwidth() string { return w.prof.bandwidth }
 // drives it.
 func (w *Waveform) TxMode() string { return w.mode.Name }
 
+// TxModeIndex is the current rung as an index into Modes, and ModeIndex maps a
+// rung's name to the same index. They exist so a caller that must compare two
+// rungs by robustness — is my transmit rung above the one I just decoded? —
+// can do it without a second copy of the ladder order, which is the sort of
+// duplication that drifts. Higher index is less robust; index 0 is BPSK-1/2.
+// Both are additive to the ModeStepper surface and read-only, so they carry no
+// concurrency contract beyond TxMode's own: stepping belongs to the transmit
+// goroutine, and these read what it set.
+func (w *Waveform) TxModeIndex() int { return w.modeIdx }
+
+// ModeIndex reports the ladder position of a named rung. The bool is false for
+// a name no ladder rung carries, so a stale or foreign mode name caps nothing
+// rather than capping wrongly.
+func (w *Waveform) ModeIndex(name string) (int, bool) {
+	i, _, ok := modeByName(name)
+	return i, ok
+}
+
 // StepDown moves one rung toward BPSK-1/2. It reports false at the floor.
 func (w *Waveform) StepDown() bool {
 	if w.modeIdx == 0 {

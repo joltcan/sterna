@@ -563,6 +563,17 @@ func (s *Session) SetListen(on bool) {
 // majority of calls have no path, and a route is the exception that has to
 // say so.
 func (s *Session) Connect(dst string, via ...string) error {
+	// Refused here rather than in connect() below, because this is a mistake
+	// in the request and not a decision the session has to be running to
+	// make. It is reachable, not theoretical: a station that hears its own
+	// transmission through capture latency answers its own CONNECT, reaches
+	// StateConnected against itself, and Send then reports success having
+	// handed the payload back to its own application.
+	for _, mine := range s.callsigns() {
+		if wire.SameCall(dst, mine) {
+			return fmt.Errorf("arq: %s is this station; a station cannot call itself", dst)
+		}
+	}
 	reply := make(chan error, 1)
 	select {
 	case s.requests <- request{kind: "connect", arg: dst, via: via, reply: reply}:
@@ -675,6 +686,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	s.sessID = newSessionID()
 	s.txSeq, s.rxSeq = 0, 0
 	s.peerAck, s.peerAckSet = 0, false
+	s.pending = nil
 	s.calledAs = ""
 	s.path = path
 	s.mu.Unlock()
@@ -1021,6 +1033,16 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	// one that closes the gap between the two, when a session ends and the
 	// next has not begun.
 	s.peerAck, s.peerAckSet = 0, false
+	// And so does the reassembly buffer, for exactly the same reason and with
+	// a sharper consequence. pending is keyed by that sequence space, and
+	// sendAckOrSREJ sizes its selective-reject bitmap from the highest key it
+	// holds against the current rxSeq. Carried into a fresh session, whose
+	// rxSeq starts at zero, one stale key is enough to ask for a bitmap tens
+	// of kilobytes wide: the frame then fails to encode, or exceeds what the
+	// modem will carry, and NO acknowledgement is transmitted at all. Nothing
+	// removes the entry, so it silences every reply from then on — which
+	// presents as a receiver that decodes perfectly and answers nothing.
+	s.pending = nil
 	var rungs map[string]modeStat
 	if s.rate != nil {
 		// And what the ladder learnt dies with the path it learnt it on —
@@ -1529,6 +1551,24 @@ func (s *Session) heard(f *wire.Frame) {
 	if s.state != StateConnected {
 		return
 	}
+	// Our own transmission, heard back through the capture path, is not
+	// evidence that anybody is still there. It cites our session — every frame
+	// we send does — so without this it satisfies the first test below and
+	// holds the backstop open forever: a station whose peer has gone off the
+	// air identifies every IDInterval, hears itself, and never times out.
+	// noteHeard already refuses our own Src for the same reason, and puts it
+	// well: a list that reports the operator's own station as traffic is
+	// reporting an audio-routing fault as a contact.
+	//
+	// Read from cfg rather than through callsigns(), which takes s.mu — held
+	// here, and Go mutexes do not nest.
+	if f.Src != "" {
+		for _, mine := range append([]string{s.cfg.MyCall}, s.cfg.Aliases...) {
+			if wire.SameCall(f.Src, mine) {
+				return
+			}
+		}
+	}
 	// Either it cites our session, or it comes from the station we believe
 	// we are connected to. A stranger's broadcast is neither.
 	if (f.Session != 0 && f.Session == s.sessID) ||
@@ -1573,6 +1613,23 @@ func (s *Session) forMe(f *wire.Frame) bool {
 		case wire.TypeID, wire.TypeBeacon, wire.TypeCQ:
 			// One-to-many by design: identification, beacons and general calls
 			// name no station because they are meant for every station.
+			//
+			// Every station but the one that sent it. These carry a Src, so
+			// unlike a session frame they CAN be attributed, and a station
+			// hearing its own transmission back would otherwise report its own
+			// CQ to the host as a general call from itself.
+			//
+			// Scoped to this branch deliberately. The same test at the top of
+			// forMe would also refuse an addressed CONNECT, and a station MUST
+			// answer or refuse every CONNECT addressed to it rather than go
+			// silent — so where two stations disagree about who owns a
+			// callsign, an ordinary alias misconfiguration, the blanket form
+			// kills a legitimate call without a word.
+			for _, mine := range s.callsigns() {
+				if f.Src != "" && wire.SameCall(f.Src, mine) {
+					return false
+				}
+			}
 			return true
 		default:
 			return false
@@ -1803,6 +1860,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.mu.Lock()
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.peerAck, s.peerAckSet = 0, false
+		s.pending = nil
 		s.calledAs = called
 		s.path = reply
 		s.mu.Unlock()
@@ -1841,7 +1899,27 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// that never sets Poll — the old stop-and-wait behaviour — still gets
 		// an acknowledgement per frame, because it polls on every frame.
 		if f.Flags&wire.FlagPoll != 0 {
-			_ = s.sendAckOrSREJ(ctx)
+			// Cap the acknowledgement's rung at the one this frame decoded
+			// at, where the transceiver can: a pure receiver's rater never
+			// moves, so without this the ack goes out at the ceiling and, on
+			// a link poor enough to need a step-down, is the least likely
+			// rung to arrive. See AckRungCapper.
+			send := func() error { return s.sendAckOrSREJ(ctx) }
+			if capper, ok := s.tx.(AckRungCapper); ok {
+				send = func() error { return capper.AtRxCappedRung(func() error { return s.sendAckOrSREJ(ctx) }) }
+			}
+			if err := send(); err != nil {
+				// This used to be discarded. Every way it can fail —
+				// the monitor interlock, a payload over the modem's
+				// limit, the transmit-time cap, carrier sense giving
+				// up, a dead device — produces a receiver that decodes
+				// everything and answers nothing, and only carrier
+				// sense left a line behind. A silent link that says
+				// why is a bug report; one that does not is a week.
+				s.log.Warn("could not transmit the acknowledgement for a polled frame; "+
+					"the sender will get no reply and will retransmit the whole group",
+					"seq", f.Seq, "err", err)
+			}
 		}
 
 	case wire.TypeDisc:
