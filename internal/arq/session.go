@@ -1818,7 +1818,14 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// station and an absent one are indistinguishable from
 				// silence, and the caller would otherwise spend its whole
 				// retry budget finding out.
-				_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
+				// At the calling rung, exactly as the acceptance below is: a caller
+				// who has never heard us has no session to adapt with, and a refusal
+				// it cannot demodulate is indistinguishable from the silence the
+				// protocol forbids -- it burns its whole retry budget on a station
+				// that did answer. Every CONNACK answering a CONNECT goes out here.
+				_ = s.atTheCallingRung(func() error {
+					return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
+				})
 				return
 			}
 		}
@@ -1854,7 +1861,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// absent one are otherwise indistinguishable, and the caller burns
 			// its whole retry budget finding out.
 			s.log.Info("refused connect: not listening (start with -listen or send LISTEN ON)", "from", f.Src)
-			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
+			})
 			return
 		}
 
@@ -1866,7 +1875,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// peer-gone backstop keys on exactly that distinction.
 		if f.Session == 0 {
 			s.log.Info("refused connect: session identifier zero is reserved", "from", f.Src)
-			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			})
 			return
 		}
 		// The critical/optional split is only worth having if somebody
@@ -1880,7 +1891,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if unknown := f.UnknownCriticalExtensions(criticalExtensionsImplemented); len(unknown) > 0 {
 			s.log.Info("refused connect: critical extension this build does not implement",
 				"from", f.Src, "types", unknown)
-			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonUnsupportedCritical, nil)
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonUnsupportedCritical, nil)
+			})
 			return
 		}
 
@@ -1892,7 +1905,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		var reply wire.Path
 		if p, ok, err := wire.PathOf(f); err != nil {
 			s.log.Info("refused connect: malformed path", "from", f.Src, "err", err)
-			_ = s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
+			})
 			return
 		} else if ok {
 			if !p.Delivered() {
