@@ -680,8 +680,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			if wire.SameCall(h, dst) {
 				return fmt.Errorf("arq: %s is both the destination and a hop in the path", h)
 			}
-			if wire.SameCall(h, s.myCall()) {
-				return fmt.Errorf("arq: this station is a hop in its own path")
+			// Against every callsign this station answers to, not just the
+			// primary: a path that routes through one of our own aliases is
+			// still a loop through us, and checking only myCall() let an
+			// alias-named hop through both this guard and Connect's self-check.
+			for _, mine := range s.callsigns() {
+				if wire.SameCall(h, mine) {
+					return fmt.Errorf("arq: this station is a hop in its own path")
+				}
 			}
 		}
 	}
