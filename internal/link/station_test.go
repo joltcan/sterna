@@ -308,8 +308,6 @@ func eventName(k arq.EventKind) string {
 		return "DISCONNECTED"
 	case arq.EventData:
 		return "DATA"
-	case arq.EventBusy:
-		return "BUSY"
 	case arq.EventStatus:
 		return "STATUS"
 	case arq.EventPending:

@@ -25,16 +25,20 @@ type fakeSession struct {
 	// paths records the digipeater route each connect asked for, so a test
 	// can prove a VIA clause reached the link layer rather than being parsed
 	// and dropped.
-	paths       [][]string
-	disconnects int
-	aborts      int
-	callsigns   []string
-	sent        [][]byte
-	cqs         []string
-	state       arq.State
-	events      chan arq.Event
-	cqHold      chan struct{}
-	heard       []arq.HeardStation
+	paths        [][]string
+	disconnects  int
+	aborts       int
+	abandonCalls int
+	// callCancel, if set, simulates a CONNECT in flight: AbandonCall closes it
+	// so a test can prove hostGone stops a call the client walked away from.
+	callCancel chan struct{}
+	callsigns  []string
+	sent       [][]byte
+	cqs        []string
+	state      arq.State
+	events     chan arq.Event
+	cqHold     chan struct{}
+	heard      []arq.HeardStation
 
 	probes       []string
 	answerProbes []bool
@@ -80,6 +84,17 @@ func (f *fakeSession) Connect(dst string, via ...string) error {
 	f.paths = append(f.paths, append([]string(nil), via...))
 	return nil
 }
+func (f *fakeSession) AbandonCall() {
+	f.mu.Lock()
+	f.abandonCalls++
+	cancel := f.callCancel
+	f.callCancel = nil
+	f.mu.Unlock()
+	if cancel != nil {
+		close(cancel)
+	}
+}
+
 func (f *fakeSession) Disconnect() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -196,6 +211,12 @@ func (f *fakeSession) setState(st arq.State) {
 	defer f.mu.Unlock()
 	f.state = st
 }
+func (f *fakeSession) abandonCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.abandonCalls
+}
+
 func (f *fakeSession) snapshot() ([]bool, []string, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -836,4 +857,28 @@ func TestConnectWithTooFewArgumentsIsRefusedNotFatal(t *testing.T) {
 	if _, connects, _ := sess.snapshot(); len(connects) != 1 {
 		t.Errorf("expected exactly the one valid connect to reach the link layer, got %v", connects)
 	}
+}
+
+// A client that dies while a CONNECT is still in flight — StateConnecting, no
+// session established yet — must have the call abandoned, or it keeps keying
+// the radio for its whole retry budget on behalf of a client that has gone.
+func TestHostLossAbandonsACallInFlight(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+	sess.setState(arq.StateConnecting) // a call is in flight, not yet connected
+
+	c.Close() // the client vanishes mid-call
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sess.abandonCount() > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("after host loss during StateConnecting, AbandonCall was never called (count=%d)", sess.abandonCount())
 }

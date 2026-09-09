@@ -85,6 +85,10 @@ type Session interface {
 	SetListen(on bool)
 	// Connect opens a session to dst, optionally through a digipeater path.
 	Connect(dst string, via ...string) error
+	// AbandonCall cancels a connection attempt in flight. hostGone calls it so
+	// a client that vanishes mid-CONNECT does not leave the transmitter keying
+	// for the whole retry budget.
+	AbandonCall()
 	Disconnect() error
 	Abort() error
 	Send(data []byte) error
@@ -973,6 +977,14 @@ func (s *Server) hostGone() {
 		dataConn.Close()
 	}
 
+	// A call still in flight when the client leaves must be stopped, or it
+	// keeps keying the radio for its whole retry budget on behalf of a client
+	// that has gone — the orphaned session this teardown exists to prevent,
+	// in its connecting phase. AbandonCall returns the attempt to idle; the
+	// state check below then finds nothing to disconnect. A call that had just
+	// reached StateConnected instead is torn down by that check.
+	s.sess.AbandonCall()
+
 	if s.sess.State() == arq.StateConnected {
 		s.log.Warn("host disconnected mid-session; tearing down the radio link")
 		go func() {
@@ -1140,12 +1152,6 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply(fmt.Sprintf("CQFRAME %s %s", ev.Peer, bw))
 			case arq.EventProbeResult:
 				s.replyProbe(ev)
-			case arq.EventBusy:
-				if ev.Busy {
-					s.reply("BUSY ON")
-				} else {
-					s.reply("BUSY OFF")
-				}
 			case arq.EventStatus:
 				s.reply(ev.Text)
 			}

@@ -116,7 +116,6 @@ const (
 	EventConnected EventKind = iota
 	EventDisconnected
 	EventData
-	EventBusy
 	EventStatus
 	EventPending
 	EventCancelPending
@@ -247,6 +246,12 @@ var ErrNotConnected = errors.New("arq: not connected")
 type Session struct {
 	cfg Config
 	tx  Transceiver
+
+	// callCancel cancels a connection attempt in flight. It is set for the
+	// duration of connect() and read by AbandonCall from the host-interface
+	// goroutine, so a client that vanishes mid-call stops the transmitter
+	// rather than leaving it keying for the whole retry budget. Guarded by mu.
+	callCancel context.CancelFunc
 
 	events   chan Event
 	requests chan request
@@ -579,6 +584,23 @@ func (s *Session) Connect(dst string, via ...string) error {
 	}
 }
 
+// AbandonCall cancels a connection attempt in flight, if any. The host
+// interface calls it when the client that asked for the call has gone: a
+// CONNECT retransmits for its whole budget, and keeping the transmitter keyed
+// for a client that has vanished is the orphaned-session failure the host-loss
+// teardown exists to prevent. It runs from the host-interface goroutine, not
+// the run loop — which is busy inside connect() — so it cancels through the
+// call's context rather than the request channel. No-op when no call is in
+// flight.
+func (s *Session) AbandonCall() {
+	s.mu.Lock()
+	cancel := s.callCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // Disconnect closes the current session, letting queued data drain first.
 func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
 
@@ -688,6 +710,20 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
 
+	// From here the call transmits, and it must stop the moment the host that
+	// asked for it goes away (AbandonCall) — not after the whole retry budget
+	// has kept the transmitter keyed for a client that is no longer there.
+	ctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.callCancel = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.callCancel = nil
+		s.mu.Unlock()
+		cancel()
+	}()
+
 	// Identify before the first transmission of a session, not only on a
 	// timer — and at the calling rung, because identification sent in a mode
 	// the far end cannot demodulate identifies nobody. The same goes for the
@@ -701,6 +737,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	ours := s.sessID
 	s.mu.Unlock()
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
+		// Abandoned — the host that asked for the call has gone. Stop before
+		// keying again rather than transmitting into an empty room.
+		if err := ctx.Err(); err != nil {
+			s.setState(StateIdle, "")
+			return err
+		}
 		err := s.atTheCallingRung(func() error {
 			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
 		})
@@ -710,6 +752,13 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 		}
 		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
 		if err != nil || reply == nil {
+			// Abandonment is not silence: if the call was cancelled the reply
+			// never came because we stopped waiting, not because the far end
+			// was quiet, so do not spend a rung stepping down over it.
+			if ctx.Err() != nil {
+				s.setState(StateIdle, "")
+				return ctx.Err()
+			}
 			// A call that draws no reply is exactly the failure silence()
 			// exists for, and establishment is its most expensive instance:
 			// every rung the controller might later have found is unreachable
@@ -1709,8 +1758,11 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	if err != nil {
 		// Someone else's traffic, a corrupted frame, or a version we do not
 		// speak. Either way it is evidence the channel is in use.
+		// The energy that carried it already tripped the squelch, which
+		// reports channel occupancy to the host on both edges (internal/radio);
+		// a per-frame busy signal here would be a second, edge-less source that
+		// could only ever latch ON.
 		s.log.Debug("heard an undecodable frame", "bytes", len(raw), "err", err)
-		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
 	s.noteHeard(f)
@@ -1718,7 +1770,6 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	// frame being relayed is addressed to somebody else, which is exactly
 	// what makes it this station's business to carry.
 	if s.relay(ctx, f) {
-		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
 	if !s.forMe(f) {
@@ -1726,7 +1777,6 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		// two stations' configurations, so name names.
 		s.log.Debug("heard a frame addressed to another station",
 			"src", f.Src, "dst", f.Dst, "type", f.Type, "we_answer_to", strings.Join(s.callsigns(), ","))
-		s.emit(Event{Kind: EventBusy, Busy: true})
 		return
 	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
