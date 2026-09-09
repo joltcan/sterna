@@ -361,8 +361,12 @@ nobody answers.
   socket can never lock the modem out — the failure this dialect is otherwise
   prone to.
 - **When the client disappears, everything it held is released**: the radio link
-  is torn down, listening is switched off, and the data socket is closed. A
-  crashed client used to leave a session established with nobody behind it.
+  is torn down, listening is switched off, the data socket is closed, and a
+  callsign set with `MYCALL` reverts to the one the station was started with.
+  Identity belongs to the station, not to whoever connected last — a licence
+  field the operator configured — so a new client must send its own `MYCALL`
+  again. A crashed client used to leave a session established with nobody behind
+  it, and a later one answering under the previous client's callsign.
 - **TCP keepalive** on both sockets notices a peer that vanished without closing
   in about a minute. There is deliberately no application-level idle timeout: a
   gateway sitting in `LISTEN` sends nothing for hours and is perfectly healthy.
