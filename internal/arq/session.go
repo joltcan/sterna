@@ -1778,6 +1778,18 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		listening, state, ours := s.listen, s.state, s.sessID
 		s.mu.Unlock()
 
+		if f.Src == "" {
+			// A CONNECT with no source callsign names no station to answer:
+			// its CONNACK would be addressed to "" and no conforming caller
+			// accepts one (§30.3), and adopting the session would attribute
+			// the conversation to nobody. Drop it silently -- "answer or
+			// refuse, never stay silent" (§30.4.3) is owed to a real caller,
+			// and this frame identifies none. No conforming v1 station emits
+			// it.
+			s.log.Debug("ignoring a CONNECT with no source callsign", "dst", f.Dst)
+			return
+		}
+
 		if state == StateConnected {
 			// The far end retried because our acknowledgement was lost. Answer
 			// again rather than staying silent, or the caller gives up while we

@@ -180,3 +180,27 @@ func TestChunkLimitReservesTheRoutedPath(t *testing.T) {
 			got, direct-over, direct, over)
 	}
 }
+
+// A CONNECT with no source callsign names no one to answer. Accepting it would
+// open a session whose CONNACK is addressed to nobody and attribute the
+// conversation to no station; it is dropped instead. Closes App B Q25.
+func TestAConnectWithNoSourceIsIgnored(t *testing.T) {
+	ea, eb, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+	s.SetListen(true)
+
+	s.dispatch(context.Background(), &wire.Frame{Type: wire.TypeConnect, Dst: "N0CALL", Session: 9})
+	if got := len(transmitted(eb)); got != 0 {
+		t.Errorf("a source-less CONNECT drew %d frame(s); it must be ignored, since its "+
+			"CONNACK would be addressed to nobody", got)
+	}
+	if s.State() == StateConnected {
+		t.Error("a source-less CONNECT opened a session")
+	}
+
+	// A well-formed CONNECT is still answered, so the guard is not too broad.
+	s.dispatch(context.Background(), &wire.Frame{Type: wire.TypeConnect, Src: "W1AW", Dst: "N0CALL", Session: 9})
+	if got := len(transmitted(eb)); got == 0 {
+		t.Error("a well-formed CONNECT drew no CONNACK")
+	}
+}

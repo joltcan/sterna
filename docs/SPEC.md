@@ -2296,16 +2296,15 @@ If transmitting the accepting CONNACK fails locally, the acceptance
 is abandoned: the station remains unconnected and answers later
 CONNECTs afresh.
 
-> **Flagged, not specified:** rule 5 adopts the CONNECT's session
-> identifier, and one degenerate CONNECT is still "accepted" into a session
-> that cannot work. A CONNECT whose Session field is 0 is now REFUSED with a
-> CONNACK bearing `ReasonProtocolError` — a zero identifier could never match
-> a session frame (§30.3 accepts them only for a live, non-zero identifier). A
-> CONNECT whose source callsign is absent draws a CONNACK addressed to nobody,
-> which no conforming caller accepts (§30.3): the acceptance is
-> undeliverable. No conforming v1 caller emits either frame (§30.3,
-> §30.4.2). Independent implementations SHOULD refuse both rather than
-> reproduce the reference's acceptance. Appendix B, Q25.
+Two degenerate CONNECTs that rule 5 would once have "accepted" into a session
+that cannot work are refused before rule 5 is reached. A CONNECT whose Session
+field is 0 is refused with a CONNACK bearing `ReasonProtocolError` — a zero
+identifier could never match a session frame (§30.3 accepts them only for a
+live, non-zero identifier). A CONNECT with no source callsign is dropped
+silently: its CONNACK would be addressed to nobody and no conforming caller
+accepts one (§30.3), and there is no station to refuse to. No conforming v1
+station emits either frame; an independent implementation MUST reject both the
+same way (Appendix B, Q25).
 
 A refusing CONNACK is an ordinary transmission (carrier sense
 applies, §30.6); an accepting or re-answering CONNACK is an immediate
@@ -3532,17 +3531,12 @@ it tracks the highest peer Ack seen and confirms a group from it when the
 group's own ACK is lost. Still MUST-populate / MAY-consume — it is an
 optimisation.
 
-**Q25 — Degenerate CONNECTs are accepted into unworkable sessions
-(§30.4.3).** The accepting path adopts the CONNECT's session identifier
-with no validity check: a Session-0 CONNECT yields a "session" that can
-never match a session frame (§30.3 requires a live non-zero identifier),
-and an empty-Src CONNECT draws a CONNACK addressed to nobody, which no
-conforming caller accepts — the acceptance is undeliverable either way.
-No conforming caller emits either frame, so this is a robustness hole rather
-than an interop one. Partly closed: the reference now REFUSES a Session-0
-CONNECT with a CONNACK bearing `ReasonProtocolError`. The empty-Src case is
-still accepted (the CONNACK it draws is simply undeliverable); refusing that
-too remains open.
+**Q25 — Degenerate CONNECTs (§30.4.3). Closed.** Both are now refused before
+the accepting path: a Session-0 CONNECT with a CONNACK bearing
+`ReasonProtocolError` (a zero identifier could never match a session frame),
+and a CONNECT with no source callsign dropped silently (its CONNACK would be
+addressed to nobody, and there is no station to refuse to). No conforming
+caller emits either; the spec now requires both be rejected.
 
 ## Test vectors
 
