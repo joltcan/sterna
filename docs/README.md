@@ -6,9 +6,10 @@ Documents that ship with the code and describe what it does:
 
 - [TNC.md](TNC.md) — the host interface: every command, every notification, and
   an honest account of what is accepted but not yet acted on.
-- `SPEC.md` — the on-air protocol. Not written yet; the frame layer's normative
-  reference implementation is the [`wire`](../wire) package, whose tests are the
-  conformance suite.
+- [SPEC.md](SPEC.md) — the on-air protocol, normative: the frame layer, the
+  OFDM waveform, the ARQ layer, worked examples, byte-exact test vectors and a
+  conformance checklist. The [`wire`](../wire) and [`phy`](../phy) packages are
+  its reference implementation.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
 - [TESTING.md](TESTING.md) — the five layers of test, which one a failure
