@@ -31,7 +31,7 @@ advertised as one.
 | `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. |
 | `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session, letting queued data drain first. |
-| `ABORT` | Drop the session immediately — queue discarded, nothing transmitted, far end left to time out. |
+| `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once; the drop itself takes effect once any request already in progress (a data block, a call attempt, a probe) has finished, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `SN` | Query: replies `SN <value>` — the last measured signal-to-noise ratio, in dB over the **whole sample band** (the figure other soundcard modems report), not the in-band figure, which would read about 10 dB higher. Answers `WRONG` before the first measurement and whenever the newest measurement is older than 60 seconds: the alternative is reporting a five-minute-old number as current, which is worse than none. |
 | `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
@@ -41,7 +41,7 @@ advertised as one.
 | `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given.** Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
 | `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
-| `CLEANTXBUFFER` | Accepted; drops queued transmit data. |
+| `CLEANTXBUFFER` | Accepted with `OK` and **not acted on**: nothing is dropped, and data already queued drains on `DISCONNECT`. A client that needs the queue discarded must use `ABORT`. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
 
 ### The general call
@@ -259,7 +259,7 @@ These are accepted with `OK` so clients initialise cleanly, and are listed here
 rather than quietly pretended:
 
 `PUBLIC`, `CWID`, `COMPRESSION`, `P2P`, `WINLINK`, `RETRIES`, `CALLINT`,
-`IGNOREKISSDCD`.
+`IGNOREKISSDCD`, `CLEANTXBUFFER`.
 
 `CHAT ON` / `CHAT OFF` is now implemented and **implies `LISTEN ON` / `OFF`** —
 a hard dependency, since clients that use it issue no separate `LISTEN` and
@@ -309,9 +309,11 @@ either fails, or, worse, succeeds when the target happens to be audible,
 giving the operator a contact they did not ask for by a path they did not
 choose.
 
-A `VIA` clause with no path, one naming more hops than the format carries, one
-naming the destination or this station, or one naming the same relay twice, is
-refused with `WRONG`.
+A `VIA` clause with no path, or one naming more hops than the format carries,
+is refused with `WRONG` before the call is accepted. One naming the destination,
+this station (including one of its aliases), or the same relay twice is caught
+one layer deeper: the call is accepted with `OK` and then refused by the link
+layer, which reaches the client as `DISCONNECTED` with nothing transmitted.
 
 ## Notifications
 
@@ -328,7 +330,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. |
 | `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. |
-| `IAMALIVE` | Periodic sign of life on an idle socket. |
+| `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
 
 ## The data socket
 
@@ -369,8 +371,8 @@ nobody answers.
 
 Started with `-monitor`, sterna is receive-only as a structural guarantee, not a
 setting: transmission is refused at the single point every frame passes through
-and the PTT device is never opened. `LISTEN ON`, `CONNECT` and `CQFRAME` are
-refused with `WRONG` and a logged reason, so a client is told plainly rather
+and the PTT device is never opened. `LISTEN ON`, `CHAT ON`, `CONNECT`, `CQFRAME`, `PROBE` and `PROBERESPOND ON`
+are refused with `WRONG` and a logged reason, so a client is told plainly rather
 than watching a session fail to establish.
 
 This exists for sharing one antenna with another modem that owns the PTT line.
