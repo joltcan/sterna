@@ -152,7 +152,10 @@ go vet ./...
 go test -race ./...
 ```
 
-`make check` runs the same set. There are **no external dependencies and there
+`make check` runs gofmt, vet and the tests **without** `-race` — deliberately
+quick, like the pre-push hook, so it is never skipped; the race detector runs in
+CI (`.github/workflows/ci.yml`). Run `go test -race ./...` by hand when a change
+touches concurrency. There are **no external dependencies and there
 must not be any**: `go build` has to keep working on a fresh Raspberry Pi with
 no libraries installed. If a change seems to need a dependency, raise it rather
 than adding it.
