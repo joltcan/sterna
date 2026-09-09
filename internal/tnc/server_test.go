@@ -809,3 +809,31 @@ func TestConnectedNamesTheRoute(t *testing.T) {
 	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
 }
+
+// A CONNECT missing its target must be refused, not fatal. The argument-count
+// check runs before args[2:] is sliced; without it, "CONNECT" or
+// "CONNECT <call>" panicked ("slice bounds out of range") in the command
+// goroutine, which has no recover — a malformed line from a host, or a person
+// on telnet, would take the whole station down.
+func TestConnectWithTooFewArgumentsIsRefusedNotFatal(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+
+	send(t, c, "CONNECT")
+	expect(t, r, "WRONG")
+	send(t, c, "CONNECT SM1XYZ")
+	expect(t, r, "WRONG")
+
+	// Still alive and serving: a well-formed CONNECT after the malformed ones
+	// is answered, which it could not be if the process had crashed.
+	send(t, c, "CONNECT SM0ABC SM1XYZ")
+	expect(t, r, "OK")
+	time.Sleep(50 * time.Millisecond)
+	if _, connects, _ := sess.snapshot(); len(connects) != 1 {
+		t.Errorf("expected exactly the one valid connect to reach the link layer, got %v", connects)
+	}
+}

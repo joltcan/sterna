@@ -443,6 +443,18 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		// The count check comes before args[1] and args[2:] are touched:
+		// slicing args[2:] on a one- or zero-argument CONNECT panics ("slice
+		// bounds out of range"), and the command socket goroutine has no
+		// recover — a host, or a person on telnet, sending "CONNECT" or
+		// "CONNECT <call>" would otherwise take the whole station down. The
+		// VIA clause is still parsed after this, so a "CONNECT a b VIA c" (four
+		// arguments) reaches the VIA branch rather than being refused as a bad
+		// count, which is the reachability the comment above records.
+		if len(args) < 2 {
+			s.reply("WRONG")
+			return
+		}
 		var via []string
 		rest := args[2:]
 		if len(rest) > 0 {
@@ -460,10 +472,6 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			for i := range via {
 				via[i] = strings.ToUpper(via[i])
 			}
-		}
-		if len(args) < 2 {
-			s.reply("WRONG")
-			return
 		}
 		target := strings.ToUpper(args[1])
 		s.reply("OK")
