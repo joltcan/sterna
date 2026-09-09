@@ -122,7 +122,6 @@ type Server struct {
 	mu       sync.Mutex
 	cmdConn  net.Conn
 	dataConn net.Conn
-	mycall   string
 	listen   bool
 	lastBuf  int
 	// bandwidth is the token reported in CONNECTED. VARA *HF* names bandwidths
@@ -408,9 +407,6 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
-		s.mu.Lock()
-		s.mycall = args[0]
-		s.mu.Unlock()
 		s.log.Info("station callsigns set", "mycall", args[0], "aliases", args[1:])
 		s.reply("OK")
 
@@ -1083,8 +1079,20 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			switch ev.Kind {
 			case arq.EventConnected:
 				s.mu.Lock()
-				me, bw := s.mycall, s.bandwidth
+				bw := s.bandwidth
 				s.mu.Unlock()
+				// This station's own callsign in the pair comes from the event:
+				// arq fills CalledAs with the callsign the session actually
+				// used, inbound and outbound alike. Fall back to the configured
+				// identity, never to an empty field — it is a licence-obligated
+				// field the client shows the operator, and reading it from a
+				// server-side copy of MYCALL once left it blank for a client
+				// that had not sent MYCALL and stale for the next client after
+				// a host loss.
+				mine := ev.CalledAs
+				if mine == "" {
+					mine = s.cfg.MyCall
+				}
 				// Callsigns are reported in call order: the calling station
 				// first, the called station second. Clients decide whether a
 				// session is theirs by matching their own callsign against a
@@ -1099,13 +1107,9 @@ func (s *Server) pumpEvents(ctx context.Context) {
 					via = " VIA " + strings.Join(ev.Via, " ")
 				}
 				if ev.Inbound {
-					called := ev.CalledAs
-					if called == "" {
-						called = me
-					}
-					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", ev.Peer, called, via, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", ev.Peer, mine, via, bw))
 				} else {
-					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", me, ev.Peer, via, bw))
+					s.reply(fmt.Sprintf("CONNECTED %s %s%s %s", mine, ev.Peer, via, bw))
 				}
 			case arq.EventDisconnected:
 				s.reply("DISCONNECTED")

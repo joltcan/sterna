@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -681,7 +682,7 @@ func TestBandwidthIsReportedInFMVocabulary(t *testing.T) {
 	defer c.Close()
 	send(t, c, "MYCALL SM0ABC")
 	expect(t, r, "OK")
-	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false, CalledAs: "SM0ABC"}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
 }
 
@@ -723,7 +724,7 @@ func TestAdvertisedBandwidthFollowsTheStationNotTheClient(t *testing.T) {
 		expect(t, r, "WRONG")
 
 		// Either way the advertised token is the station's own.
-		sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+		sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false, CalledAs: "SM0ABC"}
 		expect(t, r, "CONNECTED SM0ABC SM0XYZ "+tc.want)
 		c.Close()
 	}
@@ -812,13 +813,13 @@ func TestConnectedNamesTheRoute(t *testing.T) {
 	expect(t, r, "OK")
 
 	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ",
-		Inbound: false, Via: []string{"SM2DIGI"}}
+		Inbound: false, CalledAs: "SM0ABC", Via: []string{"SM2DIGI"}}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ VIA SM2DIGI "+bwNarrow)
 
 	// Two hops, and the bandwidth token stays last where the dialect puts it:
 	// a client splitting on whitespace reads it by position.
 	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ",
-		Inbound: false, Via: []string{"SM2DIGI", "SM3RLY"}}
+		Inbound: false, CalledAs: "SM0ABC", Via: []string{"SM2DIGI", "SM3RLY"}}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ VIA SM2DIGI SM3RLY "+bwNarrow)
 
 	// Inbound, where the callsigns are in call order: caller first.
@@ -827,7 +828,7 @@ func TestConnectedNamesTheRoute(t *testing.T) {
 	expect(t, r, "CONNECTED SM0XYZ SM0ABC VIA SM2DIGI "+bwNarrow)
 
 	// And a direct session is unchanged: no VIA, nothing extra to parse.
-	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false, CalledAs: "SM0ABC"}
 	expect(t, r, "CONNECTED SM0ABC SM0XYZ "+bwNarrow)
 }
 
@@ -881,4 +882,46 @@ func TestHostLossAbandonsACallInFlight(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("after host loss during StateConnecting, AbandonCall was never called (count=%d)", sess.abandonCount())
+}
+
+// Outbound CONNECTED must name this station, never leave the field blank. A
+// client may CONNECT without sending MYCALL first (the form does not require
+// it), and the caller field used to come from a server-side copy of MYCALL
+// that was then empty — producing "CONNECTED  <target>", the whitespace-split
+// hazard the dialect otherwise guards against, on a licence-obligated field.
+// The configured callsign fills it.
+func TestOutboundConnectedNamesTheStationWithoutMycall(t *testing.T) {
+	sess := newFakeSession()
+	port := startWithPathAndCall(t, sess, false, "", freshFakePath(), "SM0ABC")
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	// A synchronous round-trip first, so the command connection is registered
+	// before the event is emitted — otherwise the notification races
+	// registration and is dropped. VERSION is used rather than MYCALL so the
+	// "no MYCALL sent" condition under test is preserved.
+	send(t, c, "VERSION")
+	if _, err := r.ReadString('\r'); err != nil {
+		t.Fatal(err)
+	}
+
+	// No MYCALL sent. A worst-case event with an empty CalledAs, as a call
+	// that never learned a session callsign would produce.
+	sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "SM0XYZ", Inbound: false}
+	// A BUFFER poll may land first; the CONNECTED line is what this asserts on.
+	var got string
+	for {
+		line, err := r.ReadString('\r')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(line, "CONNECTED") {
+			got = line
+			break
+		}
+	}
+	want := "CONNECTED SM0ABC SM0XYZ " + bwNarrow + "\r"
+	if got != want {
+		t.Errorf("outbound CONNECTED = %q, want %q (the caller field must not be blank)", got, want)
+	}
 }
