@@ -28,7 +28,7 @@ advertised as one.
 | `MYCALL <call> [alias…]` | Sets the station callsign and up to any number of aliases. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. |
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`. Chat clients send this instead of `LISTEN`. |
 | `LISTEN ON` / `OFF` | Answer, or stop answering, incoming connections. An argument is required. |
-| `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. |
+| `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. |
 | `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session, letting queued data drain first. |
 | `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once; the drop itself takes effect once any request already in progress (a data block, a call attempt, a probe) has finished, since the link layer serves host requests one at a time. |
@@ -190,7 +190,7 @@ PROBE RESULT SM0XYZ DATAPORT BPSK-1/2 11.3 GROUPDELAY ANYRADIO
 PROBE DONE SM0XYZ
 ```
 
-- `PROBE PENDING <call>` — the exchange has started.
+- `PROBE PENDING <call>` — the request has reached the link layer. It is sent before any probe frame, so it arrives even when the probe is then refused (for example during a session, below).
 - `PROBE RESULT <call> <profile> <mode> <snr> <verdict> <suggested profile>` —
   the answering station's carrier profile as named by *this* station's
   catalogue, the mode the measured frame used, the signal-to-noise ratio over
@@ -248,8 +248,8 @@ identifies before answering when its identification timer has lapsed.
 **And it never happens during a session.** A probe can occupy a station for 45
 seconds, which would starve a connected peer past its own timeouts, so `PROBE`
 issued while this station is connected is refused by the link layer — the
-client gets its `OK`, then `PROBE FAILED <call> NOANSWER`, and nothing is
-transmitted. An *incoming* probe is refused for the same reason and just as
+client gets its `OK`, then `PROBE PENDING <call>`, then `PROBE FAILED <call>
+NOANSWER`, and nothing is transmitted. An *incoming* probe is refused for the same reason and just as
 silently. Otherwise a stranger, rather than the operator, would be the one
 deciding to spend a live link.
 
@@ -329,7 +329,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. |
-| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. |
+| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client connects, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. |
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
 
 ## The data socket
@@ -348,7 +348,7 @@ nobody answers.
 `CONNECTED <caller> <the callsign they called> <bw>`. If the handshake fails,
 `CANCELPENDING` (bare, as always) and no `DISCONNECTED`.
 
-**Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`.
+**Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`. Sent while no session exists, both still answer `OK` and nothing follows.
 
 **Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
 `PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
