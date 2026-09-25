@@ -231,11 +231,20 @@ type Radio struct {
 	// version compared the loudest chunk of a keyup against the squelch's
 	// low-percentile floor, which sits several dB apart by construction and
 	// therefore always looked healthy. silentKeyups counts consecutive
-	// keyups that left no trace. See verifyTransmission.
+	// keyups that left no trace; a keyup too short to have measured anything
+	// contributes nothing, neither to the run nor against it. See
+	// verifyTransmission.
 	ownSum       float64
 	ownN         int
 	idleMean     float64
 	silentKeyups int
+	// captureBacklog is how far behind the clock the capture pipeline may be
+	// running, in seconds of audio: the oldest audio still deliverable while
+	// keyed, captured before the keydown. A keyup shorter than it is measured
+	// mostly on pre-keyup audio and is inconclusive: see verifyTransmission.
+	// New sets the worst case any backend here can reach; a capture path that
+	// knows its own depth can say so.
+	captureBacklog time.Duration
 
 	// The demodulator is owned exclusively by the capture goroutine. Other
 	// goroutines never touch it: the level is published here as an atomic
@@ -332,6 +341,9 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		// wants the latest, not a backlog. See Soundings.
 		soundings: make(chan phy.Sounding, 8),
 		pathAcc:   path.NewAccumulator(),
+		// The deepest reachable backlog, from the echoWindowSeconds arithmetic:
+		// a keyup shorter than it cannot have measured its own audio.
+		captureBacklog: echoWindowSeconds * time.Second,
 	}
 	if cfg.BusyThreshold > 0 {
 		r.sq.override(cfg.BusyThreshold)
@@ -844,12 +856,19 @@ func (r *Radio) noteIdle(level float64) {
 }
 
 // verifyTransmission asks whether the transmission that just ended left any
-// trace on this station's own receiver.
+// trace on this station's own receiver. keyup is how long the transmitter
+// was keyed, from keydown to unkey.
 //
-// Nothing is concluded from a keyup shorter than the capture's chunk period,
-// because no chunk lands inside it and there is nothing to have heard. Real
-// transmissions are hundreds of milliseconds against 100 ms chunks, so this
-// only excludes the very shortest.
+// Nothing is concluded from a keyup shorter than the capture's backlog: the
+// pipeline may still be delivering audio captured before the keydown for
+// that long after it, and a keyup inside that stretch is measured mostly on
+// pre-keyup audio. An idle channel sounds idle whether the radio keyed or
+// not, so the comparison would accuse a healthy station of a fault the
+// pre-keyup audio cannot rule out. Such a keyup contributes nothing — the run
+// neither grows nor resets, because it is inconclusive rather than silent —
+// and the fault the check exists for, a transmitter that never keys, still
+// reads silent on every keyup longer than the backlog, which is what a data
+// transmission always is.
 //
 // Advisory, never an interlock. It cannot prove a transmission happened —
 // interfaces differ in what they do to the capture side while keyed — but it
@@ -858,12 +877,13 @@ func (r *Radio) noteIdle(level float64) {
 // a run of them, because one is a coincidence and a station on a quiet bench
 // should not be told its radio is broken the first time a level lands near
 // the floor.
-func (r *Radio) verifyTransmission() {
+func (r *Radio) verifyTransmission(keyup time.Duration) {
 	r.mu.Lock()
 	heard, n, idle := r.ownSum, r.ownN, r.idleMean
 	r.ownSum, r.ownN = 0, 0
+	backlog := r.captureBacklog
 	r.mu.Unlock()
-	if n == 0 || idle <= 0 {
+	if keyup < backlog || n == 0 || idle <= 0 {
 		return
 	}
 	heard /= float64(n)
@@ -1056,7 +1076,10 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 		r.echoMu.Lock()
 		r.echoLeft = echoWindowSeconds * r.modem.SampleRate()
 		r.echoMu.Unlock()
-		r.verifyTransmission()
+		// Keydown to unkey, a hair under (the key write itself takes a
+		// moment): the safe direction, an inconclusive keyup is skipped,
+		// never counted.
+		r.verifyTransmission(d + r.cfg.TXDelay + r.cfg.TXTail)
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
 		// from here, so the demodulator keeps a single owner.

@@ -8,9 +8,10 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/joltcan/sterna/phy"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/phy"
 )
 
 // A station that is not getting on the air should say so.
@@ -46,7 +47,7 @@ func TestAStationThatNeverGetsOnTheAirSaysSo(t *testing.T) {
 			r, log := radioWithFloor(t, floor)
 			for i := 0; i < silentKeyupsBeforeWarning; i++ {
 				heardDuring(r, c.heard)
-				r.verifyTransmission()
+				r.verifyTransmission(time.Second)
 			}
 			got := strings.Contains(log.String(), "may not be getting on the air")
 			if got != c.warn {
@@ -65,7 +66,7 @@ func TestOneSilentKeyupIsNotAnAccusation(t *testing.T) {
 
 	for i := 0; i < silentKeyupsBeforeWarning-1; i++ {
 		heardDuring(r, floor)
-		r.verifyTransmission()
+		r.verifyTransmission(time.Second)
 	}
 	if strings.Contains(log.String(), "may not be getting on the air") {
 		t.Fatalf("warned after %d keyups, before the run was long enough:\n%s",
@@ -75,10 +76,10 @@ func TestOneSilentKeyupIsNotAnAccusation(t *testing.T) {
 	// A healthy transmission in the middle clears the run, so an intermittent
 	// fault does not accumulate into a warning over an hour of good working.
 	heardDuring(r, floor*100)
-	r.verifyTransmission()
+	r.verifyTransmission(time.Second)
 	for i := 0; i < silentKeyupsBeforeWarning-1; i++ {
 		heardDuring(r, floor)
-		r.verifyTransmission()
+		r.verifyTransmission(time.Second)
 	}
 	if strings.Contains(log.String(), "may not be getting on the air") {
 		t.Errorf("a healthy transmission did not clear the run:\n%s", log.String())
@@ -91,7 +92,7 @@ func TestNoWarningBeforeTheIdleLevelIsKnown(t *testing.T) {
 	r, log := radioWithFloor(t, 0)
 	for i := 0; i < 3*silentKeyupsBeforeWarning; i++ {
 		heardDuring(r, 0.002)
-		r.verifyTransmission()
+		r.verifyTransmission(time.Second)
 	}
 	if log.String() != "" {
 		t.Errorf("warned with no idle average learned yet:\n%s", log.String())
@@ -100,7 +101,9 @@ func TestNoWarningBeforeTheIdleLevelIsKnown(t *testing.T) {
 
 // radioWithFloor builds the minimum a verifyTransmission test needs: a logger
 // it can read and a squelch holding a chosen floor. Passing zero leaves the
-// floor unlearned.
+// floor unlearned. It leaves captureBacklog at zero, so the duration the
+// tests pass to verifyTransmission never reaches the gate: these tests
+// exercise the level comparison, and the gate is tested on its own below.
 // heardDuring stands in for a keyup that heard a given mean level.
 func heardDuring(r *Radio, level float64) {
 	r.mu.Lock()
@@ -204,6 +207,13 @@ func TestTheWarningSurvivesTheWiring(t *testing.T) {
 	// hiss sits well under the learned threshold anyway, so carrier sense
 	// passes on its own.
 	r := New(cfg, idleDevice{level: 300}, &recordingKeyer{}, m, nil)
+	// This device makes chunks on the way out: nothing delivered during a
+	// keyup was captured before it, so the gate does not apply. New sets
+	// captureBacklog to the deepest any backend can reach, which would call
+	// these 230 ms keyups inconclusive and the warning would never fire.
+	r.mu.Lock()
+	r.captureBacklog = 0
+	r.mu.Unlock()
 	r.SetLogger(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -235,5 +245,81 @@ func TestTheWarningSurvivesTheWiring(t *testing.T) {
 		t.Errorf("three transmissions left the channel sounding idle and nothing "+
 			"was said about it; the capture loop is not recording what it hears "+
 			"while keyed:\n%s", log.String())
+	}
+}
+
+// A keyup shorter than the capture's backlog is inconclusive, and must not
+// be counted.
+//
+// This is the false-accusation direction of the check. A healthy station
+// whose keyups fit inside the backlog would otherwise read "the channel
+// sounds exactly as idle" — because it does: the pipeline is still
+// delivering audio captured before the keydown — and a few such keyups
+// would tell a working rig its radio may not be getting on the air. The
+// gate must not mute the check while it is there: the same station with a
+// capture path that has no depth at all must warn on exactly the same
+// keyups.
+func TestAKeyupShorterThanTheBacklogIsInconclusive(t *testing.T) {
+	log := &syncBuffer{}
+	m := &levelModem{rx: &levelRx{}}
+	cfg := DefaultConfig()
+	// 100 ms of frame, 120 ms of TXDelay, 10 ms of TXTail: a 230 ms keyup,
+	// inside every reachable backlog.
+	cfg.TXDelay = 120 * time.Millisecond
+	cfg.TXTail = 10 * time.Millisecond
+	r := New(cfg, idleDevice{level: 300}, &recordingKeyer{}, m, nil)
+	// New must gate on the worst case the echoWindowSeconds arithmetic
+	// reaches, not on anything friendlier to a short keyup.
+	if want := echoWindowSeconds * time.Second; r.captureBacklog != want {
+		t.Fatalf("New gates on a %v keyup, want the deepest reachable backlog %v",
+			r.captureBacklog, want)
+	}
+	r.SetLogger(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, _, ok := r.Squelch(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the squelch never learned a floor from the hiss")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Short keyups inside the backlog: none is conclusive, so a full run of
+	// them must not raise the warning.
+	for i := 0; i < silentKeyupsBeforeWarning; i++ {
+		if err := r.Send(ctx, []byte("shorter than the backlog")); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	if strings.Contains(log.String(), "may not be getting on the air") {
+		t.Fatalf("short keyups were counted as silent, though the capture backlog "+
+			"was still draining at the end of each keyup:\n%s", log.String())
+	}
+
+	// The same station, the same keyup, with a capture path that knows it has
+	// no depth (this device makes chunks on the way out). The very same
+	// keyups are conclusive now, and the same run must warn: the gate
+	// decides, it does not silence.
+	r.mu.Lock()
+	r.captureBacklog = 0
+	r.mu.Unlock()
+	for i := 0; i < silentKeyupsBeforeWarning; i++ {
+		if err := r.Send(ctx, []byte("the same, now conclusive")); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	if !strings.Contains(log.String(), "may not be getting on the air") {
+		t.Errorf("the same short keyups, with the backlog out of the way, should "+
+			"have warned:\n%s", log.String())
 	}
 }

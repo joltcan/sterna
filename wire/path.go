@@ -77,8 +77,7 @@ func (p Path) NextHop() string {
 
 // Advance returns the path as it should be re-transmitted by the station
 // named at Next. It is a value method: a relay must not mutate the path it
-// received, because the frame it heard may still need to be matched against
-// what it forwards — duplicate suppression compares them.
+// received.
 func (p Path) Advance() Path {
 	out := Path{Hops: append([]string(nil), p.Hops...), Next: p.Next, Origin: p.Origin}
 	if !out.Delivered() {
