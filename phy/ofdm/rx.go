@@ -171,9 +171,34 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // and honour the bool: after our own transmission there is no current
 // measurement, and a five-minute-old SNR reported as current is worse than
 // none.
+//
+// The streaming scan's markers describe the buffer being discarded, so they
+// go with it. pendingTried is buffer-relative and pendingFrom and pendingNeed
+// are absolute; left behind, they aimed the scans of the NEW audio at offsets
+// inside the old buffer. A burst that never settles — open-squelch hiss —
+// grows the buffer through the whole wait for an acknowledgement, so after a
+// four-frame group pendingTried held some sixteen seconds of samples: a new
+// pending region was not "ready" until that much audio arrived again, and
+// pendingFrom then started the scan that far into it. A reply a second after
+// unkey was never scanned. On the air it was an acknowledgement sitting clean
+// at 25 dB in the sender's own recording, decoding offline, while the live
+// receiver logged "gating energy and decoding none" and the transfer stalled
+// with every frame delivered. With the squelch closed the reply arrives in
+// silence, its region settles, and the settled path never reads these
+// markers — which is why it bit only with the squelch open.
+//
+// base is advanced past the discarded audio rather than rewound, so every
+// absolute marker from before — the burst counter's region anchors included —
+// lies behind the new buffer and cannot reach into it. The noise floor is
+// deliberately kept, as are the scalar accessors above.
 func (r *Rx) Reset() {
+	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
+	r.pendingTried = 0
+	r.pendingFrom = 0
+	r.pendingNeed = 0
+	r.needRel = 0
 	r.hp = newHighpass(HighpassCornerFor(r.prof))
 	r.haveSounding = false
 }
