@@ -154,6 +154,18 @@ type Config struct {
 // the answerer MORE recovery time, so a clean result showing shorter is safe
 // would be a real finding -- this was not it.
 //
+// THE FAR END, MEASURED (2026-09-25). What every comparison above was trying
+// to infer turned up directly in a recording: one radio of the bench pair
+// stays deaf for a median 0.65 s after each unkey (0.60-0.70 s over 18
+// keyups, read from its own capture), while it switches back to receive. At
+// this default its peer's replies began 0.55-0.84 s after that unkey; the
+// only ones decoded began more than about 120 ms after it could hear again,
+// and 900 ms made the pair pass in both directions. So the right value is a
+// property of the FAR radio, and radios differ. The session now lengthens
+// the lead for a peer whose replies go unheard at a robust rung (see
+// internal/arq LeadStretcher and SetLeadTime), so this default no longer has
+// to cover the slowest radio a station might meet -- only the common one.
+//
 // It is the most expensive number in the modem -- every transmission pays it and so does
 // every acknowledgement, so a round trip is charged twice -- and it is
 // nonetheless 500 ms, because that is what MEASURED FASTEST end to end.
@@ -225,6 +237,11 @@ type Radio struct {
 
 	mu           sync.Mutex
 	transmitting bool
+	// lead is the carrier held between keying and modulation. It starts at
+	// Config.TXDelay and only the session layer lengthens it, per peer, when
+	// the far station keeps missing replies that went out at a robust rung —
+	// see SetLeadTime.
+	lead time.Duration
 	// ownSum and ownN accumulate the mean level this station's own receiver
 	// heard during the keyup in progress; idleMean is the same statistic
 	// while idle. Comparing a mean with a mean is the point — an earlier
@@ -344,6 +361,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		// The deepest reachable backlog, from the echoWindowSeconds arithmetic:
 		// a keyup shorter than it cannot have measured its own audio.
 		captureBacklog: echoWindowSeconds * time.Second,
+		lead:           cfg.TXDelay,
 	}
 	if cfg.BusyThreshold > 0 {
 		r.sq.override(cfg.BusyThreshold)
@@ -790,9 +808,9 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte) error {
 	// thirty seconds of politely waiting for a channel it will not use.
 	if _, d, err := r.modulate(payloads); err != nil {
 		return err
-	} else if r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
+	} else if r.cfg.MaxTransmit > 0 && d+r.extraLead() > r.cfg.MaxTransmit {
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
-			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
+			len(payloads), (d + r.extraLead()).Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
 	waited, err := r.waitForClearChannel(ctx)
 	if err != nil {
@@ -1041,18 +1059,103 @@ func (r *Radio) ownEcho(f []byte) bool {
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
+// maxLeadTime bounds the lead-in SetLeadTime will grant. The lead is
+// unmodulated carrier: it exists to cover the far radio's return to receive
+// after its own transmission, which is a fraction of a second on the radios
+// measured (0.65 s on the slowest, 2026-09-25). A lead past this is not a
+// turnaround any radio has; it is dead air on a shared channel.
+const maxLeadTime = 2 * time.Second
+
+// LeadTime reports the carrier currently held between keying and modulation.
+func (r *Radio) LeadTime() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lead
+}
+
+// SetLeadTime sets the carrier held between keying and modulation and returns
+// the value that took effect. It is clamped to [Config.TXDelay, maxLeadTime]:
+// never shorter than the operator configured, never an unbounded carrier. A
+// zero argument therefore restores the configured TXDelay. It takes effect
+// from the next keyup; one already in progress keeps the lead it started with.
+func (r *Radio) SetLeadTime(d time.Duration) time.Duration {
+	lo, hi := r.cfg.TXDelay, max(maxLeadTime, r.cfg.TXDelay)
+	d = min(max(d, lo), hi)
+	r.mu.Lock()
+	r.lead = d
+	r.mu.Unlock()
+	return d
+}
+
+// extraLead is the lead beyond the configured TXDelay: the part the session
+// added. The transmit cap counts it, so a lengthened lead can never carry a
+// keyup further past MaxTransmit than the configured TXDelay always has —
+// which the cap has never counted, and which is left exactly as it was.
+func (r *Radio) extraLead() time.Duration {
+	if l := r.LeadTime(); l > r.cfg.TXDelay {
+		return l - r.cfg.TXDelay
+	}
+	return 0
+}
+
+// TxRungIndex reports the rung the next transmission goes out at, counted up
+// from the most robust (0). ok is false for a modem without a ladder.
+func (r *Radio) TxRungIndex() (int, bool) {
+	ix, ok := r.modem.(modeIndexer)
+	if !ok {
+		return 0, false
+	}
+	return ix.TxModeIndex(), true
+}
+
+// RxRungIndex reports the rung the far station's most recent frame decoded
+// at: what its signal demonstrably reaches this receiver at. ok is false
+// before anything has decoded, or for a modem without a ladder.
+func (r *Radio) RxRungIndex() (int, bool) {
+	ix, ok := r.modem.(modeIndexer)
+	if !ok {
+		return 0, false
+	}
+	r.pathMu.Lock()
+	rxMode := r.rxMode
+	r.pathMu.Unlock()
+	if rxMode == "" {
+		return 0, false
+	}
+	return ix.ModeIndex(rxMode)
+}
+
+// AckRungIndex reports the rung the next acknowledgement goes out at: the
+// transmit rung, capped at RxRungIndex exactly as AtRxCappedRung will cap it.
+// This, not the transmit rung, is the rung a far station failed to hear when
+// an acknowledgement goes missing.
+func (r *Radio) AckRungIndex() (int, bool) {
+	idx, ok := r.TxRungIndex()
+	if !ok {
+		return 0, false
+	}
+	if _, ladder := r.modem.(modeLadder); !ladder {
+		return idx, true // AtRxCappedRung cannot step it
+	}
+	if rx, ok := r.RxRungIndex(); ok && rx < idx {
+		idx = rx
+	}
+	return idx, true
+}
+
 func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 	samples, d, err := r.modulate(payloads)
 	if err != nil {
 		return err
 	}
-	if r.cfg.MaxTransmit > 0 && d > r.cfg.MaxTransmit {
+	if r.cfg.MaxTransmit > 0 && d+r.extraLead() > r.cfg.MaxTransmit {
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
-			len(payloads), d.Round(time.Millisecond), r.cfg.MaxTransmit)
+			len(payloads), (d + r.extraLead()).Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
 
 	r.mu.Lock()
 	r.transmitting = true
+	lead := r.lead
 	r.mu.Unlock()
 	r.echoMu.Lock()
 	// Copied, not referenced. A window is four frames of a few hundred bytes,
@@ -1079,7 +1182,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 		// Keydown to unkey, a hair under (the key write itself takes a
 		// moment): the safe direction, an inconclusive keyup is skipped,
 		// never counted.
-		r.verifyTransmission(d + r.cfg.TXDelay + r.cfg.TXTail)
+		r.verifyTransmission(d + lead + r.cfg.TXTail)
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
 		// from here, so the demodulator keeps a single owner.
@@ -1092,7 +1195,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 	if err := r.key.Key(); err != nil {
 		return fmt.Errorf("radio: keying transmitter: %w", err)
 	}
-	time.Sleep(r.cfg.TXDelay)
+	time.Sleep(lead)
 	total := 0
 	for _, p := range payloads {
 		total += len(p)
@@ -1419,7 +1522,7 @@ func (r *Radio) MaxBatch(sizes []int) int {
 	if r.cfg.MaxTransmit <= 0 {
 		return len(sizes)
 	}
-	var d time.Duration
+	d := r.extraLead()
 	for k, n := range sizes {
 		if k > 0 {
 			d += r.cfg.InterFrameGap

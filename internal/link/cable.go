@@ -78,6 +78,15 @@ type EndpointSpec struct {
 	// This is the knob that puts audio recorded during Play into the chunks
 	// that arrive after unkey.
 	CaptureLatency time.Duration
+	// DeafAfterTX models a radio slow to return to receive after it unkeys:
+	// throughout this end's own playout and for this long after it, its
+	// capture carries only its own converter floor (and any TXLeak), never
+	// the far end. Zero is a radio listening again the instant it unkeys,
+	// which every bench test before this knob assumed and which leaves the
+	// cable's output unchanged. Measured 2026-09-25: one radio of the bench
+	// pair stayed deaf for a median 0.65 s after each unkey, which is what
+	// made its peer's replies vanish.
+	DeafAfterTX time.Duration
 }
 
 // Config describes the whole cable.
@@ -135,6 +144,13 @@ type Cable struct {
 	chunk int
 	spec  [2]EndpointSpec // normalised; immutable after New
 	lat   [2]int64        // CaptureLatency in samples, by receiving end
+	deafN [2]int64        // DeafAfterTX in samples, by end
+
+	// ownSpans and lastEnd are each end's own playout as the mixer consumes
+	// it, for DeafAfterTX: the spans played in the current chunk, and where
+	// the most recent play finished. Mixer-only state, like playQ.
+	ownSpans [2][][2]int64
+	lastEnd  [2]int64
 
 	devA, devB *endpoint
 
@@ -189,6 +205,9 @@ func New(cfg Config) (*Cable, error) {
 		if s.CaptureLatency < 0 {
 			return nil, fmt.Errorf("link: end %s: negative CaptureLatency", End(e))
 		}
+		if s.DeafAfterTX < 0 {
+			return nil, fmt.Errorf("link: end %s: negative DeafAfterTX", End(e))
+		}
 		if s.CaptureLatency == 0 {
 			s.CaptureLatency = 100 * time.Millisecond
 		}
@@ -234,6 +253,7 @@ func New(cfg Config) (*Cable, error) {
 	}
 	for e := range c.lat {
 		c.lat[e] = int64(math.Round(specs[e].CaptureLatency.Seconds() * audio.SampleRate))
+		c.deafN[e] = int64(math.Round(specs[e].DeafAfterTX.Seconds() * audio.SampleRate))
 	}
 	c.cond = sync.NewCond(&c.mu)
 	c.devA = &endpoint{c: c, end: EndA}
@@ -406,6 +426,7 @@ func (c *Cable) assembleSource(e End, n0 int64) []int16 {
 	out := make([]int16, c.chunk)
 	hi := n0 + int64(c.chunk)
 	keep := c.playQ[e][:0]
+	c.ownSpans[e] = c.ownSpans[e][:0]
 	for _, p := range c.playQ[e] {
 		end := p.start + int64(len(p.samples))
 		if end <= n0 {
@@ -418,8 +439,11 @@ func (c *Cable) assembleSource(e End, n0 int64) []int16 {
 		lo := max64(p.start, n0)
 		cut := min64(end, hi)
 		copy(out[lo-n0:cut-n0], p.samples[lo-p.start:cut-p.start])
+		c.ownSpans[e] = append(c.ownSpans[e], [2]int64{lo, cut})
 		if end > hi {
 			keep = append(keep, p)
+		} else if end > c.lastEnd[e] {
+			c.lastEnd[e] = end
 		}
 	}
 	c.playQ[e] = keep
@@ -449,8 +473,16 @@ func (c *Cable) runDirection(d Dir, src [2][]int16, tSec float64, n0 int64) {
 	intfAmp := c.intf[rx] * 32767
 	own := src[rx]
 	out := make([]int16, len(work))
+	deaf := c.deafN[rx] > 0
 	for i, v := range work {
 		v *= gain
+		// Nothing from the air reaches a receiver that is not yet receiving:
+		// neither the far end nor interference. Its own floor and the in-rig
+		// leak still do.
+		muted := deaf && c.receiverDeaf(rx, n0+int64(i))
+		if muted {
+			v = 0
+		}
 		// The floor needs no resampling: it is generated in the receiver's
 		// own clock domain, one draw per assembled sample.
 		v += c.floorGen[rx].next() * floorAmp
@@ -465,7 +497,11 @@ func (c *Cable) runDirection(d Dir, src [2][]int16, tSec float64, n0 int64) {
 			v += leak * float64(own[k])
 		}
 		if intfAmp != 0 {
-			v += c.intfGen[rx].next() * intfAmp
+			// Drawn even when muted, so a deaf window does not shift the
+			// interference that follows it.
+			if in := c.intfGen[rx].next() * intfAmp; !muted {
+				v += in
+			}
 		}
 		// Clamping is the ADC saturating, as real converters do when
 		// collision plus leak overranges.
@@ -479,6 +515,19 @@ func (c *Cable) runDirection(d Dir, src [2][]int16, tSec float64, n0 int64) {
 
 	c.standing[rx] = append(c.standing[rx], out...)
 	c.deliver(rx)
+}
+
+// receiverDeaf reports whether end e's receiver is not yet receiving at
+// cable position pos: it is playing out itself, or its last play ended less
+// than DeafAfterTX ago.
+func (c *Cable) receiverDeaf(e End, pos int64) bool {
+	for _, sp := range c.ownSpans[e] {
+		if pos >= sp[0] && pos < sp[1] {
+			return true
+		}
+	}
+	le := c.lastEnd[e]
+	return le > 0 && pos >= le && pos < le+c.deafN[e]
 }
 
 // deliver pushes exact-chunk pieces of the standing buffer into the capture

@@ -302,7 +302,12 @@ type Session struct {
 	peerAck    uint16
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
-	lastIDAt   time.Time
+	// leadFor is the lead-in each peer's radio was learned to need, by
+	// upper-cased callsign; see LeadStretcher. It outlives sessions, so a
+	// station calling again does not rediscover its turnaround on its budget.
+	leadFor  map[string]time.Duration
+	lead     leadEvidence
+	lastIDAt time.Time
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
@@ -493,6 +498,9 @@ func (s *Session) setState(st State, peer string) {
 	s.mu.Lock()
 	s.state, s.peer = st, peer
 	s.mu.Unlock()
+	if st == StateIdle {
+		s.restoreLead()
+	}
 }
 
 func (s *Session) myCall() string {
@@ -715,6 +723,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	s.path = path
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
+	s.beginLead(dst)
 
 	// From here the call transmits, and it must stop the moment the host that
 	// asked for it goes away (AbandonCall) — not after the whole retry budget
@@ -1115,6 +1124,9 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 		s.log.Info("rate control: what the rungs did on this path",
 			append([]any{"peer", peer}, rungFields(rungs)...)...)
 	}
+	// The session's lead belonged to this peer's radio; the next transmission
+	// may be a general call or another station.
+	s.restoreLead()
 	s.emit(Event{Kind: EventDisconnected, Peer: peer, Reason: reason})
 }
 
@@ -1852,9 +1864,18 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// sit connected to a station that has gone away.
 			if f.Session == ours {
 				// Our answer was lost; answer again, robustly and at once.
-				_ = s.atTheCallingRung(func() error {
+				// If it went out at a rung the caller can hear, with time to
+				// spare and not by a relay, the rung is not what the caller
+				// missed: the preamble arrived while its radio was still
+				// coming back to receive. Hold carrier longer first.
+				heard := time.Now()
+				_, routed, _ := wire.PathOf(f)
+				s.repeatedCall(routed)
+				if s.atTheCallingRung(func() error {
 					return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
-				})
+				}) == nil {
+					s.replied(heard)
+				}
 				return
 			}
 			if f.Src == s.Peer() {
@@ -1998,6 +2019,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.calledAs = called
 		s.path = reply
 		s.mu.Unlock()
+		s.beginLead(f.Src)
+		heard := time.Now()
 		// The answer goes out at the calling rung, not at this station's
 		// ceiling. A caller who has never heard us has no session to adapt
 		// with, and an acknowledgement at QAM64-3/4 to a station that called
@@ -2006,9 +2029,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if err := s.atTheCallingRung(func() error {
 			return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
 		}); err != nil {
+			// No session after all, so no peer whose lead this is.
+			s.restoreLead()
 			s.emit(Event{Kind: EventCancelPending, Peer: f.Src})
 			return
 		}
+		s.replied(heard)
 		s.setState(StateConnected, f.Src)
 		_ = s.identify(ctx)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
@@ -2019,6 +2045,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 		s.notePeerAck(f.Ack)
+		heard := time.Now()
+		repeat := s.alreadyHeld(f.Seq)
 		deliver := s.accept(f)
 		for _, p := range deliver {
 			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: p})
@@ -2033,6 +2061,11 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// that never sets Poll — the old stop-and-wait behaviour — still gets
 		// an acknowledgement per frame, because it polls on every frame.
 		if f.Flags&wire.FlagPoll != 0 {
+			// A poll repeating a frame we already hold says our last reply
+			// went unheard; a new one says it was heard. Once per group, on
+			// the frame that asked, so a lost reply is one piece of evidence
+			// however many frames the sender repeats with it.
+			s.polled(repeat)
 			// Cap the acknowledgement's rung at the one this frame decoded
 			// at, where the transceiver can: a pure receiver's rater never
 			// moves, so without this the ack goes out at the ceiling and, on
@@ -2053,6 +2086,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				s.log.Warn("could not transmit the acknowledgement for a polled frame; "+
 					"the sender will get no reply and will retransmit the whole group",
 					"seq", f.Seq, "err", err)
+			} else {
+				s.replied(heard)
 			}
 		}
 
@@ -2200,6 +2235,20 @@ func (s *Session) accept(f *wire.Frame) [][]byte {
 		}
 	}
 	return out
+}
+
+// alreadyHeld reports whether seq is a frame we already have, delivered or
+// waiting on a gap. The sender repeats one only when it did not hear our reply
+// to it: after an acknowledgement it moves on, and after a selective reject it
+// sends only the holes.
+func (s *Session) alreadyHeld(seq uint16) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seqLE(seq, s.rxSeq) {
+		return true
+	}
+	_, ok := s.pending[seq]
+	return ok
 }
 
 // replyUnheard reports whether enough already-delivered frames have arrived in

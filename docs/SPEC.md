@@ -2898,6 +2898,7 @@ Receiving — a CQ is information and nothing else:
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
 | DISCACK wait                   | 2 s                | teardown proceeds regardless (§30.10.1)  |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85 (see §30.9.3) | contract of §30.9.1 only |
+| TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
 ---
 

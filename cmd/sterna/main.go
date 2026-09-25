@@ -210,7 +210,14 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"hear your reply. Measure your own pair the same way — with a real "+
 			"transfer, never by counting one-way frames, which cannot see a "+
 			"turnaround — and turn battery save OFF on both radios, which "+
-			"docs/FIELD-TEST.md requires anyway")
+			"docs/FIELD-TEST.md requires anyway. Set it for the common case: "+
+			"when a far station keeps missing our answers to its calls, or our "+
+			"acknowledgements of its data, sent at a rate it can demonstrably "+
+			"hear — a radio slow to come back to receive after it transmits — "+
+			"the session lengthens the delay for that station on its own, in "+
+			"200 ms steps up to 2 s. It remembers the delay for the next call "+
+			"until sterna restarts, and tries shorter again once replies have "+
+			"been heard for a while. The extra delay counts against -max-transmit")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
 		"longest single transmission; frame groups are trimmed to fit it. "+
 			"0 disables the software cap and trusts the radio's own time-out timer. "+
