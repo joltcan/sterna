@@ -13,10 +13,10 @@ import (
 // through, because its peer notices its answers going unheard and holds
 // carrier longer before modulating.
 //
-// This is the bench pair of 2026-09-25 in the simulator. One radio stayed deaf
-// for a median 0.65 s after each unkey, and its peer's replies began 0.55-0.84 s
-// after that unkey at the shipped 500 ms TXDelay, so the preambles landed in the
-// gap: the call was repeated until its budget ran out, then the data, on a link
+// This is the bench pair of 2026-09-25 in the simulator. One radio could not
+// hear for a median 0.65 s after the end of its own audio (mostly its carrier
+// still on the air), and its peer's replies began 0.55-0.84 s after it at the
+// shipped 500 ms TXDelay, so the preambles landed in the gap: the call was repeated until its budget ran out, then the data, on a link
 // with 24 dB of SNR in the direction the replies went unheard. Here the deaf
 // window is 900 ms, past anything a 500 ms lead can clear, so without the
 // answerer lengthening its lead every reply is lost and the call never completes.

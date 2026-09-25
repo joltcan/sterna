@@ -9,17 +9,21 @@ import (
 // holds between keying and modulation, which the session lengthens when the
 // far station keeps missing replies it had every chance to decode.
 //
-// Why the reply path needs this at all: a half-duplex radio is deaf for a
-// moment after it unkeys, while it switches back to receive, and every reply
-// in this protocol follows the far station's own transmission. If our
-// preamble arrives inside that gap it is not received, however strong it is,
-// so the frame is lost outright rather than degraded. Measured 2026-09-25 on
-// the bench pair: one radio stayed deaf for a median 0.65 s after each unkey
-// (0.60-0.70 s over 18 keyups), while its peer's replies began 0.55-0.84 s
-// after that unkey. Only the replies that began more than about 120 ms after
-// the receiver came back were decoded; the rest vanished, so the caller
-// retried its call and then its data until the budget ran out, on a link with
-// 24 dB of SNR in the direction the replies were unheard from.
+// Why the reply path needs this at all: a half-duplex radio cannot hear for a
+// moment after its own transmission, and every reply in this protocol follows
+// the far station's own transmission. If our preamble arrives inside that gap
+// it is not received, however strong it is, so the frame is lost outright
+// rather than degraded. Measured 2026-09-25 on the bench pair: one radio could
+// not hear for a median 0.65 s after the end of its own audio (0.60-0.70 s
+// over 18 keyups), while its peer's replies began 0.55-0.84 s after it. Most
+// of that gap is the radio's carrier still on the air (0.50-0.55 s past its
+// audio, in both ends' captures; the modem had already unkeyed), then about
+// 0.15 s for its receiver. The tail reads as FM quieting at the far end, below
+// the squelch floor, so carrier sense cannot see it either. Only the replies
+// that began more than about 120 ms after the radio could hear again were
+// decoded; the rest vanished, so the caller retried its call and then its data
+// until the budget ran out, on a link with 24 dB of SNR in the direction the
+// replies were unheard from.
 //
 // The rate controller cannot fix that and reads it as a bad channel: it
 // stepped the acknowledgements all the way down to BPSK-1/2 and they still did

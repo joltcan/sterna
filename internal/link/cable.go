@@ -84,8 +84,10 @@ type EndpointSpec struct {
 	// the far end. Zero is a radio listening again the instant it unkeys,
 	// which every bench test before this knob assumed and which leaves the
 	// cable's output unchanged. Measured 2026-09-25: one radio of the bench
-	// pair stayed deaf for a median 0.65 s after each unkey, which is what
-	// made its peer's replies vanish.
+	// pair could not hear for a median 0.65 s after the end of its own audio,
+	// which is what made its peer's replies vanish. On the air most of that
+	// was its carrier still up after the audio; this models only what
+	// matters to the far end's reply, that the radio is not receiving.
 	DeafAfterTX time.Duration
 }
 

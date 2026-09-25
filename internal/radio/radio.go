@@ -156,12 +156,18 @@ type Config struct {
 //
 // THE FAR END, MEASURED (2026-09-25). What every comparison above was trying
 // to infer turned up directly in a recording: one radio of the bench pair
-// stays deaf for a median 0.65 s after each unkey (0.60-0.70 s over 18
-// keyups, read from its own capture), while it switches back to receive. At
-// this default its peer's replies began 0.55-0.84 s after that unkey; the
-// only ones decoded began more than about 120 ms after it could hear again,
-// and 900 ms made the pair pass in both directions. So the right value is a
-// property of the FAR radio, and radios differ. The session now lengthens
+// could not hear for a median 0.65 s after the end of its own audio (0.60-0.70 s
+// over 18 keyups, read from its own capture). Not all of that is a receiver
+// switching back: both ends' captures show its carrier still on the air for
+// 0.50-0.55 s after its audio ended, and its receiver back about 0.15 s after
+// that. The modem unkeys within TXTail of its last sample (Play drains the
+// card first), so the carrier hold is the radio or its interface; which one
+// is not established. The far station hears that tail as FM quieting, below
+// the squelch floor, so carrier sense cannot see it and the reply keys over
+// it. At this default its peer's replies began 0.55-0.84 s after that audio
+// ended; the only ones decoded began more than about 120 ms after it could
+// hear again, and 900 ms made the pair pass in both directions. So the right
+// value is a property of the FAR radio, and radios differ. The session now lengthens
 // the lead for a peer whose replies go unheard at a robust rung (see
 // internal/arq LeadStretcher and SetLeadTime), so this default no longer has
 // to cover the slowest radio a station might meet -- only the common one.
@@ -1062,8 +1068,9 @@ func (r *Radio) ownEcho(f []byte) bool {
 // maxLeadTime bounds the lead-in SetLeadTime will grant. The lead is
 // unmodulated carrier: it exists to cover the far radio's return to receive
 // after its own transmission, which is a fraction of a second on the radios
-// measured (0.65 s on the slowest, 2026-09-25). A lead past this is not a
-// turnaround any radio has; it is dead air on a shared channel.
+// measured (0.65 s from the end of its audio on the slowest, 2026-09-25,
+// most of it a carrier tail). A lead past this is not a turnaround any radio
+// has; it is dead air on a shared channel.
 const maxLeadTime = 2 * time.Second
 
 // LeadTime reports the carrier currently held between keying and modulation.
