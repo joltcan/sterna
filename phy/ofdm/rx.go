@@ -124,6 +124,10 @@ type Rx struct {
 	// for decoding, so re-offers of a growing pending region are not counted
 	// as new bursts.
 	lastBurstAt int64
+	// settledNext is where energy resumes after the settled region nextBurst
+	// has just returned, buffer-relative: the first loud block past the quiet
+	// that closed it, or the end of the buffer. See Process.
+	settledNext int
 	// regionAt is the absolute energy start of the region nextBurst has just
 	// returned — the burst counter's identity, unaffected by scan-window
 	// clamping. See nextBurst.
@@ -199,6 +203,7 @@ func (r *Rx) Reset() {
 	r.pendingFrom = 0
 	r.pendingNeed = 0
 	r.needRel = 0
+	r.settledNext = 0
 	r.hp = newHighpass(HighpassCornerFor(r.prof))
 	r.haveSounding = false
 }
@@ -458,8 +463,32 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				r.done = end
 				continue
 			}
+			r.done = hi
+			continue
 		}
-		r.done = hi
+		// Nothing in the region decoded: consume it, but never into the
+		// energy that follows it. hi carries a four-symbol margin past the
+		// quiet that closed the region, there so the last frame's final
+		// windows have audio, and frames of one key-up are only 50 ms apart
+		// (InterFrameGap), so when the gap between two frames is quiet enough
+		// to split the burst the margin reaches 37 ms into the next frame.
+		// After a frame that decoded that never mattered — the scan
+		// advances to the frame's own end — but after one that FAILED,
+		// consuming the margin took the next frame's sync symbol with it:
+		// one bad frame cost two. Seen on the air as a 13/14 frame followed
+		// by a clean poll frame whose header had already been read and which
+		// was never delivered, once a floor raised mid-transmission let the
+		// 50 ms gap split the key-up. The margin itself can hold no frame
+		// this region would decode (the shortest frame is five symbols), so
+		// stopping where the next energy starts loses nothing, and it still
+		// advances: that energy lies past the region, which lies past done.
+		// Should that ever not hold, consume the region as before rather than
+		// stand still: a scan that does not advance never returns.
+		if next := min(hi, r.settledNext); next > r.done {
+			r.done = next
+		} else {
+			r.done = hi
+		}
 	}
 	// keep the tail: a burst may still be arriving
 	if r.done > 4*symLen {
@@ -906,6 +935,14 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		r.releaseQuiet(hi)
 		return r.nextBurst()
 	}
+	k := j
+	for k < np && !on[k] {
+		k++
+	}
+	r.settledNext = k * step
+	if k == np {
+		r.settledNext = n
+	}
 	lo -= 2 * step
 	if lo < 0 {
 		lo = 0
@@ -1144,6 +1181,11 @@ func (r *Rx) acquireStarts(region []float64) []int {
 // has never been seen below the top few.
 const syncCandidateCount = 4
 
+// preambleSyms is the symbols every frame opens with before its payload: the
+// sync symbol, the two reference symbols and the header — the 4 in the
+// (4+nsym)*symLen frame length demod computes.
+const preambleSyms = 4
+
 // syncCandidates returns up to n well-separated timing candidates, strongest
 // first, considering only lags where there is actually a signal.
 //
@@ -1156,9 +1198,9 @@ const syncCandidateCount = 4
 //
 // A sync symbol is part of a transmission, so it cannot be somewhere the
 // transmission is not. Requiring a candidate's own window to carry within 6 dB
-// of the loudest window in the region discards every lag in the tail without
-// any appeal to the metric, and 6 dB is a wide margin against the ~27 dB
-// between this signal and this noise floor.
+// of the loudest level the region sustains for a whole preamble (see below)
+// discards every lag in the tail without any appeal to the metric, and 6 dB is
+// a wide margin against the ~27 dB between this signal and this noise floor.
 //
 // Separation matters too: the metric has a plateau as long as everything
 // cyclic before the useful symbol, so the top few raw samples of one peak are
@@ -1170,15 +1212,48 @@ func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
 	for i := 0; i < fftN && i < len(region); i++ {
 		acc += region[i] * region[i]
 	}
-	peak := 0.0
+	loudest := 0.0
 	for d := range energy {
 		energy[d] = acc
-		if acc > peak {
-			peak = acc
+		if acc > loudest {
+			loudest = acc
 		}
 		if d+fftN < len(region) {
 			acc += region[d+fftN]*region[d+fftN] - region[d]*region[d]
 		}
+	}
+	// The level a candidate is judged against is the loudest the region
+	// stays for a whole preamble — sync, both references, header — not its
+	// loudest single window. A transmission holds its level for that long; a
+	// click does not. The radio's own receive audio returning after a keyup
+	// arrives as a full-scale step, and the far station's frame can start
+	// 112-133 ms behind it (measured, 2026-09-25): the step's windows sat
+	// 23-26 dB above the sync symbol's, so every lag of the frame failed the
+	// -6 dB test and acquisition returned nothing. On a pending region that
+	// is worse than one failed look — the scan marks that audio as searched
+	// and never returns to it, so the frame was lost whenever the scan window
+	// held both, which depended only on where the chunk boundaries fell.
+	//
+	// The cost, measured: with the transient no longer vetoing a region,
+	// admission is back to the energy test alone, so the four slots go to the
+	// highest metric among admitted lags everywhere. A clean periodic tone at a
+	// multiple of the carrier spacing scores near 1 and can fill them; a
+	// constructed click-frame-tone sequence that HEAD decoded at 10 of 10
+	// chunk alignments decodes at 7. Nothing like it has been seen on the air,
+	// where the step cost real frames every session. If it ever is, rank or
+	// reserve the slots by something other than the metric; not a setting.
+	peak := 0.0
+	for d := 0; d+(preambleSyms-1)*symLen < len(energy); d++ {
+		held := energy[d]
+		for j := 1; j < preambleSyms; j++ {
+			held = min(held, energy[d+j*symLen])
+		}
+		peak = max(peak, held)
+	}
+	if peak == 0 {
+		// Too short to hold a preamble past any lag: nothing here can
+		// decode, and the single-window level is all there is to go on.
+		peak = loudest
 	}
 	const minFraction = 0.25 // -6 dB
 	need := peak * minFraction
@@ -1425,7 +1500,16 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	cpb := codedBitsPerBlock(md.Rate34)
 	per := r.prof.nData * md.Bits
 	nsym := (nb*cpb + per - 1) / per
-	if end := start + (4+nsym)*symLen; end > len(x)+symLen {
+	// A pending scan waits for the WHOLE frame; the settled check below keeps
+	// its one-symbol tolerance. Sharing that tolerance let a pending scan
+	// attempt a frame whose last symbol had not arrived: the attempt died for
+	// want of audio, needRel stayed zero, and Process read that as "nothing
+	// here" and moved pendingFrom eight symbols short of the audio's end —
+	// past the sync of any frame longer than that. In a region that never
+	// settles (open squelch) nothing scanned it again. On the air it was an
+	// acknowledgement 0.4 s after unkey, clean at 14 dB reference SNR, lost
+	// because the scan that first read its header came 204 samples early.
+	if end := start + (4+nsym)*symLen; (r.pendingScan && end > len(x)) || end > len(x)+symLen {
 		if r.pendingScan {
 			// The burst is still arriving and this frame's own header says
 			// how much of it is still to come. Not a failure and not an
@@ -1507,6 +1591,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		p := start + (4+s)*symLen + nudge
 		y := r.fftAt(x, p)
 		if y == nil {
+			r.awaitWindow(p, len(x))
 			return nil
 		}
 		sl, ic, _, _, ok := r.pilotFit(y, h, s)
@@ -1591,6 +1676,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		p := start + (4+s)*symLen + nudge
 		y := r.fftAt(x, p)
 		if y == nil {
+			r.awaitWindow(p, len(x))
 			return nil
 		}
 		// residual sub-sample timing comes from the model, not the noisy
@@ -1693,6 +1779,28 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	}
 	snd.Stage = phy.StagePayload
 	return payload[:length]
+}
+
+// awaitWindow is the data passes' half of the pending scan's completeness
+// test. The header states a frame's extent in the transmitter's samples; a
+// capture clock offset in the stretching direction adds nearly two samples a
+// symbol at the 1800 ppm the bench hosts reach — some seventy over a long
+// frame — so the timing track can put the last windows past the stated end,
+// and past the audio when the retry scheduled at that end fires on a chunk
+// that only just reached it. That is the same "not yet" as a frame whose
+// stated end has not arrived and must be answered the same way: schedule the
+// retry for the window, never let the scan move past the frame. Measured with
+// a 38-symbol frame at channel ClockPPM -1800, swept across a chunk of
+// placements in an endless region: one in a hundred was lost without this.
+// A settled region is judged as before; it has no more audio to wait for.
+func (r *Rx) awaitWindow(p, have int) {
+	need := p + cpLen/2 + fftN
+	if !r.pendingScan || need <= have {
+		return
+	}
+	if r.needRel == 0 || need < r.needRel {
+		r.needRel = need
+	}
 }
 
 // cellLLR produces max-log LLRs (positive means bit 0) for one cell. Bit 0 of
