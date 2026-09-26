@@ -101,6 +101,7 @@ type Rx struct {
 	snrDB       float64
 	floor       float64 // tracked noise floor, deliberately surviving Reset
 	learned     bool    // floor has measured a real channel, not just held a default
+	floorStale  bool    // floor carried across Reset and not looked at since; see trackFloor
 	frameEndRel int     // end of the last demodulated frame, region-relative; see decodeBurst
 	// Streaming-decode scan state. pendingScan marks a decode attempt on a
 	// burst that is still arriving, so the demod can tell "the frame has not
@@ -194,7 +195,9 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // base is advanced past the discarded audio rather than rewound, so every
 // absolute marker from before — the burst counter's region anchors included —
 // lies behind the new buffer and cannot reach into it. The noise floor is
-// deliberately kept, as are the scalar accessors above.
+// deliberately kept, as are the scalar accessors above — but marked stale:
+// it has not heard what our own transmission left on the channel, so the
+// first look trackFloor takes after this is believed outright.
 func (r *Rx) Reset() {
 	r.base += int64(len(r.buf))
 	r.buf = nil
@@ -204,6 +207,7 @@ func (r *Rx) Reset() {
 	r.pendingNeed = 0
 	r.needRel = 0
 	r.settledNext = 0
+	r.floorStale = true
 	r.hp = newHighpass(HighpassCornerFor(r.prof))
 	r.haveSounding = false
 }
@@ -546,6 +550,9 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 	// eternal pending burst and the receiver deaf for the ~97 s the cap
 	// and the deaf-recovery path needed to dig it out.
 	plausible := sorted[sort.SearchFloat64s(sorted, floorObsMin):]
+	// The first look after a Reset, whatever it finds; see the fall below.
+	stale := r.floorStale
+	r.floorStale = false
 
 	if !r.learned {
 		switch {
@@ -618,13 +625,44 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 	obs := plausible[pq/20] // 5th percentile of the plausible quiet blocks
 	if obs < r.floor {
 		// Quieter than we thought: believe it quickly, but not in one step.
-		// Falling is capped at a factor of floorFallMax per call — about
-		// 60 dB/s at the scan cadence, faster than any genuine quieting
-		// needs — because the one-call fall is how a couple of glitch blocks
-		// that survive the plausibility screen used to collapse the floor,
-		// and a wrong 6 dB dent heals in seconds where a wrong 180 dB
-		// collapse took the deaf-recovery path a minute and a half.
-		if lim := r.floor / floorFallMax; obs < lim {
+		// Falling is capped at a factor of floorFallMax per call because the
+		// one-call fall is how a couple of glitch blocks that survive the
+		// plausibility screen used to collapse the floor, and a wrong 6 dB
+		// dent heals in seconds where a wrong 180 dB collapse took the
+		// deaf-recovery path a minute and a half. It is slower than it looks:
+		// in quiet, nextBurst reaches here only once 8*symLen of audio is
+		// waiting — every second 100 ms chunk — so 6 dB a call is 30 dB/s.
+		//
+		// Except on the first look after a Reset. The cap protects a continuous
+		// record, and Reset is where the record breaks: the capture loop drops
+		// what it dequeued while we were keyed, and on a radio that is its
+		// receive mute — exactly the audio a continuous recording's floor falls
+		// on. A floor learned from open-squelch hiss before our keyup was still
+		// walking down from there when the reply came, and a reply does not
+		// arrive over the hiss, it arrives quieted: on the air (2026-09-26, the
+		// caller's first CONNACK) the floor was still at -50.8 dBFS, its
+		// threshold 13 dB above the far station's CONNACK, when that began 0.68 s
+		// after the resume. Its blocks read as quiet, the few that later cleared
+		// the threshold made a run too short to be a frame, it was released
+		// unscanned and the burst counter never moved; the decode of the whole
+		// recording had heard the mute and delivered it (see floorfall_test.go).
+		// The first look is believed whatever it finds rather than when most of
+		// the window agrees, because a prompt reply can put the far carrier over
+		// most of that window with only a few blocks of mute under it. Only the
+		// fall is freed, and only once: the rise stays slow, so a frame arriving
+		// at once still cannot lift the floor into itself, and the plausibility
+		// screen above still keeps dropouts out of the observation.
+		//
+		// A station that has not transmitted since it learned its floor gets
+		// no such exception: a called station that booted into hiss missed
+		// the caller's opening ID in all five recordings of 2026-09-25/26.
+		// Letting the floor fall at once to the median whenever most of the
+		// window lay below the cap recovered the ID in four of them and cost
+		// a CONNECT the capped floor delivered. It moves the floor onto the
+		// quieted carrier sooner, not under it as a mute does, and a frame
+		// 6 dB over that carrier then sits 2 dB over the threshold, where a
+		// fraction of a decibel of floor decides it.
+		if lim := r.floor / floorFallMax; obs < lim && !stale {
 			obs = lim
 		}
 		r.floor = obs
