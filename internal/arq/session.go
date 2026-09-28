@@ -1932,6 +1932,30 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 
+		if state == StateDisconnecting {
+			// Tearing a session down is still being in it, and nobody is let in
+			// before it ends — a third station, and the peer too, whichever
+			// session it cites. A third station used to be accepted here, and
+			// the teardown then finished by closing the session that was now
+			// the caller's: no DISC, and the host told CONNECTED to the caller
+			// and then DISCONNECTED about the old peer.
+			//
+			// The peer re-sending the closing session's CONNECT never saw it
+			// open, and a re-answer would reopen what this station is closing.
+			// Under a new session it is the restarted-peer case, but that rule
+			// ends a lockout that would otherwise last forever, and a teardown
+			// ends by itself within its wait for the DISCACK. Accepting would
+			// need disconnect() to notice its session had been replaced, which
+			// is the bug above over again; the caller's next attempt is
+			// answered instead.
+			s.log.Info("refused connect: busy closing a session",
+				"from", f.Src, "closing", s.Peer())
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
+			})
+			return
+		}
+
 		if state == StateConnected {
 			// The far end retried because our acknowledgement was lost. Answer
 			// again rather than staying silent, or the caller gives up while we

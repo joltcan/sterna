@@ -2236,8 +2236,9 @@ The caller matches the CONNACK **by destination address only**. The
 reference requires an accepting CONNACK to cite the proposed session
 identifier and ignores one that does not; refusals in fact cannot: a station
 refusing because it is busy stamps its *current* session's identifier
-(a session with a third station, or the call it is making itself), and a
-station refusing because it is not accepting stamps 0. Therefore:
+(a session with a third station, the call it is making itself, or the
+session it is closing), and a station refusing because it is not accepting
+stamps 0. Therefore:
 
 - An accepting CONNACK (reason `normal`) MUST cite the caller's
   proposed session identifier; the reference ignores one that does not.
@@ -2280,6 +2281,23 @@ Because both ends compute the same comparison, exactly one answers and the
 session comes up under a single identifier. This tiebreak is REQUIRED: a station
 that resolved a crossed call any other way could disagree with its peer about
 which call survived.
+
+**A teardown is settled first too.** For these rules a station tearing a
+session down (DISCONNECTING, §30.10.1) is still in that session, and until the
+teardown ends it refuses every CONNECT with CONNACK reason `busy` (0x01), at
+the calling rung: from a third station, and from its peer whichever session
+identifier the CONNECT cites. Rules 1 and 2 do not apply during a teardown; in the rules below,
+"in a session" means CONNECTED.
+
+> **Why the peer too:** a peer re-sending the closing session's CONNECT never
+> saw that session open, and re-answering it would reopen what the station is
+> closing. A peer calling under a new identifier is the restarted-peer case,
+> but that rule (§30.4.4) exists to end a lockout that would otherwise be
+> permanent; a teardown ends by itself within its bounded wait for the DISCACK,
+> and the peer's next call is answered. The reference once accepted a CONNECT
+> during a teardown, and the teardown then closed the session it had just
+> opened, without a DISC: the caller was left connected to a station that had
+> dropped it.
 
 The decision procedure, in order:
 
@@ -2362,7 +2380,7 @@ CONNACK:
 | Reason           | Value | Meaning                                         |
 |------------------|-------|-------------------------------------------------|
 | normal           | 0x00  | call accepted; session open                     |
-| busy             | 0x01  | in a session with, or calling, another station  |
+| busy             | 0x01  | in or closing a session, or making a call       |
 | not accepting    | 0x04  | listening disabled; try later or not at all     |
 
 The remaining reason codes defined by chapter 10 (§10.11)

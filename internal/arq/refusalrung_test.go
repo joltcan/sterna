@@ -92,45 +92,58 @@ func TestARefusingConnackGoesOutAtTheCallingRung(t *testing.T) {
 	}
 }
 
-// The same for the busy refusal a station calling out gives any other caller:
-// the third station has never heard us either, so it goes at the calling rung
-// too, and it leaves the call in flight exactly as it was.
-func TestABusyRefusalWhileCallingGoesOutAtTheCallingRung(t *testing.T) {
+// The same for the busy refusal a station calling out, or tearing a session
+// down, gives any other caller: the caller has never heard us either, so it
+// goes at the calling rung too, and it leaves the call or the teardown exactly
+// as it was.
+func TestABusyRefusalGoesOutAtTheCallingRung(t *testing.T) {
 	ladder := []string{"BPSK-1/2", "QPSK-1/2", "QPSK-3/4", "QAM16-1/2", "QAM16-3/4"}
 	const callingRung = "QPSK-1/2"
 
-	tx := &ackRecorder{fakeStepper: &fakeStepper{ladder: ladder, idx: len(ladder) - 1, ceil: len(ladder) - 1}}
-	cfg := DefaultConfig()
-	cfg.MyCall = "W1AW"
-	cfg.Adapt = true
-	s, err := New(cfg, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.rate == nil {
-		t.Fatal("rate control did not initialise, so the calling-rung logic is inert and this test proves nothing")
-	}
-	s.SetListen(true)
-	s.mu.Lock()
-	s.state, s.peer, s.sessID = StateConnecting, "SM0ABC", 0x1234
-	s.mu.Unlock()
+	for _, c := range []struct {
+		name  string
+		state State
+		peer  string
+	}{
+		{"calling out", StateConnecting, "SM0ABC"},
+		{"tearing a session down", StateDisconnecting, "N0CALL"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx := &ackRecorder{fakeStepper: &fakeStepper{ladder: ladder, idx: len(ladder) - 1, ceil: len(ladder) - 1}}
+			cfg := DefaultConfig()
+			cfg.MyCall = "W1AW"
+			cfg.Adapt = true
+			s, err := New(cfg, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.rate == nil {
+				t.Fatal("rate control did not initialise, so the calling-rung logic is inert and this test proves nothing")
+			}
+			s.SetListen(true)
+			s.mu.Lock()
+			s.state, s.peer, s.sessID = c.state, c.peer, 0x1234
+			s.mu.Unlock()
 
-	s.dispatch(context.Background(), &wire.Frame{
-		Type: wire.TypeConnect, Src: "K9XYZ", Dst: "W1AW", Session: 0x33})
+			s.dispatch(context.Background(), &wire.Frame{
+				Type: wire.TypeConnect, Src: "K9XYZ", Dst: "W1AW", Session: 0x33})
 
-	tx.mu.Lock()
-	sends := append([]recordedSend(nil), tx.sends...)
-	tx.mu.Unlock()
-	if len(sends) != 1 || sends[0].typ != wire.TypeConnAck || sends[0].reason != wire.ReasonBusy {
-		t.Fatalf("the station calling SM0ABC answered K9XYZ with %+v, want one busy CONNACK", sends)
-	}
-	if sends[0].mode != callingRung {
-		t.Errorf("the busy CONNACK went out at %s, not the calling rung %s", sends[0].mode, callingRung)
-	}
-	if got := tx.TxMode(); got != "QAM16-3/4" {
-		t.Errorf("the transmit rung was left at %s, not restored to the ceiling QAM16-3/4", got)
-	}
-	if st, p, id := s.State(), s.Peer(), s.SessionID(); st != StateConnecting || p != "SM0ABC" || id != 0x1234 {
-		t.Errorf("refusing K9XYZ left the station %s with %q, session %#x; want the call to SM0ABC untouched", st, p, id)
+			tx.mu.Lock()
+			sends := append([]recordedSend(nil), tx.sends...)
+			tx.mu.Unlock()
+			if len(sends) != 1 || sends[0].typ != wire.TypeConnAck || sends[0].reason != wire.ReasonBusy {
+				t.Fatalf("the station %s answered K9XYZ with %+v, want one busy CONNACK", c.name, sends)
+			}
+			if sends[0].mode != callingRung {
+				t.Errorf("the busy CONNACK went out at %s, not the calling rung %s", sends[0].mode, callingRung)
+			}
+			if got := tx.TxMode(); got != "QAM16-3/4" {
+				t.Errorf("the transmit rung was left at %s, not restored to the ceiling QAM16-3/4", got)
+			}
+			if st, p, id := s.State(), s.Peer(), s.SessionID(); st != c.state || p != c.peer || id != 0x1234 {
+				t.Errorf("refusing K9XYZ left the station %s with %q, session %#x; want %s with %q untouched",
+					st, p, id, c.state, c.peer)
+			}
+		})
 	}
 }
