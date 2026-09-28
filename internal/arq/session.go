@@ -624,7 +624,9 @@ func (s *Session) Connect(dst string, via ...string) error {
 // teardown exists to prevent. It runs from the host-interface goroutine, not
 // the run loop — which is busy inside connect() — so it cancels through the
 // call's context rather than the request channel. No-op when no call is in
-// flight.
+// flight. A call that has already given way to a session — the called
+// station's crossed call, answered — is not undone: that is a session, and it
+// ends through Disconnect with a DISC (see callGaveWay).
 func (s *Session) AbandonCall() {
 	s.mu.Lock()
 	cancel := s.callCancel
@@ -790,6 +792,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			return err
 		}
 		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
+		if over, why := s.callGaveWay(dst); over {
+			return why
+		}
 		if err != nil || reply == nil {
 			// Abandonment is not silence: if the call was cancelled the reply
 			// never came because we stopped waiting, not because the far end
@@ -810,16 +815,6 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			// cable in the same second.
 			if s.rate != nil {
 				s.rate.silence(s.log)
-			}
-			// Losing a crossed call looks exactly like an unanswered one from
-			// in here: our CONNECT drew no CONNACK because the far end was
-			// busy answering its own. The session is up, inbound, and
-			// carrying on to the retry — or worse, to the give-up path that
-			// sets StateIdle — would tear down a working conversation.
-			if s.State() == StateConnected {
-				s.log.Info("our call crossed with theirs and theirs won; the session is up inbound",
-					"peer", s.Peer())
-				return nil
 			}
 			continue
 		}
@@ -848,6 +843,53 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	}
 	s.failCall()
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
+}
+
+// callGaveWay reports whether a call stopped being one while it waited for its
+// answer, and what the call then returns.
+//
+// One thing moves a calling station out of StateConnecting: answering the
+// crossed call of the very station it is calling, which the tiebreak tells the
+// loser to do (dispatch). Our CONNECT drew no CONNACK because the far end won,
+// so from the wait this looks exactly like an unanswered call — but the session
+// is up, and it is what the host asked for, so the call succeeds.
+//
+// It still succeeds if that session has already ended by the time the wait
+// does: the host had the session and was told when it closed. Calling on would
+// cite the identifier the teardown cleared, as the old check did on every
+// retry, at session 0. Failing instead reaches a client as a second
+// DISCONNECTED, seconds after the real one, which it can take for the outcome
+// of its next call.
+//
+// Asked first after every wait, whatever the wait returned, because a session
+// outranks all of it. It is not silence to step the ladder down over. It is not
+// an abandoned call for failCall to clear, which would drop a live session with
+// no DISC and no word to the host; hostGone, the caller that abandons,
+// disconnects any session it finds. And a late CONNACK is not an answer to act
+// on any more.
+//
+// A session with any other station is not the call's, and it is left alone:
+// the call fails. Nothing in this package brings one up while calling, since
+// dispatch refuses third stations busy; the check is here so that nothing that
+// ever does can report it as the call's success, which is the bug that refusal
+// fixed.
+func (s *Session) callGaveWay(dst string) (bool, error) {
+	s.mu.Lock()
+	state, peer := s.state, s.peer
+	s.mu.Unlock()
+	switch {
+	case state == StateConnecting:
+		return false, nil
+	case state == StateConnected && !wire.SameCall(peer, dst):
+		return true, fmt.Errorf("arq: call to %s abandoned: connected to %s instead", dst, peer)
+	case state == StateConnected:
+		s.log.Info("our call crossed with theirs and theirs won; the session is up inbound",
+			"peer", peer)
+	default:
+		s.log.Info("our call crossed with theirs and theirs won; that session has already ended",
+			"peer", dst)
+	}
+	return true, nil
 }
 
 // atTheCallingRung runs fn with the modem on the rung a call should use,
@@ -1950,6 +1992,19 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				return
 			}
 		}
+		// A call of our own is in flight and somebody else is calling: we are
+		// as busy as a station in a session, and say so the same way, listening
+		// or not. When listening this used to answer, and the call — never
+		// answered itself — then took the new session for its own crossed call
+		// and told the host it had reached the station it called.
+		if state == StateConnecting && !wire.SameCall(f.Src, s.Peer()) {
+			s.log.Info("refused connect: busy with a call of our own",
+				"from", f.Src, "calling", s.Peer())
+			_ = s.atTheCallingRung(func() error {
+				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
+			})
+			return
+		}
 		// Two stations calling each other in the same moment. Both are in
 		// StateConnecting, each holds a session identifier the other has
 		// never seen, and until now which one survived was decided by which
@@ -1963,7 +2018,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// station that loses abandons its own call and answers, and the one
 		// that wins ignores the crossing call and waits for the answer it is
 		// owed — which arrives, because the loser is about to send it.
-		if state == StateConnecting && wire.SameCall(f.Src, s.Peer()) {
+		if state == StateConnecting {
 			mine, theirs := strings.ToUpper(s.myCall()), strings.ToUpper(f.Src)
 			if mine < theirs {
 				s.log.Info("our calls crossed; ours wins the tiebreak",

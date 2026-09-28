@@ -2236,8 +2236,8 @@ The caller matches the CONNACK **by destination address only**. The
 reference requires an accepting CONNACK to cite the proposed session
 identifier and ignores one that does not; refusals in fact cannot: a station
 refusing because it is busy stamps its *current* session's identifier
-(a session with a third station), and a station refusing because it
-is not accepting stamps 0. Therefore:
+(a session with a third station, or the call it is making itself), and a
+station refusing because it is not accepting stamps 0. Therefore:
 
 - An accepting CONNACK (reason `normal`) MUST cite the caller's
   proposed session identifier; the reference ignores one that does not.
@@ -2290,8 +2290,9 @@ The decision procedure, in order:
 2. **In a session, and the CONNECT is from the current peer but cites
    a different session identifier:** the restarted-peer rule,
    §30.4.4.
-3. **In a session, and the CONNECT is from a third station:** refuse
-   with CONNACK reason `busy` (0x01). The existing session is
+3. **In a session, or calling out, and the CONNECT is from a third
+   station:** refuse with CONNACK reason `busy` (0x01), whether
+   listening or not. The existing session, or the call in flight, is
    undisturbed.
 4. **Not in a session and not listening:** refuse with CONNACK reason
    `not accepting` (0x04).
@@ -2302,6 +2303,13 @@ The decision procedure, in order:
    the immediate-reply path, identifying with it: the ID SHOULD share
    the CONNACK's transmission and precede it (§30.7). The station is
    now CONNECTED to the caller.
+
+> **Why a station calling out is busy:** it is committed to its own
+> call as a station in a session is committed to its peer. The reference
+> once answered a third station's CONNECT while calling out, when
+> listening, and its own call then took the session that came up for the
+> answer it was waiting for: the host was told the station it called had
+> answered while the station was connected to somebody else.
 
 If transmitting the accepting CONNACK fails locally, the acceptance
 is abandoned: the station remains unconnected and answers later
@@ -2351,11 +2359,11 @@ station whose operator has since disabled listening refuses with
 Version 1 answering stations transmit exactly these reasons in
 CONNACK:
 
-| Reason           | Value | Meaning                                    |
-|------------------|-------|--------------------------------------------|
-| normal           | 0x00  | call accepted; session open                |
-| busy             | 0x01  | in a session with another station          |
-| not accepting    | 0x04  | listening disabled; try later or not at all|
+| Reason           | Value | Meaning                                         |
+|------------------|-------|-------------------------------------------------|
+| normal           | 0x00  | call accepted; session open                     |
+| busy             | 0x01  | in a session with, or calling, another station  |
+| not accepting    | 0x04  | listening disabled; try later or not at all     |
 
 The remaining reason codes defined by chapter 10 (§10.11)
 (unsupported version, unsupported critical capability, authentication
