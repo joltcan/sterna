@@ -37,7 +37,10 @@ type squelch struct {
 	floor     float64 // measured noise floor
 	threshold float64 // floor * marginDB, in linear terms
 	ready     bool
-	learnedAt time.Time
+	// overridden means the threshold was configured, not measured, and
+	// observe must leave it alone. See override.
+	overridden bool
+	learnedAt  time.Time
 	// awayRun counts consecutive readings far from the floor, in either
 	// direction. See squelchRebaseline.
 	awayRun int
@@ -115,6 +118,9 @@ func (s *squelch) observe(level float64) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.overridden {
+		return
+	}
 
 	// A sustained departure in either direction is the channel changing, not
 	// traffic crossing it, and the reservoir is then describing a radio that
@@ -195,12 +201,20 @@ func (s *squelch) state() (floor, threshold float64, ready bool) {
 // override fixes the threshold explicitly, disabling measurement. An operator
 // who knows their station may want this; it is not the default because a
 // hardcoded number cannot be right across hardware.
+//
+// Disabling means observe stops recording altogether, not merely that the
+// first reading is ignored. The capture loop calls observe on every chunk
+// regardless, and it used to be that the first recompute, twenty readings in,
+// quietly replaced the configured threshold with a measured one — so an
+// override lasted two seconds and then became whatever was on the channel at
+// that moment.
 func (s *squelch) override(threshold float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.threshold = threshold
 	s.floor = threshold / math.Pow(10, s.marginDB/20)
 	s.ready = true
+	s.overridden = true
 }
 
 // dB renders a linear level as decibels relative to full scale, which is how

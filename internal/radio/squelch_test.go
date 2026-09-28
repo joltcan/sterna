@@ -127,6 +127,38 @@ func TestOverrideWins(t *testing.T) {
 	}
 }
 
+// ...and keeps winning once the capture loop starts feeding readings, which it
+// does whether or not the threshold was configured. The override used to hold
+// for squelchMinSamples readings — two seconds — after which the first
+// recompute replaced it with a measured floor, so traffic arriving then was
+// learned as silence: 0.5 heard against a configured 0.01 put the threshold
+// near 1.0, and carrier sense read clear underneath a signal.
+func TestOverrideSurvivesObservation(t *testing.T) {
+	s := newSquelch()
+	s.override(0.01)
+
+	// Loud for a whole window, then quiet for another: enough to trigger a
+	// recompute and a re-baseline in both directions if either still ran.
+	feed(s, 0.5, squelchWindow)
+	if !s.busy(0.5) {
+		_, threshold, _ := s.state()
+		t.Fatalf("after %d readings the overridden threshold of 0.01 had become "+
+			"%.4f, and 0.5 reads clear", squelchWindow, threshold)
+	}
+	feed(s, 0.0001, squelchWindow)
+	floor, threshold, ready := s.state()
+	if !ready || threshold != 0.01 {
+		t.Fatalf("after quiet readings the threshold is %.5f (ready=%v), want the "+
+			"overridden 0.01", threshold, ready)
+	}
+	if want := 0.01 / math.Pow(10, squelchMarginDB/20); math.Abs(floor-want) > 1e-12 {
+		t.Errorf("floor = %.6f, want %.6f derived from the override", floor, want)
+	}
+	if s.busy(0.009) || !s.busy(0.011) {
+		t.Error("busy no longer answers from the overridden threshold")
+	}
+}
+
 func TestDBFS(t *testing.T) {
 	if got := dBFS(1.0); math.Abs(got) > 0.001 {
 		t.Errorf("full scale = %.3f dBFS, want 0", got)
