@@ -917,8 +917,14 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// as infinite headroom at the exact moment a station is being
 			// accused of having none.
 			if bursts, _, _, ok := r.GateState(); ok {
-				quieted, _ := r.QuietedBursts()
-				if msg := deaf.observe(bursts, quieted, frames, dbfs(peak), gateMargin); msg != "" {
+				tick := deafTick{bursts: bursts, frames: frames, peakDBFS: dbfs(peak),
+					gateMarginDB: gateMargin, busyDBFS: math.NaN()}
+				tick.quieted, _ = r.QuietedBursts()
+				tick.headerFails, _ = r.HeaderFails()
+				if _, threshold, sok := r.Squelch(); sok {
+					tick.busyDBFS = dbfs(threshold)
+				}
+				if msg := deaf.observe(tick); msg != "" {
 					logger.Warn(msg, "bursts", bursts,
 						"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
 				}
@@ -957,36 +963,78 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 // measured at 2 dB.
 const gateMarginFloorDB = 10.0
 
+// deafTick is one status tick as deafWatch reads it. The counts are the
+// radio's running totals; observe works on how far each moved since the last
+// tick.
+type deafTick struct {
+	bursts      int // regions the burst gate has taken
+	quieted     int // of those, how many the departure gate alone admitted (radio.QuietedBursts)
+	headerFails int // headers found and failed their check (radio.HeaderFails)
+	frames      int // soundings that decoded a header or more
+	// peakDBFS is the level already read for the status line; it is passed
+	// in rather than fetched because reading the peak hold resets it.
+	peakDBFS float64
+	// gateMarginDB is how far the loudest thing heard sits above the burst
+	// gate's own threshold, NaN until the gate's floor is learned.
+	gateMarginDB float64
+	// busyDBFS is the level carrier sense calls busy above: the idle channel
+	// it measured plus its margin. NaN until it has measured one.
+	busyDBFS float64
+}
+
 type deafWatch struct {
-	lastBursts  int
-	lastQuieted int
-	runs        int
-	said        bool
+	lastBursts      int
+	lastQuieted     int
+	lastHeaderFails int
+	lastFrames      int
+	runs            int
+	said            bool
 }
 
 // observe folds in one status tick and returns what to say, or "" for
-// nothing. peakDBFS is the level already read for the status line; it is
-// passed in rather than fetched because reading the peak hold resets it.
+// nothing.
 //
-// Two consecutive ticks are required. One tick of energy that does not decode
-// is a burst of noise, a door closing, another mode on the channel -- all
+// A run of two ticks is required, with nothing decoded between them — not
+// necessarily adjacent ones, since an ARQ peer's answers land in separate
+// ticks with quiet ones between. One tick of energy that does not decode is a
+// burst of noise, a door closing, another mode on the channel -- all
 // ordinary. A run of them is the middle deafness mode the gate documents:
 // regions gated, acquisition finding nothing.
-// gateMarginDB is how far the loudest thing heard sits above the burst gate's
-// own threshold, or NaN when the floor is not yet learned. quieted is how many
-// of bursts the departure gate alone admitted (radio.QuietedBursts), zero on a
-// receiver without one.
-func (d *deafWatch) observe(bursts, quieted, frames int, peakDBFS, gateMarginDB float64) string {
-	gated, gatedQuiet := bursts-d.lastBursts, quieted-d.lastQuieted
+//
+// Decoded means decoded THIS tick. The count handed in is the station's
+// running total, and reading it as "anything decoded" disarmed the warning
+// for good at the first frame a station ever heard, from 542f1ad on.
+//
+// A tick counts only if something is shown to have ARRIVED: a header found
+// and failed, a region the departure gate alone took (a carrier quieting the
+// hiss), or a level that stood above the idle channel by carrier sense's own
+// margin. Burst counts alone are not evidence of that on an open squelch. The
+// gate takes the hiss as bursts at every turnover from transmit to receive
+// and while its floor climbs back after a mute. Replayed over the 21 kept
+// two-station runs of 2026-09-25 to 28, the frame-count fix alone warned 23
+// times, and in 11 of them the far station had transmitted in neither tick —
+// one of those a caller whose first CONNECT was never answered, which the
+// live code warned about too. With this rule it warns once: two answers in a
+// row whose headers died, the far station transmitting in both ticks. Those
+// logs predate the quieted count, so arrivals the departure gate took are
+// not in that figure; they count here.
+func (d *deafWatch) observe(t deafTick) string {
+	gated, gatedQuiet := t.bursts-d.lastBursts, t.quieted-d.lastQuieted
+	failed := t.headerFails > d.lastHeaderFails
+	// False while carrier sense has not measured the channel (NaN): with no
+	// idle level to stand above, nothing can be said to have.
+	stoodOut := t.peakDBFS > t.busyDBFS
+	decoded := t.frames > d.lastFrames
+	d.lastBursts, d.lastQuieted = t.bursts, t.quieted
+	d.lastHeaderFails, d.lastFrames = t.headerFails, t.frames
 	switch {
-	case frames > 0:
+	case decoded:
 		// Anything decoded means the receiver is not deaf. Reset, and allow
 		// the warning to be said again if it goes deaf later.
 		d.runs, d.said = 0, false
-	case bursts > d.lastBursts:
+	case gated > 0 && (failed || gatedQuiet > 0 || stoodOut):
 		d.runs++
 	}
-	d.lastBursts, d.lastQuieted = bursts, quieted
 	if d.runs < 2 || d.said {
 		return ""
 	}
@@ -1011,20 +1059,39 @@ func (d *deafWatch) observe(bursts, quieted, frames int, peakDBFS, gateMarginDB 
 			"looks exactly like this; if it should have decoded, check that both " +
 			"ends run the same profile, and that the far station is not overdriving"
 	}
+	// The same reasoning, for a tick whose loudest held level never rose above
+	// the idle channel: then it IS the idle channel, and not the signal. With
+	// the squelch open that is every tick, because an FM signal quiets the
+	// hiss and arrives under it: on 2026-09-28 birch heard alder near -50 dBFS
+	// under -28 dBFS of hiss, and the loudest things in its ticks were the
+	// hiss and the squelch tails, within 2 dB of carrier sense's line. A
+	// margin or headroom read from those says nothing about the signal.
+	if !stoodOut {
+		what := "a carrier is quieting the hiss"
+		if failed {
+			what = "headers are being found and failing their check"
+		}
+		return "gating energy and decoding none of it: " + what + ", so something " +
+			"is arriving, but nothing heard was shown to stand out above the idle channel. The " +
+			"gate margin and the peak level measure that channel, not the signal, " +
+			"so they say nothing about receive gain either way. If it should have " +
+			"decoded, check that both ends run the same profile, and that the far " +
+			"station is not overdriving"
+	}
 	// A thin gate margin is checked before overload, because it explains the
 	// same symptom and is the one an operator can act on with more certainty:
 	// a signal that only just clears the threshold has its mask flicker on
 	// ordinary envelope variation, so a frame is gated as fragments and
 	// acquisition never sees a whole one. Measured 2026-09-04 at 2 dB of
 	// margin: a 1.576 s frame came apart into 0.374 s pieces.
-	if gateMarginDB == gateMarginDB && gateMarginDB < gateMarginFloorDB {
+	if t.gateMarginDB == t.gateMarginDB && t.gateMarginDB < gateMarginFloorDB {
 		return fmt.Sprintf("gating energy and decoding none of it, and the signal clears "+
 			"the burst gate by only %.1f dB. That close to the threshold the gate "+
 			"fragments a transmission instead of passing it whole, and acquisition "+
 			"never sees a complete frame. Raise receive gain, or the far station's "+
-			"transmit level, until this reads %.0f dB or more", gateMarginDB, gateMarginFloorDB)
+			"transmit level, until this reads %.0f dB or more", t.gateMarginDB, gateMarginFloorDB)
 	}
-	if headroom := -peakDBFS; headroom < path.CrestGuardDB {
+	if headroom := -t.peakDBFS; headroom < path.CrestGuardDB {
 		// Loud AND deaf. An overloaded input intermodulates and acquisition
 		// fails outright rather than degrading, so this is worth saying
 		// before anything else is considered.
