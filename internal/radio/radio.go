@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/gatediag"
 	"github.com/joltcan/sterna/internal/path"
 	"github.com/joltcan/sterna/internal/probe"
 	"github.com/joltcan/sterna/internal/ptt"
@@ -1717,6 +1718,20 @@ func (r *Radio) GateState() (bursts int, floor float64, learned, ok bool) {
 func (r *Radio) HeaderFails() (int, bool) {
 	_, _, _, hf, ok := r.gateStateFull()
 	return hf, ok
+}
+
+// QuietedBursts reports how many of GateState's bursts the departure gate
+// alone admitted: regions taken because the open squelch's hiss fell away
+// under a carrier, with nothing in them over the threshold the idle channel
+// set.
+// A margin read from the peak level says nothing about those — the peak is
+// the hiss they sit under — so the deaf-receiver warning needs to know how
+// many there were. ok is false on a receiver without a departure gate.
+func (r *Radio) QuietedBursts() (int, bool) {
+	r.mu.Lock()
+	rx := r.rx
+	r.mu.Unlock()
+	return gatediag.QuietedBursts(rx)
 }
 
 func (r *Radio) gateStateFull() (bursts int, floor float64, learned bool, hdrFails int, ok bool) {

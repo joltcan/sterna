@@ -27,6 +27,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/joltcan/sterna/internal/gatediag"
 	"github.com/joltcan/sterna/phy"
 
 	"fmt"
@@ -173,6 +174,15 @@ type Rx struct {
 	frames     int
 	hdr        int // frames whose header decoded, whether or not the payload followed
 	bursts     int // energetic regions the gate handed to the demodulator
+
+	// regionQuieted says the departure gate alone admitted the region
+	// nextBurst has just returned: no block of it reached the threshold the
+	// idle channel set. quieted counts the bursts admitted that way, and
+	// countedQuieted says the burst counted last was one of them; see
+	// quietedBursts.
+	regionQuieted  bool
+	countedQuieted bool
+	quieted        int
 
 	// sounding is the whole-frame snapshot of the accessors above, emitted by
 	// value inside demod so that no caller can compose a report from fields of
@@ -477,7 +487,19 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			// real deafness incident and is deliberately left to the
 			// maintainer.
 			r.bursts++
+			if r.regionQuieted {
+				r.quieted++
+			}
 			r.lastBurstAt = at
+			r.countedQuieted = r.regionQuieted
+		} else if r.countedQuieted && !r.regionQuieted {
+			// A pending region is first offered as soon as a shortest
+			// frame's worth has arrived, which on a station idling in hiss
+			// is the carrier's quieting before any modulation. If what came
+			// after it stands over the idle channel's threshold, the
+			// departure gate is no longer all that admitted it.
+			r.quieted--
+			r.countedQuieted = false
 		}
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
@@ -1018,6 +1040,55 @@ func (r *Rx) departureBand() (lo, hi float64, ok bool) {
 	return lo, hi, r.learned && r.floor >= lo && hi > lo
 }
 
+// quietedOnly reports whether the departure gate alone admitted the blocks
+// pw: its band was live in the window (away), and not one of them reached
+// idleThr, the threshold the channel set while it idled.
+//
+// Measured against the idle floor rather than the floor of the moment
+// because the floor goes on falling through a departure, onto the carrier,
+// and the threshold with it: against that, the hiss either side of the
+// quieting — which the lowered threshold keeps in the region — soon stands
+// over the line. Measured that way, a keyup that stood nowhere above the
+// hiss (the first case of quieted_test.go) had regions read as ones the old
+// gate took. What the question asks is whether anything in the region was
+// louder than the hiss by the gate's margin, and only the idle floor answers
+// it.
+//
+// The deaf-receiver warning needs the distinction. It judges a region by how
+// far the loudest thing heard stands over the threshold, and for a region
+// like this the loudest thing heard is the hiss the carrier quieted — the
+// figure describes the idle channel, not the signal, and advice drawn from it
+// ("raise receive gain") is advice about the wrong thing. A region with any
+// block over the idle threshold is left to that figure, which then does
+// describe it.
+func quietedOnly(pw []float64, away int, idleThr float64) bool {
+	if away == 0 {
+		return false
+	}
+	for _, p := range pw {
+		if p >= idleThr {
+			return false
+		}
+	}
+	return true
+}
+
+// quietedBursts is how many of Bursts the departure gate alone admitted; see
+// quietedOnly. It reaches the radio through gatediag rather than as a method,
+// because Rx's methods are phy's public API and this is a property of one
+// gate's design, which an independent implementation owes nothing to.
+func (r *Rx) quietedBursts() int { return r.quieted }
+
+func init() {
+	gatediag.QuietedBursts = func(rx any) (int, bool) {
+		r, ok := rx.(*Rx)
+		if !ok {
+			return 0, false
+		}
+		return r.quietedBursts(), true
+	}
+}
+
 func medianOf(x []float64) float64 {
 	s := append([]float64(nil), x...)
 	sort.Float64s(s)
@@ -1295,6 +1366,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			// forward. The clamp moves with every retry, so anchoring to the
 			// clamped start would count one endless burst as hundreds.
 			r.regionAt = r.base + int64((i-2)*step)
+			r.regionQuieted = quietedOnly(pw[i:np], away, r.idleRef*burstThreshold)
 			lo = (i - 2) * step
 			if lo < 0 {
 				lo = 0
@@ -1336,6 +1408,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	lo = i * step
 	hi = j * step
 	r.regionAt = r.base + int64(lo)
+	r.regionQuieted = quietedOnly(pw[i:j], away, r.idleRef*burstThreshold)
 	if hi-lo < r.prof.minBurstRun {
 		if hi <= r.done {
 			return 0, 0, false, false

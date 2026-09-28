@@ -878,6 +878,17 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			gateMargin := math.NaN()
 			if bursts, floor, learned, ok := r.GateState(); ok {
 				fields = append(fields, "bursts", bursts)
+				// How many of those the departure gate alone took: an open
+				// squelch's hiss fallen away under a carrier, with nothing in
+				// them standing out above the hiss. above_gate says nothing
+				// about them — the peak it is read from is the hiss — and
+				// without this beside it a thin or negative margin reads as a
+				// weak signal. The name
+				// must not end in "bursts": contrib/xfer-link.sh greps
+				// 'bursts=[0-9]*' and takes the last match.
+				if q, qok := r.QuietedBursts(); qok {
+					fields = append(fields, "quieted", q)
+				}
 				// Headers that were read and failed their CRC. Reported
 				// because its absence produced a wrong diagnosis: a header
 				// failure moved no counter anywhere, so a link losing every
@@ -906,7 +917,8 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 			// as infinite headroom at the exact moment a station is being
 			// accused of having none.
 			if bursts, _, _, ok := r.GateState(); ok {
-				if msg := deaf.observe(bursts, frames, dbfs(peak), gateMargin); msg != "" {
+				quieted, _ := r.QuietedBursts()
+				if msg := deaf.observe(bursts, quieted, frames, dbfs(peak), gateMargin); msg != "" {
 					logger.Warn(msg, "bursts", bursts,
 						"peak", fmt.Sprintf("%.1f dBFS", dbfs(peak)))
 				}
@@ -946,9 +958,10 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 const gateMarginFloorDB = 10.0
 
 type deafWatch struct {
-	lastBursts int
-	runs       int
-	said       bool
+	lastBursts  int
+	lastQuieted int
+	runs        int
+	said        bool
 }
 
 // observe folds in one status tick and returns what to say, or "" for
@@ -960,8 +973,11 @@ type deafWatch struct {
 // ordinary. A run of them is the middle deafness mode the gate documents:
 // regions gated, acquisition finding nothing.
 // gateMarginDB is how far the loudest thing heard sits above the burst gate's
-// own threshold, or NaN when the floor is not yet learned.
-func (d *deafWatch) observe(bursts, frames int, peakDBFS, gateMarginDB float64) string {
+// own threshold, or NaN when the floor is not yet learned. quieted is how many
+// of bursts the departure gate alone admitted (radio.QuietedBursts), zero on a
+// receiver without one.
+func (d *deafWatch) observe(bursts, quieted, frames int, peakDBFS, gateMarginDB float64) string {
+	gated, gatedQuiet := bursts-d.lastBursts, quieted-d.lastQuieted
 	switch {
 	case frames > 0:
 		// Anything decoded means the receiver is not deaf. Reset, and allow
@@ -970,11 +986,31 @@ func (d *deafWatch) observe(bursts, frames int, peakDBFS, gateMarginDB float64) 
 	case bursts > d.lastBursts:
 		d.runs++
 	}
-	d.lastBursts = bursts
+	d.lastBursts, d.lastQuieted = bursts, quieted
 	if d.runs < 2 || d.said {
 		return ""
 	}
 	d.said = true
+	// Every region this tick was one the departure gate alone admitted: an
+	// open squelch's hiss quieted by a carrier, with nothing in it over the
+	// threshold the idle channel set. Both level branches below judge the tick by its peak, and
+	// here the peak is the hiss those regions sit under — a margin read from
+	// it is thin or negative whatever the signal's level, and "raise receive
+	// gain" would lift the hiss with the signal and change nothing. Nothing
+	// here measures those regions' own level, so nothing is said about gain
+	// at all. Checked per tick because the margin and the peak are this
+	// tick's: a tick whose own bursts include one over the threshold has a
+	// peak that describes it, and the level branches stand.
+	if gated > 0 && gatedQuiet >= gated {
+		return "gating energy and decoding none of it, and none of it stood out " +
+			"above the hiss: the gate took it because the open squelch's hiss fell " +
+			"away under a carrier, which is how an FM " +
+			"transmission arrives at a station idling in hiss. The gate margin and " +
+			"the peak level measure that hiss, not the signal, so they say nothing " +
+			"about receive gain either way. Voice or another mode on the channel " +
+			"looks exactly like this; if it should have decoded, check that both " +
+			"ends run the same profile, and that the far station is not overdriving"
+	}
 	// A thin gate margin is checked before overload, because it explains the
 	// same symptom and is the one an operator can act on with more certainty:
 	// a signal that only just clears the threshold has its mask flicker on
