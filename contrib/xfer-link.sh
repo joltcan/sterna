@@ -261,6 +261,35 @@ for who in rx tx; do
 done
 echo "logs: $KEEP"
 
+# What the path did, per direction, and every kind of retry. See
+# contrib/link-report.sh for why a run's outcome is not read on its own.
+echo
+"$(dirname "$0")/link-report.sh" "$WORK" | tee "$WORK/link-report.txt"
+cp "$WORK/link-report.txt" "$KEEP/" 2>/dev/null
+
+# When a direction delivered badly or the file did not arrive, split the loss
+# the way this script's rules say to: decode each station's recording offline
+# and set it beside what the station decoded live. More offline than live
+# means the receiver lost frames the air delivered; the same means the air did
+# not deliver them. Only on a bad run, because the decode costs about a third
+# of the recording's length on each host.
+GOT_EARLY=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
+if grep -q '^VERDICT:' "$WORK/link-report.txt" || [ "$(cut -d' ' -f1 < "$WORK/src.sha")" != "${GOT_EARLY:-}" ]; then
+  echo "live vs offline, per receiving station:"
+  for spec in "rx:$RX_HOST:$RXWAV" "tx:$TX_HOST:$TXWAV"; do
+    who=${spec%%:*}; rest=${spec#*:}; host=${rest%%:*}; wav=${rest#*:}
+    live=$(grep -c 'msg="frame received"' "$WORK/$who-modem.log")
+    off=$(rsh "$host" "$BIN rx -waveform $WAVE -mode '$MODE' -profile $PROFILE -audio wav -in $wav 2>&1" </dev/null |
+      grep -c 'msg=frame ')
+    printf '  %-24s live %3d  offline %3d' "$host" "$live" "$off"
+    if [ "$off" -gt "$live" ]; then
+      echo "  <- the recording holds $((off - live)) more: this receiver lost them"
+    else
+      echo "  (the air delivered no more than was decoded)"
+    fi
+  done
+fi
+
 if [ "$WANT" = "${GOT:-}" ] && [ -n "${GOT:-}" ]; then
   echo "PASS — sha256 matches at both ends"
 else
