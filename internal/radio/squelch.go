@@ -47,10 +47,13 @@ type squelch struct {
 	// observe must leave it alone. See override.
 	overridden bool
 	learnedAt  time.Time
-	// upRun, departRun and silentRun count consecutive readings far above the
-	// floor, departed below it, and at the chain's own silence. See
-	// squelchRebaseline and squelchDepartureAdopt.
+	// upRun, departRun and silentRun count consecutive readings over the
+	// threshold, departed below the floor, and at the chain's own silence.
+	// See squelchRebaseline and squelchDepartureAdopt.
 	upRun, departRun, silentRun int
+	// traffic says the receiver found a frame in the audio of the reading
+	// about to be observed; see heardTraffic.
+	traffic bool
 
 	marginDB float64
 	minFloor float64
@@ -77,10 +80,10 @@ const (
 	// enough not to latch onto a single anomalously quiet reading.
 	squelchFloorPercentile = 0.10
 
-	// squelchRebaseline is how many consecutive readings far above the
-	// current floor, or at the chain's own silence under it, mean the channel
-	// itself has changed rather than something passing through it. Thirty
-	// readings is about three seconds.
+	// squelchRebaseline is how many consecutive readings over the threshold
+	// with no frame heard in them, or at the chain's own silence under the
+	// floor, mean the channel itself has changed rather than something
+	// passing through it. Thirty readings is about three seconds.
 	//
 	// The reservoir alone recovers from a step, but only after the whole
 	// window has rolled over — a minute — and a connect attempt gives up in
@@ -91,11 +94,22 @@ const (
 	// busy for 30s" having never keyed. That downward half is now kept out of
 	// the reservoir altogether (see squelchDepartureAdopt); a level turned up
 	// and a squelch closed are what this still follows.
+	//
+	// Upward it counts from the threshold, not from 12 dB as it once did.
+	// With departures kept out of the reservoir a level turned up 6 to 12 dB
+	// never reached a 12 dB line and read busy until the reservoir rolled
+	// over. Replayed with the volume up 9 dB from 20 s into the recordings of
+	// 2026-09-25 to 28 (the 38 on the normal path), the hiss read busy for a
+	// median of 53.0 s per recording at birch and 51.5 s at alder that way,
+	// and 4.8 s at both this way. The old rule read 15.8 and 44.9 s, 14.1 s
+	// of birch's already there at constant volume, where this rule reads a
+	// tenth of a second at the most. A frame heard restarts the count; see
+	// heardTraffic.
 	squelchRebaseline = 30
 
-	// squelchAwayRatio is how far from the floor counts as "not the floor" for
-	// that purpose: a factor of four in amplitude, 12 dB, well outside the
-	// floor's own variation in either direction.
+	// squelchAwayRatio is how far under the floor a reading of the chain's
+	// own silence must be to count as the floor going away rather than being
+	// the floor, for that purpose: a factor of four in amplitude, 12 dB.
 	squelchAwayRatio = 4.0
 
 	// squelchAbsoluteMin keeps a digitally silent input — a disconnected card,
@@ -148,16 +162,18 @@ const (
 // two readings each, every one of them a reading of the far carrier itself
 // at or just before its drop. Keeping out only the silence was not enough:
 // replayed that way the floor still collapsed. An environment that really
-// does go quieter is adopted once a departure has lasted
+// does go quieter is adopted once nothing has read at the floor for
 // squelchDepartureAdopt, and silence once it has lasted squelchRebaseline.
 //
 // One cost measured and left in place: a station whose own keyed floor sits
-// above squelchSilence reads it as a departure for the reading or two it
-// takes to come out of the capture after unkey. alder's does, at -48 dBFS, so
-// it reads busy for about 0.1 s after each of its keyups; no request in the
-// replay fell there. Hiding it would mean ignoring departures for as long as
-// the capture can hold our own audio (echoWindowSeconds, three seconds),
-// which is when the far station's answer arrives.
+// above squelchSilence reads it as a departure for the one or two readings
+// it takes to come out of the capture after unkey, and the noise band often
+// for one more. alder's does, at -48 dBFS, so it reads busy for 0.1 to 0.4 s
+// after its keyups, mostly 0.2 to 0.3, and tells its host so; no request in
+// the replay fell there. Ignoring a departure for up to five readings after
+// our own unkey was tried: the tail often runs straight on into the far
+// station's answer, and on the normal path 76 of alder's readings of the far
+// carrier and 11 under its frames then read clear.
 //
 // Two stations measured, not more, and one radio pair; the figures are
 // theirs, and so is the limit the noise band exists to close (see
@@ -176,19 +192,37 @@ const (
 	// -60 to -66 every reading of the replay was the same.
 	squelchSilence = 7e-4
 
-	// squelchDepartureAdopt is how long a departure must last, in readings,
-	// before it is taken as the channel changing — a receive volume turned
-	// down — rather than a transmission: sixty seconds, the transmit cap
-	// (radio Config.MaxTransmit's default), so no transmission this modem
-	// makes is ever adopted as the floor. It cannot be the three seconds of
-	// squelchRebaseline: a data group through an open squelch is a departure
-	// from start to finish, and replayed with a three-second adoption the
-	// floor fell onto the quieting again — birch's hiss read busy for a
-	// further 270 s of the recordings, and on the normal path 44% of birch's
-	// readings under the far station's frames and 78% of alder's read clear.
-	// The cost is that a volume turned down by more than squelchMarginDB reads
-	// busy for a minute.
-	squelchDepartureAdopt = 600
+	// squelchDepartureAdopt is how long, in readings, nothing may read at the
+	// floor — every reading a departure under it or the chain's silence —
+	// before that is taken as the channel changing, a receive volume turned
+	// down, rather than traffic: thirty seconds. A transmission ends with its
+	// carrier dropping and the hiss comes back between transmissions; a
+	// volume turned down never comes back to the floor. The count restarts
+	// at each of our own keyups too (see ownKeyupEnded), so it measures one
+	// far transmission and what follows it; the longest in the replay of
+	// 2026-09-25 to 28 was 16.5 s, on a degraded-path recording (16.0 s on
+	// the normal path), and thirty seconds leaves nearly twice that.
+	//
+	// It is counted through frames and through the radio's mutes. Counted as
+	// departures with no frame heard, as the upward run is, a volume turned
+	// down 9 dB 20 s into each recording had to wait for a stretch of that
+	// length with no frame and no mute in it; with sixty seconds the hiss read
+	// busy for a median 84 s per recording at birch and 86 s at alder (on the
+	// normal path, as below).
+	//
+	// The cost, replayed with the volume down 9 dB: on the normal path the
+	// hiss read busy for a median 46.2 s per recording at birch and 54.2 s at
+	// alder, 105.8 s at the most. The old rule read 14.1 s at birch there too,
+	// but that is its phantom holds, there at constant volume as well; it
+	// reads nothing under its floor busy. Turned down 7 dB, part of the hiss
+	// stays within squelchMarginDB of the floor and the floor follows it: 4.2
+	// and 4.4 s. The 9 dB figure is pessimistic at alder, which has no receive
+	// mute: the replay keeps every keyup the station made, and a station
+	// reading busy through a volume turned down could not have made them. At
+	// birch it is not: its replies go out in the mutes that follow the far
+	// carrier, and each restarts the count, so while the far station keeps
+	// transmitting birch keeps replying and the new floor waits for a pause.
+	squelchDepartureAdopt = 300
 
 	// squelchBandRatio is how far under its own floor the noise band must
 	// fall to be a departure: a factor of four in power, 6 dB, the same
@@ -236,6 +270,7 @@ func (s *squelch) observeBand(level, band float64) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.traffic = false }()
 	if s.overridden {
 		return
 	}
@@ -246,8 +281,11 @@ func (s *squelch) observeBand(level, band float64) {
 	if s.ready {
 		departed := s.departedLocked(level, band)
 		silent := level < squelchSilence && level < s.floor/squelchAwayRatio
-		s.upRun = countRun(s.upRun, level > s.floor*squelchAwayRatio)
-		s.departRun = countRun(s.departRun, departed)
+		// A transmission this station can hear frames in is traffic however
+		// long it has lasted, and the channel changing is a level that holds
+		// with none; see heardTraffic.
+		s.upRun = countRun(s.upRun, level > s.threshold && !s.traffic)
+		s.departRun = countRun(s.departRun, departed || silent)
 		s.silentRun = countRun(s.silentRun, silent)
 		switch {
 		case s.upRun >= squelchRebaseline, s.silentRun >= squelchRebaseline,
@@ -279,6 +317,38 @@ func (s *squelch) observeBand(level, band float64) {
 		return
 	}
 	s.recomputeLocked()
+}
+
+// heardTraffic says the receiver found a frame, decoded or not, in the audio
+// of the reading about to be observed.
+//
+// It is what tells a loud transmission from a level turned up. A data group
+// through a closed squelch holds far over the threshold for as long as it
+// lasts, and was adopted as the floor after three seconds before this, after
+// which carrier sense read the rest of the group clear. It plays no part
+// downward, where frames arrive through a volume turned down as well; see
+// squelchDepartureAdopt.
+func (s *squelch) heardTraffic() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.traffic = true
+}
+
+// ownKeyupEnded marks the first reading after this station's own
+// transmission, and restarts the counts that adopt a new floor.
+//
+// A station keys only on a clear reading, and hears nothing while it is
+// keyed, so a run that spans its own transmission is an exchange, not the
+// channel changing. Counted across them, the longest run with nothing at the
+// floor in the replay of 2026-09-25 to 28 was 29.5 s, at alder: two of birch's
+// keyups with alder's own acknowledgement between, half a second under
+// squelchDepartureAdopt. Restarted at each of our keyups, a run is one far
+// transmission and what follows it, 16.5 s at the longest (on a
+// degraded-path recording; 16.0 s on the normal path).
+func (s *squelch) ownKeyupEnded() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.upRun, s.departRun = 0, 0
 }
 
 func countRun(run int, now bool) int {

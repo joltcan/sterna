@@ -467,11 +467,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			}
 			if r.resetWant.Swap(false) {
 				r.rx.Reset()
+				r.sq.ownKeyupEnded()
 			}
 			frames := r.rx.Process(chunk)
 			if len(frames) > 0 {
 				deadRun = 0
 			}
+			undecodedBefore := undecoded
 			if counter != nil {
 				// One log line per death, not per tick: the bench harness
 				// counts lines, and three frames dying between two ticks are
@@ -540,6 +542,9 @@ func (r *Radio) Start(ctx context.Context) error {
 			// Only sampled while not transmitting, so our own signal never
 			// raises the floor the squelch is trying to learn.
 			band := r.band.power(chunk)
+			if len(frames) > 0 || undecoded != undecodedBefore {
+				r.sq.heardTraffic()
+			}
 			r.sq.observeBand(lvl, band)
 			r.noteIdle(lvl)
 			// Report channel occupancy on transitions only. Clients latch on

@@ -185,29 +185,109 @@ func TestASquelchClosedMidRunIsAdoptedWithoutReadingBusy(t *testing.T) {
 	}
 }
 
-// A departure is a transmission for as long as a transmission can last, and
-// the channel changing after that: a volume turned down is adopted, a data
-// group is not.
-func TestADepartureIsAdoptedOnlyAfterTheTransmitCap(t *testing.T) {
-	if cap := DefaultConfig().MaxTransmit; time.Duration(squelchDepartureAdopt)*100*time.Millisecond < cap {
-		t.Fatalf("a departure is adopted after %d readings, %s, inside the %s a "+
-			"transmission may last", squelchDepartureAdopt,
-			time.Duration(squelchDepartureAdopt)*100*time.Millisecond, cap)
+// A departure is the channel changing once nothing has read at the floor for
+// squelchDepartureAdopt: a volume turned down is adopted, however much
+// traffic and however many of the radio's mutes it is heard through, and a
+// transmission — which the hiss follows when it ends — is not.
+func TestADepartureIsAdoptedAfterThirtySecondsOffTheFloor(t *testing.T) {
+	// The longest run with nothing at the floor in the recordings of
+	// 2026-09-25 to 28 was 16.5 s, one far transmission and what followed
+	// it (on a degraded-path recording; 16.0 s on the normal path); carried
+	// across our own keyups it reached 29.5 s.
+	if d := time.Duration(squelchDepartureAdopt) * 100 * time.Millisecond; d < 30*time.Second {
+		t.Fatalf("a departure is adopted after %s, under 30 s: less than twice the "+
+			"16.5 s longest run measured with our own keyups restarting it", d)
 	}
 	s := newSquelch()
 	hissLevels(s, -20.6, squelchWindow)
+	// The volume turned down 9 dB, with the far station's traffic going on:
+	// its frames heard and, as each carrier drops, the radio's mute.
 	for i := 0; i < squelchDepartureAdopt-1; i++ {
-		s.observe(dbfs(-35))
+		lvl := dbfs(-29.6)
+		switch i % 40 {
+		case 10, 11, 12, 13, 14, 15:
+			lvl = dbfs(-50) // a far carrier
+			if i%40 == 15 {
+				s.heardTraffic()
+			}
+		case 16, 17, 18, 19, 20, 21, 22, 23:
+			lvl = dbfs(-80) // the mute as it drops
+		}
+		s.observe(lvl)
 	}
-	if !s.busy(dbfs(-35)) {
-		t.Fatal("a departure a reading short of the transmit cap was adopted as the floor")
+	if !s.busy(dbfs(-29.6)) {
+		t.Fatal("a level 9 dB down was adopted before squelchDepartureAdopt")
 	}
 	for i := 0; i < squelchMinSamples+1; i++ {
-		s.observe(dbfs(-35))
+		s.observe(dbfs(-29.6))
 	}
-	if s.busy(dbfs(-35)) {
-		t.Error("a level 14 dB down for over a minute still reads busy: a volume " +
-			"turned down would stop the station transmitting for good")
+	if s.busy(dbfs(-29.6)) {
+		t.Error("a volume turned down 9 dB still reads busy after " +
+			"squelchDepartureAdopt: while traffic goes on, it never would")
+	}
+
+	// A reading back at the floor starts the count again: a transmission
+	// longer than any keyup, with the hiss after it, is never adopted.
+	s = newSquelch()
+	hissLevels(s, -20.6, squelchWindow)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < squelchDepartureAdopt-10; i++ {
+			s.observe(dbfs(-44.6))
+		}
+		s.observe(dbfs(-20.6))
+	}
+	if !s.busy(dbfs(-44.6)) {
+		t.Error("a carrier the hiss came back between was adopted as the floor")
+	}
+
+	// So does our own keyup: an exchange that never lets the hiss back, far
+	// transmission, our answer, far transmission, is still an exchange.
+	s = newSquelch()
+	hissLevels(s, -20.6, squelchWindow)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < squelchDepartureAdopt-10; i++ {
+			s.observe(dbfs(-44.6))
+		}
+		s.ownKeyupEnded()
+	}
+	if !s.busy(dbfs(-44.6)) {
+		t.Error("an exchange of far carriers and our own keyups was adopted as the floor")
+	}
+}
+
+// A receive volume turned up is followed in the three seconds of
+// squelchRebaseline, counted from the threshold. Counted from 12 dB, as in
+// 03637a1, the hiss read busy until the reservoir rolled over: replayed with
+// the volume up 9 dB, a median 53.0 s per recording at birch and 51.5 s at
+// alder; this way 4.8 s at both, and the same at 7 dB.
+func TestAVolumeTurnedUpIsFollowed(t *testing.T) {
+	s := newSquelch()
+	hissLevels(s, -20.6, squelchWindow)
+	if !s.busy(dbfs(-11.6)) {
+		t.Fatal("hiss 9 dB up reads clear at once: the threshold is not 6 dB")
+	}
+	for i := 0; i < squelchRebaseline+squelchMinSamples+1; i++ {
+		s.observe(dbfs(-11.6 + 1.5*math.Sin(float64(i))))
+	}
+	if s.busy(dbfs(-11.6)) {
+		t.Error("five seconds after the volume went up 9 dB its hiss still reads busy")
+	}
+}
+
+// ...but a transmission this station hears frames in is not the channel
+// changing, however loud and however long: a data group through a closed
+// squelch was adopted after three seconds before, and its rest read clear.
+func TestFramesHeardAreNeverAdopted(t *testing.T) {
+	s := newSquelch()
+	hissLevels(s, -80, squelchWindow) // a closed squelch
+	for i := 0; i < 150; i++ {
+		if i%10 == 9 {
+			s.heardTraffic() // a frame a second
+		}
+		s.observe(dbfs(-20))
+		if !s.busy(dbfs(-20)) {
+			t.Fatalf("reading %d of a 15 s group with frames heard reads clear", i)
+		}
 	}
 }
 
@@ -511,4 +591,66 @@ func span(a, b int) []int {
 		s = append(s, i)
 	}
 	return s
+}
+
+// scriptDev hands the capture loop exactly the chunks a test sends it; the
+// channel is unbuffered, so once a send returns every chunk before it has
+// been processed.
+type scriptDev struct{ ch chan []int16 }
+
+func (d *scriptDev) Capture(context.Context) (<-chan []int16, error) { return d.ch, nil }
+func (d *scriptDev) Play([]int16) error                              { return nil }
+func (d *scriptDev) Close() error                                    { return nil }
+func (d *scriptDev) String() string                                  { return "script" }
+
+// The radio restarts the adoption count on the first reading after its own
+// keyup (see ownKeyupEnded), which is what keeps an exchange from reading as
+// the channel changing.
+func TestTheRadioRestartsTheAdoptionCountAfterItsKeyup(t *testing.T) {
+	w, err := ofdm.NewWaveformProfile("QAM16-3/4", ofdm.AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.TXDelay, cfg.TXTail, cfg.Persistence = 0, 0, 1
+	dev := &scriptDev{ch: make(chan []int16)}
+	r := New(cfg, dev, &recordingKeyer{}, w, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(4))
+	chunk := func(db float64) []int16 {
+		c := make([]int16, 4800)
+		for i := range c {
+			c[i] = int16(math.Pow(10, db/20) * 32768 / 4 * rng.NormFloat64())
+		}
+		return c
+	}
+	for i := 0; i < 30; i++ {
+		dev.ch <- chunk(-20) // hiss: learn the floor
+	}
+	// A far carrier, then the radio's mute as it drops, which reads clear and
+	// still counts as nothing at the floor. Each send returns while its
+	// chunk is still being processed, so the count is set with a mute in
+	// flight.
+	dev.ch <- chunk(-44)
+	dev.ch <- make([]int16, 4800)
+	dev.ch <- make([]int16, 4800)
+	r.sq.mu.Lock()
+	r.sq.departRun = squelchDepartureAdopt - 10 // as if heard for a while
+	r.sq.mu.Unlock()
+	if err := r.Send(ctx, []byte("own")); err != nil {
+		t.Fatal(err)
+	}
+	dev.ch <- chunk(-44) // a departure, the first reading after our keyup
+	dev.ch <- chunk(-44)
+	r.sq.mu.Lock()
+	run := r.sq.departRun
+	r.sq.mu.Unlock()
+	if run > 2 {
+		t.Errorf("the departure count is %d after our own keyup; it should have "+
+			"started again from it", run)
+	}
 }

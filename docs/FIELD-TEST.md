@@ -156,7 +156,14 @@ minutes.
     its carrier brings: the level falling 6 dB or more under the hiss the
     station idled on, or, on `anyradio`, the hiss falling in the band under
     the lowest carrier. It keeps that quiet out of its floor, so the
-    phantom holds do not come back with the hiss. The limit: on the
+    phantom holds do not come back with the hiss. One consequence for the
+    operator: after the receive volume is turned up, carrier sense follows
+    the new hiss in a median of about five seconds, and after a small turn
+    down (7 dB, replayed) in about four; but turned down far enough that
+    the hiss sits wholly 6 dB or more under its old floor (9 dB, replayed)
+    it reads busy until it has gone 30 s without hearing that floor or
+    transmitting — a median of about 50 s in replay while traffic went on,
+    less on a radio with no receive mute. The limit: on the
     data-port profiles, which leave no such band, a far station whose
     frames arrive as loud as the hiss reads clear while they play, and a
     station can key over them. Measured on the recordings of 2026-09-25 to
