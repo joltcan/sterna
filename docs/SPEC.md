@@ -2864,7 +2864,10 @@ A station receiving DISC addressed to it:
   and change nothing. Implementations MUST retain the last-closed
   session identifier for this purpose. The re-answering DISCACK's
   Session field is not meaningful (the reference stamps 0);
-  disconnecting stations match DISCACK by address, not session.
+  disconnecting stations match DISCACK by address, not session. If
+  that session was routed, the re-answer goes by its route (§10.10.4),
+  which is retained with the identifier: the peer may hear this
+  station only through the relay.
 - **citing anything else:** ignore it.
 
 On process shutdown while connected, a station SHOULD make one

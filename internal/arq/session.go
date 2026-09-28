@@ -281,13 +281,17 @@ type Session struct {
 	// direct one. Every addressed frame of a routed session carries it: a
 	// relay has to see the route on the acknowledgements too, or the reply
 	// half of the session has no way home.
-	path    wire.Path
-	listen  bool
-	sessID  uint32
-	lastID  uint32 // retained so a late teardown for the previous session can be answered
-	txSeq   uint16
-	pending map[uint16][]byte // received out of order, waiting for the gap before them
-	rxSeq   uint16
+	path   wire.Path
+	listen bool
+	sessID uint32
+	lastID uint32 // retained so a late teardown for the previous session can be answered
+	// lastPath is the route that session ran over, retained with lastID so
+	// the answer to a late teardown can go home by it: the path itself is
+	// cleared when the session ends.
+	lastPath wire.Path
+	txSeq    uint16
+	pending  map[uint16][]byte // received out of order, waiting for the gap before them
+	rxSeq    uint16
 	// peerAck is the highest cumulative acknowledgement the far end has
 	// piggybacked on data of its own, and peerAckSet says whether it has sent
 	// any at all this session. Every session frame carries the field —
@@ -498,9 +502,30 @@ func (s *Session) setState(st State, peer string) {
 	s.mu.Lock()
 	s.state, s.peer = st, peer
 	s.mu.Unlock()
-	if st == StateIdle {
-		s.restoreLead()
+}
+
+// idleState is the state with no session: listening, when the station answers
+// calls. Called with s.mu held.
+func (s *Session) idleState() State {
+	if s.listen {
+		return StateListening
 	}
+	return StateIdle
+}
+
+// failCall returns the station to where a failed call found it, with no
+// session and no route.
+//
+// Listening, if it was: a call out does not withdraw the offer to answer, and
+// reporting idle told the host otherwise. The route goes with the call, or the
+// next identification sent outside a session carries it and the relay the
+// call never got through repeats it.
+func (s *Session) failCall() {
+	s.mu.Lock()
+	s.state, s.peer = s.idleState(), ""
+	s.sessID, s.path = 0, wire.Path{}
+	s.mu.Unlock()
+	s.restoreLead()
 }
 
 func (s *Session) myCall() string {
@@ -746,7 +771,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 		// Abandoned — the host that asked for the call has gone. Stop before
 		// keying again rather than transmitting into an empty room.
 		if err := ctx.Err(); err != nil {
-			s.setState(StateIdle, "")
+			s.failCall()
 			return err
 		}
 		// The first attempt identifies before its CONNECT, in the same
@@ -761,7 +786,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
 		}
 		if err := s.atTheCallingRung(send); err != nil {
-			s.setState(StateIdle, "")
+			s.failCall()
 			return err
 		}
 		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
@@ -770,7 +795,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			// never came because we stopped waiting, not because the far end
 			// was quiet, so do not spend a rung stepping down over it.
 			if ctx.Err() != nil {
-				s.setState(StateIdle, "")
+				s.failCall()
 				return ctx.Err()
 			}
 			// A call that draws no reply is exactly the failure silence()
@@ -814,14 +839,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 		if reply.Reason != wire.ReasonNormal {
 			// A refusal is final. Retrying a station that said "busy" wastes
 			// airtime and tells the operator nothing new.
-			s.setState(StateIdle, "")
+			s.failCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
 		s.setState(StateConnected, dst)
 		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
 		return nil
 	}
-	s.setState(StateIdle, "")
+	s.failCall()
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
 
@@ -1092,6 +1117,11 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	s.mu.Lock()
 	s.lastID = s.sessID
 	s.sessID = 0
+	// The route ends with the session too. Kept, a probe's identification
+	// or a relay's own ID, sent later outside any session, went out stamped
+	// with it, and the old route's relay repeated it. The answer to a late
+	// teardown still needs it, hence lastPath.
+	s.lastPath, s.path = s.path, wire.Path{}
 	s.outbound = 0
 	// The piggybacked acknowledgement dies with the sequence space it
 	// describes. Both places that start a session clear it too; this is the
@@ -1120,10 +1150,7 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	}
 	s.calledAs = ""
 	s.peer = ""
-	s.state = StateIdle
-	if s.listen {
-		s.state = StateListening
-	}
+	s.state = s.idleState()
 	s.mu.Unlock()
 	if len(rungs) > 0 {
 		s.log.Info("rate control: what the rungs did on this path",
@@ -2018,6 +2045,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
+		wasID, wasCalledAs, wasPath := s.sessID, s.calledAs, s.path
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
@@ -2039,8 +2067,19 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if err := s.atTheCallingRung(func() error {
 			return s.sendIdentified(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil, true)
 		}); err != nil {
-			// No session after all, so no peer whose lead this is.
-			s.restoreLead()
+			// No session after all, so put back what the CONNECT displaced.
+			// A station that lost a crossed call is still making its own:
+			// left adopted, its remaining CONNECTs cited the peer's session
+			// and route, and they went at the configured lead rather than the
+			// one its call began with.
+			s.mu.Lock()
+			s.sessID, s.calledAs, s.path = wasID, wasCalledAs, wasPath
+			s.mu.Unlock()
+			if state == StateConnecting {
+				s.beginLead(s.Peer())
+			} else {
+				s.restoreLead()
+			}
 			s.emit(Event{Kind: EventCancelPending, Peer: f.Src})
 			return
 		}
@@ -2103,6 +2142,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 	case wire.TypeDisc:
 		s.mu.Lock()
 		ours, last, connected := s.sessID, s.lastID, s.state == StateConnected
+		lastPath := s.lastPath
 		s.mu.Unlock()
 		switch {
 		case connected && f.Session == ours:
@@ -2111,8 +2151,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		case last != 0 && f.Session == last:
 			// A teardown for the session we just closed: our acknowledgement
 			// was lost, so answer again rather than letting the peer retry all
-			// the way to its own timeout.
-			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			// the way to its own timeout. Along that session's route, or a
+			// peer that hears us only through its relay never gets it, and
+			// citing session 0 (§30.10.1): whatever session is current now
+			// is not the one being answered.
+			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
+				_ = s.tx.Send(ctx, raw)
+			}
 		}
 	}
 }
@@ -2235,10 +2280,15 @@ func (s *Session) markIdentified() {
 // session and, on a routed session, its route.
 func (s *Session) frameBytes(t wire.Type, dst string, reason wire.Reason, payload []byte) ([]byte, error) {
 	s.mu.Lock()
-	sess := s.sessID
-	path := s.path
-	mycall := s.cfg.MyCall
+	sess, path := s.sessID, s.path
 	s.mu.Unlock()
+	return s.frameBytesOn(sess, path, t, dst, reason, payload)
+}
+
+// frameBytesOn is frameBytes for a session and route other than the current
+// ones.
+func (s *Session) frameBytesOn(sess uint32, path wire.Path, t wire.Type, dst string, reason wire.Reason, payload []byte) ([]byte, error) {
+	mycall := s.myCall()
 	f := &wire.Frame{
 		Type: t, Session: sess, Reason: reason,
 		Src: mycall, Dst: dst, Payload: payload,
