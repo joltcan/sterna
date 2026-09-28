@@ -152,6 +152,16 @@ minutes.
     legitimate field knob: re-run `sterna levels` afterwards and expect
     carrier sense to get less certain.
 
+    With the squelch open, carrier sense reads a far station by the quiet
+    its carrier brings: the level falling 6 dB or more under the hiss the
+    station idled on, or, on `anyradio`, the hiss falling in the band under
+    the lowest carrier. It keeps that quiet out of its floor, so the
+    phantom holds do not come back with the hiss. The limit: on the
+    data-port profiles, which leave no such band, a far station whose
+    frames arrive as loud as the hiss reads clear while they play, and a
+    station can key over them. Measured on the recordings of 2026-09-25 to
+    28; see `internal/radio/squelch.go`.
+
 ## What to measure
 
 Run each with `-record`, keep the `.wav`, and note bandwidth setting, profile,

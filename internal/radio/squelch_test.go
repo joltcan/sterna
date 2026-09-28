@@ -108,10 +108,11 @@ func TestFloorTracksChangingConditions(t *testing.T) {
 	if !s.busy(0.004) {
 		t.Fatal("0.004 is 12 dB over a 0.001 floor and must read busy")
 	}
-	// The band comes alive; the floor rises.
+	// The band comes alive; the floor rises. (0.004 is a departure under the
+	// new floor now, and reads busy: see TestAQuietedCarrierReadsBusyAndTheMuteClear.)
 	feed(s, 0.01, squelchWindow)
-	if s.busy(0.004) {
-		t.Fatal("after the floor rose to 0.01, 0.004 is beneath it and must read clear")
+	if s.busy(0.015) {
+		t.Fatal("after the floor rose to 0.01, 0.015 is within its margin and must read clear")
 	}
 }
 
@@ -196,10 +197,11 @@ func TestFloorRecoversAfterCaptureQuietensTheChannel(t *testing.T) {
 	for i := 0; i < 80; i++ {
 		s.observe(captured)
 	}
-	// ...and then the hiss returns, and stays. Recovery takes the
-	// re-baseline run — about three seconds — rather than the full minute the
-	// reservoir would need to age out on its own, which is the whole point:
-	// a connect attempt gives up in thirty.
+	// ...and then the hiss returns, and stays. It used to take the re-baseline
+	// run — about three seconds — to recover rather than the full minute the
+	// reservoir would need to age out on its own; now the captured signal is
+	// a departure, kept out of the reservoir, and there is nothing to recover
+	// from. Either way a connect attempt, which gives up in thirty, keys.
 	for i := 0; i < squelchRebaseline+squelchMinSamples+5; i++ {
 		s.observe(hiss)
 	}

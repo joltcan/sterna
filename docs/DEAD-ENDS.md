@@ -92,6 +92,14 @@ again. The mechanism is documented here rather than kept in the tree
 because reviving it should start from a measurement on that path, not
 from resurrecting a switch nobody has tested since the channel changed.
 
+**Returned** in September 2026, from that measurement. The bench pair
+had moved to open squelch for other reasons, and carrier sense then read
+a far station's carrier as a clear channel and learned its quieting as
+the floor. Keeping quieting out of the floor is now half of the rule
+that reads that quieting as busy (`internal/radio/squelch.go`), and not a
+switch: replayed on 42 open-squelch recordings, the rule without it
+still collapsed onto the quieting.
+
 ## Blaming the machine for a test failure the harness was hiding
 
 **Tried** three times across two sessions, in August 2026, whenever

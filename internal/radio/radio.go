@@ -306,8 +306,11 @@ type Radio struct {
 	echoLeft   int
 	echoWarned bool
 
-	busy   atomic.Bool
-	sq     *squelch
+	busy atomic.Bool
+	sq   *squelch
+	// band is the squelch's noise-band meter, nil where the profile leaves no
+	// band to measure; read only by the capture goroutine. See noiseBandFor.
+	band   *noiseBand
 	frames chan []byte
 	rng    *rand.Rand
 	onPTT  func(bool)
@@ -372,6 +375,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 	if cfg.BusyThreshold > 0 {
 		r.sq.override(cfg.BusyThreshold)
 	}
+	r.band = noiseBandFor(r.rx, modem.SampleRate())
 	return r
 }
 
@@ -535,12 +539,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			r.observePeak(lvl)
 			// Only sampled while not transmitting, so our own signal never
 			// raises the floor the squelch is trying to learn.
-			r.sq.observe(lvl)
+			band := r.band.power(chunk)
+			r.sq.observeBand(lvl, band)
 			r.noteIdle(lvl)
 			// Report channel occupancy on transitions only. Clients latch on
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
-			if was, now := r.busy.Load(), r.sq.busy(lvl); was != now {
+			if was, now := r.busy.Load(), r.sq.busyBand(lvl, band); was != now {
 				r.busy.Store(now)
 				if now {
 					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded

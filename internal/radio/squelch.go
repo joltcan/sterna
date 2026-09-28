@@ -32,18 +32,25 @@ type squelch struct {
 	mu sync.Mutex
 
 	samples []float64 // recent levels, oldest first
-	cap     int
+	// bands holds the noise-band reading taken with each of samples, when the
+	// radio measures one; see observeBand.
+	bands []float64
+	cap   int
 
 	floor     float64 // measured noise floor
 	threshold float64 // floor * marginDB, in linear terms
-	ready     bool
+	// band is the noise band's floor, measured the way floor is; zero while
+	// there is none. See squelchBandRatio.
+	band  float64
+	ready bool
 	// overridden means the threshold was configured, not measured, and
 	// observe must leave it alone. See override.
 	overridden bool
 	learnedAt  time.Time
-	// awayRun counts consecutive readings far from the floor, in either
-	// direction. See squelchRebaseline.
-	awayRun int
+	// upRun, departRun and silentRun count consecutive readings far above the
+	// floor, departed below it, and at the chain's own silence. See
+	// squelchRebaseline and squelchDepartureAdopt.
+	upRun, departRun, silentRun int
 
 	marginDB float64
 	minFloor float64
@@ -70,9 +77,10 @@ const (
 	// enough not to latch onto a single anomalously quiet reading.
 	squelchFloorPercentile = 0.10
 
-	// squelchRebaseline is how many consecutive readings far from the current
-	// floor mean the channel itself has changed, rather than something passing
-	// through it. Thirty readings is about three seconds.
+	// squelchRebaseline is how many consecutive readings far above the
+	// current floor, or at the chain's own silence under it, mean the channel
+	// itself has changed rather than something passing through it. Thirty
+	// readings is about three seconds.
 	//
 	// The reservoir alone recovers from a step, but only after the whole
 	// window has rolled over — a minute — and a connect attempt gives up in
@@ -80,18 +88,14 @@ const (
 	// transmissions, its floor followed them down to -47 dBFS, and it then
 	// read its own unchanged -22.8 dBFS hiss as a busy channel and refused to
 	// transmit until the reservoir aged out. The call failed with "channel
-	// busy for 30s" having never keyed.
+	// busy for 30s" having never keyed. That downward half is now kept out of
+	// the reservoir altogether (see squelchDepartureAdopt); a level turned up
+	// and a squelch closed are what this still follows.
 	squelchRebaseline = 30
 
 	// squelchAwayRatio is how far from the floor counts as "not the floor" for
 	// that purpose: a factor of four in amplitude, 12 dB, well outside the
 	// floor's own variation in either direction.
-	//
-	// In either direction, and that is the part worth pausing on. A signal
-	// arriving on an FM receiver with the squelch open makes the channel
-	// QUIETER, because capture replaces the hiss — so the level departs
-	// downward, not upward, and a floor that follows it is learning a signal
-	// and calling it silence.
 	squelchAwayRatio = 4.0
 
 	// squelchAbsoluteMin keeps a digitally silent input — a disconnected card,
@@ -100,21 +104,135 @@ const (
 	squelchAbsoluteMin = 1e-5
 )
 
+// Carrier sense is symmetric: a level far BELOW the floor is a busy channel
+// too.
+//
+// With the radio's squelch open a station idles on hiss and learns its floor
+// from it. A signal arriving on an FM receiver does not add to the hiss, it
+// replaces it — capture quiets the receiver — so the level departs downward,
+// and a rule that only looks up reads the channel clear while a station is
+// transmitting. Measured on the 42 recordings of 2026-09-25 to 28, two
+// stations idle in open-squelch hiss, replayed through this code a 100 ms
+// reading at a time: the idle hiss never fell more than 1.5 dB under its
+// floor, while birch heard alder's carrier a median 23.5 dB under it, alder's
+// frames 19.8 dB under it, and its own receive mute 59 dB under it — on the
+// normal path; in the two runs flagged as a degraded path alder's frames came
+// within 5.5 dB. Of the 165 keyups either station asked for while the
+// other's carrier was still up, carrier sense read clear for all but 18, and
+// those 18 it caught only because its floor had been dragged down (see
+// below).
+//
+// So a reading squelchMarginDB or more under the floor is busy, mirroring the
+// margin above it — unless it is under squelchSilence, the capture chain's
+// own silence, which is a closed squelch or a receive mute and is the channel
+// clear. The same rule as the receiver's gate (phy/ofdm departureRatio), for
+// the same reason; they measure different things, 5 ms mean squares there and
+// 100 ms peaks here, so the figures below are this reading's own.
+//
+// A closed squelch is left alone. Its floor is the chain's silence — birch's
+// closed-squelch recording reads about -79 dBFS here — and nothing lies
+// between squelchSilence and a floor that far down, so there the busy
+// decision is the old one; only a dropout 12 dB or more under that floor is
+// now kept out of it.
+//
+// Departures and silence are kept out of the reservoir, and that half is not
+// optional. Fed to a floor computed as a low percentile, the readings far
+// under the hiss — the receive mute, the station's own keyed floor still
+// coming out of the capture after it unkeys, the quieting — drag the floor
+// down onto them, and then the returning hiss reads busy and every
+// transmission waits out a phantom: seven carrier-sense holds up to 4.4 s on
+// a caller whose partner was transmitting nothing, measured live in August
+// 2026, and in the replay above 20 of the requests made on a clear channel
+// held for 48 s in all. Of those 20 floors, 11 sat at the mute or keyed-floor
+// level and 6 at the quieting's. With both kept out, 5 read busy, for one or
+// two readings each, every one of them a reading of the far carrier itself
+// at or just before its drop. Keeping out only the silence was not enough:
+// replayed that way the floor still collapsed. An environment that really
+// does go quieter is adopted once a departure has lasted
+// squelchDepartureAdopt, and silence once it has lasted squelchRebaseline.
+//
+// One cost measured and left in place: a station whose own keyed floor sits
+// above squelchSilence reads it as a departure for the reading or two it
+// takes to come out of the capture after unkey. alder's does, at -48 dBFS, so
+// it reads busy for about 0.1 s after each of its keyups; no request in the
+// replay fell there. Hiding it would mean ignoring departures for as long as
+// the capture can hold our own audio (echoWindowSeconds, three seconds),
+// which is when the far station's answer arrives.
+//
+// Two stations measured, not more, and one radio pair; the figures are
+// theirs, and so is the limit the noise band exists to close (see
+// squelchBandRatio).
+const (
+	// squelchSilence is the level under which a reading is the capture
+	// chain's own silence rather than a quieted carrier: -63 dBFS. Measured
+	// here: birch's receive mute at -76 dBFS and under, its closed squelch
+	// about -79, its own keyed floor after unkey at -66.6 and under, and the
+	// quietest quieted carrier at either station -58.9; the line sits midway
+	// between the last two. It is not the receiver gate's -76 dBFS line
+	// (phy/ofdm departureSilence) plus the ten or so decibels a 100 ms peak
+	// stands over a 5 ms mean square, -66, though that was the first guess:
+	// replayed with the line at -72, 522 readings turned busy, almost all of
+	// them birch's keyed floor just after its keyups, and at -69, 38. From
+	// -60 to -66 every reading of the replay was the same.
+	squelchSilence = 7e-4
+
+	// squelchDepartureAdopt is how long a departure must last, in readings,
+	// before it is taken as the channel changing — a receive volume turned
+	// down — rather than a transmission: sixty seconds, the transmit cap
+	// (radio Config.MaxTransmit's default), so no transmission this modem
+	// makes is ever adopted as the floor. It cannot be the three seconds of
+	// squelchRebaseline: a data group through an open squelch is a departure
+	// from start to finish, and replayed with a three-second adoption the
+	// floor fell onto the quieting again — birch's hiss read busy for a
+	// further 270 s of the recordings, and on the normal path 44% of birch's
+	// readings under the far station's frames and 78% of alder's read clear.
+	// The cost is that a volume turned down by more than squelchMarginDB reads
+	// busy for a minute.
+	squelchDepartureAdopt = 600
+
+	// squelchBandRatio is how far under its own floor the noise band must
+	// fall to be a departure: a factor of four in power, 6 dB, the same
+	// margin as the level.
+	//
+	// The level alone cannot see a station whose frames arrive as loud as the
+	// hiss they replace. alder heard birch's frames from 2.7 dB under its floor
+	// to 0.4 dB over it, well inside squelchMarginDB, so the level read every
+	// one of them clear: of the 50 times alder decoded one of birch's frames
+	// with more of the same keyup to come — the moment a relay would transmit
+	// — the level alone read a clear channel before that keyup ended in 20.
+	// The noise band is where the difference shows: the band between the
+	// receive highpass and the lowest carrier, where the waveform puts
+	// nothing and the hiss is all there is, and capture quiets it whatever the
+	// carriers carry. There alder's hiss never fell more than 2.0 dB under the
+	// band's floor and birch's frames sat 8.3 dB or more under it, so the line
+	// at 6 dB has 4 dB to spare on one side and 2.3 on the other; with it the
+	// replay held all 50. It is measured only where a profile leaves such a
+	// band — see noiseBandFor.
+	squelchBandRatio = 4.0
+)
+
 func newSquelch() *squelch {
 	return &squelch{
 		cap:      squelchWindow,
 		marginDB: squelchMarginDB,
 		minFloor: squelchAbsoluteMin,
-		// Off unless asked for, same reasoning and same confounded A/B as the
-		// reply exemption in radio.go: the freeze-on arms completed nothing,
-		// but they also ran last on the weakest batteries.
 	}
 }
 
+// noBand stands for a noise-band reading the radio does not take.
+const noBand = -1.0
+
 // observe records one level reading, taken while not transmitting.
-func (s *squelch) observe(level float64) {
+func (s *squelch) observe(level float64) { s.observeBand(level, noBand) }
+
+// observeBand records one level reading with the noise band's power over the
+// same audio, or noBand.
+func (s *squelch) observeBand(level, band float64) {
 	if math.IsNaN(level) || level < 0 {
 		return
+	}
+	if math.IsNaN(band) || band < 0 {
+		band = noBand
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,36 +240,40 @@ func (s *squelch) observe(level float64) {
 		return
 	}
 
-	// A sustained departure in either direction is the channel changing, not
-	// traffic crossing it, and the reservoir is then describing a radio that
-	// no longer exists. Start again from what is actually arriving.
-	if s.ready && (level > s.floor*squelchAwayRatio || level < s.floor/squelchAwayRatio) {
-		s.awayRun++
-		if s.awayRun >= squelchRebaseline {
-			s.samples = s.samples[:0]
-			s.awayRun = 0
+	// A sustained change is the channel changing, not traffic crossing it,
+	// and the reservoir is then describing a radio that no longer exists.
+	// Start again from what is actually arriving.
+	if s.ready {
+		departed := s.departedLocked(level, band)
+		silent := level < squelchSilence && level < s.floor/squelchAwayRatio
+		s.upRun = countRun(s.upRun, level > s.floor*squelchAwayRatio)
+		s.departRun = countRun(s.departRun, departed)
+		s.silentRun = countRun(s.silentRun, silent)
+		switch {
+		case s.upRun >= squelchRebaseline, s.silentRun >= squelchRebaseline,
+			s.departRun >= squelchDepartureAdopt:
+			s.samples, s.bands = s.samples[:0], s.bands[:0]
+			s.upRun, s.departRun, s.silentRun = 0, 0, 0
+		case (departed || silent) && len(s.samples) >= squelchMinSamples:
+			// A departure is a station transmitting, and a mute or a dropout
+			// under a floor of hiss is not what this channel's quiet sounds
+			// like either; see squelchSilence. Not while the reservoir is
+			// starting again, though: until it has relearned, these are
+			// judged against the floor it is replacing, and keeping them out
+			// would keep it from ever relearning.
+			return
 		}
-	} else {
-		s.awayRun = 0
 	}
-
-	// A reading far BELOW the floor is FM capture quieting: a station is
-	// transmitting and the receiver has swapped its hiss for their carrier's
-	// silence. It says nothing about what this channel's quiet sounds like,
-	// and feeding it to a floor computed as a low percentile drags the floor
-	// down for the whole window — after which the returning hiss reads as a
-	// busy channel, and every transmission this station wants to make waits
-	// out a phantom. Measured live: seven carrier-sense holds up to 4.4 s on
-	// a caller whose partner was transmitting nothing at all.
-	//
-	// So quieting is kept out of the reservoir. The re-baseline above still
-	// runs — a channel that genuinely goes quiet and stays quiet is adopted
-	// after squelchRebaseline readings — so a real drop in the floor is
-	// followed, just not a transient one.
 
 	s.samples = append(s.samples, level)
 	if len(s.samples) > s.cap {
 		s.samples = s.samples[len(s.samples)-s.cap:]
+	}
+	if band != noBand {
+		s.bands = append(s.bands, band)
+		if len(s.bands) > s.cap {
+			s.bands = s.bands[len(s.bands)-s.cap:]
+		}
 	}
 	if len(s.samples) < squelchMinSamples {
 		return
@@ -159,21 +281,48 @@ func (s *squelch) observe(level float64) {
 	s.recomputeLocked()
 }
 
-func (s *squelch) recomputeLocked() {
-	sorted := make([]float64, len(s.samples))
-	copy(sorted, s.samples)
-	sort.Float64s(sorted)
+func countRun(run int, now bool) int {
+	if now {
+		return run + 1
+	}
+	return 0
+}
 
+func (s *squelch) recomputeLocked() {
+	s.floor = math.Max(lowPercentile(s.samples), s.minFloor)
+	s.threshold = s.floor * math.Pow(10, s.marginDB/20) // amplitude ratio, not power
+	// The band's floor is taken the way the level's is, a low percentile, so
+	// traffic heard through it cannot raise it; with fewer readings than the
+	// level needs there is no band floor, and no departure measured in it.
+	s.band = 0
+	if len(s.bands) >= squelchMinSamples {
+		s.band = lowPercentile(s.bands)
+	}
+	s.ready = true
+	s.learnedAt = time.Now()
+}
+
+func lowPercentile(x []float64) float64 {
+	sorted := make([]float64, len(x))
+	copy(sorted, x)
+	sort.Float64s(sorted)
 	idx := int(float64(len(sorted)) * squelchFloorPercentile)
 	if idx >= len(sorted) {
 		idx = len(sorted) - 1
 	}
-	floor := math.Max(sorted[idx], s.minFloor)
+	return sorted[idx]
+}
 
-	s.floor = floor
-	s.threshold = floor * math.Pow(10, s.marginDB/20) // amplitude ratio, not power
-	s.ready = true
-	s.learnedAt = time.Now()
+// departedLocked reports whether a reading departs below the floor: see
+// squelchSilence and squelchBandRatio.
+func (s *squelch) departedLocked(level, band float64) bool {
+	if !s.ready || s.overridden || level < squelchSilence {
+		return false
+	}
+	if level < s.floor/math.Pow(10, s.marginDB/20) {
+		return true
+	}
+	return band != noBand && s.band > 0 && band < s.band/squelchBandRatio
 }
 
 // busy reports whether a level counts as an occupied channel.
@@ -182,13 +331,19 @@ func (s *squelch) recomputeLocked() {
 // channel is busy while we do not yet know what quiet sounds like is the safe
 // direction to be wrong in: it delays our first transmission by a second or two,
 // where the opposite would transmit over whoever is already there.
-func (s *squelch) busy(level float64) bool {
+func (s *squelch) busy(level float64) bool { return s.busyBand(level, noBand) }
+
+// busyBand is busy for a reading taken with the noise band's power, or noBand.
+func (s *squelch) busyBand(level, band float64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.ready {
 		return true
 	}
-	return level > s.threshold
+	if math.IsNaN(band) || band < 0 {
+		band = noBand
+	}
+	return level > s.threshold || s.departedLocked(level, band)
 }
 
 // state reports the current estimate for logging and status.
