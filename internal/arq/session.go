@@ -739,15 +739,6 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 		cancel()
 	}()
 
-	// Identify before the first transmission of a session, not only on a
-	// timer — and at the calling rung, because identification sent in a mode
-	// the far end cannot demodulate identifies nobody. The same goes for the
-	// call itself below.
-	if err := s.atTheCallingRung(func() error { return s.identify(ctx) }); err != nil {
-		s.setState(StateIdle, "")
-		return err
-	}
-
 	s.mu.Lock()
 	ours := s.sessID
 	s.mu.Unlock()
@@ -758,10 +749,18 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			s.setState(StateIdle, "")
 			return err
 		}
-		err := s.atTheCallingRung(func() error {
-			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
-		})
-		if err != nil {
+		// The first attempt identifies before its CONNECT, in the same
+		// transmission (see sendIdentified), not only on a timer: the call
+		// may be the first thing an otherwise silent station puts on the air.
+		// Both go at the calling rung, because identification sent in a mode
+		// the far end cannot demodulate identifies nobody. A failure here
+		// abandons the call — on a monitor-only station, or a channel that
+		// never clears, this is where the refusal happens.
+		send := func() error { return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil) }
+		if attempt == 0 {
+			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
+		}
+		if err := s.atTheCallingRung(send); err != nil {
 			s.setState(StateIdle, "")
 			return err
 		}
@@ -993,10 +992,16 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	// otherwise silent station puts on the air, so the identification timer has
 	// long since lapsed and nothing else is going to carry the callsign.
 	//
-	// Sent first, and a failure here abandons the call rather than being
-	// swallowed — on a monitor-only station, or a channel that never clears,
-	// this is where the refusal happens and no CQ follows it.
-	if err := s.identify(ctx); err != nil {
+	// Sent first, in the same transmission (see sendIdentified), and a failure
+	// abandons the call rather than being swallowed — on a monitor-only
+	// station, or a channel that never clears, this is where the refusal
+	// happens and no CQ goes out either.
+	//
+	// The ID belongs to no session, like the CQ: stamped with the last
+	// session's route it would be repeated by that route's relay while the
+	// CQ beside it, which carries none, would not.
+	id, err := (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
+	if err != nil {
 		return err
 	}
 
@@ -1017,7 +1022,7 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	// The same choke point as every other transmission, so the CQ inherits
 	// carrier sense, the transmit-time limit and the monitor interlock without
 	// any of them being restated — or forgotten — here.
-	return s.tx.Send(ctx, raw)
+	return s.sendWithID(ctx, id, raw, false)
 }
 
 func (s *Session) disconnect(ctx context.Context) error {
@@ -2026,8 +2031,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// with, and an acknowledgement at QAM64-3/4 to a station that called
 		// at QPSK-1/2 was measured arriving as exactly one undecodable frame.
 		// Data adapts once the session is up; the handshake must simply work.
+		//
+		// Accepting identifies, in the same transmission and ahead of the
+		// CONNACK, so the CONNACK is the last thing on our carrier and the
+		// caller's first data follows its end (see sendIdentified). A
+		// re-answer to a repeated call sends no second ID: this one did.
 		if err := s.atTheCallingRung(func() error {
-			return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
+			return s.sendIdentified(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil, true)
 		}); err != nil {
 			// No session after all, so no peer whose lead this is.
 			s.restoreLead()
@@ -2036,7 +2046,6 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		}
 		s.replied(heard)
 		s.setState(StateConnected, f.Src)
-		_ = s.identify(ctx)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
 			CalledAs: called, Via: s.route()})
 
@@ -2109,6 +2118,122 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
+	raw, err := s.frameBytes(t, dst, reason, payload)
+	if err != nil {
+		return err
+	}
+	if err := s.tx.Send(ctx, raw); err != nil {
+		return err
+	}
+	if t == wire.TypeID {
+		s.markIdentified()
+	}
+	return nil
+}
+
+// sendIdentified puts this station's identification on the air with one more
+// frame: in a single transmission, the identification first, wherever that
+// can be done.
+//
+// Two keyups where one would do cost more than the second lead-in. On the
+// air (2026-09-25, four transfers between a fast and a slow radio) an
+// identification sent as a transmission of its own, at either end of the
+// handshake, cost a frame beside it. A carrier drop between the caller's ID
+// and its CONNECT made the answering radio mute its receiver for
+// 0.86-0.93 s, and the first CONNECT landed in that mute in two of the four
+// transfers. The answerer's ID, keyed after its CONNACK, overlapped the
+// caller's first data group in all four: in three the caller keyed as soon
+// as the CONNACK decoded, and carrier sense cannot see an FM carrier through
+// an open squelch; in the fourth, carrier sense held the ID until it keyed
+// over the group's last frame. With the ID first and the other frame last,
+// the transmission ends on the frame the far station is waiting for, and
+// whatever it sends next follows the end of our carrier as every reply does.
+//
+// Where the two cannot share a transmission they go as two, and idAfter
+// says in which order. A call and a CQ owe their identification before the
+// frame; an answer puts the CONNACK first, because an ID keyed ahead of it
+// would leave a carrier drop in front of exactly the frame the caller is
+// waiting for — the drop that cost the CONNECT above. An identification
+// that fails after its frame went out is logged, not returned: the frame is
+// on the air and the exchange goes on.
+func (s *Session) sendIdentified(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte, idAfter bool) error {
+	id, err := s.frameBytes(wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+	if err != nil {
+		return err
+	}
+	raw, err := s.frameBytes(t, dst, reason, payload)
+	if err != nil {
+		return err
+	}
+	return s.sendWithID(ctx, id, raw, idAfter)
+}
+
+// sendWithID transmits an encoded identification and frame; see
+// sendIdentified.
+func (s *Session) sendWithID(ctx context.Context, id, raw []byte, idAfter bool) error {
+	if s.oneKeyupFits(id, raw) {
+		if err := s.sendGroup(ctx, [][]byte{id, raw}); err != nil {
+			return err
+		}
+		s.markIdentified()
+		return nil
+	}
+	if idAfter {
+		if err := s.tx.Send(ctx, raw); err != nil {
+			return err
+		}
+		if err := s.tx.Send(ctx, id); err != nil {
+			s.log.Warn("could not transmit the identification owed after this frame", "err", err)
+			return nil
+		}
+		s.markIdentified()
+		return nil
+	}
+	if err := s.tx.Send(ctx, id); err != nil {
+		return err
+	}
+	s.markIdentified()
+	return s.tx.Send(ctx, raw)
+}
+
+// oneKeyupFits reports whether these frames can go out as one transmission
+// and should: the transceiver can batch, the transmit-time limit has room
+// for all of them, and the session is direct.
+//
+// Not on a routed session. A relay repeats each frame it decodes as a
+// transmission of its own (see relay), so an ID and a CONNACK sent together
+// reach the far end as two keyups anyway — and with the ID now first, the
+// relay's carrier drops just ahead of the CONNACK, at the moment the calling
+// radio mutes. A routed session keeps the order it had.
+func (s *Session) oneKeyupFits(frames ...[]byte) bool {
+	if _, ok := s.tx.(BatchTransceiver); !ok {
+		return false
+	}
+	s.mu.Lock()
+	routed := len(s.path.Hops) > 0
+	s.mu.Unlock()
+	if routed {
+		return false
+	}
+	if bb, ok := s.tx.(BatchBudget); ok {
+		sizes := make([]int, len(frames))
+		for i, f := range frames {
+			sizes[i] = len(f)
+		}
+		return bb.MaxBatch(sizes) >= len(frames)
+	}
+	return true
+}
+
+func (s *Session) markIdentified() {
+	s.mu.Lock()
+	s.lastIDAt = time.Now()
+	s.mu.Unlock()
+}
+
+// frameBytes encodes a frame from this station, stamped with the current
+// session and, on a routed session, its route.
+func (s *Session) frameBytes(t wire.Type, dst string, reason wire.Reason, payload []byte) ([]byte, error) {
 	s.mu.Lock()
 	sess := s.sessID
 	path := s.path
@@ -2126,22 +2251,10 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 	if len(path.Hops) > 0 {
 		path.Origin = mycall
 		if err := wire.SetPath(f, path); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	raw, err := f.Encode()
-	if err != nil {
-		return err
-	}
-	if err := s.tx.Send(ctx, raw); err != nil {
-		return err
-	}
-	if t == wire.TypeID {
-		s.mu.Lock()
-		s.lastIDAt = time.Now()
-		s.mu.Unlock()
-	}
-	return nil
+	return f.Encode()
 }
 
 // encodeSession fills in the fields every session frame carries — the session

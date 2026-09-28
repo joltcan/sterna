@@ -78,7 +78,7 @@ pair (§20.7.2); the ladder is the frozen ordered table of modes; a rung is
 one entry of it.
 
 **calling rung** — one rung above the ladder's most robust mode; used for
-establishment and pre-call identification (§30.4.1).
+establishment and the identification that accompanies it (§30.4.1).
 
 **block** — the 32-octet independently coded FEC unit of the physical
 layer (§20.6.3).
@@ -1745,11 +1745,17 @@ Both ends MUST compute `nsym` by exactly this formula — the receiver derives
 it from the header's length and mode.
 
 When several frames are sent in one keyed transmission (a batch), consecutive
-bursts MUST be separated by silence. The gap MUST be at least 250 ms, the
-reference sender's spacing; receivers MUST decode batches spaced at 250 ms.
-(The reference receiver's burst gate pads each detected burst by about 87 ms
-and bridges sub-symbol dropouts, so gaps of 100 ms are known to lose frames.)
-A transmission MUST end with the channel returning to quiet — automatic on
+bursts are separated by a short silence; the reference sender leaves 50 ms.
+Receivers MUST decode, in order, every burst of a batch spaced anywhere from
+0 to 250 ms. (The reference receiver resumes its search at the end of the
+frame it decoded rather than past a padded region, and decodes all four
+frames of a keyed transmission, in order, at every gap from 250 ms down to
+none, at QPSK-1/2, QAM16-3/4 and QAM64-1/2 through narrow FM at 20 dB —
+phy/ofdm TestFramesInOneKeyUpNeedAlmostNoGap. Silence inside a transmission
+is pure airtime; 50 ms rather than 0 is what was measured on real radios,
+whose AGC the simulated channel does not model. This matters beyond data
+groups: a call, an answer and a CQ each share a transmission with the
+identification ahead of them, §30.7.) A transmission MUST end with the channel returning to quiet — automatic on
 unkey — because receivers delimit bursts by energy and decode a burst only
 once it has ended. The reference transmit chain caps one keyed transmission,
 batching included, at 60 seconds.
@@ -2173,11 +2179,15 @@ Requirements:
 A calling station MUST transmit a station identification (ID frame,
 §30.7) before the first CONNECT of a call attempt. Identification is
 not conditional on the identification timer: the call may be the
-first thing an otherwise silent station puts on the air.
+first thing an otherwise silent station puts on the air. The ID SHOULD
+go out in the same transmission as that first CONNECT, ahead of it
+(§30.7 says why, and when not); retransmissions of that CONNECT (the
+retries of §30.4.2) need not repeat it.
 
 When rate adaptation is enabled (§30.9) and the modem has a mode
-ladder, the pre-call ID, every CONNECT, and every CONNACK answering a
-CONNECT MUST be transmitted at the **calling rung**: one rung above
+ladder, the pre-call ID, every CONNECT, every CONNACK answering a
+CONNECT, and the identification that accompanies an accepting CONNACK
+MUST be transmitted at the **calling rung**: one rung above
 the most robust mode of the ladder, or the most robust mode when the
 ladder has only one rung. The previous mode is restored afterwards
 for data. When adaptation is disabled the operator has pinned a mode,
@@ -2289,7 +2299,8 @@ The decision procedure, in order:
    session identifier, reset both sequence spaces to 0, record which
    local callsign was called (hosts route inbound sessions by it),
    and transmit CONNACK reason `normal` at the calling rung through
-   the immediate-reply path. Then identify (§30.7). The station is
+   the immediate-reply path, identifying with it: the ID SHOULD share
+   the CONNACK's transmission and precede it (§30.7). The station is
    now CONNECTED to the caller.
 
 If transmitting the accepting CONNACK fails locally, the acceptance
@@ -2616,7 +2627,11 @@ have always had.
 
 The exemption is narrow: it applies only to a frame that is genuinely
 an immediate answer, and to nothing else — never to data, calls,
-identification or CQ. Every other transmit interlock (monitor mode,
+identification or CQ. An identification that shares an immediate
+answer's transmission and precedes it (§30.7) is part of that answer and
+takes its exemption: it adds airtime to a transmission the channel has
+already cleared, not a new channel access. Sent as a transmission of its
+own, an identification waits for a clear channel like any other. Every other transmit interlock (monitor mode,
 transmit-time limits, PTT guards) still applies to replies. A station
 that carrier-senses its replies anyway interoperates; it merely risks
 yielding to phantoms. The reference carrier-senses ALL of its replies — CONNACK, ACK, SREJ and
@@ -2644,15 +2659,45 @@ MUST NOT require any particular value there.
 
 Identification MUST be transmitted:
 
-- before the first transmission of a call attempt (§30.4.1) — at the
+- ahead of the first CONNECT of a call attempt (§30.4.1) — at the
   calling rung, because identification sent in a mode the far end
   cannot demodulate identifies nobody;
-- after accepting an inbound session (immediately following the
-  CONNACK);
+- when accepting an inbound session (§30.4.3, rule 5) — at the calling
+  rung, for the same reason;
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
 - during a session, at least every identification interval;
 - at the end of an orderly disconnect (§30.10.1).
+
+An identification owed with a frame — the first CONNECT of a call
+attempt, the accepting CONNACK, a CQ — SHOULD share that frame's
+transmission and precede it, so the transmission ends on the frame the
+far station is waiting for.
+
+Where the two cannot share a transmission — a station that cannot batch,
+a transmit-time limit with no room for both, or a routed session — the
+requirement is still the identification, not its placement, and the
+order SHOULD keep a carrier drop away from the awaited frame: a call
+and a CQ identify first; an answer sends the CONNACK first and
+identifies after it. A routed session is on this list because its relays
+repeat each frame as a transmission of their own (§10.10.4): sharing at
+the endpoint would only move the carrier drop to the relay, just ahead
+of the CONNACK.
+
+> **Why one transmission, ID first:** measured on the air (2026-09-25,
+> four transfers between a slow-turnaround radio and a fast one), an
+> identification sent as a transmission of its own, at either end of
+> the handshake, cost a frame beside it. A carrier drop between the
+> caller's ID and its CONNECT made the answering radio mute its
+> receiver for 0.86–0.93 s, and the first CONNECT landed in that mute
+> in two of the four transfers. The answerer's ID, keyed after its
+> CONNACK, overlapped the caller's first data group in all four: in
+> three the caller keyed 43–199 ms after the CONNACK decoded, and
+> carrier sense at neither end could see the other's FM carrier through
+> an open squelch; in the fourth, carrier sense held the ID for 5.6 s
+> and it then keyed over the group's last frame. With the ID first and
+> the awaited frame last, whatever the far station sends next follows
+> the end of the carrier, as every reply does.
 
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
@@ -2857,8 +2902,9 @@ Transmitting:
   transmitter cannot produce attracts callers that then cannot be
   worked. A station MUST refuse to transmit a CQ with an invalid
   token.
-- Identification precedes the CQ (§30.7). If the identification
-  cannot be transmitted, the CQ MUST NOT follow it.
+- Identification precedes the CQ, and SHOULD share its transmission
+  (§30.7). If the identification cannot be transmitted, the CQ MUST
+  NOT follow it.
 
 Receiving — a CQ is information and nothing else:
 
@@ -2887,7 +2933,7 @@ Receiving — a CQ is information and nothing else:
 
 | Tunable                        | Reference value    | Constraint that *is* protocol            |
 |--------------------------------|--------------------|------------------------------------------|
-| Acknowledgement timeout        | 4 s                | must comfortably exceed one frame plus two radio turnarounds |
+| Acknowledgement timeout        | 4 s                | must comfortably exceed the longest reply plus two radio turnarounds — for a call, the accepting CONNACK with the identification sharing its transmission (§30.7) |
 | Group await                    | timeout × group size | —                                       |
 | Retry budget (call and data)   | 6 attempts total   | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
@@ -3292,7 +3338,8 @@ and close the link cleanly.
    both ends MUST share a profile (§20.4).
 3. Verify CRC-16/CCITT-FALSE against the check value:
    `CRC16("123456789") = 0x29B1` (§10.14, §40.2).
-4. Separate batched bursts by at least 250 ms of silence and end every
+4. Separate batched bursts by a short silence (the reference leaves
+   50 ms), decode batches spaced anywhere from 0 to 250 ms, and end every
    transmission with the channel returning to quiet (§20.8.8).
 5. On receive, meet all six MUSTs of §20.9.1 — in particular: deliver
    only frames whose header CRC and every block CRC verified, and
@@ -3326,7 +3373,9 @@ As the called station:
 
 11. Answer or refuse every CONNECT addressed to you — never silence by
     policy — using the decision procedure of §30.4.3, including the
-    restarted-peer rule of §30.4.4.
+    restarted-peer rule of §30.4.4; when accepting, identify at the
+    calling rung — in the CONNACK's transmission, ahead of it, where
+    you can (§30.4.3 rule 5, §30.7).
 12. Adopt the caller's session identifier; accept session frames only
     for the current session identifier; treat session identifier 0 as
     "no session" (§30.3).
@@ -3335,7 +3384,8 @@ As the called station:
 
 As the calling station:
 
-14. Identify before the first CONNECT of a call (§30.4.1, §30.7); choose
+14. Identify ahead of the first CONNECT of a call, at the calling rung —
+    in the same transmission where you can (§30.4.1, §30.7); choose
     a cryptographically random non-zero session identifier (§30.3).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
     refused call (§30.4.2).
@@ -3366,8 +3416,9 @@ Housekeeping:
 23. Keep a peer-liveness backstop floored at your real identification
     rate; a stranger's traffic never refreshes it (§30.8).
 24. Wait for a clear channel before every transmission you originate;
-    only genuine immediate answers (accepting CONNACK, ACK/SREJ to a
-    poll) may skip carrier sense (§30.6).
+    only genuine immediate answers (an accepting CONNACK with any ID
+    sharing its transmission, ACK/SREJ to a poll) may skip carrier
+    sense (§30.6).
 25. On DISC: reply DISCACK, drop the session; retain the last-closed
     session identifier and re-answer a repeated DISC for it (§30.10.1).
 
@@ -3490,10 +3541,11 @@ gone.
 simulator-headroom artifact (≈ −8 dBFS). Recorded as the reference value,
 made non-normative. Confirm.
 
-**Q13 — Batch gap (§20.8.8).** `batch_test` asserts decode only at
-≥250 ms (100 ms known-bad, 200 ms unasserted). The spec sets 250 ms as
-both sender MUST and receiver MUST rather than inventing a tighter
-bound. Tighten or bless.
+**Q13 — Batch gap (§20.8.8). Closed.** Fused-batch decoding (467609f)
+made the gap pure airtime: TestFramesInOneKeyUpNeedAlmostNoGap decodes
+all four frames of a keyed transmission, in order, at every gap from
+250 ms down to none, at three modes spanning the ladder. The sender
+leaves 50 ms; receivers MUST decode anywhere from 0 to 250 ms.
 
 **Q14 — Per-block repair is future work (§20.6.3), found in assembly.**
 The physical-layer draft justified per-block CRC reporting on the ground
