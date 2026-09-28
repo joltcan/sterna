@@ -1,6 +1,8 @@
 package arq
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,6 +98,162 @@ func eventsThrough(t *testing.T, st *station, kind EventKind, within time.Durati
 			}
 		case <-deadline:
 			t.Fatalf("no event of kind %d within %v; saw %+v", kind, within, out)
+		}
+	}
+}
+
+// lastIDOf reads the identifier a station keeps for the session it last
+// closed, which it needs to answer a repeated DISC for it.
+func lastIDOf(s *Session) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastID
+}
+
+// A DISC from the peer that crosses ours — its host hung up at the same moment
+// as ours — is the peer closing the very session we are closing. It is
+// answered, as any DISC citing the session is (§30.10.1), and it ends the wait
+// for the DISCACK as a DISCACK would: the peer has closed its side, and nothing
+// else is coming. It used to go unanswered, because only a connected station
+// answered a DISC, and both stations sat out their full wait with the channel
+// refused to every caller meanwhile.
+//
+// The session is closed once: the host hears one disconnection, and the
+// station keeps the session's identifier to answer a repeat of that DISC.
+func TestACrossingDiscIsAnsweredAndEndsTheWait(t *testing.T) {
+	ea, eb, _ := newPair()
+	w := newStation(t, "W1AW", ea, true)
+	hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
+	w.await(t, EventConnected, 2*time.Second)
+	sentSince(eb.inbox)
+	eventsSoFar(w)
+
+	done := make(chan error, 1)
+	go func() { done <- w.sess.Disconnect() }()
+	readFrame(t, eb.inbox, wire.TypeDisc)
+
+	hear(t, ea, &wire.Frame{Type: wire.TypeDisc, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
+	ack := readFrame(t, eb.inbox, wire.TypeDiscAck)
+	if !wire.SameCall(ack.Dst, "N0CALL") || ack.Session != 0x11 {
+		t.Errorf("the crossing DISC was answered to %s citing %#x, want N0CALL and the session 0x11", ack.Dst, ack.Session)
+	}
+	// Well inside the 2 s the wait would otherwise run.
+	if err := callReturns(t, done, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	evs := eventsThrough(t, w, EventDisconnected, time.Second)
+	if last := evs[len(evs)-1]; !wire.SameCall(last.Peer, "N0CALL") {
+		t.Errorf("the host was told %q disconnected, want N0CALL", last.Peer)
+	}
+	for _, ev := range eventsSoFar(w) {
+		if ev.Kind == EventDisconnected {
+			t.Errorf("the session was closed twice: %+v", ev)
+		}
+	}
+	if s, id, last := w.sess.State(), w.sess.SessionID(), lastIDOf(w.sess); s != StateListening || id != 0 || last != 0x11 {
+		t.Errorf("after the teardown: %s, session %#x, last closed %#x; want listening, none, 0x11", s, id, last)
+	}
+}
+
+// Only a DISC for the session being closed ends the wait. One citing anything
+// else is handled as it always was — here, ignored — and the station is still
+// closing its session when the next frame arrives.
+func TestADiscForAnotherSessionDoesNotEndTheWait(t *testing.T) {
+	ea, eb, _ := newPair()
+	w := newStation(t, "W1AW", ea, true)
+	hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
+	w.await(t, EventConnected, 2*time.Second)
+	sentSince(eb.inbox)
+
+	done := make(chan error, 1)
+	go func() { done <- w.sess.Disconnect() }()
+	readFrame(t, eb.inbox, wire.TypeDisc)
+
+	hear(t, ea, &wire.Frame{Type: wire.TypeDisc, Src: "N0CALL", Dst: "W1AW", Session: 0x99})
+	// Heard after it, so answered after it: busy if the teardown is still
+	// under way, accepted if that DISC wrongly ended it.
+	hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "K9XYZ", Dst: "W1AW", Session: 0x33})
+	if a := readFrame(t, eb.inbox, wire.TypeConnAck); a.Reason != wire.ReasonBusy {
+		t.Errorf("a caller after a DISC for session 0x99 was answered %v; the teardown of 0x11 had ended", a.Reason)
+	}
+	hear(t, ea, &wire.Frame{Type: wire.TypeDiscAck, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
+	if err := callReturns(t, done, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range sentSince(eb.inbox) {
+		if f.Type == wire.TypeDiscAck {
+			t.Errorf("a DISC for a session this station never held was answered: %+v", f)
+		}
+	}
+}
+
+// discCrossing holds the first DISC each of two stations sends until both have
+// sent one, then puts both on the air: two hosts hanging up at the same moment,
+// each station already waiting for its DISCACK when the other's DISC arrives.
+type discCrossing struct {
+	mu   sync.Mutex
+	held []func()
+	done bool
+}
+
+type crossingEndpoint struct {
+	*endpoint
+	x *discCrossing
+}
+
+func (c *crossingEndpoint) Send(ctx context.Context, frame []byte) error {
+	if f, err := wire.Decode(frame); err == nil && f.Type == wire.TypeDisc {
+		c.x.mu.Lock()
+		if !c.x.done {
+			cp, ep := append([]byte(nil), frame...), c.endpoint
+			c.x.held = append(c.x.held, func() { _ = ep.Send(ctx, cp) })
+			var release []func()
+			if len(c.x.held) == 2 {
+				release, c.x.held, c.x.done = c.x.held, nil, true
+			}
+			c.x.mu.Unlock()
+			for _, r := range release {
+				r()
+			}
+			return nil
+		}
+		c.x.mu.Unlock()
+	}
+	return c.endpoint.Send(ctx, frame)
+}
+
+// The whole case: both ends disconnect at once, and both are done at once.
+func TestTwoStationsDisconnectingAtOnceBothFinishAtOnce(t *testing.T) {
+	ea, eb, _ := newPair()
+	x := &discCrossing{}
+	a := newStation(t, "N0CALL", &crossingEndpoint{ea, x}, false)
+	b := newStation(t, "W1AW", &crossingEndpoint{eb, x}, true)
+	if err := a.sess.Connect("W1AW"); err != nil {
+		t.Fatal(err)
+	}
+	b.await(t, EventConnected, 2*time.Second)
+	sess := a.sess.SessionID()
+	eventsSoFar(a)
+	eventsSoFar(b)
+
+	aDone, bDone := make(chan error, 1), make(chan error, 1)
+	go func() { aDone <- a.sess.Disconnect() }()
+	go func() { bDone <- b.sess.Disconnect() }()
+	for _, st := range []struct {
+		name string
+		s    *station
+		done chan error
+		peer string
+	}{{"N0CALL", a, aDone, "W1AW"}, {"W1AW", b, bDone, "N0CALL"}} {
+		if err := callReturns(t, st.done, time.Second); err != nil {
+			t.Fatalf("%s: %v", st.name, err)
+		}
+		ev := eventsThrough(t, st.s, EventDisconnected, time.Second)
+		if last := ev[len(ev)-1]; !wire.SameCall(last.Peer, st.peer) {
+			t.Errorf("%s told its host %q disconnected, want %s", st.name, last.Peer, st.peer)
+		}
+		if id, last := st.s.sess.SessionID(), lastIDOf(st.s.sess); id != 0 || last != sess {
+			t.Errorf("%s holds session %#x and last closed %#x, want none and %#x", st.name, id, last, sess)
 		}
 	}
 }

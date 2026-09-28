@@ -2909,10 +2909,23 @@ or not the DISCACK arrived**. A link that cannot be torn down cleanly
 must still be torn down, or the station is stuck forever. Queued data
 is drained before the DISC by the natural ordering of requests.
 
+Both ends may start a teardown at once, each DISC crossing the other. A
+DISC citing the session being closed that arrives during the wait is the
+peer closing the same session: it ends the wait as a DISCACK would, and
+it is answered with a DISCACK, as below. The session is then dropped
+once, and the reason surfaced to the host is that DISC's. A DISC citing
+any other session is handled as below, and the wait goes on.
+
+> **Why:** the reference once answered a DISC only while connected, so two
+> stations whose hosts hung up together each ignored the other's DISC and
+> sat out the whole wait, refusing every caller meanwhile (§30.4.3).
+
 A station receiving DISC addressed to it:
 
 - **citing its current session:** reply DISCACK (reason `normal`),
-  drop the session, and surface the DISC's reason code to the host;
+  drop the session, and surface the DISC's reason code to the host —
+  also while it is itself waiting for a DISCACK for that session
+  (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
   and change nothing. Implementations MUST retain the last-closed

@@ -43,7 +43,7 @@ func callReturns(t *testing.T, done <-chan error, within time.Duration) error {
 	case err := <-done:
 		return err
 	case <-time.After(within):
-		t.Fatalf("the call had not returned after %v", within)
+		t.Fatalf("the request had not returned after %v", within)
 		return nil
 	}
 }

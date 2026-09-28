@@ -1097,14 +1097,43 @@ func (s *Session) disconnect(ctx context.Context) error {
 		return nil
 	}
 	peer := s.Peer()
+	s.mu.Lock()
+	closing := s.sessID
+	s.mu.Unlock()
 	s.setState(StateDisconnecting, peer)
 	// Best effort: ask, wait briefly, then drop the session regardless. A link
 	// that cannot be torn down cleanly must still be torn down, or the station
 	// is stuck forever.
 	_ = s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil)
-	_, _ = s.await(ctx, wire.TypeDiscAck, 2*time.Second)
+	reason := wire.ReasonNormal
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f, err := s.awaitAny(ctx, time.Until(deadline), wire.TypeDiscAck, wire.TypeDisc)
+		if err != nil || f.Type == wire.TypeDiscAck {
+			break
+		}
+		if f.Session != closing {
+			// Not about this session — a repeat for the one closed before
+			// it, say. Handled as it would be at any other time, and the
+			// wait goes on.
+			s.dispatch(ctx, f)
+			continue
+		}
+		// The peer is closing this same session: its host hung up as ours
+		// did, and its DISC crossed ours. That is the answer this wait is
+		// for — the peer has closed its side and nothing else is coming —
+		// and it is owed a DISCACK like any DISC citing the session. Both
+		// used to be ignored, because only a connected station answered a
+		// DISC, and each end sat out its whole wait. Answered here and not
+		// in dispatch, which would close the session a second time on top
+		// of the close below: a second event for the host, and the
+		// closed session's identifier overwritten with 0.
+		_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+		reason = f.Reason
+		break
+	}
 	_ = s.identify(ctx) // identify at the end of the exchange
-	s.finishSession(peer, wire.ReasonNormal)
+	s.finishSession(peer, reason)
 	return nil
 }
 
