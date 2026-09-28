@@ -1932,6 +1932,33 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 
+		// Where the answer goes, settled before anything is answered: a call
+		// that arrived by a route is answered along the same route, reversed,
+		// whatever the answer is. The caller's path names the hops out; the
+		// answer has to name them back, or the CONNACK goes out addressed to a
+		// station that no relay will carry it to and the caller times out
+		// having been heard perfectly.
+		var back wire.Path
+		if p, ok, err := wire.PathOf(f); err != nil {
+			// No route to turn around, so the refusal goes direct: the best
+			// this station can do for a caller whose frame it cannot read.
+			s.log.Info("refused connect: malformed path", "from", f.Src, "err", err)
+			_ = s.answerCall(ctx, f, wire.Path{}, wire.ReasonProtocolError)
+			return
+		} else if ok {
+			if !p.Delivered() {
+				// Heard straight from the caller, before the relay has
+				// repeated it: the frame still has hops to make, so it has not
+				// yet arrived here as a call. Neither answered nor refused —
+				// the relay's copy is, once, by the route. Refusals used to go
+				// out for both copies, the first keyed into the relay's repeat.
+				s.log.Info("ignoring a call still in transit",
+					"from", f.Src, "to", f.Dst, "next_hop", p.NextHop())
+				return
+			}
+			back = reversePath(p)
+		}
+
 		if state == StateDisconnecting {
 			// Tearing a session down is still being in it, and nobody is let in
 			// before it ends — a third station, and the peer too, whichever
@@ -1950,9 +1977,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// answered instead.
 			s.log.Info("refused connect: busy closing a session",
 				"from", f.Src, "closing", s.Peer())
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
-			})
+			_ = s.answerCall(ctx, f, back, wire.ReasonBusy)
 			return
 		}
 
@@ -1967,11 +1992,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// missed: the preamble arrived while its radio was still
 				// coming back to receive. Hold carrier longer first.
 				heard := time.Now()
-				_, routed, _ := wire.PathOf(f)
-				s.repeatedCall(routed)
-				if s.atTheCallingRung(func() error {
-					return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil)
-				}) == nil {
+				s.repeatedCall(len(back.Hops) > 0)
+				if s.answerCall(ctx, f, back, wire.ReasonNormal) == nil {
 					s.replied(heard)
 				}
 				return
@@ -2005,14 +2027,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// station and an absent one are indistinguishable from
 				// silence, and the caller would otherwise spend its whole
 				// retry budget finding out.
-				// At the calling rung, exactly as the acceptance below is: a caller
-				// who has never heard us has no session to adapt with, and a refusal
-				// it cannot demodulate is indistinguishable from the silence the
-				// protocol forbids -- it burns its whole retry budget on a station
-				// that did answer. Every CONNACK answering a CONNECT goes out here.
-				_ = s.atTheCallingRung(func() error {
-					return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
-				})
+				_ = s.answerCall(ctx, f, back, wire.ReasonBusy)
 				return
 			}
 		}
@@ -2024,9 +2039,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if state == StateConnecting && !wire.SameCall(f.Src, s.Peer()) {
 			s.log.Info("refused connect: busy with a call of our own",
 				"from", f.Src, "calling", s.Peer())
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonBusy, nil)
-			})
+			_ = s.answerCall(ctx, f, back, wire.ReasonBusy)
 			return
 		}
 		// Two stations calling each other in the same moment. Both are in
@@ -2061,9 +2074,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// absent one are otherwise indistinguishable, and the caller burns
 			// its whole retry budget finding out.
 			s.log.Info("refused connect: not listening (start with -listen or send LISTEN ON)", "from", f.Src)
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonNotAccepting, nil)
-			})
+			_ = s.answerCall(ctx, f, back, wire.ReasonNotAccepting)
 			return
 		}
 
@@ -2075,9 +2086,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// peer-gone backstop keys on exactly that distinction.
 		if f.Session == 0 {
 			s.log.Info("refused connect: session identifier zero is reserved", "from", f.Src)
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
-			})
+			_ = s.answerCall(ctx, f, back, wire.ReasonProtocolError)
 			return
 		}
 		// The critical/optional split is only worth having if somebody
@@ -2091,34 +2100,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if unknown := f.UnknownCriticalExtensions(criticalExtensionsImplemented); len(unknown) > 0 {
 			s.log.Info("refused connect: critical extension this build does not implement",
 				"from", f.Src, "types", unknown)
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonUnsupportedCritical, nil)
-			})
+			_ = s.answerCall(ctx, f, back, wire.ReasonUnsupportedCritical)
 			return
-		}
-
-		// A call that arrived by a route is answered along the same route,
-		// reversed. The caller's path names the hops out; the answer has to
-		// name them back, or the CONNACK goes out addressed to a station that
-		// no relay will carry it to and the caller times out having been
-		// heard perfectly.
-		var reply wire.Path
-		if p, ok, err := wire.PathOf(f); err != nil {
-			s.log.Info("refused connect: malformed path", "from", f.Src, "err", err)
-			_ = s.atTheCallingRung(func() error {
-				return s.sendFrame(ctx, wire.TypeConnAck, f.Src, wire.ReasonProtocolError, nil)
-			})
-			return
-		} else if ok {
-			if !p.Delivered() {
-				// This station is not the destination: the frame still has
-				// hops to make. Answering would steal a call meant for
-				// somebody else.
-				s.log.Info("ignoring a call still in transit",
-					"from", f.Src, "to", f.Dst, "next_hop", p.NextHop())
-				return
-			}
-			reply = reversePath(p)
 		}
 
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
@@ -2129,7 +2112,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called
-		s.path = reply
+		s.path = back
 		s.mu.Unlock()
 		s.beginLead(f.Src)
 		heard := time.Now()
@@ -2239,6 +2222,35 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			}
 		}
 	}
+}
+
+// answerCall transmits the CONNACK answering the CONNECT f when the answer is
+// not the acceptance: a refusal, or a repeated call answered again. Every such
+// CONNACK goes out here, and the acceptance itself follows the same two rules.
+//
+// Back along the route the call came by, which dispatch has already turned
+// around — not the route of this station's own session or call, which is what
+// sendFrame would stamp. Every refusal used to go that way: direct when this
+// station had no route of its own, so a caller that came through a relay never
+// heard it and spent its whole retry budget on a station that had answered;
+// along this station's route when it had one, so that route's relay repeated a
+// CONNACK meant for somebody else. The session field is still the current one,
+// as §30.4.2 describes: a refusal cites whatever the refuser holds, 0 when it
+// holds nothing, and a re-answer the session it confirms.
+//
+// At the calling rung, exactly as the acceptance is: a caller who has never
+// heard us has no session to adapt with, and a refusal it cannot demodulate is
+// indistinguishable from the silence the protocol forbids -- it burns its whole
+// retry budget on a station that did answer.
+func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
+	s.mu.Lock()
+	sess := s.sessID
+	s.mu.Unlock()
+	raw, err := s.frameBytesOn(sess, back, wire.TypeConnAck, f.Src, reason, nil)
+	if err != nil {
+		return err
+	}
+	return s.atTheCallingRung(func() error { return s.tx.Send(ctx, raw) })
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {

@@ -826,8 +826,9 @@ the sender.
 whose `Origin` names itself: that is its own transmission returned off a relay.
 A station MUST NOT act on a routed frame that has not completed its route
 (`Next < HopCount`) even when it can hear the frame and is its destination —
-exactly as §30.4 requires for a CONNECT still in transit. Only the station
-named at `Next` acts on such a frame, by relaying it.
+exactly as §30.4.3 requires for a CONNECT still in transit, which is neither
+answered nor refused. Only the station named at `Next` acts on such a frame, by
+relaying it.
 
 **Why critical.** An advisory route would let a station that does not
 implement relaying receive a relayed frame and deliver it as though it had
@@ -867,7 +868,9 @@ payload belongs to a third party.
 
 **Direction.** A route is directional. A station answering a call that arrived
 by a route replies along the reverse of it: `A -> D1 -> D2 -> B` is answered
-`B -> D2 -> D1 -> A`.
+`B -> D2 -> D1 -> A`. That holds for a refusal as much as an acceptance, and
+whatever route the answering station's own session or call is using
+(§30.4.3).
 
 ---
 
@@ -2268,6 +2271,31 @@ answer it or refuse it; it MUST NOT stay silent by policy.
 > indistinguishable from silence, and the caller spends its whole retry
 > budget finding out. One frame with a reason code answers the
 > question at once.
+
+**A routed call is answered once, and by its route.** A CONNECT carrying a
+route (ExtPath, §10.10.4) is dealt with before everything below:
+
+- A route that cannot be decoded is refused with CONNACK reason
+  `protocol error` (0x08), sent direct: there is no route to turn around.
+- A route not yet complete (`Next` < `HopCount`) means the CONNECT is still in
+  transit: this station has heard it before the relay repeated it. It MUST be
+  neither answered nor refused. The relay's copy, delivered, is the call, and
+  it is answered once, like any other.
+
+Every CONNACK answering a CONNECT, whether it accepts, answers again or
+refuses, MUST go back along the route the CONNECT came by, reversed
+(§10.10.4, *Direction*), or direct when the CONNECT came direct, and never
+along a route of the answering station's own session or call. Its Session
+field is as §30.4.2 describes.
+
+> **Why:** a refusal is for the caller, and a caller that came through a relay
+> hears only what the relay brings back. The reference once stamped every
+> refusal with its own current route: none when it was idle or in a direct
+> session, so a routed caller never heard the refusal and spent its whole retry
+> budget on a station that had answered; its own session's or call's route
+> otherwise, so that route's relay repeated a CONNACK meant for somebody else.
+> It also refused both copies of a routed CONNECT it could hear directly as
+> well as through the relay, the first keyed into the relay's repeat.
 
 **Crossed calls are resolved first.** If this station is itself calling out —
 it has sent a CONNECT and is awaiting the CONNACK — and the arriving CONNECT is
