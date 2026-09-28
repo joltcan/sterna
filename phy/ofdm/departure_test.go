@@ -121,7 +121,7 @@ func wantInOrderAndPrompt(t *testing.T, what string, rx *Rx, want, got [][]byte,
 // lost at all ten alignments.
 func TestTheFirstKeyupHeardOverHissIsDecoded(t *testing.T) {
 	w, want, frames := idAndConnect(t)
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 1)))
 		air, ends := quietedKeyup(rng, frames, -30, -61, -52, -92, 430, 230)
 		rx, got, at := hearFirstKeyup(t, w, rng, -30, air, a*480)
@@ -137,7 +137,7 @@ func TestTheFirstKeyupHeardOverHissIsDecoded(t *testing.T) {
 // the floor goes on learning from departures (see departureRatio).
 func TestAKeyupModulatedAtTheHissLevelIsStillDecoded(t *testing.T) {
 	w, want, frames := idAndConnect(t)
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 11)))
 		air, ends := quietedKeyup(rng, frames, -36, -55, -36, -88, 500, 200)
 		rx, got, at := hearFirstKeyup(t, w, rng, -36, air, a*480)
@@ -154,7 +154,7 @@ func TestAKeyupModulatedAtTheHissLevelIsStillDecoded(t *testing.T) {
 // and the CONNECT at one of ten.
 func TestAFrameBetweenTheBandAndTheThresholdIsDecoded(t *testing.T) {
 	w, want, frames := idAndConnect(t)
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 1)))
 		air, ends := quietedKeyup(rng, frames, -30, -60, -36, -91, 200, 200)
 		rx, got, at := hearFirstKeyup(t, w, rng, -30, air, a*480)
@@ -173,7 +173,7 @@ func TestARadioThatDoesNotMuteKeepsHearingKeyups(t *testing.T) {
 	w, _, frames := idAndConnect(t)
 	const chunk = 4800
 	ms := func(n int) int { return n * sampleRate / 1000 }
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 31)))
 		air := levelAt(rng, 3*sampleRate+a*480, -30)
 		var ends []int
@@ -221,7 +221,7 @@ func TestASquelchClosedMidRunIsFollowed(t *testing.T) {
 	const chunk = 4800
 	ms := func(n int) int { return n * sampleRate / 1000 }
 	for _, after := range []int{300, 1000, 2000} {
-		for a := 0; a < 10; a++ {
+		for a := 0; a < sweep(10); a++ {
 			rng := rand.New(rand.NewSource(int64(1000*a + 7)))
 			air := levelAt(rng, 3*sampleRate+a*480, -30)
 			air = append(air, levelAt(rng, ms(after), -92)...) // the squelch closes
@@ -273,7 +273,7 @@ func TestAKeyupAfterTheSquelchClosedOntoZerosIsDecoded(t *testing.T) {
 	w, _, frames := idAndConnect(t)
 	const chunk = 4800
 	ms := func(n int) int { return n * sampleRate / 1000 }
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 41)))
 		air := levelAt(rng, 3*sampleRate+a*480, -30)
 		air = append(air, make([]int16, ms(1000))...) // the squelch closes
@@ -321,7 +321,7 @@ func TestKeyupsAfterAMuteUnderTheMeasurableFloorAreDecoded(t *testing.T) {
 	w, _, frames := idAndConnect(t)
 	const chunk = 4800
 	ms := func(n int) int { return n * sampleRate / 1000 }
-	for a := 0; a < 10; a++ {
+	for a := 0; a < sweep(10); a++ {
 		rng := rand.New(rand.NewSource(int64(a + 51)))
 		air := levelAt(rng, 3*sampleRate+a*480, -30)
 		var ends []int
@@ -390,7 +390,7 @@ func TestTheFirstKeyupOverHissOnAir(t *testing.T) {
 		if len(pcm) != 46*4800 {
 			t.Fatalf("%s holds %d samples, want %d", c.path, len(pcm), 46*4800)
 		}
-		for _, shift := range []int{0, 1200, 2400, 3600} {
+		for _, shift := range []int{0, 1200, 2400, 3600}[:sweep(4)] {
 			rx := w.NewRx()
 			delivered := map[string]float64{}
 			for i := 0; i < len(pcm); {

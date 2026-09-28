@@ -146,7 +146,9 @@ func TestBenchCaptureDecodes(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Skip("bench capture not present; see debug/README.md")
 	}
-	if testing.Short() {
+	// The bar is a count over the whole sample, so -race skips this rather
+	// than thinning it; see sweep.
+	if testing.Short() || raceEnabled {
 		t.Skip("238 s of audio through the demodulator")
 	}
 	samples, err := readWAVForTest(path)
@@ -221,7 +223,9 @@ func TestMacBookCaptureDecodes(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Skip("capture not present; see debug/README.md")
 	}
-	if testing.Short() {
+	// The bar is a count over the whole sample, so -race skips this rather
+	// than thinning it; see sweep.
+	if testing.Short() || raceEnabled {
 		t.Skip("233 s of audio through the demodulator")
 	}
 	samples, err := readWAVForTest(path)

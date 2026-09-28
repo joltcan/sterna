@@ -37,7 +37,7 @@ func TestShortBurstsSurviveTheModelledCable(t *testing.T) {
 	// 13 bytes is exactly what an acknowledgement carries, and it is the size
 	// that goes missing on air.
 	const ackBytes = 13
-	const trials = 20
+	trials := sweep(20)
 
 	for _, mode := range []string{"BPSK-1/2", "QPSK-1/2"} {
 		w, err := NewWaveform(mode)

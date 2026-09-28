@@ -34,7 +34,9 @@ import (
 // of the finding: it says the residual loss cannot be fixed by rate control,
 // and tells anyone re-measuring what to expect.
 func TestASampleExcisionCostsEveryModeEqually(t *testing.T) {
-	if testing.Short() {
+	// The bar is a count over the whole sample, so -race skips this rather
+	// than thinning it; see sweep.
+	if testing.Short() || raceEnabled {
 		t.Skip("modulates and demodulates five modes at six positions each")
 	}
 	// Chosen to span the ladder: the most robust mode carries 1 bit per
@@ -106,7 +108,9 @@ func TestASampleExcisionCostsEveryModeEqually(t *testing.T) {
 // finding usable: `sterna eval` can measure the loss rather than a person
 // splicing samples by hand.
 func TestTheChannelExcisionKnobLosesFrames(t *testing.T) {
-	if testing.Short() {
+	// The bar is a count over the whole sample, so -race skips this rather
+	// than thinning it; see sweep.
+	if testing.Short() || raceEnabled {
 		t.Skip("modulates and demodulates thirty bursts")
 	}
 	w, err := NewWaveform("QAM16-3/4")

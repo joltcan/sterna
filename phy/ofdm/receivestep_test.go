@@ -41,7 +41,7 @@ func TestAFrameJustBehindTheReceiveStepIsFoundAtEveryAlignment(t *testing.T) {
 	// SHA-256 of the 288 bytes the far station sent, as the whole-recording
 	// decode delivers them.
 	const want = "567ef149e012403be03e224f541c8c8c3689457d679eb1882204dfafb9d7fb34"
-	for off := 0; off < 4800; off += 480 {
+	for off := 0; off < sweep(10)*480; off += 480 {
 		got := feed(w.NewRx(), pcm[off:], 4800)
 		if len(got) != 1 {
 			t.Errorf("chunk boundaries shifted by %d samples: delivered %d frames, want the one data frame", off, len(got))
@@ -87,7 +87,7 @@ func TestAFrameJustBehindASyntheticReceiveStepIsFoundAtEveryAlignment(t *testing
 			}
 			air = append(air, int16(math.Round(v)))
 		}
-		for off := 0; off < 4800; off += 480 {
+		for off := 0; off < sweep(10)*480; off += 480 {
 			got := feed(w.NewRx(), air[off:], 4800)
 			if len(got) != 1 || !bytes.Equal(got[0], want) {
 				t.Errorf("frame %d ms behind the step, chunk boundaries shifted by %d samples: delivered %d frames, want the one sent", gapMs, off, len(got))

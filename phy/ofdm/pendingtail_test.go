@@ -35,9 +35,10 @@ func TestAFrameReadOneSymbolEarlyIsRetriedNotSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	const chunk = 4800
+	placements := sweep(2 * chunk / 96)
 	lost := 0
 	var lostAt []int
-	for off := 0; off < 2*chunk; off += 96 {
+	for off := 0; off < placements*96; off += 96 {
 		rng := rand.New(rand.NewSource(int64(off) + 1))
 		noise := func(n, span int) []int16 {
 			out := make([]int16, n)
@@ -78,7 +79,7 @@ func TestAFrameReadOneSymbolEarlyIsRetriedNotSkipped(t *testing.T) {
 		}
 	}
 	if lost > 0 {
-		t.Fatalf("%d of %d placements lost or delayed the frame (offsets %v): a scan that read its header a symbol early moved past it", lost, 2*chunk/96, lostAt)
+		t.Fatalf("%d of %d placements lost or delayed the frame (offsets %v): a scan that read its header a symbol early moved past it", lost, placements, lostAt)
 	}
 }
 

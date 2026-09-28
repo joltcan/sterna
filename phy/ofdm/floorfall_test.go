@@ -90,7 +90,7 @@ func TestAReplyAfterOurOwnTransmissionIsGatedThoughTheFloorCameFromHiss(t *testi
 		{"as recorded", 420, 100, 100},
 		{"a prompter reply", 0, 20, 500},
 	} {
-		for a := 0; a < 10; a++ {
+		for a := 0; a < sweep(10); a++ {
 			what := fmt.Sprintf("%s, chunk grid moved %d samples", shape.name, a*480)
 			rng := rand.New(rand.NewSource(int64(a + 1)))
 			rx := w.NewRx()

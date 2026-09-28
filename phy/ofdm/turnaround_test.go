@@ -37,7 +37,7 @@ func TestReplyDecodesAtEveryTurnaroundDelay(t *testing.T) {
 	// The reply lands somewhere in this range in practice: the far end needs a
 	// quiet tail to finish decoding, then keys and waits out its TXDelay.
 	delays := []int{50, 100, 150, 200, 300, 400, 500, 700, 1000}
-	const trials = 10
+	trials := sweep(10)
 
 	var worst struct {
 		delay, decoded int

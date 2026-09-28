@@ -224,7 +224,8 @@ func TestAFrameTheClockMovesOffItsStatedEndIsWaitedFor(t *testing.T) {
 					c.ppm, len(got), minLead)
 			}
 			grid := c.every * chunk
-			for e := c.lo; e <= c.hi; e += c.step {
+			for k := 0; k < sweep((c.hi-c.lo)/c.step+1); k++ {
+				e := c.lo + k*c.step
 				lead := minLead + (grid-(minLead+stated+e)%grid)%grid
 				got, deliveredAt, _ := run(lead)
 				if len(got) != 1 || !bytes.Equal(got[0], want) || deliveredAt > lead+frameEnd+2*chunk {

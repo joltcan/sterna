@@ -23,8 +23,9 @@ import (
 // frames per key-up, gaps from 250 ms down to none at all, through a
 // narrow-FM channel at 20 dB, at three modes spanning the ladder.
 func TestFramesInOneKeyUpNeedAlmostNoGap(t *testing.T) {
+	gaps := []int{250, 200, 150, 100, 50, 22, 0}
 	for _, mode := range []string{"QPSK-1/2", "QAM16-3/4", "QAM64-1/2"} {
-		for _, gapMs := range []int{250, 200, 150, 100, 50, 22, 0} {
+		for _, gapMs := range gaps[:sweep(len(gaps))] {
 			w, err := NewWaveformProfile(mode, AnyRadio)
 			if err != nil {
 				t.Fatal(err)

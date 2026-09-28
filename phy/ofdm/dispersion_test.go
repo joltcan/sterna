@@ -109,8 +109,8 @@ func TestTheOnAirDispersionIsReproducedAndSurvived(t *testing.T) {
 		}
 		for _, d := range []float64{0, 20, 30, 60} {
 			ok := 0
-			const runs = 10
-			for seed := int64(0); seed < runs; seed++ {
+			runs := sweep(10)
+			for seed := int64(0); seed < int64(runs); seed++ {
 				var stream []int16
 				stream = append(stream, make([]int16, sampleRate/2)...)
 				stream = append(stream, burst...)
