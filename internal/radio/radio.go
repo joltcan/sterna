@@ -301,7 +301,12 @@ type Radio struct {
 	// time nearly every sample lands between frames and reports the noise
 	// floor. Reading that as "the signal" understates it by tens of dB. A
 	// peak hold is what every level meter does, and for the same reason.
-	peak      atomic.Uint64 // float64 bits
+	peak atomic.Uint64 // float64 bits
+	// meter is what the hold is fed from: a chunk's loudest level with a
+	// switching click taken out (see peakMeter). Owned by the capture
+	// goroutine, like the demodulator; nil for a receiver without a profile,
+	// whose own Level feeds the hold instead.
+	meter     *peakMeter
 	resetWant atomic.Bool
 
 	// echo is the exact bytes of the most recent transmission, kept so this
@@ -394,6 +399,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		captureBacklog: echoWindowSeconds * time.Second,
 		lead:           cfg.TXDelay,
 	}
+	r.meter = newPeakMeter(r.rx)
 	if cfg.BusyThreshold > 0 {
 		r.sq.override(cfg.BusyThreshold)
 	}
@@ -568,7 +574,11 @@ func (r *Radio) Start(ctx context.Context) error {
 			}
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
-			r.observePeak(lvl)
+			if r.meter != nil {
+				r.observePeak(r.meter.held(chunk))
+			} else {
+				r.observePeak(lvl)
+			}
 			// Only sampled while not transmitting, so our own signal never
 			// raises the floor the squelch is trying to learn.
 			band := r.band.power(chunk)
@@ -774,7 +784,8 @@ func (r *Radio) Level() float64 { return math.Float64frombits(r.level.Load()) }
 
 // PeakLevel returns the loudest level heard since the last call and starts a
 // fresh measurement. This is the number to set receive gain by: it is the one
-// that saw the signal rather than the gaps between transmissions.
+// that saw the signal rather than the gaps between transmissions, or the
+// switching clicks at their edges (see peakMeter).
 func (r *Radio) PeakLevel() float64 { return math.Float64frombits(r.peak.Swap(0)) }
 
 // peekPeak reads the peak hold without resetting it, which PeakLevel cannot

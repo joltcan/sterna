@@ -55,7 +55,8 @@ const (
 	// staleness discipline exists to remove.
 	flagStale uint8 = 1 << 4
 	// flagHeadroom: one octet stating how far the measuring station's own
-	// converter stayed below full scale. Optional because a station may not
+	// converter stayed below full scale — the level it held, not a switching
+	// click (see the radio's peakMeter). Optional because a station may not
 	// know it, and because every build before this one did not send it — a
 	// receiver that does not set the bit is not broken, it is older.
 	flagHeadroom uint8 = 1 << 5
