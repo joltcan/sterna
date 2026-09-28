@@ -980,6 +980,18 @@ const floorDeafAfter = 50
 // holds the idle floor while any departure is in the window and is the floor
 // otherwise; see followIdle.
 //
+// That regime looks like waste and is load-bearing. After our own keyup the
+// floor sits on the radio's switchover silence, the hiss becomes one pending
+// region, and the scan examines everything: up to a minute of buffered hiss,
+// and 2.6 to 2.8 times the CPU of a gate that closes on the hiss, replayed
+// over 42 captures of 21 two-station runs on 2026-09-28. It is also the only
+// thing that finds a reply whose frames sit at the hiss level and whose
+// carrier's lead was hidden behind our own transmission. Keeping the floor on
+// the hiss instead, with the departures and the chain's silence kept out of
+// it, lost 120 of this regime's deliveries in that replay, nearly all of them
+// on alder, where the far station's frames arrive at its hiss level. See
+// TestFramesAtTheHissLevelAfterOurOwnKeyupAreDecoded.
+//
 // A closed squelch is left alone. The band exists only while the floor is
 // above the chain's silence, and a floor learned from a closed squelch — the
 // radio's own noise, -91 dBFS on birch's closed-squelch recording — never
