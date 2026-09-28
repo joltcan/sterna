@@ -95,6 +95,12 @@ type Rx struct {
 	// allLoud counts consecutive trackFloor calls in which no block of the
 	// buffer was below the busy threshold; see floorDeafAfter.
 	allLoud int
+	// idleRef is the floor the channel idled at, held while a departure below
+	// it or the chain's own silence is in the window; see followIdle.
+	idleRef float64
+	// departing is set while a sustained departure is in progress; see
+	// departureRatio.
+	departing bool
 
 	// measurements from the most recent frame attempt
 	mer         []float64 // per-carrier MER in dB
@@ -661,7 +667,9 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// a CONNECT the capped floor delivered. It moves the floor onto the
 		// quieted carrier sooner, not under it as a mute does, and a frame
 		// 6 dB over that carrier then sits 2 dB over the threshold, where a
-		// fraction of a decibel of floor decides it.
+		// fraction of a decibel of floor decides it. That station is served
+		// by the gate instead, which treats the quieting itself as signal;
+		// see departureRatio.
 		if lim := r.floor / floorFallMax; obs < lim && !stale {
 			obs = lim
 		}
@@ -692,6 +700,113 @@ const floorFallMax = 4.0
 // five seconds — longer than any legitimate frame's leading edge, short
 // enough that a receiver on a newly noisy channel is not deaf for long.
 const floorDeafAfter = 50
+
+// The gate is symmetric: a block far BELOW the floor the channel idled at is
+// signal too.
+//
+// With the radio's squelch open an idle station hears hiss and learns its
+// floor from it. An FM carrier arriving does not add to the hiss, it quiets
+// it. On the air (2026-09-28, m2g, birch behind a Digirig) the hiss sat at
+// -30 dBFS after the receive highpass, the floor learned from it at -32.7,
+// and the caller's carrier quieted it to -61 with its ID and CONNECT at -52,
+// some twenty dB under the floor — gated as quiet. The floor falls onto the
+// carrier at only 6 dB a call, and the keyup had ended by the time it got
+// there: the live receiver and the decode of the whole recording both missed
+// it, and the call went through on the CONNECT retried five seconds later.
+// The same fall had cost the called station the caller's opening ID in all
+// seven m2g recordings of 2026-09-25/26, at every alignment of the decode.
+//
+// So a block departureRatio or more under the idle floor, and above the
+// chain's own silence (departureSilence), is on, as a block over the
+// threshold is. The hiss does not reach that line: over the 34 recordings of
+// 2026-09-25 to 28, not one block of idle hiss did, at either station. The
+// shallowest quieting measured is alder's: its carrier at -52 to -58 against a
+// floor of -39, 13 dB under the floor and 7 under the line.
+//
+// A departure that lasts a shortest frame's worth of blocks is a
+// transmission, and from then until the window holds no departure at all the
+// threshold drops to the chain's silence: everything the radio passes until
+// it mutes is signal. The band alone is not enough, because the modulation
+// over a quieted carrier can sit anywhere from the carrier up to the hiss —
+// on alder it arrives at -36, level with the hiss. With the band alone, a frame
+// between the band and the threshold lay outside every region while the
+// floor was still falling: on a synthetic keyup with the frames 6 dB under
+// the hiss after a 200 ms lead, the ID was lost at eight alignments of ten,
+// and at three the CONNECT, which the old gate delivered. The opening is held
+// rather than recounted on every window because a decoded frame is trimmed
+// away with the carrier in front of it, and what is left of the departure —
+// a 50 ms gap between frames — is shorter than the count that opened it: on
+// synthetic keyups over -45 dBFS hiss with the frames within 6 dB of it,
+// holding the gate open only while that count was met delivered the CONNECT
+// in 114 of 200, and holding it delivers 176. The radio's mute after the
+// carrier drops is silence, and ends the region as it always did.
+//
+// The floor itself learns exactly as before, departures included: it still
+// falls onto the carrier, and then onto the mute, and from there the station
+// is in the regime it always reached after its first transmission. What the
+// departure must not do is move the line it is measured from, so idleRef
+// holds the idle floor while any departure is in the window and is the floor
+// otherwise; see followIdle.
+//
+// A closed squelch is left alone. The band exists only while the floor is
+// above the chain's silence, and a floor learned from a closed squelch — the
+// radio's own noise, -91 dBFS on birch's closed-squelch recording — never
+// is, so there this gate is the old one to the bit. A squelch closed mid-run
+// is followed the same way: its silence is not a departure, the floor falls
+// onto it as it always did, and the band closes behind it. The one way a
+// closed squelch reaches the band is an interface that idles at exact
+// digital zero, which the floor cannot learn from, after a transmission long
+// enough (floorDeafAfter) to lift the floor onto its carrier. A model of the
+// 34 recordings built that way decoded the same at twelve alignments but for
+// one recording, where a frame the old gate delivered at only nine alignments
+// of twelve was lost at two of those, and six frames it lost were delivered.
+const departureRatio = 4.0
+
+// departureSilence is the level under which a block is the capture chain's
+// own silence rather than a quieted transmission, in the mean-square units of
+// pw: 20 dB over floorObsMin, -76 dBFS. Measured after the receive highpass,
+// the radios' receive mutes sit at -84 to -96 dBFS and birch's keyed floor at
+// -80 to -86, while the quieted carriers sit at -52 to -70 and the modulation
+// over them higher still. A station whose receive volume is so low that even
+// the carrier falls under this line is left where it was before.
+const departureSilence = 100 * floorObsMin
+
+// followIdle moves idleRef once trackFloor has moved the floor: it holds while
+// hold is set, and is the floor otherwise — or when the floor rises past it.
+//
+// nextBurst holds it while a departure is in the window, and also while any
+// block of the window is the chain's own silence (under departureSilence):
+// neither says anything about the channel the station idled on, and a floor
+// on its way down to either is not an idle floor. Three ways it bit while the
+// line followed the floor, each measured on synthetic keyups over -30 dBFS
+// hiss (see departure_test.go):
+//
+//   - A squelch closed onto the radio's own noise at -92: the floor walks
+//     down to it at 6 dB a call, and a keyup a second after the close found
+//     the line walked down with it, its carrier no departure and its frames
+//     under a threshold still above them — as the old gate lost them.
+//   - A squelch closed onto exact digital zeros, which are no measurement at
+//     all: the floor holds at the hiss, falls onto the first keyup's carrier,
+//     and a line that followed it there once the keyup had gone put the next
+//     carrier level with it, its frames 7 dB under the threshold.
+//   - A receive mute under floorObsMin (-100 dBFS) as each carrier drops:
+//     nothing takes the floor off the carrier, and 29 of the 40 frames that
+//     followed the first keyup were lost the same way, frames the old gate
+//     had delivered among them.
+func (r *Rx) followIdle(hold bool) {
+	if !hold || r.floor > r.idleRef {
+		r.idleRef = r.floor
+	}
+}
+
+// departureBand is the band of block powers that departs from the idle floor,
+// and whether it exists: only while the floor is learned and above the
+// chain's silence, and the idle floor far enough above that silence to leave
+// a band.
+func (r *Rx) departureBand() (lo, hi float64, ok bool) {
+	lo, hi = departureSilence, r.idleRef/departureRatio
+	return lo, hi, r.learned && r.floor >= lo && hi > lo
+}
 
 func medianOf(x []float64) float64 {
 	s := append([]float64(nil), x...)
@@ -811,7 +926,25 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	sort.Float64s(sorted)
 	floor := r.trackFloor(sorted)
 	thr := floor * burstThreshold
-	if mx := sorted[len(sorted)-1]; mx < thr {
+	// A departure below the idle floor is signal, and while a sustained one is
+	// in the window so is everything above the chain's own silence; see
+	// departureRatio.
+	dlo, dhi, ok := r.departureBand()
+	away := 0
+	if ok {
+		away = sort.SearchFloat64s(sorted, dhi) - sort.SearchFloat64s(sorted, dlo)
+	}
+	r.followIdle(away > 0 || sorted[0] < departureSilence)
+	switch {
+	case away*step >= r.prof.minBurstRun:
+		r.departing = true
+	case away == 0:
+		r.departing = false
+	}
+	if r.departing && dlo < thr {
+		thr = dlo
+	}
+	if mx := sorted[len(sorted)-1]; mx < thr && away == 0 {
 		// Nothing here stands above the noise — and quiet that has been
 		// scanned can be released. Every return on this page that concludes
 		// "no burst yet" must advance r.done past the quiet it scanned,
@@ -827,7 +960,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 
 	on := make([]bool, np)
 	for i := range pw {
-		on[i] = pw[i] >= thr
+		on[i] = pw[i] >= thr || away > 0 && pw[i] >= dlo && pw[i] < dhi
 	}
 	for i := 0; i < np; i++ {
 		if on[i] {
@@ -882,6 +1015,12 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			// the channel that actually exists. Nothing decodable is lost —
 			// the transmit path caps a transmission at 60 seconds, and a
 			// region this long has already failed to end for half again that.
+			//
+			// The same holds for a departure below the floor (see
+			// departureRatio): one that has not ended in ninety seconds is the
+			// channel too — a receive volume turned down under the hiss the
+			// reference remembers — so the reference goes with it.
+			r.idleRef = r.floor
 			r.releaseQuiet(np * step)
 			return 0, 0, false, false
 		}
