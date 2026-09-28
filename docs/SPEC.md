@@ -860,6 +860,29 @@ airtime; the cost of suppressing a retransmission is the session. Loop safety
 rests on `Next`, `HopCount`, `Origin` and the rule that a station never relays
 a frame it originated — not on suppression.
 
+A relay SHOULD repeat the frames it decodes from one incoming transmission in
+one transmission of its own, in the order it received them, and SHOULD
+assemble that transmission only once its carrier sense has found the channel
+clear, so it holds every frame the incoming transmission carried. Its own
+identification, when due (§30.7), SHOULD share that transmission and precede
+the repeats. Where a transmit-time limit will not let the identification and
+the repeats share one transmission, the identification SHOULD go alone, ahead
+of them, and the repeats together; only repeats that do not fit one
+transmission by themselves are split, in order. A carrier drop then falls
+before the first repeat rather than inside the group, ahead of its last frame —
+the one carrying the poll (§30.5.7), or the CONNACK a caller is waiting for.
+
+> **Why one transmission in, one out:** a relay that keyed each repeat on
+> its own split what the sender had kept together. A review of the reference
+> found its relay keying [ID] [ID] [CONNECT] and then [ID] [CONNACK] for
+> endpoints that had sent [ID, CONNECT] and [ID, CONNACK] each as one
+> transmission, which put the relayed CONNACK 0.5–0.6 s after a carrier drop:
+> inside the 0.86–0.93 s for which a measured radio stays deaf after any
+> incoming carrier drops (§30.7). The grouping is only as good as the relay's
+> carrier sense. Through an open squelch an FM carrier arrives as quieting,
+> not as added energy, and a relay whose carrier sense measures energy finds
+> the channel clear after the first frame it decodes and keys over the rest.
+
 **Obligations of a relaying station.** Repeating another station's traffic is
 a transmission by the relay, made under its operator's licence. Carrier sense,
 any transmit time limit, and station identification apply to it exactly as
@@ -2771,19 +2794,20 @@ Identification MUST be transmitted:
 - at the end of an orderly disconnect (§30.10.1).
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting CONNACK, a CQ — SHOULD share that frame's
-transmission and precede it, so the transmission ends on the frame the
-far station is waiting for.
+attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4) —
+SHOULD share that frame's transmission and precede it, so the
+transmission ends on the frame the far station is waiting for.
 
 Where the two cannot share a transmission — a station that cannot batch,
-a transmit-time limit with no room for both, or a routed session — the
-requirement is still the identification, not its placement, and the
-order SHOULD keep a carrier drop away from the awaited frame: a call
-and a CQ identify first; an answer sends the CONNACK first and
-identifies after it. A routed session is on this list because its relays
-repeat each frame as a transmission of their own (§10.10.4): sharing at
-the endpoint would only move the carrier drop to the relay, just ahead
-of the CONNACK.
+or a transmit-time limit with no room for both — the requirement is
+still the identification, not its placement, and the order SHOULD keep
+a carrier drop away from the awaited frame: a call and a CQ identify
+first; an answer sends the CONNACK first and identifies after it. A
+routed session shares as a direct one does: its relays repeat each
+incoming transmission as one of their own (§10.10.4), so the
+identification and its frame can stay together at every hop. A relay
+that repeats frame by frame puts the carrier drop back, just ahead of
+the frame the identification travelled with.
 
 > **Why one transmission, ID first:** measured on the air (2026-09-25,
 > four transfers between a slow-turnaround radio and a fast one), an

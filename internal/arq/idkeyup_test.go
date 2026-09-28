@@ -175,9 +175,11 @@ func (b *budgetKeyupEndpoint) MaxBatch(sizes []int) int { return 1 }
 // Where the ID and its frame cannot share a transmission they go as two, in
 // the order that keeps the carrier drop away from the frame the far station
 // waits for: a call identifies first, an answer after its CONNACK. A routed
-// session is one of those places — its relay repeats each frame as a keyup
-// of its own, so sharing at the endpoint would only put the relay's carrier
-// drop just ahead of the CONNACK.
+// session is no longer one of those places. Its relay used to repeat each
+// frame as a keyup of its own, so sharing at the endpoint only put the
+// relay's carrier drop just ahead of the CONNACK; now the relay repeats each
+// transmission whole (TestARoutedHandshakeCrossesTheRelayAsWholeTransmissions)
+// and a routed session shares as a direct one does.
 func TestWhereTheIDCannotShareATransmissionTheOrderProtectsTheAwaitedFrame(t *testing.T) {
 	type keyups = [][]wire.Type
 	id, connect, connack := wire.TypeID, wire.TypeConnect, wire.TypeConnAck
@@ -196,8 +198,8 @@ func TestWhereTheIDCannotShareATransmissionTheOrderProtectsTheAwaitedFrame(t *te
 		{"transmit limit fits one frame", func(t *testing.T, e *endpoint) Transceiver {
 			return &budgetKeyupEndpoint{newKeyupEndpoint(t, e)}
 		}, nil, keyups{{id}, {connect}}, keyups{{connack}, {id}}},
-		{"routed", func(t *testing.T, e *endpoint) Transceiver { return newKeyupEndpoint(t, e) },
-			[]string{"SM2DIGI"}, keyups{{id}, {connect}}, keyups{{connack}, {id}}},
+		{"routed, batching", func(t *testing.T, e *endpoint) Transceiver { return newKeyupEndpoint(t, e) },
+			[]string{"SM2DIGI"}, keyups{{id, connect}}, keyups{{id, connack}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := func(tx Transceiver) *keyupRecorder {

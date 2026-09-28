@@ -30,6 +30,9 @@ type airwaves struct {
 	// dropped counts what actually vanished, so a test can prove its loss
 	// happened rather than assume it.
 	dropped map[string]int
+	// keyed is who is transmitting right now, for the carrier sense of the
+	// batching port in relaykeyup_test.go. The plain airPort never sets it.
+	keyed map[string]bool
 }
 
 type airPort struct {

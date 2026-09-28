@@ -290,6 +290,20 @@ airtime, where suppressing a retransmission costs the session. A route this
 station cannot read is not repeated at all, because a relay that guesses at a
 route delivers a frame somewhere nobody chose.
 
+What the relay heard in one transmission it repeats in one, with its own
+identification at the front when due: it waits for carrier sense to clear and
+then repeats every frame it has decoded by then. Repeated a keyup per frame,
+the relayed CONNACK followed a carrier drop by 0.5–0.6 s, inside the
+0.86–0.93 s for which one bench radio stays deaf after any incoming carrier
+drop. **That grouping is only as good as carrier sense, and with the relay's
+squelch open it is not good:** an FM carrier arriving through an open squelch
+makes the audio quieter, not louder, so the relay finds the channel clear
+after the first frame it decodes and keys over the rest of the sender's
+transmission. Close the relay radio's squelch, as `docs/FIELD-TEST.md` step 11
+advises for every radio; a relay on a data port, which has no squelch to
+close, has this limit today. None of this has been tried on the air — it needs
+a third station.
+
 Every routed frame names the station that first sent it, so a station hearing
 its own traffic come back off a relay recognises it and does not act on it —
 session frames carry no callsign otherwise, and without that mark a station

@@ -27,8 +27,31 @@ import (
 // relayed is addressed to somebody else, which is exactly what makes it the
 // relay's business.
 func (s *Session) relay(ctx context.Context, f *wire.Frame) bool {
-	if !s.cfg.Digipeat {
+	r, mine := s.repeatOf(f)
+	if !mine {
 		return false
+	}
+	if r != nil {
+		s.transmitRepeats(ctx, *r)
+	}
+	return true
+}
+
+// repeat is one frame ready to go back on the air, and what the log line
+// reports about it once it has.
+type repeat struct {
+	raw       []byte
+	src, dst  string
+	typ       wire.Type
+	hop, hops int
+}
+
+// repeatOf decides whether f is this station's to carry. mine is false when
+// it is not, and the ordinary receive path should consider it; true with no
+// repeat when it was this station's to decide and nothing is to be sent.
+func (s *Session) repeatOf(f *wire.Frame) (r *repeat, mine bool) {
+	if !s.cfg.Digipeat {
+		return nil, false
 	}
 	p, ok, err := wire.PathOf(f)
 	if err != nil || !ok || p.Delivered() {
@@ -36,20 +59,19 @@ func (s *Session) relay(ctx context.Context, f *wire.Frame) bool {
 		// unreadable path is not repeated: a relay that guesses at a route is
 		// worse than one that stays quiet, because the frame it invents
 		// arrives somewhere nobody chose.
-		return false
+		return nil, false
 	}
 	if !s.answersTo(p.NextHop()) {
-		return false
+		return nil, false
 	}
 	// Never repeat this station's own transmission, whatever the route says.
 	// A path naming us twice is refused at encode, but a frame we sent that
 	// somehow names us next would otherwise loop against ourselves.
 	if wire.SameCall(f.Src, s.myCall()) {
 		s.log.Debug("not repeating our own frame", "dst", f.Dst)
-		return true
+		return nil, true
 	}
 
-	now := time.Now()
 	// There is deliberately NO duplicate suppression here. A relay is the two
 	// endpoints' only path and never learns whether its repeat arrived, so a
 	// frame it hears again is far more likely a retransmission it must carry
@@ -70,37 +92,189 @@ func (s *Session) relay(ctx context.Context, f *wire.Frame) bool {
 	out.Extensions = append([]wire.TLV(nil), f.Extensions...)
 	if err := wire.SetPath(&out, p.Advance()); err != nil {
 		s.log.Info("cannot advance the route; not repeating", "src", f.Src, "err", err)
-		return true
+		return nil, true
 	}
 	raw, err := out.Encode()
 	if err != nil {
 		s.log.Info("cannot re-encode a frame to repeat it", "src", f.Src, "err", err)
-		return true
+		return nil, true
 	}
+	return &repeat{raw: raw, src: f.Src, dst: f.Dst, typ: f.Type, hop: p.Next + 1, hops: len(p.Hops)}, true
+}
 
-	// Identification is due on the same schedule as for our own traffic: this
-	// station is about to transmit, and it does not matter whose payload it
-	// is carrying. Sent first so the identification cannot be the thing that
-	// gets dropped if the repeat fails.
-	s.mu.Lock()
-	due := now.Sub(s.lastIDAt) >= s.cfg.IDInterval
-	s.mu.Unlock()
-	if due {
-		if err := s.identify(ctx); err != nil {
-			s.log.Info("cannot identify; not repeating", "err", err)
-			return true
+// transmitRepeats puts first on the air in one transmission with every other
+// frame this station is named to carry that has been decoded by the time the
+// channel is clear, and with this station's identification at the front when
+// it is due.
+//
+// One transmission, because a carrier drop costs the far side more than the
+// airtime it saves. Repeated one keyup per frame, a relay split whatever the
+// sender had kept together: in an A-D-B chain the relay keyed [ID] [ID]
+// [CONNECT] [ID] [CONNACK] for endpoints that had sent [ID CONNECT] and
+// [ID CONNACK], so the relayed CONNACK began 0.5-0.6 s after the relayed ID's
+// carrier dropped — inside the 0.86-0.93 s for which one bench radio mutes its
+// receiver after any incoming carrier drop (2026-09-25).
+//
+// Assembled after carrier sense, because carrier sense is what says the
+// incoming transmission has ended. The relay decodes a frame while the rest of
+// the sender's keyup is still arriving, so waiting for the channel is waiting
+// for that rest, and whatever is on the receive channel by then came in it or
+// before it. The grouping is therefore exactly as good as carrier sense:
+// through an open squelch an FM carrier reads as quieting rather than
+// occupancy, and the relay keys after the first frame it decodes, as it did
+// frame by frame.
+//
+// The identification goes at the front, so the transmission ends on a frame
+// the far station is waiting for. Where a transmit-time limit will not let it
+// and the repeats share one transmission, it goes alone, ahead of them, and
+// the repeats stay together: the carrier drop a muting radio loses a frame to
+// then falls before the first repeat, not inside the group ahead of its last
+// frame, which carries the poll or is the CONNACK the caller is waiting for.
+// Filling the first transmission greedily would put the drop there. The ID is
+// looked at again on every keyup of a split, so one that outlasts the interval
+// still identifies, but never on two keyups running, so an interval shorter
+// than a keyup cannot fill every transmission with identification.
+//
+// Carrier sense and the transmit guard are the transceiver's, and apply
+// unchanged to a repeat. A failed transmission drops every repeat already
+// collected for it, as a failed Send dropped its one frame.
+func (s *Session) transmitRepeats(ctx context.Context, first repeat) {
+	queue := []repeat{first}
+	justIdentified := false
+	for len(queue) > 0 {
+		if err := ctx.Err(); err != nil {
+			s.log.Info("not repeating: stopping", "frames", len(queue), "err", err)
+			return
+		}
+		var (
+			built, identified bool
+			took              []repeat
+		)
+		build := func(time.Duration) ([][]byte, error) {
+			built = true
+			queue = append(queue, s.collectRepeats()...)
+			repeats := make([][]byte, len(queue))
+			for i, r := range queue {
+				repeats[i] = r.raw
+			}
+			identified = !justIdentified && s.idLapsed()
+			if identified {
+				id, err := s.idFrame()
+				if err != nil {
+					return nil, err
+				}
+				if all := append([][]byte{id}, repeats...); s.keyupRoom(all) == len(all) {
+					took = queue
+					return all, nil
+				}
+				took = nil
+				return [][]byte{id}, nil
+			}
+			n := s.keyupRoom(repeats)
+			took = queue[:n]
+			return repeats[:n], nil
+		}
+		if err := s.transmitBuilt(ctx, build); err != nil {
+			s.log.Info("repeat failed", "src", queue[0].src, "dst", queue[0].dst,
+				"frames", len(queue), "identifying", identified, "err", err)
+			return
+		}
+		if !built {
+			// A transceiver that reported success without asking for the
+			// frames sent none; going round again would never end.
+			s.log.Info("repeat not transmitted: the transceiver built nothing",
+				"src", queue[0].src, "dst", queue[0].dst, "frames", len(queue))
+			return
+		}
+		justIdentified = identified
+		if identified {
+			s.markIdentified()
+		}
+		for _, r := range took {
+			s.log.Info("repeated a frame", "src", r.src, "dst", r.dst,
+				"type", r.typ, "hop", r.hop, "of", r.hops)
+		}
+		queue = queue[len(took):]
+	}
+}
+
+// collectRepeats takes every frame already waiting on the receive channel,
+// returns the repeats of those this station is named to carry, and holds the
+// rest for the run loop to handle as it would have.
+func (s *Session) collectRepeats() []repeat {
+	var out []repeat
+	for {
+		select {
+		case raw, ok := <-s.tx.Frames():
+			if !ok {
+				return out // the run loop sees the closed channel next
+			}
+			f, err := wire.Decode(raw)
+			if err != nil {
+				s.hold(raw)
+				continue
+			}
+			r, mine := s.repeatOf(f)
+			if !mine {
+				s.hold(raw)
+				continue
+			}
+			s.noteHeard(f)
+			if r != nil {
+				out = append(out, *r)
+			}
+		default:
+			return out
 		}
 	}
+}
 
-	// Carrier sense and the transmit guard are the transceiver's, and apply
-	// unchanged to a repeat.
-	if err := s.tx.Send(ctx, raw); err != nil {
-		s.log.Info("repeat failed", "src", f.Src, "dst", f.Dst, "err", err)
-		return true
+func (s *Session) hold(raw []byte) {
+	s.mu.Lock()
+	s.held = append(s.held, raw)
+	s.mu.Unlock()
+}
+
+// takeHeld returns the oldest frame collectRepeats held back, if any.
+func (s *Session) takeHeld() ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.held) == 0 {
+		return nil, false
 	}
-	s.log.Info("repeated a frame", "src", f.Src, "dst", f.Dst,
-		"type", f.Type, "hop", p.Next+1, "of", len(p.Hops))
-	return true
+	raw := s.held[0]
+	s.held = s.held[1:]
+	if len(s.held) == 0 {
+		s.held = nil
+	}
+	return raw, true
+}
+
+// transmitBuilt makes one transmission of the frames build returns: built
+// after carrier sense where the transceiver can do that, and before it where
+// it cannot. Without batching, build must return a single frame; keyupRoom
+// sees to that.
+func (s *Session) transmitBuilt(ctx context.Context, build func(channelWait time.Duration) ([][]byte, error)) error {
+	if cw, ok := s.tx.(ChannelWaitTransceiver); ok {
+		return cw.SendBatchAfterWait(ctx, build)
+	}
+	frames, err := build(0)
+	if err != nil {
+		return err
+	}
+	return s.sendGroup(ctx, frames)
+}
+
+// keyupRoom reports how many of these frames, in order, one transmitBuilt
+// transmission can carry: one where the transceiver cannot batch, otherwise
+// as many as its transmit-time limit allows. At least 1 for any frames at all.
+func (s *Session) keyupRoom(frames [][]byte) int {
+	_, batch := s.tx.(BatchTransceiver)
+	_, wait := s.tx.(ChannelWaitTransceiver)
+	if !batch && !wait {
+		return min(1, len(frames))
+	}
+	return s.budgetRoom(frames)
 }
 
 // answersTo reports whether a callsign names this station, by its own call or

@@ -570,7 +570,8 @@ func (r *Radio) Start(ctx context.Context) error {
 			// Report channel occupancy on transitions only. Clients latch on
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
-			if was, now := r.busy.Load(), r.sq.busyBand(lvl, band); was != now {
+			was, now := r.busy.Load(), r.sq.busyBand(lvl, band)
+			edge := func() {
 				r.busy.Store(now)
 				if now {
 					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded
@@ -592,6 +593,18 @@ func (r *Radio) Start(ctx context.Context) error {
 					r.onBusy(now)
 				}
 			}
+			// A rising edge is published before this chunk's frames and a
+			// falling one after them, so carrier sense errs towards busy at
+			// both ends of a transmission. The falling half is the one that
+			// matters: a transmitter that sees the channel go clear already
+			// has every frame decoded up to that edge. A relay depends on it,
+			// because it repeats what it has received by the time carrier
+			// sense clears as one transmission, and a last frame published a
+			// moment after the clear could miss it and go out in a keyup of
+			// its own.
+			if now && !was {
+				edge()
+			}
 			for _, f := range frames {
 				if r.ownEcho(f) {
 					continue
@@ -606,6 +619,9 @@ func (r *Radio) Start(ctx context.Context) error {
 					// Dropping is better than blocking the receiver.
 					r.log.Warn("frame dropped: link layer not consuming", "bytes", len(f))
 				}
+			}
+			if was && !now {
+				edge()
 			}
 			// Last, so this chunk's own frames were judged against the budget
 			// as it stood when the chunk arrived.

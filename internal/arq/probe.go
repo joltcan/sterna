@@ -79,7 +79,10 @@ type Prober interface {
 // frames are built after carrier sense has succeeded, so a frame that must
 // state how long this station waited for the channel can carry a true figure
 // instead of one measured after the fact. PONG octet 10 is the only field in
-// the tree that needs it.
+// the tree that needs it. A relay uses the same order for another reason:
+// what it has decoded once the channel is clear is what arrived in the
+// transmission that just ended, and it repeats all of that as one (see
+// transmitRepeats).
 type ChannelWaitTransceiver interface {
 	SendBatchAfterWait(ctx context.Context, build func(channelWait time.Duration) ([][]byte, error)) error
 }
@@ -215,11 +218,20 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome) erro
 			break
 		}
 		out.Attempts = attempt
-		// A probe is a transmission by a licensed station like any other.
-		if err := s.identifyIfLapsed(ctx); err != nil {
-			return err
+		// A probe is a transmission by a licensed station like any other, and
+		// the case that needs identification most: a station that only ever
+		// probes has nothing else carrying its callsign. A lapsed ID shares
+		// the PING's transmission, ahead of it, as a call's does (see
+		// sendIdentified), and so goes at the probe rung with it.
+		send := func() error { return s.tx.Send(ctx, raw) }
+		if s.idLapsed() {
+			id, err := s.idFrame()
+			if err != nil {
+				return err
+			}
+			send = func() error { return s.sendWithID(ctx, id, raw, false) }
 		}
-		if err := s.atTheProbeRung(func() error { return s.tx.Send(ctx, raw) }); err != nil {
+		if err := s.atTheProbeRung(send); err != nil {
 			return err
 		}
 		wait := min(s.probeWait, time.Until(deadline))
@@ -438,20 +450,6 @@ func (s *Session) fitAnswer(m probe.Measurement, dst string) (probe.Measurement,
 	}
 }
 
-// identifyIfLapsed transmits the callsign when the identification timer has
-// run out. A probe is a transmission by a licensed station like any other, and
-// this is the case that needs it most — a station that only ever probes has
-// nothing else carrying its callsign.
-func (s *Session) identifyIfLapsed(ctx context.Context) error {
-	s.mu.Lock()
-	last := s.lastIDAt
-	s.mu.Unlock()
-	if time.Since(last) < s.cfg.IDInterval {
-		return nil
-	}
-	return s.identify(ctx)
-}
-
 // handlePing answers a probe, or says nothing at all.
 //
 // Every refusal path here is silent — nothing is transmitted, ever, not even a
@@ -560,9 +558,24 @@ func (s *Session) handlePing(ctx context.Context, f *wire.Frame, at time.Time) {
 		return
 	}
 
-	if err := s.identifyIfLapsed(ctx); err != nil {
-		s.log.Debug("not answering a probe: could not identify first", "from", f.Src, "err", err)
-		return
+	// A lapsed identification shares the answer's transmission, ahead of the
+	// PONG, as a call's does (see sendIdentified). Where the two cannot share
+	// one it goes first as a keyup of its own. The PONG is sized here with its
+	// two timing octets still zero; they are fixed-width, so the answer built
+	// after carrier sense is the same length.
+	var id []byte
+	if s.idLapsed() {
+		id, err = s.idFrame()
+		if err == nil {
+			var pong []byte
+			if pong, err = s.pongFrame(m, f.Src); err == nil && s.keyupRoom([][]byte{id, pong}) < 2 {
+				id, err = nil, s.identify(ctx)
+			}
+		}
+		if err != nil {
+			s.log.Debug("not answering a probe: could not identify first", "from", f.Src, "err", err)
+			return
+		}
 	}
 
 	// Built after carrier sense, because octet 10 states how long that took and
@@ -570,12 +583,12 @@ func (s *Session) handlePing(ctx context.Context, f *wire.Frame, at time.Time) {
 	// previous one.
 	//
 	// The two figures divide the delay between this station and the channel,
-	// with one seam: when the identification above had to go out first, its own
-	// carrier sense lands in the turnaround rather than in the channel wait,
-	// because only the answer's own wait is measurable from here. It is the
-	// narrow case — the identification is transmitted into the gap the caller
-	// has just this moment stopped occupying — and it errs towards reporting
-	// this station as slow rather than the channel as busy.
+	// with one seam: when the identification above had to go out as a keyup
+	// of its own, its carrier sense and airtime land in the turnaround rather
+	// than in the channel wait, because only the answer's own wait is
+	// measurable from here. It is the narrow case — a transceiver that cannot
+	// batch, or a transmit-time limit with no room for both — and it errs
+	// towards reporting this station as slow rather than the channel as busy.
 	build := func(wait time.Duration) ([][]byte, error) {
 		m.ChannelWait = wait
 		m.Turnaround = time.Since(at)
@@ -583,21 +596,17 @@ func (s *Session) handlePing(ctx context.Context, f *wire.Frame, at time.Time) {
 		if err != nil {
 			return nil, err
 		}
+		if id != nil {
+			return [][]byte{id, raw}, nil
+		}
 		return [][]byte{raw}, nil
 	}
-
-	if cw, ok := s.tx.(ChannelWaitTransceiver); ok {
-		err = cw.SendBatchAfterWait(ctx, build)
-	} else {
-		var frames [][]byte
-		frames, err = build(0)
-		if err == nil {
-			err = s.tx.Send(ctx, frames[0])
-		}
-	}
-	if err != nil {
+	if err := s.transmitBuilt(ctx, build); err != nil {
 		s.log.Info("a probe answer was not transmitted", "to", f.Src, "err", err)
 		return
+	}
+	if id != nil {
+		s.markIdentified()
 	}
 
 	// The one line an answering station prints, carrying the verdict this

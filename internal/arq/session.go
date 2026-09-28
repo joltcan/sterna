@@ -342,6 +342,11 @@ type Session struct {
 	// several of its own identification intervals is not quiet, it is gone.
 	lastHeard time.Time
 	outbound  int
+	// held is what the relay took off the receive channel while assembling
+	// a transmission and was not named to carry, oldest first. The run loop
+	// handles it before anything still waiting on the channel, which arrived
+	// later; see collectRepeats.
+	held [][]byte
 }
 
 type request struct {
@@ -576,6 +581,12 @@ func (s *Session) Run(ctx context.Context) error {
 	defer close(s.events)
 
 	for {
+		if ctx.Err() == nil {
+			if raw, ok := s.takeHeld(); ok {
+				s.handleIncoming(ctx, raw)
+				continue
+			}
+		}
 		select {
 		case <-ctx.Done():
 			if s.State() == StateConnected {
@@ -2499,7 +2510,7 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 // that fails after its frame went out is logged, not returned: the frame is
 // on the air and the exchange goes on.
 func (s *Session) sendIdentified(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte, idAfter bool) error {
-	id, err := s.frameBytes(wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+	id, err := s.idFrame()
 	if err != nil {
 		return err
 	}
@@ -2538,33 +2549,36 @@ func (s *Session) sendWithID(ctx context.Context, id, raw []byte, idAfter bool) 
 	return s.tx.Send(ctx, raw)
 }
 
-// oneKeyupFits reports whether these frames can go out as one transmission
-// and should: the transceiver can batch, the transmit-time limit has room
-// for all of them, and the session is direct.
+// oneKeyupFits reports whether these frames can go out as one transmission:
+// the transceiver can batch and the transmit-time limit has room for all of
+// them.
 //
-// Not on a routed session. A relay repeats each frame it decodes as a
-// transmission of its own (see relay), so an ID and a CONNACK sent together
-// reach the far end as two keyups anyway — and with the ID now first, the
-// relay's carrier drops just ahead of the CONNACK, at the moment the calling
-// radio mutes. A routed session keeps the order it had.
+// A routed session shares too. Its relays repeat what they decode from one
+// transmission in one of their own (see transmitRepeats), so the ID and the
+// frame it travels with stay a single keyup at every hop. When relays
+// repeated frame by frame this refused a routed session, because sharing at
+// the endpoint only moved the carrier drop to the relay, just ahead of the
+// CONNACK.
 func (s *Session) oneKeyupFits(frames ...[]byte) bool {
 	if _, ok := s.tx.(BatchTransceiver); !ok {
 		return false
 	}
-	s.mu.Lock()
-	routed := len(s.path.Hops) > 0
-	s.mu.Unlock()
-	if routed {
-		return false
+	return s.budgetRoom(frames) >= len(frames)
+}
+
+// budgetRoom reports how many of these frames, in order, a transmit-time
+// limit lets one transmission carry: all of them where there is no limit.
+// At least 1 for any frames at all, as BatchBudget promises.
+func (s *Session) budgetRoom(frames [][]byte) int {
+	bb, ok := s.tx.(BatchBudget)
+	if !ok || len(frames) == 0 {
+		return len(frames)
 	}
-	if bb, ok := s.tx.(BatchBudget); ok {
-		sizes := make([]int, len(frames))
-		for i, f := range frames {
-			sizes[i] = len(f)
-		}
-		return bb.MaxBatch(sizes) >= len(frames)
+	sizes := make([]int, len(frames))
+	for i, f := range frames {
+		sizes[i] = len(f)
 	}
-	return true
+	return max(1, min(bb.MaxBatch(sizes), len(frames)))
 }
 
 func (s *Session) markIdentified() {
@@ -2778,6 +2792,21 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 // identify transmits the station's callsign in clear text.
 func (s *Session) identify(ctx context.Context) error {
 	return s.sendFrame(ctx, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+}
+
+// idFrame encodes the identification identify would send, for a caller that
+// puts it in a transmission with other frames and marks it sent itself.
+func (s *Session) idFrame() ([]byte, error) {
+	return s.frameBytes(wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+}
+
+// idLapsed reports whether the identification interval has run out since this
+// station last identified.
+func (s *Session) idLapsed() bool {
+	s.mu.Lock()
+	last, every := s.lastIDAt, s.cfg.IDInterval
+	s.mu.Unlock()
+	return time.Since(last) >= every
 }
 
 // idCheckInterval is how often the session loop looks at its timers. It is
