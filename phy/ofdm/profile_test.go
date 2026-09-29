@@ -377,3 +377,35 @@ func TestReportedSNRFollowsTheProfile(t *testing.T) {
 		}
 	}
 }
+
+// The foreign-profile probes are built on the radio's goroutine while the rate
+// ladder moves the mode on the session's, with no lock between them, so the
+// probes must be built from the profile alone. They were built through
+// NewWaveformProfile(w.mode.Name, ...), reading the very field StepDown
+// writes. Run with -race.
+func TestForeignProfileProbesDoNotReadTheLadder(t *testing.T) {
+	w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			for w.StepDown() {
+			}
+			for w.StepUp() {
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		probes := w.ForeignProfileProbes()
+		if len(probes) != len(Profiles())-1 {
+			t.Fatalf("%d probes for %d other profiles", len(probes), len(Profiles())-1)
+		}
+		if _, own := probes[AnyRadio.Name()]; own {
+			t.Fatal("a probe for our own profile: it can only repeat what our receiver said")
+		}
+	}
+	<-done
+}

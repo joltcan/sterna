@@ -387,18 +387,16 @@ func (w *Waveform) Name() string {
 //
 // The mode does not matter here. A frame's header is sent at a fixed rate
 // across every carrier of its profile and names its own mode, so a receiver of
-// the right profile reads any mode's header.
+// the right profile reads any mode's header. Nor is it read: the rate ladder
+// moves the mode from the session's goroutine while this is called from the
+// radio's, and a receiver is built from its profile alone.
 func (w *Waveform) ForeignProfileProbes() map[string]phy.Receiver {
 	out := make(map[string]phy.Receiver, len(profiles)-1)
 	for _, p := range profiles {
 		if p == w.prof {
 			continue
 		}
-		alt, err := NewWaveformProfile(w.mode.Name, p)
-		if err != nil {
-			continue
-		}
-		out[p.Name()] = alt.NewRx()
+		out[p.Name()] = newReceiver(p)
 	}
 	return out
 }

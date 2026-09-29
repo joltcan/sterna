@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -419,7 +420,15 @@ func (r *Radio) Start(ctx context.Context) error {
 	// either — which is a false negative that looks just like agreement.
 	var heard []int16
 	var busySamples, framesWhileBusy, undecodedAtBusyStart int
-	probed := false
+	// probeDone is set once the foreign-profile question is settled for the
+	// session: answered, or there is nothing that could answer it.
+	probes := make(chan probeJob, 1)
+	var probeDone atomic.Bool
+	if _, ok := r.modem.(foreignProfileProber); ok {
+		go r.runProbes(ctx, probes, &probeDone)
+	} else {
+		probeDone.Store(true)
+	}
 	// A run of frames whose header decoded and whose payload did not, with no
 	// successful frame in between. See payloadDeathsBeforeHint.
 	deadRun, hinted := 0, false
@@ -576,17 +585,10 @@ func (r *Radio) Start(ctx context.Context) error {
 				if now {
 					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded
 				} else {
-					if !probed && framesWhileBusy == 0 && undecoded == undecodedAtBusyStart &&
+					if !probeDone.Load() && framesWhileBusy == 0 && undecoded == undecodedAtBusyStart &&
 						busySamples >= probeAfterSilentBusy {
-						if name, found := r.probeForeignProfiles(heard); found {
-							probed = true
-							r.log.Warn("heard a station this receiver cannot read at all, "+
-								"and a receiver for another profile read it: the two ends "+
-								"are on different profiles, which is not negotiated and is "+
-								"a dead link rather than a slow one",
-								"heard_profile", name, "ours", r.modemName(),
-								"seconds", busySamples/48000)
-						}
+						// Handed over, never run here: see runProbes.
+						offerProbe(probes, probeJob{audio: slices.Clone(heard), seconds: busySamples / 48000})
 					}
 				}
 				if r.onBusy != nil {
@@ -1538,13 +1540,14 @@ func (r *Radio) narrowBand() bool {
 // energy sits, which would not separate anyradio from dataport — they overlap
 // across most of their range.
 //
-// Gated hard, because it is only ever interesting after a failure. It runs
-// once per session, at the end of a busy period that produced no frames *and*
-// no undecodable ones. That last condition is what distinguishes a mismatch
-// from a bad channel: a frame of our own profile whose payload dies still
-// decodes its header and still counts as undecodable, so if any of those
-// arrived we were talking to somebody compatible and the mic-path advice
-// above is the relevant one instead.
+// Gated hard, because it is only ever interesting after a failure. It is asked
+// at the end of a busy period that produced no frames *and* no undecodable
+// ones. That last condition is what distinguishes a mismatch from a bad
+// channel: a frame of our own profile whose payload dies still decodes its
+// header and still counts as undecodable, so if any of those arrived we were
+// talking to somebody compatible and the mic-path advice above is the
+// relevant one instead. It stops for the session once it has named a profile;
+// runProbes says where it runs and how often.
 type foreignProfileProber interface {
 	ForeignProfileProbes() map[string]phy.Receiver
 }
@@ -1558,11 +1561,96 @@ const (
 	// three, so this holds one comfortably without following a long
 	// transmission into memory.
 	probeBufferMax = 240000
+	// probeRest is how long the prober waits after a probe that read nothing,
+	// in multiples of that probe's own duration: nine, so it takes about a
+	// tenth of one core on any host. See runProbes.
+	probeRest = 9
 )
+
+// probeJob is one unexplained busy spell with its own copy of the audio: the
+// capture loop goes on appending to heard, and trimming it rewrites the same
+// backing array underneath anything still reading it.
+type probeJob struct {
+	audio   []int16
+	seconds int
+}
+
+// offerProbe hands a spell to the prober without ever blocking the capture
+// loop. A spell still waiting its turn is replaced rather than queued behind:
+// a station on the wrong profile goes on calling, so the newest spell is the
+// one worth reading, and a queue would only be a backlog of work nobody needs.
+func offerProbe(jobs chan probeJob, job probeJob) {
+	select {
+	case <-jobs:
+	default:
+	}
+	// Cannot block: this is the only sender, and the slot is now empty.
+	jobs <- job
+}
+
+// runProbes asks the foreign-profile question on its own goroutine, one spell
+// at a time, resting between spells.
+//
+// Not in the capture loop, because of what one probe costs. Replayed over every
+// 5 s window of 42 open-squelch captures on an M4 Pro, it took up to 1.4 s,
+// and plain open-squelch hiss is among the dearest things it can be handed: a
+// fresh receiver takes a few quiet milliseconds at the start of the window as
+// its floor and then examines every second of the hiss after it. Two of the
+// dearest windows, one from each station, took 2.6-2.8 s on an i5-6360U. The
+// native ALSA and winmm captures hold about 1.7 s (the driver's buffers, the
+// backend's channel and the chunk its reader holds), so a probe run in the
+// capture loop, fed at the live pace, backed the audio up 1.5 s on the M4 and
+// on the i5 overflowed it by 1.3 s. And all that time carrier sense was
+// reading old audio at the very moment the channel had just gone clear: the
+// host heard "clear" late, and a station keying up meanwhile went unseen. A
+// busy spell of 1.5 s or more that yields no frame and no undecodable one
+// qualifies, and once carrier sense hears an FM carrier through an open
+// squelch, a voice over or another mode's transmission that long does too.
+//
+// Rested, because moving the work does not make it free. Resting in proportion
+// to the probe's own duration holds it to about a tenth of one core whatever
+// the host: a machine ten times slower rests ten times longer. A station on the
+// wrong profile is still named, only later: the spell waiting when the rest
+// ends is always the newest.
+func (r *Radio) runProbes(ctx context.Context, jobs <-chan probeJob, done *atomic.Bool) {
+	for {
+		var job probeJob
+		select {
+		case <-ctx.Done():
+			return
+		case job = <-jobs:
+		}
+		start := time.Now()
+		name, ok := r.probeForeignProfiles(ctx, job.audio)
+		took := time.Since(start)
+		if ctx.Err() != nil {
+			return
+		}
+		if ok {
+			done.Store(true)
+			r.log.Warn("heard a station this receiver cannot read at all, "+
+				"and a receiver for another profile read it: the two ends "+
+				"are on different profiles, which is not negotiated and is "+
+				"a dead link rather than a slow one",
+				"heard_profile", name, "ours", r.modemName(),
+				"seconds", job.seconds)
+			return
+		}
+		// What the probe costs on this host, which no bench has measured on
+		// most of the machines this runs on.
+		r.log.Debug("no other profile reads the unexplained carrier either",
+			"seconds", job.seconds, "took", took.Round(time.Millisecond))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(probeRest * took):
+		}
+	}
+}
 
 // probeForeignProfiles reports which other profile, if any, can read audio
 // that this one could not.
-func (r *Radio) probeForeignProfiles(buf []int16) (string, bool) {
+func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (string, bool) {
 	prober, ok := r.modem.(foreignProfileProber)
 	if !ok {
 		return "", false
@@ -1585,8 +1673,11 @@ func (r *Radio) probeForeignProfiles(buf []int16) (string, bool) {
 	// found. Feed silence afterwards to flush.
 	flush := make([]int16, 4800)
 	for _, name := range names {
+		if ctx.Err() != nil {
+			return "", false
+		}
 		rx, got := probes[name], 0
-		for off := 0; off < len(buf); off += 4800 {
+		for off := 0; off < len(buf) && ctx.Err() == nil; off += 4800 {
 			got += len(rx.Process(buf[off:min(off+4800, len(buf))]))
 		}
 		for i := 0; i < 3 && got == 0; i++ {
