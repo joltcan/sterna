@@ -1758,7 +1758,21 @@ phy/ofdm TestFramesInOneKeyUpNeedAlmostNoGap. Silence inside a transmission
 is pure airtime; 50 ms rather than 0 is what was measured on real radios,
 whose AGC the simulated channel does not model. This matters beyond data
 groups: a call, an answer and a CQ each share a transmission with the
-identification ahead of them, §30.7.) A transmission MUST end with the channel returning to quiet — automatic on
+identification ahead of them, §30.7.)
+
+The bursts of one batch need not share a mode: mode is a per-frame choice
+(§30.9.1), and the reference sender may put a group's polled frame, and
+repeats of frames already lost, below the rest of the group (§30.9.3). This
+adds no obligation — each burst is sized from its own header by the formula
+above, and a receiver already demodulates the mode each header names
+(§20.9.1) — but it rules out a receiver that assumes one mode per keyed
+transmission. (The reference receiver decodes mixed batches — QAM16-3/4 with
+QAM16-1/2, and with QPSK-3/4 between two QAM16-3/4 bursts — four of four, in
+order, at gaps of 250, 50 and 0 ms through narrow FM at 20 dB, and fused on a
+squelch-closed receiver: phy/ofdm TestABatchMayMixModes,
+TestAFusedBatchMayMixModes.)
+
+A transmission MUST end with the channel returning to quiet — automatic on
 unkey — because receivers delimit bursts by energy and decode a burst only
 once it has ended. The reference transmit chain caps one keyed transmission,
 batching included, at 60 seconds.
@@ -2504,7 +2518,10 @@ receiver MUST NOT answer a poll on a non-DATA frame (the reference
 reads FlagPoll only in its DATA handler).
 
 If the polled frame itself is lost, no reply comes; the sender's
-timeout and retransmission (§30.5.7) recover the group.
+timeout and retransmission (§30.5.7) recover the group. That silence costs
+the whole group's timeout where a lost unpolled frame costs one SREJ entry,
+so an adapting sender has reason to send the poll more robustly than the
+rest of the group; the reference does (§30.9.3).
 
 ### 30.5.4 ACK — cumulative acknowledgement
 
@@ -2842,7 +2859,10 @@ header.
 
 The statistic is **first-try frame success**: of the frames in a
 group's first transmission, how many the first reply confirmed. Later
-attempts are excluded — by then the group is a mix of ages.
+attempts are excluded — by then the group is a mix of ages. Where the
+frames of one transmission went at different modes, each frame counts
+toward the mode it went at and no other: a poll answered one rung below
+the current rung says nothing about the current rung.
 **[guidance — the mechanism below is one measured-good controller,
 not protocol]**
 
@@ -2868,6 +2888,31 @@ not protocol]**
   the requirement resets to 16. After a step-down caused by *silence* rather
   than measured quality, the clean run required to probe back up is only 8,
   not 16: silence is weaker evidence and cheaper to undo.
+- **Send the poll one rung down** until the current rung has earned it. In a
+  group of two or more, the polled frame goes one rung below the current rung
+  (never below the calling rung, §30.4.1) until the current rung has carried 8
+  consecutive first-try frames confirmed by this peer in this session; the
+  other frames stay at the current rung, and the reply the lowered poll draws
+  is what measures them. The run ends at a first-try loss at that rung, at a
+  transmission whose poll went at that rung and drew no reply, and at the end
+  of the session. A lone frame is not lowered, or a rung carrying only lone
+  frames could never be measured. Why: a lost poll draws no reply and costs
+  the whole group's timeout, where a lost unpolled frame costs one SREJ entry
+  — measured on the air, sixteen 2000-octet transfers opening at a rung with no
+  margin took 39-54 s when a group's poll died and 19-26 s when none did.
+  A probe's failure is then seen through the SREJ, as a measured failure,
+  rather than as a silence.
+- **Repeat a lost frame one rung down.** A frame a reply reported missing, or
+  a polled frame whose transmission drew no reply, is repeated one rung below
+  the rung it was lost at (never below the calling rung), and a repeat never
+  goes back above the rung its previous copy went at. Measured on the air,
+  frames repeated at the rung they had failed at mostly failed again, on the
+  same block — one frame four times in a row — and in one direction 57-83% of
+  the error repeated between identical copies.
+- A lowered frame is longer. A new group that would not fit the transmit-time
+  limit with its poll lowered is shortened by a frame instead, the poll moving
+  to the new last frame (§30.5.3); a retransmission that would not fit with a
+  frame lowered sends that frame at the current rung.
 
 ### 30.9.4 The answering station's signal **[guidance]**
 
@@ -2887,7 +2932,9 @@ acknowledgement's transmit rung at the rung it most recently decoded the peer's
 data at — only ever lowering, and since the receiver follows each frame's own
 header a lower acknowledgement rung costs the far end nothing. A station that
 is only receiving therefore answers at the rung the data actually arrived on,
-rather than at an operator ceiling it may have had no reason to leave.
+rather than at an operator ceiling it may have had no reason to leave. The
+frame decoded last before a reply is the poll, so where a reference sender
+lowered its poll (§30.9.3) the acknowledgement follows it down a rung.
 
 ### 30.9.5 Establishment (normative)
 
@@ -3013,7 +3060,7 @@ Receiving — a CQ is information and nothing else:
 | Timer tick                     | 30 s               | liveness floor uses the real beacon rate |
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
 | DISCACK wait                   | 2 s                | teardown proceeds regardless (§30.10.1)  |
-| Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85 (see §30.9.3) | contract of §30.9.1 only |
+| Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls (see §30.9.3) | contract of §30.9.1 only |
 | TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
 ---

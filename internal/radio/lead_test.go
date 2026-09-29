@@ -177,7 +177,7 @@ func TestALengthenedLeadCountsAgainstTheTransmitCap(t *testing.T) {
 		t.Errorf("with the lead one frame longer, MaxBatch = %d; want 1", got)
 	}
 
-	_, d, err := r.modulate([][]byte{make([]byte, size)})
+	_, d, err := r.modulate([][]byte{make([]byte, size)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

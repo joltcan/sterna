@@ -778,7 +778,27 @@ func (r *Radio) Send(ctx context.Context, payload []byte) error {
 // gap read as one long burst and only the first is decoded; a gap comfortably
 // longer than the demodulator's own gap-closing window keeps them separate.
 func (r *Radio) SendBatch(ctx context.Context, payloads [][]byte) error {
-	return r.sendBatch(ctx, payloads)
+	return r.sendBatch(ctx, payloads, nil)
+}
+
+// SendBatchAt is SendBatch with a rung named for each frame: modes[i] is the
+// rung frame i goes out at, "" for the current transmit rung. A named rung must
+// be on the ladder and at or below the current rung; anything else refuses the
+// whole transmission before the transmitter is keyed, because a per-frame rung
+// exists to be more robust than the one rate control chose and never less —
+// one above it could pass the operator's ceiling.
+//
+// Legal on the wire without either end agreeing to it: transmit mode is a
+// per-frame choice (SPEC §30.9.1), every frame's header names its own mode, and
+// a receiver sizes each burst of a batch from that header (§20.8.8), so a
+// transmission mixing rungs decodes exactly as one that does not. The session
+// uses it for the one frame of a group whose loss costs a silence rather than
+// a selective reject — the poll — and for repeats of frames already lost.
+func (r *Radio) SendBatchAt(ctx context.Context, payloads [][]byte, modes []string) error {
+	if modes != nil && len(modes) != len(payloads) {
+		return fmt.Errorf("radio: %d rungs named for %d frames", len(modes), len(payloads))
+	}
+	return r.sendBatch(ctx, payloads, modes)
 }
 
 // SendBatchAfterWait is SendBatch for a transmission whose frames must state
@@ -809,10 +829,10 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	if len(payloads) == 0 {
 		return nil
 	}
-	return r.keyAndPlay(payloads, waited)
+	return r.keyAndPlay(payloads, nil, waited)
 }
 
-func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte) error {
+func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, modes []string) error {
 	if len(payloads) == 0 {
 		return nil
 	}
@@ -821,8 +841,10 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte) error {
 	}
 	// The cap is checked before carrier sense, not after: a batch that can
 	// never be transmitted should be refused at once rather than after up to
-	// thirty seconds of politely waiting for a channel it will not use.
-	if _, d, err := r.modulate(payloads); err != nil {
+	// thirty seconds of politely waiting for a channel it will not use. A
+	// frame named at a lower rung is modulated at it here, so its longer
+	// airtime is inside the figure the cap judges.
+	if _, d, err := r.modulate(payloads, modes); err != nil {
 		return err
 	} else if r.cfg.MaxTransmit > 0 && d+r.extraLead() > r.cfg.MaxTransmit {
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
@@ -832,16 +854,22 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte) error {
 	if err != nil {
 		return err
 	}
-	return r.keyAndPlay(payloads, waited)
+	return r.keyAndPlay(payloads, modes, waited)
 }
 
 // modulate renders a batch as one transmission's audio, with the inter-frame
-// gaps in place, and reports how long it will occupy the channel.
-func (r *Radio) modulate(payloads [][]byte) ([]int16, time.Duration, error) {
+// gaps in place, and reports how long it will occupy the channel. modes names
+// a rung per frame as SendBatchAt describes; nil puts every frame at the
+// current one.
+func (r *Radio) modulate(payloads [][]byte, modes []string) ([]int16, time.Duration, error) {
 	gap := make([]int16, r.modem.SampleRate()*int(r.cfg.InterFrameGap/time.Millisecond)/1000)
 	var samples []int16
 	for i, payload := range payloads {
-		s, err := r.modem.Modulate(payload)
+		var s []int16
+		err := r.atRung(rungOf(modes, i), func() (err error) {
+			s, err = r.modem.Modulate(payload)
+			return err
+		})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1160,8 +1188,8 @@ func (r *Radio) AckRungIndex() (int, bool) {
 	return idx, true
 }
 
-func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
-	samples, d, err := r.modulate(payloads)
+func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) error {
+	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {
 		return err
 	}
@@ -1217,9 +1245,23 @@ func (r *Radio) keyAndPlay(payloads [][]byte, waited time.Duration) error {
 	for _, p := range payloads {
 		total += len(p)
 	}
-	r.log.Debug("transmitting", "frames", len(payloads), "bytes", total,
+	attrs := []any{"frames", len(payloads), "bytes", total,
 		"airtime", d.Round(time.Millisecond),
-		"channel_wait", waited.Round(time.Millisecond))
+		"channel_wait", waited.Round(time.Millisecond)}
+	if modes != nil {
+		// Only for a batch that names rungs, so every other transmission logs
+		// the line it always has and the bench harnesses' parsers see no
+		// change. Offline analysis needs it: which frame of a group went at
+		// which rung is otherwise invisible from the sender's side.
+		rungs := make([]string, len(payloads))
+		for i := range rungs {
+			if rungs[i] = rungOf(modes, i); rungs[i] == "" {
+				rungs[i] = r.TxMode()
+			}
+		}
+		attrs = append(attrs, "rungs", strings.Join(rungs, ","))
+	}
+	r.log.Debug("transmitting", attrs...)
 	return r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
 }
 
@@ -1339,6 +1381,56 @@ func (r *Radio) AtRxCappedRung(fn func() error) error {
 			r.StepUp()
 		}
 	}()
+	return fn()
+}
+
+// rungOf is the rung SendBatchAt named for frame i, "" for the current one.
+func rungOf(modes []string, i int) string {
+	if i < len(modes) {
+		return modes[i]
+	}
+	return ""
+}
+
+// atRung runs fn with the modem stepped down to the named rung, and restores
+// the rung it found afterwards whatever fn returns. "" runs fn where the modem
+// stands.
+//
+// It steps the modem's own ladder, not StepDown: StepDown's guard asks whether
+// a whole MaxPayload frame at the new rung fits one transmission, which is the
+// wrong question for one frame of a batch. The batch's real airtime, lowered
+// frames included, is checked against MaxTransmit after modulation by the same
+// code as every other batch, so the limit still has the last word.
+//
+// Driven from the session's single send goroutine, as AtRxCappedRung's
+// stepping is: the modem's rung is not safe to move under a concurrent
+// Modulate, and nothing else modulates.
+func (r *Radio) atRung(mode string, fn func() error) error {
+	if mode == "" {
+		return fn()
+	}
+	ix, okIx := r.modem.(modeIndexer)
+	m, okLadder := r.modem.(modeLadder)
+	if !okIx || !okLadder {
+		return fmt.Errorf("radio: a frame was asked for at %s, and this modem has no ladder", mode)
+	}
+	target, ok := ix.ModeIndex(mode)
+	if !ok {
+		return fmt.Errorf("radio: a frame was asked for at %s, which is not on the ladder", mode)
+	}
+	from := m.TxMode()
+	steps := 0
+	defer func() {
+		for ; steps > 0; steps-- {
+			m.StepUp()
+		}
+	}()
+	for ix.TxModeIndex() > target && m.StepDown() {
+		steps++
+	}
+	if ix.TxModeIndex() != target {
+		return fmt.Errorf("radio: a frame was asked for at %s, above the %s transmit rung", mode, from)
+	}
 	return fn()
 }
 
@@ -1550,6 +1642,33 @@ func (r *Radio) MaxBatch(sizes []int) int {
 		}
 	}
 	return len(sizes)
+}
+
+// BatchFitsAt reports whether frames of these encoded sizes, each at the rung
+// modes names for it as SendBatchAt reads it, fit one transmission under
+// MaxTransmit. It judges the whole batch, with none of MaxBatch's at-least-one
+// allowance, because its caller is deciding whether lowering a frame would
+// cost a transmission the current rung could make — and a rung it cannot put a
+// frame at does not fit either.
+func (r *Radio) BatchFitsAt(sizes []int, modes []string) bool {
+	if modes != nil && len(modes) != len(sizes) {
+		return false
+	}
+	d := r.extraLead()
+	for k, n := range sizes {
+		if k > 0 {
+			d += r.cfg.InterFrameGap
+		}
+		var fd time.Duration
+		if err := r.atRung(rungOf(modes, k), func() error {
+			fd = r.modem.FrameDuration(n)
+			return nil
+		}); err != nil {
+			return false
+		}
+		d += fd
+	}
+	return r.cfg.MaxTransmit <= 0 || d <= r.cfg.MaxTransmit
 }
 
 // waitForClearChannel implements p-persistent carrier sense. Transmitting on

@@ -94,6 +94,31 @@ type BatchBudget interface {
 	MaxBatch(sizes []int) int
 }
 
+// RungBatcher is an optional capability: one transmission whose frames do not
+// all go at the current transmit rung. modes[i] names the rung frame i goes
+// at, "" for the current one, and a named rung is never above the current
+// one. BatchFitsAt reports whether such a group fits one transmission whole.
+//
+// It exists for two kinds of frame, and only while rate control is on (see
+// groupRungs): a group's polled frame, which goes one rung down until the
+// current rung has earned a clean run with this peer, and a repeat of a frame
+// already lost — reported missing by a reply, or a poll that drew none — which
+// goes one rung below where it was lost. Measured on the air 2026-09-29,
+// sixteen 2000-byte transfers opening at QAM16-3/4 on a path with no margin
+// for it: 41 of 78 frames failed there and none of 54 at QAM16-1/2, on the
+// same raw errors. A dead poll draws no reply, and the sender waits out
+// AckTimeout per frame of the group — 16 s after four frames. The twelve runs
+// in which a poll died took 39-54 s; the four in which none did took 19-26 s.
+// A frame repeated at the rung it had failed at failed again on the same
+// block: in one direction 57-83% of a frame's error repeated between
+// identical copies.
+//
+// Without the capability every frame goes at the current rung, as before.
+type RungBatcher interface {
+	SendBatchAt(ctx context.Context, frames [][]byte, modes []string) error
+	BatchFitsAt(sizes []int, modes []string) bool
+}
+
 // State is the link's connection state.
 type State int
 
@@ -1299,6 +1324,10 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16) error {
 	window := max(1, s.cfg.Window)
 	confirmed := make([]bool, len(chunks))
+	// sentAt is the rung each chunk last went out at, and missed says a reply
+	// has reported it missing since; groupRungs reads both.
+	sentAt := make([]string, len(chunks))
+	missed := make([]bool, len(chunks))
 	base := 0 // the first chunk the far end has not confirmed
 	// Route length is fixed for the life of the session, so read it once. It
 	// scales the acknowledgement wait: each relay a reply crosses adds two
@@ -1327,8 +1356,11 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// actually transmitted. The sizing frames are encoded and thrown away
 		// rather than the overhead being assumed constant — measuring the
 		// encoder is the same lesson the payload cap was taught.
-		if bb, ok := s.tx.(BatchBudget); ok && len(idx) > 1 {
-			sizes := make([]int, len(idx))
+		bb, budgeted := s.tx.(BatchBudget)
+		rb, rungs := s.tx.(RungBatcher)
+		var sizes []int
+		if (budgeted && len(idx) > 1) || rungs {
+			sizes = make([]int, len(idx))
 			for n, i := range idx {
 				raw, err := s.encodeSession(&wire.Frame{Type: wire.TypeData,
 					Seq: first + uint16(i), Payload: chunks[i]}) //nolint:gosec // bounded by the caller's buffer
@@ -1337,10 +1369,29 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				}
 				sizes[n] = len(raw)
 			}
+		}
+		if budgeted && len(idx) > 1 {
 			if k := bb.MaxBatch(sizes); k > 0 && k < len(idx) {
 				s.log.Debug("transmit-time limit trims the group",
 					"window", len(idx), "fit", k)
-				idx = idx[:k]
+				idx, sizes = idx[:k], sizes[:k]
+			}
+		}
+		// A frame one rung down is longer — 448 bytes on anyradio take
+		// 1.51 s at QAM16-1/2 against 1.05 s at QAM16-3/4 — so a group that
+		// fits at the current rung may not fit with its poll lowered. Trim
+		// rather than raise the poll: a group one frame shorter costs one more
+		// turnaround (replies came 0.9-1.5 s after a group on the air), where
+		// a dead poll costs AckTimeout for every frame of the group. Down to
+		// two frames only; a lone frame's rungs are settled at send time.
+		if rungs {
+			for len(idx) > 1 {
+				modes := s.groupRungs(idx, missed, sentAt)
+				if modes == nil || rb.BatchFitsAt(sizes, modes) {
+					break
+				}
+				idx, sizes = idx[:len(idx)-1], sizes[:len(idx)-1]
+				s.log.Debug("a lowered rung trims the group", "fit", len(idx))
 			}
 		}
 		for n, i := range idx {
@@ -1425,8 +1476,27 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				}
 			}
 			began := time.Now()
-			if err := s.sendGroup(ctx, batch); err != nil {
+			// Which rung each frame goes at is decided per attempt, not once
+			// per group: a silence can move the ladder between attempts.
+			cur := s.txMode()
+			modes := s.groupRungs(idx, missed, sentAt)
+			if modes != nil && !rb.BatchFitsAt(sizes, modes) {
+				// Never let a lowered rung cost a transmission the current rung
+				// can make. The group was trimmed for its first attempt; a
+				// retry after a silence goes out a rung lower and may no longer
+				// have room for a frame below that.
+				s.log.Debug("no room to lower a frame; the group goes at the current rung",
+					"mode", cur)
+				modes = nil
+			}
+			if err := s.sendGroupAt(ctx, batch, modes); err != nil {
 				return err
+			}
+			for n, i := range idx {
+				sentAt[i], missed[i] = cur, false
+				if n < len(modes) && modes[n] != "" {
+					sentAt[i] = modes[n]
+				}
 			}
 			// Scale the wait with the group. AckTimeout is documented as
 			// covering one frame plus two turnarounds, and the far end cannot
@@ -1457,6 +1527,21 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				}
 				s.log.Debug("waiting for an acknowledgement failed", "err", err)
 				if s.rate != nil {
+					// The polled frame drew no reply, so its rung has not
+					// earned its polls, and the frame itself is taken as lost
+					// at the rung it went at: its repeat goes one lower, as a
+					// frame a reply named missing does. The silence cannot say
+					// whether the poll or the answer died, and the two guesses
+					// do not cost the same — a needlessly lowered poll is one
+					// longer frame, a poll repeated where it died is another
+					// AckTimeout for every frame of the group. It matters most
+					// for a lone frame, which the poll rule leaves at the
+					// current rung and only this can move before the ladder
+					// does. Only the poll: the silence says nothing of the
+					// frames before it.
+					poll := idx[len(idx)-1]
+					s.rate.spoil(sentAt[poll])
+					missed[poll] = true
 					// No reply at all is the failure that kills sessions: a
 					// mode the far end cannot demodulate loses every retry
 					// having never moved a byte. Step down before the next
@@ -1472,18 +1557,30 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			}
 			replied = true
 			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+			for _, i := range idx {
+				// Whatever this group sent that the reply did not confirm, the
+				// reply named missing: the poll is the group's highest sequence
+				// number and bounds the bitmap. See groupRungs.
+				if !confirmed[i] {
+					missed[i] = true
+				}
+			}
 			if attempt == 0 && s.rate != nil {
 				// The first reply to the first transmission is a clean
 				// measurement of first-try frame success — the statistic the
 				// measured rate crossover is expressed in. Later attempts
-				// are not: by then the group is a mix of ages.
-				ok := 0
+				// are not: by then the group is a mix of ages. Each frame is
+				// credited to the rung it went at; see observeGroup.
+				byRung := map[string]tally{}
 				for _, i := range idx {
+					t := byRung[sentAt[i]]
+					t.sent++
 					if confirmed[i] {
-						ok++
+						t.ok++
 					}
+					byRung[sentAt[i]] = t
 				}
-				s.rate.observe(s.log, len(idx), ok)
+				s.rate.observeGroup(s.log, cur, byRung)
 			}
 		}
 		if !replied {
@@ -1637,6 +1734,86 @@ func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []boo
 			confirmed[i] = true
 		}
 	}
+}
+
+// groupRungs names the rung each frame of a group goes at — "" for the
+// current transmit rung — or returns nil when every frame goes at the current
+// rung, which is always the case without rate control or a transceiver that
+// can mix rungs in one transmission. Two kinds of frame go lower.
+//
+// The polled frame of a group of two or more goes one rung below the current
+// rung until that rung has earned pollAtRungAfter clean first-try frames with
+// this peer. The two frames are not worth the same: a dead unpolled frame
+// costs one entry in the SREJ that the poll draws, and a dead poll draws no
+// reply at all, so it costs AckTimeout for every frame of the group — 16 s
+// after four frames at the shipped default — and a whole-group resend. On
+// the air that silence, not the frames lost, was what separated the slow
+// transfers from the fast (see RungBatcher). The rest of the group stays at
+// the current rung, and that is how the rung earns its run: the poll below it
+// draws the reply that measures it.
+//
+// A frame a reply has reported missing, or a poll whose transmission drew no
+// reply, goes one rung below the rung it was lost at, and a repeat never goes
+// back above the rung its last copy went at. A lost frame's failure was
+// measured to repeat on an identical copy, so a repeat at the same rung mostly
+// buys the same failure.
+//
+// A lone frame's poll is not lowered: it is the whole group, so a rung
+// carrying only lone frames — stop-and-wait, a short reply, the tail of a
+// message — could then never be measured. Nothing goes below the calling
+// rung, where this session's own handshake was demonstrably heard (see
+// atTheCallingRung), and nothing goes above the current rung.
+func (s *Session) groupRungs(idx []int, missed []bool, sentAt []string) []string {
+	if s.rate == nil {
+		return nil
+	}
+	if _, ok := s.tx.(RungBatcher); !ok {
+		return nil
+	}
+	names := s.rate.ladderNames()
+	cur := s.txMode()
+	at := func(mode string) int {
+		for i, n := range names {
+			if n == mode {
+				return i
+			}
+		}
+		return -1
+	}
+	ci := at(cur)
+	if ci < 0 {
+		return nil
+	}
+	floor := min(callingRungIndex, len(names)-1)
+	var modes []string
+	for n, i := range idx {
+		r := ci
+		if li := at(sentAt[i]); li >= 0 {
+			r = min(r, max(floor, li))
+			if missed[i] {
+				r = min(r, max(floor, li-1))
+			}
+		}
+		if n == len(idx)-1 && len(idx) > 1 && !s.rate.proven(cur) {
+			r = min(r, max(floor, ci-1))
+		}
+		if r < ci {
+			if modes == nil {
+				modes = make([]string, len(idx))
+			}
+			modes[n] = names[r]
+		}
+	}
+	return modes
+}
+
+// sendGroupAt is sendGroup with the rungs groupRungs chose, where there are
+// any to honour.
+func (s *Session) sendGroupAt(ctx context.Context, frames [][]byte, modes []string) error {
+	if rb, ok := s.tx.(RungBatcher); ok && modes != nil {
+		return rb.SendBatchAt(ctx, frames, modes)
+	}
+	return s.sendGroup(ctx, frames)
 }
 
 // sendGroup puts a whole window on the air in one transmission where the

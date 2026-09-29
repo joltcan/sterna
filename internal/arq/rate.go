@@ -102,6 +102,16 @@ const (
 	// the second means our reply and the retry that followed it both went
 	// unheard.
 	staleBeforeStepDown = 2
+	// pollAtRungAfter is the clean run a rung must earn with this peer before
+	// a group's polled frame goes out at it; until then the poll goes one rung
+	// down (Session.groupRungs). rateMinSample, because that is the number
+	// this controller already treats as enough to judge a rung — and it is
+	// the run that confirms a probe, so for a rung that arrives with no run
+	// of its own a probe's trial and its poll protection end together. (A
+	// run survives a step down and back up — see earned — so a rung that
+	// returns with part of one carries its polls sooner than its probe is
+	// confirmed.)
+	pollAtRungAfter = rateMinSample
 )
 
 // Why an answering station needs its own failure signal at all.
@@ -167,7 +177,24 @@ type rater struct {
 	//
 	// Bounded by the ladder, so eight entries at most.
 	seen map[string]modeStat
+	// earned is, per rung, the run of consecutive frames that went out at
+	// that rung in a group's first transmission and were confirmed by that
+	// transmission's reply. A frame the reply reported missing ends the run,
+	// and so does a transmission whose polled frame went at the rung and drew
+	// no reply at all (spoil). It describes this peer and is forgotten with
+	// seen. A rung whose run has reached pollAtRungAfter carries its own polls.
+	//
+	// Not the ladder's clean counter, which it resembles: that one is reset on
+	// every step and counts only the current rung, where this has to survive
+	// a step down and back up, and has to count the frames that went one rung
+	// under the current one — those are how the rung below earns its run
+	// while the current one is being tried.
+	earned map[string]int
 }
+
+// tally is how many frames of one group's first transmission went at one
+// rung, and how many of them its reply confirmed.
+type tally struct{ sent, ok int }
 
 // modeStat is one rung's recent record on the current path.
 type modeStat struct {
@@ -188,7 +215,7 @@ type modeStat struct {
 const modeStatWeight = 0.25
 
 func newRater(st ModeStepper) *rater {
-	return &rater{st: st, need: rateProbeAfter, seen: map[string]modeStat{}}
+	return &rater{st: st, need: rateProbeAfter, seen: map[string]modeStat{}, earned: map[string]int{}}
 }
 
 // note folds one group's first-try outcome into the current rung's record.
@@ -217,6 +244,68 @@ func (r *rater) note(mode string, sent, ok int) {
 // heard-list and path-sounding work, which already keys on callsign.
 func (r *rater) forget() {
 	clear(r.seen)
+	clear(r.earned)
+}
+
+// proven reports whether a rung has earned its own polls with this peer.
+func (r *rater) proven(mode string) bool {
+	return r.earned[mode] >= pollAtRungAfter
+}
+
+// spoil ends a rung's clean run because a transmission whose polled frame went
+// at that rung drew no reply. The silence cannot say whether the poll or our
+// peer's answer was lost, so it is taken against the poll's rung — the rung
+// the next poll must then not be trusted to.
+func (r *rater) spoil(mode string) {
+	if mode != "" {
+		r.earned[mode] = 0
+	}
+}
+
+// observeGroup folds in one group's first reply, with each frame credited to
+// the rung it actually went at. byRung is keyed by that rung; cur is the
+// transmit rung the group went out on, the only rung the ladder's counters
+// describe.
+//
+// Why it has to split rather than call observe with the group's totals: a
+// poll answered one rung down says nothing about the rung above it. Counted
+// there, it would let a rung the path cannot carry earn the clean run that
+// probes above it, and a lowered repeat that got through would hide the
+// failure of the copy before it. So the frames at the current rung move the
+// ladder exactly as observe always has; every other rung is credited in its
+// own record and nowhere else — which also gives a later silence a measured
+// rung to retreat to (bestBelow).
+func (r *rater) observeGroup(log *slog.Logger, cur string, byRung map[string]tally) {
+	for mode, t := range byRung {
+		if t.sent <= 0 {
+			continue
+		}
+		if t.ok > 0 {
+			r.quiet = 0 // the far end answered: whatever silence was running is over
+		}
+		if t.ok == t.sent {
+			r.earned[mode] += t.sent
+		} else {
+			r.earned[mode] = 0
+		}
+		if mode != cur {
+			r.note(mode, t.sent, t.ok)
+		}
+	}
+	at := byRung[cur]
+	if at.sent <= 0 {
+		return // nothing went at the current rung, so nothing is learnt about it
+	}
+	if cur != r.st.TxMode() {
+		// The ladder moved while the reply was awaited: an answering-side
+		// step (dispatch, on a link carrying traffic both ways) runs inside
+		// the wait. Credit the rung the frames went at, and leave the
+		// counters of the rung now current alone — they describe a rung this
+		// group never touched.
+		r.note(cur, at.sent, at.ok)
+		return
+	}
+	r.observe(log, at.sent, at.ok)
 }
 
 // record reports what each rung has done on this path, for diagnostics.
