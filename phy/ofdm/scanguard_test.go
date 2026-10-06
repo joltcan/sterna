@@ -98,25 +98,12 @@ func TestAFrameAfterASyntheticFailedFrameIsNotConsumedWithIt(t *testing.T) {
 	}
 }
 
-// The same failure inside a key-up that never splits must still be counted.
-//
-// With the radio's squelch closed, the quieted carrier between a key-up's
-// frames sits above a threshold learned from the mute, so the whole key-up is
-// one region still arriving and every frame comes out of the streaming scan.
-// That scan does not count a payload it cannot decode — a frame still
-// arriving is not a failure — and left the verdict to the settled pass over
-// the same audio. But when the next frame decodes, the scan moves past the
-// failed one, and no settled pass ever sees it: the frame whose header was
-// read and whose payload died was silence, the one death Undecoded exists to
-// show. On the 2026-09-25 capture this is what the failed third frame became
-// once the floor stopped jumping mid-key-up (see
-// TestAFrameAfterAFailedFrameIsNotConsumedWithIt), and the evidence replay
-// found two more on a capture of 2026-10-06 that reported none.
-//
-// Here the middle frame of three keeps its sync, references and header and
-// carries noise for data, and the 50 ms gaps carry a residual 9 dB over the
-// gate, so the key-up is one region in any chunking.
-func TestAFailedFrameThatAStreamingScanPassesIsCounted(t *testing.T) {
+// keyUpWithAFailedMiddleFrame builds one unsplit key-up of three QPSK-3/4
+// frames whose middle one keeps its sync, references and header and carries
+// noise for data: the header reads and the payload dies, in any chunking. It
+// returns the waveform, the audio and the three payloads.
+func keyUpWithAFailedMiddleFrame(t *testing.T) (*Waveform, []int16, [][]byte) {
+	t.Helper()
 	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +147,29 @@ func TestAFailedFrameThatAStreamingScanPassesIsCounted(t *testing.T) {
 	}
 	air = append(air, noise(sampleRate/2, 40)...)
 
+	return w, air, want
+}
+
+// The same failure inside a key-up that never splits must still be counted.
+//
+// With the radio's squelch closed, the quieted carrier between a key-up's
+// frames sits above a threshold learned from the mute, so the whole key-up is
+// one region still arriving and every frame comes out of the streaming scan.
+// That scan does not count a payload it cannot decode — a frame still
+// arriving is not a failure — and left the verdict to the settled pass over
+// the same audio. But when the next frame decodes, the scan moves past the
+// failed one, and no settled pass ever sees it: the frame whose header was
+// read and whose payload died was silence, the one death Undecoded exists to
+// show. On the 2026-09-25 capture this is what the failed third frame became
+// once the floor stopped jumping mid-key-up (see
+// TestAFrameAfterAFailedFrameIsNotConsumedWithIt), and the evidence replay
+// found two more on a capture of 2026-10-06 that reported none.
+//
+// Here the middle frame of three keeps its sync, references and header and
+// carries noise for data, and the 50 ms gaps carry a residual 9 dB over the
+// gate, so the key-up is one region in any chunking.
+func TestAFailedFrameThatAStreamingScanPassesIsCounted(t *testing.T) {
+	w, air, want := keyUpWithAFailedMiddleFrame(t)
 	for _, chunk := range []int{256, 1024, 4800} {
 		rx := w.NewRx()
 		var got [][]byte

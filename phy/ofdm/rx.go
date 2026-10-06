@@ -143,6 +143,14 @@ type Rx struct {
 	// stopped for audio still to come. See noteAttempt.
 	failedAt        []int64
 	hdrRead, notYet bool
+	// attemptAt is the absolute start of the frame demod is trying, and
+	// soundedAt the absolute start of each frame whose header-stage sounding
+	// has been published, until the scan has passed it. refBuried says the
+	// attempt's reference symbols read at or below their own noise: a
+	// spurious sync candidate rather than a frame. See emitSounding.
+	attemptAt int64
+	soundedAt []int64
+	refBuried bool
 	// lastBurstAt is the absolute start of the region most recently offered
 	// for decoding, so re-offers of a growing pending region are not counted
 	// as new bursts.
@@ -176,6 +184,7 @@ type Rx struct {
 	serial       uint64
 	pass         uint64 // Process call counter; see emitSounding
 	soundingPass uint64 // pass the published sounding was emitted in
+	soundingAt   int64  // absolute start of the frame it measured; see emitSounding
 }
 
 func newReceiver(p *Profile) *Rx {
@@ -222,6 +231,7 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // first look trackFloor takes after this is believed outright.
 func (r *Rx) Reset() {
 	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
+	r.soundedAt = r.soundedAt[:0]
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
@@ -302,19 +312,58 @@ func (r *Rx) Sounding() (phy.Sounding, bool) { return r.sounding, r.haveSounding
 // first, so a real frame whose payload died — a StageHeader sounding, the
 // measurement that matters most — is followed by attempts on the spurious
 // candidates, each of which dies at the header CRC and would otherwise
-// publish last and win. Validated stages always publish: two real frames in
-// one call resolve to the newer, which is the latest-not-each contract.
+// publish last and win. Validated stages publish: two real frames in one call
+// resolve to the newer, which is the latest-not-each contract.
+//
+// A frame whose payload died is sounded once. The scan tries such a frame
+// again — a streaming scan goes back eight symbols for a preamble that
+// straddles where it last stopped, so once streamRetryGrowth more audio has
+// arrived it reaches again a frame short enough to lie in that overlap, and a
+// settled pass often follows when the region ends — and each try published a
+// new serial, which the radio folds into the path report as a new frame. On
+// birch's recording of a 2026-10-06 sweep, ten frames that died published
+// seventeen header-stage soundings: the report counted 47 frames for 40 sent,
+// and its window leaned toward the failures by however many tries each had.
+// So a header-stage sounding is published once per frame start, within a
+// symbol, as noteAttempt keys a failure. A later try that decodes still
+// publishes: it is a new verdict on the frame, not the same one again.
+//
+// And while such a frame is still ahead of the scan, the spurious candidates
+// tried around it — those whose reference symbols read at or below their own
+// noise, the same test the header-failure count applies — do not displace its
+// measurement in any call. Its retries used to win the newest place back for
+// it by publishing again; without them a spurious candidate's level-only
+// snapshot stayed newest, and on the same recording five of the dead frames
+// read as unmeasured for 47 calls between them, which is what a probe answer
+// or a timing-step reading takes. A candidate with a plausible reference still
+// publishes: it may be the next transmission, and with an open squelch the
+// region never settles, so the dead frame can stay ahead of the scan until
+// pendingBurstMax releases it.
 func (r *Rx) emitSounding(s *phy.Sounding) {
-	if s.Stage == phy.StageAcquired && r.haveSounding &&
-		r.sounding.Stage != phy.StageAcquired && r.soundingPass == r.pass {
+	if s.Stage == phy.StageAcquired && r.haveSounding && r.sounding.Stage != phy.StageAcquired &&
+		(r.soundingPass == r.pass || r.refBuried && r.retrying(r.soundingAt)) {
 		return
+	}
+	if s.Stage == phy.StageHeader {
+		if r.retrying(r.attemptAt) {
+			return
+		}
+		r.soundedAt = append(r.soundedAt, r.attemptAt)
 	}
 	r.serial++
 	s.Serial = r.serial
 	s.At = time.Now()
 	r.sounding = *s
+	r.soundingAt = r.attemptAt
 	r.haveSounding = true
 	r.soundingPass = r.pass
+}
+
+// retrying reports whether the frame starting at at, within a symbol, has had
+// its header-stage sounding published and is still ahead of the scan, so that
+// a pass may try it again. See emitSounding.
+func (r *Rx) retrying(at int64) bool {
+	return slices.ContainsFunc(r.soundedAt, func(f int64) bool { return f > at-symLen && f < at+symLen })
 }
 
 // Undecoded counts frames whose header decoded and whose payload did not.
@@ -522,6 +571,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		}
 	}
 	r.countPassed(r.base + int64(r.done))
+	r.soundedAt = slices.DeleteFunc(r.soundedAt, func(at int64) bool { return at < r.base+int64(r.done) })
 	// keep the tail: a burst may still be arriving
 	if r.done > 4*symLen {
 		keep := r.done - 2*symLen
@@ -1440,9 +1490,10 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 		if rxDebug {
 			fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
 		}
-		r.hdrRead, r.notYet = false, false
+		r.hdrRead, r.notYet, r.refBuried = false, false, false
+		r.attemptAt = r.base + int64(lo+start)
 		p := r.demod(attempt, start, total)
-		r.noteAttempt(r.base+int64(lo+start), p != nil)
+		r.noteAttempt(r.attemptAt, p != nil)
 		if p != nil {
 			r.cfoHz = total
 			return p, lo + r.frameEndRel
@@ -1881,6 +1932,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	if rn < nvFloor {
 		rn = nvFloor
 	}
+	r.refBuried = rn >= 1
 	mode, length, ok := r.decodeHeader(yh, h, rn)
 	if rxDebug {
 		fmt.Printf("  [dbg] refSNR=%.1f dB hdrOK=%v mode=%d len=%d\n", -10*math.Log10(rn), ok, mode, length)
