@@ -415,6 +415,9 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
+		if p != nil {
+			r.allLoud = 0 // a transmission, not a louder channel; see floorDeafAfter
+		}
 		if !settled {
 			// A burst still arriving: frames that decoded are consumed one
 			// by one, exactly as in the settled fused-batch path below, but
@@ -612,6 +615,16 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// threshold is excluded from learning. So after enough consecutive
 		// all-loud calls to rule out any legitimate transmission's leading
 		// edge, believe the buffer again.
+		//
+		// Unless the receiver already knows what the loudness is. A frame
+		// whose header has passed its CRC and which is still arriving is a
+		// transmission, not a channel that changed; see floorDeafAfter. Only
+		// until its stated end: a header that passed by chance holds the
+		// count for no longer than the frame it describes.
+		if r.pendingNeed > r.base+int64(len(r.buf)) {
+			r.allLoud = 0
+			return r.floor
+		}
 		r.allLoud++
 		if r.allLoud >= floorDeafAfter && len(plausible) > 0 {
 			r.floor += 0.02 * (plausible[len(plausible)/20] - r.floor)
@@ -699,6 +712,43 @@ const floorFallMax = 4.0
 // following again. At the ~100 ms chunks a sound card delivers this is about
 // five seconds — longer than any legitimate frame's leading edge, short
 // enough that a receiver on a newly noisy channel is not deaf for long.
+//
+// It counts only loudness the receiver cannot account for. A decoded frame,
+// or one whose header has been read and which is still arriving, restarts
+// the count. The count was written on the premise in trackFloor — the quiet
+// before a burst stays in the buffer however long the burst grows — and the
+// streaming decode, which came three weeks later, broke it without anyone
+// noticing: consuming the first frame of a burst still arriving trims the
+// buffer to that frame's end, the quiet goes with it, and from then on every
+// call is all-loud. Frames of one key-up spaced 10 ms or more leave a quiet
+// block between them, which holds the count at zero, and the gap test's
+// frames, under a second each, never ran five seconds past the first.
+// Full-size frames stepped down the ladder do, at gaps under ten
+// milliseconds: anyradio QPSK-1/2 is 2.9 s a frame, the count reached its
+// limit 5.2 s after the first frame was consumed, and the rise below — 2% of
+// the distance to the buffer's fifth percentile, which is now the signal,
+// 34 dB up — lifted the floor 17 dB in one call and the threshold into the
+// signal's own envelope in two. The third frame's region then settled where
+// the mask broke, short of its header's stated end, failed as truncated and
+// was consumed, and the fourth followed: four of four at 10 ms, two of four
+// at 0. In smaller chunks it came sooner, since this counts calls rather than
+// audio — at 256 and at 1024 samples a call, one of four. See
+// TestFullSizeFramesStepDownBackToBack.
+//
+// What it still counts is loudness nothing explains, and one case of that is
+// a transmission: a frame whose header is lost. Measured with the header
+// symbol of the second of four 5.8 s BPSK-1/2 frames destroyed, the third and
+// fourth are lost at 0 and 1 ms, partly at 3, and decode from 5 ms up — at
+// 50 ms both through the open channel and squelch-closed with the radio's
+// residual in the gaps. On dataport a 4.6 s frame's lost header costs nothing
+// even back to back; a 9.0 s one's costs the rest of the batch. Those are
+// 100 ms chunks: at 256 samples a call a 1.05 s frame's lost header costs the
+// rest back to back, and at 1024 a 2.9 s one's, while at 10 ms nothing is
+// lost at either. Holding the count from a decoded frame until quiet returns,
+// with pendingBurstMax's release as its bound, should close it — not built,
+// not measured — and would cost a floor that follows a receive volume turned
+// up before that quiet as much as a minute and a half late instead of five
+// seconds: a trade for the maintainer, not one to make here.
 const floorDeafAfter = 50
 
 // The gate is symmetric: a block far BELOW the floor the channel idled at is

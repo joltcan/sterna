@@ -1754,11 +1754,17 @@ Receivers MUST decode, in order, every burst of a batch spaced anywhere from
 frame it decoded rather than past a padded region, and decodes all four
 frames of a keyed transmission, in order, at every gap from 250 ms down to
 none, at QPSK-1/2, QAM16-3/4 and QAM64-1/2 through narrow FM at 20 dB —
-phy/ofdm TestFramesInOneKeyUpNeedAlmostNoGap. Silence inside a transmission
-is pure airtime; 50 ms rather than 0 is what was measured on real radios,
-whose AGC the simulated channel does not model. This matters beyond data
-groups: a call, an answer and a CQ each share a transmission with the
-identification ahead of them, §30.7.)
+phy/ofdm TestFramesInOneKeyUpNeedAlmostNoGap, whose frames last 0.6–0.9 s.
+A step down the ladder keeps a frame's octets and stretches its airtime, so
+a batch can run far longer: four full `anyradio` frames built at QAM16-3/4,
+2.9 s each at QPSK-1/2 and 5.8 s at BPSK-1/2, decode the same way at 0, 3,
+50 and 250 ms — phy/ofdm TestFullSizeFramesStepDownBackToBack. Before
+2026-10-06 they did not under about 10 ms, and one corner remains; both are
+in §20.9.2 item 1. Silence inside a transmission is otherwise pure airtime;
+50 ms rather than 0 is what was measured on real radios, whose AGC the
+simulated channel does not model. This matters beyond data groups: a call,
+an answer and a CQ each share a transmission with the identification ahead
+of them, §30.7.)
 
 The bursts of one batch need not share a mode: mode is a per-frame choice
 (§30.9.1), and the reference sender may put a group's polled frame, and
@@ -1773,9 +1779,8 @@ squelch-closed receiver: phy/ofdm TestABatchMayMixModes,
 TestAFusedBatchMayMixModes.)
 
 A transmission MUST end with the channel returning to quiet — automatic on
-unkey — because receivers delimit bursts by energy and decode a burst only
-once it has ended. The reference transmit chain caps one keyed transmission,
-batching included, at 60 seconds.
+unkey — because receivers delimit bursts by energy. The reference transmit
+chain caps one keyed transmission, batching included, at 60 seconds.
 
 ### 20.8.9 The payload is the frame PDU
 
@@ -1884,12 +1889,28 @@ The reference chain, in order, with the reason each stage exists:
    (capped at ×4 per scan) and rising slowly (2 % per scan), never learning
    from blocks below (half an LSB)² — which are dropouts, not channel — and
    deliberately surviving the receiver's own Reset. Gaps up to one symbol
-   inside a burst are bridged; a detected burst is decoded only after it
-   ends. Regions longer than any legal transmission (75 s completed, 90 s
-   still arriving) are released unread. Every one of these clauses replaced
-   a measured failure: percentile-of-buffer floors went deaf inside long
-   bursts, unbounded quiet buffers leaked gigabytes on an idle channel, a
-   squelch opening onto hiss became an eternal pending burst.
+   inside a burst are bridged; frames are decoded out of a burst as each
+   completes, at the end its header states (§20.8.8), without waiting for
+   the burst to end. Regions longer than any legal transmission (75 s
+   completed, 90 s still arriving) are released unread. A buffer with no
+   below-threshold block for 50 consecutive scans (about 5 s of 100 ms
+   chunks) is taken as a channel whose floor stepped up — a squelch opening
+   onto hiss — and the floor follows it; a decoded frame, or one whose
+   header has been read and which has not finished arriving, restarts that
+   count. A batch with no silence between its bursts is continuous energy,
+   and until 2026-10-06 the reference receiver, having no such restart,
+   read one as a louder channel five seconds past its first decoded frame,
+   lifted its threshold into the signal and lost the bursts after. It still
+   counts a burst whose header is lost: back to back, one that outlasts
+   those 50 scans costs the bursts that follow it — at 100 ms chunks a burst
+   of about five seconds, but at 256-sample periods even a one-second burst,
+   since the count is of scans, not of audio. At 100 ms chunks a lost 5.8 s
+   burst cost all that followed at 0 and 1 ms, some at 3 ms and none from
+   5 ms; at 10 and 50 ms nothing was lost at any chunking measured. Every
+   one of these clauses replaced a measured failure: percentile-of-buffer
+   floors went deaf inside long bursts, unbounded quiet buffers leaked
+   gigabytes on an idle channel, a squelch opening onto hiss became an
+   eternal pending burst.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
@@ -3662,7 +3683,14 @@ made non-normative. Confirm.
 made the gap pure airtime: TestFramesInOneKeyUpNeedAlmostNoGap decodes
 all four frames of a keyed transmission, in order, at every gap from
 250 ms down to none, at three modes spanning the ladder. The sender
-leaves 50 ms; receivers MUST decode anywhere from 0 to 250 ms.
+leaves 50 ms; receivers MUST decode anywhere from 0 to 250 ms. That test's
+frames last under a second, and on 2026-10-06 full-size frames stepped
+down the ladder were found to lose the later frames of four (from the
+second, at BPSK-1/2) under about 10 ms, to the reference receiver's floor
+tracker rather than its scan (§20.9.2 item 1). Fixed, and pinned at
+QPSK-1/2 and BPSK-1/2 by TestFullSizeFramesStepDownBackToBack; the question
+stays closed, the lost-header corner recorded there being a property of the
+reference receiver, not of the protocol.
 
 **Q14 — Per-block repair is future work (§20.6.3), found in assembly.**
 The physical-layer draft justified per-block CRC reporting on the ground
