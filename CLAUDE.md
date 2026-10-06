@@ -61,9 +61,23 @@ are different things, and a commit bearing someone's name reads as their work
 and their certification. An `Assisted-by:` trailer does not license signing
 somebody else's name.
 
+**Commit as `Sterna Bot <f+sterna-bot@mekk.com>`.** That identity exists so a
+session's commits read as a session's, and the maintainer's sign-off on them
+certifies work the maintainer has read rather than claiming authorship. Claude
+Code sessions here get it from `GIT_AUTHOR_*` and `GIT_COMMITTER_*` in
+`.claude/settings.local.json`, which is untracked and copied into each new
+worktree. Check before every commit:
+
+```bash
+git var GIT_AUTHOR_IDENT
+```
+
+If that prints the maintainer, stop: the settings did not load, and the commit
+would repeat the mistake below.
+
 **Do instead:** make the change, run the checks, stage it, and stop. Tell the
-maintainer what to run. If explicitly asked to commit, ask which identity to
-use rather than inferring one from the log, and add only:
+maintainer what to run. If explicitly asked to commit, commit as the bot,
+without `-s`, and add only:
 
 ```
 Assisted-by: Claude:<model-id>
@@ -72,9 +86,9 @@ Assisted-by: Claude:<model-id>
 The maintainer signs off and pushes with:
 
 ```bash
-git commit -s          # new commits
-git rebase --root --exec 'git commit --amend --no-edit -s'   # retrofit
-git push --force-with-lease
+git commit -s          # the maintainer's own new commits
+git rebase origin/main --exec 'git commit --amend --no-edit -s'   # the bot's: it stays the author
+git push
 ```
 
 All of this was learned by getting it wrong: a commit was authored as the
@@ -86,6 +100,16 @@ established. Do not repeat it.
 Your identity is already configured: `Fredrik Lundhag <f@mekk.com>`. Everything
 below assumes that; check with `git config user.email` if a commit ever comes
 out wrong.
+
+**Commits from Claude sessions** are authored by `Sterna Bot
+<f+sterna-bot@mekk.com>` and reach you unsigned. Signing them certifies, under
+the DCO, work you have read; it does not make you their author. The rebase
+keeps the bot as author, makes you the committer and adds your trailer — never
+add `--reset-author` to it:
+
+```bash
+git rebase origin/main --exec 'git commit --amend --no-edit -s'
+```
 
 **Normal flow, every time:**
 
@@ -120,13 +144,21 @@ stamps your configured identity:
 git rebase <last-good-commit> --exec 'git commit --amend --no-edit --reset-author -s'
 ```
 
+**A session's commit authored as you** — every one made before the bot identity
+existed (2026-10-06) — is the opposite case: give it back to the bot rather
+than stamping yourself on it:
+
+```bash
+git rebase <last-good-commit> --exec 'git commit --amend --no-edit --author="Sterna Bot <f+sterna-bot@mekk.com>" -s'
+```
+
 **After any rebase, verify before pushing.** A rewrite changes every commit ID
 from that point on, which looks alarming in a UI — that is normal. What matters
 is that no file content moved:
 
 ```bash
 git diff --quiet ORIG_HEAD HEAD && echo "files identical — only metadata changed"
-git log --format='%an <%ae>' | sort | uniq -c        # expect one identity
+git log --format='%an <%ae>' | sort | uniq -c        # expect you and Sterna Bot, nobody else
 git log --format='%(trailers:key=Signed-off-by)' | grep -c .   # expect the commit count
 git push --force-with-lease
 ```

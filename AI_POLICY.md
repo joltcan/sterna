@@ -32,8 +32,13 @@ would invite an argument about the number rather than about the code.
 - Sign-off under the Developer Certificate of Origin is made by humans only. An
   AI agent never signs off, because only a person can make the DCO's
   certification.
-- Where code was AI-assisted, commits carry an `Assisted-by:` trailer. The
-  responsibility stays with the human author; the trailer records the tool.
+- Commits an AI agent makes are authored as `Sterna Bot
+  <f+sterna-bot@mekk.com>`, never under a person's name, and a maintainer signs
+  them off after reading them: the author field records the tool, and the
+  responsibility is the signer's.
+- Where a person's own commit was AI-assisted, it carries an `Assisted-by:`
+  trailer. The responsibility stays with that author; the trailer records the
+  tool.
 
 There is one limitation we state rather than paper over: a model's output is
 derived from training data the maintainer cannot inspect, so no one can
