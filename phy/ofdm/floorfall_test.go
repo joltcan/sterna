@@ -150,12 +150,12 @@ func TestTheFirstLookAfterResetIsBelievedOnce(t *testing.T) {
 	r := newReceiver(AnyRadio)
 	r.learned, r.floor = true, 300.0
 	r.Reset()
-	r.trackFloor(window(5, 1.0))
+	r.trackFloor(window(5, 1.0), 1)
 	if r.floor != 1.0 {
 		t.Errorf("the first look after Reset moved the floor from 300 to %g, want the 1.0 it observed", r.floor)
 	}
 	r.floor = 300.0
-	r.trackFloor(window(5, 1.0))
+	r.trackFloor(window(5, 1.0), 1)
 	if want := 300.0 / floorFallMax; r.floor != want {
 		t.Errorf("the second look after Reset moved the floor from 300 to %g, want the fall capped at %g", r.floor, want)
 	}
@@ -163,7 +163,7 @@ func TestTheFirstLookAfterResetIsBelievedOnce(t *testing.T) {
 	// Without a Reset nothing changes: the cap is for exactly this minority.
 	r = newReceiver(AnyRadio)
 	r.learned, r.floor = true, 300.0
-	r.trackFloor(window(5, 1.0))
+	r.trackFloor(window(5, 1.0), 1)
 	if want := 300.0 / floorFallMax; r.floor != want {
 		t.Errorf("five quiet blocks with no Reset moved the floor from 300 to %g, want the fall capped at %g", r.floor, want)
 	}
@@ -173,7 +173,7 @@ func TestTheFirstLookAfterResetIsBelievedOnce(t *testing.T) {
 	r = newReceiver(AnyRadio)
 	r.learned, r.floor = true, 300.0
 	r.Reset()
-	r.trackFloor(window(30, 0.001))
+	r.trackFloor(window(30, 0.001), 1)
 	if r.floor < 300.0 {
 		t.Errorf("a dropout as the first look after Reset moved the floor from 300 to %g", r.floor)
 	}

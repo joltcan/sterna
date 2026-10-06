@@ -1887,30 +1887,34 @@ The reference chain, in order, with the reason each stage exists:
    256-sample blocks; a block is "signal" when its mean-square power exceeds
    the tracked floor by 13 dB (×20). The floor is a property of the
    *channel*, learned only from below-threshold blocks, falling fast
-   (capped at ×4 per scan) and rising slowly (2 % per scan), never learning
-   from blocks below (half an LSB)² — which are dropouts, not channel — and
-   deliberately surviving the receiver's own Reset. Gaps up to one symbol
-   inside a burst are bridged; frames are decoded out of a burst as each
-   completes, at the end its header states (§20.8.8), without waiting for
-   the burst to end. Regions longer than any legal transmission (75 s
-   completed, 90 s still arriving) are released unread. A buffer with no
-   below-threshold block for 50 consecutive scans (about 5 s of 100 ms
-   chunks) is taken as a channel whose floor stepped up — a squelch opening
-   onto hiss — and the floor follows it. Not while a frame whose header has
-   been read is still arriving, though, nor after a decoded frame until
-   quiet follows it, for at most 90 s from the first such frame. A
-   batch with no silence between its bursts is continuous energy, and until
-   2026-10-06 the reference receiver counted it: at 100 ms chunks, five
-   seconds past a batch's first decoded frame it read the rest as a louder
-   channel, lifted its threshold into the signal and lost the bursts after,
-   and a burst whose header was lost could cost every burst after it —
-   sooner in smaller chunks, the count being of scans, not of audio. The
-   price of the hold is that a channel which really does get louder
-   straight after a frame, with no quiet between, is followed up to about
-   95 s later, rather than after 4 to 8. Every one of these clauses replaced
-   a measured failure: percentile-of-buffer floors went deaf inside long
-   bursts, unbounded quiet buffers leaked gigabytes on an idle channel, a
-   squelch opening onto hiss became an eternal pending burst.
+   (capped at ×4 per scan) and rising slowly (2 % per scan), where a scan
+   with less than 100 ms of new audio behind it moves the floor in
+   proportion — so a burst still arriving in 256-sample periods, scanned on
+   every period, moves it per 100 ms of audio rather than per scan, as
+   §20.9.1 requires — never learning from blocks below (half an LSB)² —
+   which are dropouts, not channel — and deliberately surviving the
+   receiver's own Reset. Gaps up to one symbol inside a burst are bridged;
+   frames are decoded out of a burst as each completes, at the end its
+   header states (§20.8.8), without waiting for the burst to end. Regions
+   longer than any legal transmission (75 s completed, 90 s still arriving)
+   are released unread. A buffer with no below-threshold block for about 5 s
+   of audio (50 scans of 100 ms) is taken as a channel whose floor stepped
+   up — a squelch opening onto hiss — and the floor follows it. Not while a
+   frame whose header has been read is still arriving, though, nor after a
+   decoded frame until quiet follows it, for at most 90 s from the first
+   such frame. A batch with no silence between its bursts is continuous
+   energy, and until 2026-10-06 the reference receiver counted it: at 100 ms
+   chunks, five seconds past a batch's first decoded frame it read the rest
+   as a louder channel, lifted its threshold into the signal and lost the
+   bursts after, and a burst whose header was lost could cost every burst
+   after it — sooner in smaller chunks, while the count was of scans rather
+   than of audio. The price of the hold is that a channel which really does
+   get louder straight after a frame, with no quiet between, is followed up
+   to about 97 s later, rather than after about 8. Every one of these
+   clauses replaced a measured failure: percentile-of-buffer floors went
+   deaf inside long bursts, unbounded quiet buffers leaked gigabytes on an
+   idle channel, a squelch opening onto hiss became an eternal pending
+   burst.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse

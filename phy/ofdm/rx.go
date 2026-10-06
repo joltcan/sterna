@@ -92,13 +92,17 @@ type Rx struct {
 	// Zeroed when a streaming decode succeeds and adjusted when Process
 	// trims the buffer.
 	pendingTried int
-	// allLoud counts consecutive trackFloor calls in which no block of the
-	// buffer was below the busy threshold; see floorDeafAfter.
-	allLoud int
+	// allLoud counts consecutive trackFloor looks in which no block of the
+	// buffer was below the busy threshold, in steps of audio rather than in
+	// calls; see floorStep and floorDeafAfter.
+	allLoud float64
 	// heardAt is the absolute end of the first decoded frame that no quiet
 	// block has yet followed, or zero. For pendingBurstMax from there the
 	// all-loud count does not run; see floorDeafAfter.
 	heardAt int64
+	// floorAt is the absolute sample index of the end of the buffer the floor
+	// tracker last looked at; see floorStep.
+	floorAt int64
 	// idleRef is the floor the channel idled at, held while a departure below
 	// it or the chain's own silence is in the window; see followIdle.
 	idleRef float64
@@ -546,7 +550,12 @@ func (r *Rx) Process(samples []int16) [][]byte {
 // is a transmission filling it — and a transmission must never be mistaken for
 // the noise floor. Deliberately not reset by Reset(): the floor survives our
 // own transmissions, which is the case that broke.
-func (r *Rx) trackFloor(sorted []float64) float64 {
+//
+// step is how much of one look's movement this look may make, from
+// floorStep: 1 for a look with 100 ms or more of new audio behind it, the
+// fraction for less — at chunks under 100 ms, every look while a burst is
+// pending — and 0 for a second look at the same buffer.
+func (r *Rx) trackFloor(sorted []float64, step float64) float64 {
 	// Blocks quieter than floorObsMin are dropouts, mutes, or the highpass
 	// ringing down after one — measurements of a glitch in the capture
 	// chain, never of the channel — and the floor must not learn from them.
@@ -618,7 +627,7 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// opening onto raw hiss, a gain change. The first fixes itself when
 		// quiet returns; the second never would, because everything above
 		// threshold is excluded from learning. So after enough consecutive
-		// all-loud calls to rule out any legitimate transmission's leading
+		// all-loud audio to rule out any legitimate transmission's leading
 		// edge, believe the buffer again.
 		//
 		// Unless the receiver already knows what the loudness is: the rest
@@ -635,9 +644,9 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 			r.allLoud = 0
 			return r.floor
 		}
-		r.allLoud++
+		r.allLoud += step
 		if r.allLoud >= floorDeafAfter && len(plausible) > 0 {
-			r.floor += 0.02 * (plausible[len(plausible)/20] - r.floor)
+			r.floor += floorRise(step) * (plausible[len(plausible)/20] - r.floor)
 		}
 		return r.floor
 	}
@@ -654,13 +663,17 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 	obs := plausible[pq/20] // 5th percentile of the plausible quiet blocks
 	if obs < r.floor {
 		// Quieter than we thought: believe it quickly, but not in one step.
-		// Falling is capped at a factor of floorFallMax per call because the
-		// one-call fall is how a couple of glitch blocks that survive the
+		// Falling is capped at a factor of floorFallMax per look because the
+		// one-look fall is how a couple of glitch blocks that survive the
 		// plausibility screen used to collapse the floor, and a wrong 6 dB
 		// dent heals in seconds where a wrong 180 dB collapse took the
 		// deaf-recovery path a minute and a half. It is slower than it looks:
 		// in quiet, nextBurst reaches here only once 8*symLen of audio is
-		// waiting — every second 100 ms chunk — so 6 dB a call is 30 dB/s.
+		// waiting — every second 100 ms chunk — so 6 dB a look is 30 dB/s.
+		// While a burst is pending it looks at every chunk — and a fall far
+		// enough under the idle floor is a departure, which is one (see
+		// departureRatio) — so there it is 60 dB/s, 6 dB per 100 ms of audio
+		// however the audio is chunked; see floorStep.
 		//
 		// Except on the first look after a Reset. The cap protects a continuous
 		// record, and Reset is where the record breaks: the capture loop drops
@@ -693,18 +706,79 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// fraction of a decibel of floor decides it. That station is served
 		// by the gate instead, which treats the quieting itself as signal;
 		// see departureRatio.
-		if lim := r.floor / floorFallMax; obs < lim && !stale {
+		if lim := r.floor / math.Pow(floorFallMax, step); obs < lim && !stale {
 			obs = lim
 		}
 		r.floor = obs
 	} else {
-		// Rise at 2% per call, and never toward anything above threshold, so
+		// Rise at 2% per look, and never toward anything above threshold, so
 		// a genuinely noisier channel is followed within a few seconds while
 		// a transmission cannot drag the floor into itself.
-		r.floor += 0.02 * (obs - r.floor)
+		r.floor += floorRise(step) * (obs - r.floor)
 	}
 	return r.floor
 }
+
+// floorRise is how far toward its observation the floor rises in one look of
+// the given step: 2% for a whole look, compounded, so that the looks a
+// smaller chunking makes of the same audio rise exactly as far between them.
+func floorRise(step float64) float64 {
+	return 1 - math.Pow(1-0.02, step)
+}
+
+// floorStep reports how much of one look's movement the floor tracker may
+// make on the look nextBurst is about to take: the audio that has arrived
+// since its last look, as a fraction of a 100 ms chunk, and never more than
+// one. It starts the next interval as it reports, so it is called exactly
+// once per look.
+//
+// Every rate in trackFloor was written as so much per call — a fall of
+// floorFallMax, a rise of 2%, floorDeafAfter calls before an all-loud
+// channel is believed. nextBurst looks whenever it is entered with 8*symLen
+// of audio past the scan point, and while a burst is pending the scan point
+// stays put between the frames it consumes, so it looks on every Process
+// call: once per 100 ms at the chunks the capture backends ask for, once per
+// 256 samples at a 256-sample ALSA period, where the same rates ran 18.75
+// times as fast in audio time.
+// Measured on four full-size anyradio QAM16-3/4 frames back to back at 0 ms,
+// 1.05 s each, through the narrow-FM simulator, in four seeds of four: all
+// four decoded at 4800 samples a call, the first two at 1024, the first
+// alone at 256. Traced at 256: the first look with nothing below threshold
+// came 0.18 s after the first frame was delivered, the fifty-call limit
+// 0.26 s after that while the second frame was still arriving, and the
+// floor rose 19 dB in the next 0.1 s and 28 dB by the batch's end. At 1024
+// the limit came 1.19 s after that first look, behind the second frame; at
+// 4800 the batch ended first and the floor never rose. SPEC
+// §20.9.1 item 5 forbids exactly that: a decode that depends on how the
+// audio was sliced. So a look covering less than 100 ms of audio moves the
+// floor in proportion, and the looks at 256 samples that cover 100 ms move
+// it, between them, as far as one look does at 4800. A second look at the
+// same buffer within one Process call — after a region is decoded or
+// consumed, or past one too short or too long to be a frame — has no audio
+// of its own and moves nothing, where it used to count as a call of its
+// own.
+//
+// Capped at one look, not scaled past it, because a quiet channel is looked
+// at only every second 100 ms chunk, and the fall's 30 dB/s above is that
+// cadence's arithmetic: scaling its two chunks of audio would double it.
+// There the cadence is the gate's own, not the chunking's — it waits
+// for 8*symLen of new audio, which came every 8192 to 8448 samples at
+// 256-sample chunks, 8192 to 9216 at 1024 and 9600 at 4800 — so a quiet
+// channel's floor moves up to 17% more often in small chunks, as it always
+// did. Chunks larger than 100 ms still move the floor one step per look, as
+// every look did before: the capture backends ask for 100 ms, but the native
+// ALSA backend takes a larger period if the card insists on one, and there
+// a pending burst's deaf limit is still fifty periods.
+func (r *Rx) floorStep() float64 {
+	now := r.base + int64(len(r.buf))
+	dt := now - r.floorAt
+	r.floorAt = now
+	return float64(min(dt, floorChunk)) / floorChunk
+}
+
+// floorChunk is the chunk the floor tracker's rates were written for: the
+// 100 ms every capture backend asks for by default.
+const floorChunk = sampleRate / 10
 
 // floorObsMin is the quietest block power that can be a measurement of the
 // channel at all, in the mean-square units of pw: (half a least significant
@@ -714,14 +788,19 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 // glitch, not the channel.
 const floorObsMin = 0.25
 
-// floorFallMax caps how far the floor may fall in a single trackFloor call.
+// floorFallMax caps how far the floor may fall in a single trackFloor look
+// (a whole step; see floorStep).
 const floorFallMax = 4.0
 
-// floorDeafAfter is how many consecutive all-loud buffers the floor tracker
+// floorDeafAfter is how many consecutive all-loud looks the floor tracker
 // tolerates before it concludes the channel itself got louder and starts
-// following again. At the ~100 ms chunks a sound card delivers this is about
-// five seconds — longer than any legitimate frame's leading edge, short
-// enough that a receiver on a newly noisy channel is not deaf for long.
+// following again, counted in whole steps (see floorStep): looks at 100 ms
+// of audio each. While nothing is below threshold a burst is pending and
+// every chunk is looked at, so this is about five seconds of audio — longer
+// than any legitimate frame's leading edge, short enough that a receiver on
+// a newly noisy channel is not deaf for long. It was fifty calls, which is the
+// same at 100 ms chunks and was 1.07 s of audio at 1024-sample chunks and
+// 0.27 s at 256.
 //
 // It counts only loudness the receiver cannot account for: not while a frame
 // whose header has been read is still arriving, and not after a decoded frame
@@ -730,31 +809,31 @@ const floorFallMax = 4.0
 // however long the burst grows — and the streaming decode, which came three
 // weeks later, broke it without anyone noticing: consuming the first frame of
 // a burst still arriving trims the buffer to that frame's end, the quiet goes
-// with it, and from then on every call is all-loud. Frames of one key-up
+// with it, and from then on every look is all-loud. Frames of one key-up
 // spaced 10 ms or more leave a quiet block between them, which holds the count
 // at zero, and the gap test's frames, under a second each, never ran five
 // seconds past the first. Full-size frames stepped down the ladder do, at gaps
 // under ten milliseconds: anyradio QPSK-1/2 is 2.9 s a frame, the count
 // reached its limit 5.2 s after the first frame was consumed, and the rise
 // below — 2% of the distance to the buffer's fifth percentile, which is now
-// the signal, 34 dB up — lifted the floor 17 dB in one call and the threshold
+// the signal, 34 dB up — lifted the floor 17 dB in one look and the threshold
 // into the signal's own envelope in two. The third frame's region then settled
 // where the mask broke, short of its header's stated end, failed as truncated
 // and was consumed, and the fourth followed: four of four at 10 ms, two of
-// four at 0. In smaller chunks it came sooner, since this counts calls rather
-// than audio — at 256 and at 1024 samples a call, one of four. See
+// four at 0. In smaller chunks, while the count was of calls, it came sooner —
+// at 256 and at 1024 samples a call, one of four. See
 // TestFullSizeFramesStepDownBackToBack.
 //
 // The hold after a decoded frame is what covers a frame whose header is lost.
 // Nothing in that frame says how long it lasts, and with no silence before the
 // next it is only loudness, so it was counted: with the second header of four
 // destroyed, a 5.8 s BPSK-1/2 frame cost both frames after it at 0 and 1 ms
-// and some at 3, a 9.0 s dataport frame's at 0 ms, and in 256-sample periods
-// even a 1.05 s QAM16-3/4 frame's, the count being of calls. Held, every one
-// of those costs only its own frame, and two lost in a row cost two. A header
-// restarted the count before the hold existed and still holds it, which covers
-// a long frame heard before any has decoded with no quiet ahead of it in the
-// buffer.
+// and some at 3, a 9.0 s dataport frame's at 0 ms, and in 256-sample periods,
+// while the count was of calls, even a 1.05 s QAM16-3/4 frame's. Held, every
+// one of those costs only its own frame, and two lost in a row cost two. A
+// header restarted the count before the hold existed and still holds it, which
+// covers a long frame heard before any has decoded with no quiet ahead of it
+// in the buffer.
 //
 // The hold ends pendingBurstMax after the first decoded frame that no quiet
 // has followed — longer than any transmission lasts — and frames decoded after
@@ -762,10 +841,11 @@ const floorFallMax = 4.0
 // first, and a channel that really got louder straight after a frame — a
 // receive volume turned up, a squelch opened onto hiss — was never followed at
 // all while a frame arrived every forty seconds. Bounded, one that arrives
-// straight after the frame is followed 92 to 97 s later instead of 4 to 8,
-// frames heard meanwhile still decode, and the wait is spent in the long
-// pending burst the cap exists for: 26 to 41 ms of processing per second of
-// audio on a loaded M4 Pro at 100 ms chunks and up to 105 in 1024-sample
+// straight after the frame is followed about 97 s later, at 100 ms chunks and
+// at 1024 samples alike, instead of the 8 s measured at 100 ms before the hold
+// existed; frames heard meanwhile still decode, and the wait is spent in the
+// long pending burst the cap exists for: 30 to 36 ms of processing per second
+// of audio on a loaded M4 Pro at 100 ms chunks and up to 100 in 1024-sample
 // periods, against about 1 once the floor has followed. See
 // TestAHeldFloorStillFollowsALouderChannel and
 // TestALostHeaderCostsOnlyItsOwnFrame.
@@ -1011,7 +1091,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	}
 	sorted := append([]float64(nil), pw...)
 	sort.Float64s(sorted)
-	floor := r.trackFloor(sorted)
+	floor := r.trackFloor(sorted, r.floorStep())
 	thr := floor * burstThreshold
 	// A departure below the idle floor is signal, and while a sustained one is
 	// in the window so is everything above the chain's own silence; see

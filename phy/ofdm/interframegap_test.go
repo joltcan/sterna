@@ -250,7 +250,7 @@ func TestALostHeaderCostsOnlyItsOwnFrame(t *testing.T) {
 // the first frame, as long as no transmission lasts, and frames heard
 // meanwhile must neither be lost nor extend it: a hold every decoded frame
 // renewed was tried first, and with one arriving every forty seconds the
-// floor never followed at all. Measured here: the floor follows 96.6 s after
+// floor never followed at all. Measured here: the floor follows 96.9 s after
 // the step (8.0 s before the hold existed) and every frame decodes. The wait
 // is not free — see floorDeafAfter for what it costs in processing.
 func TestAHeldFloorStillFollowsALouderChannel(t *testing.T) {

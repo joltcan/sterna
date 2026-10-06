@@ -26,7 +26,7 @@ func TestFloorIgnoresTheBurstHoweverLongItGrows(t *testing.T) {
 	for i := range quiet {
 		quiet[i] = 1.0
 	}
-	r.trackFloor(quiet)
+	r.trackFloor(quiet, 1)
 	initial := r.floor
 
 	// 95% of the buffer far above threshold, 5% still quiet — the shape of a
@@ -41,7 +41,7 @@ func TestFloorIgnoresTheBurstHoweverLongItGrows(t *testing.T) {
 		}
 	}
 	for call := 0; call < 200; call++ {
-		r.trackFloor(mixed)
+		r.trackFloor(mixed, 1)
 	}
 	if r.floor > initial*2 {
 		t.Fatalf("200 buffers of 95%% burst dragged the floor from %g to %g; "+
@@ -60,7 +60,7 @@ func TestFloorFollowsAGenuineStepUp(t *testing.T) {
 	for i := range quiet {
 		quiet[i] = 1.0
 	}
-	r.trackFloor(quiet)
+	r.trackFloor(quiet, 1)
 	initial := r.floor
 
 	// Everything 100x the old floor, well beyond burstThreshold, forever.
@@ -72,7 +72,7 @@ func TestFloorFollowsAGenuineStepUp(t *testing.T) {
 	// Before the deaf limit the floor must hold: this is indistinguishable
 	// from a transmission that filled the buffer.
 	for call := 0; call < floorDeafAfter-1; call++ {
-		r.trackFloor(loud)
+		r.trackFloor(loud, 1)
 	}
 	if r.floor > initial*1.01 {
 		t.Fatalf("the floor rose to %g during what could still be a burst", r.floor)
@@ -80,7 +80,7 @@ func TestFloorFollowsAGenuineStepUp(t *testing.T) {
 
 	// Past it, the tracker must start believing the channel again.
 	for call := 0; call < 300; call++ {
-		r.trackFloor(loud)
+		r.trackFloor(loud, 1)
 	}
 	if r.floor < initial*20 {
 		t.Fatalf("floor is %g after 300 all-loud buffers beyond the deaf limit; "+
@@ -149,12 +149,12 @@ func TestFloorFallsQuicklyButNotInOneStep(t *testing.T) {
 			mixed[i] = 341.0
 		}
 	}
-	r.trackFloor(mixed)
+	r.trackFloor(mixed, 1)
 	if want := 300.0 / floorFallMax; r.floor != want {
 		t.Fatalf("one call dropped the floor from 300 to %g, want the fall capped at %g", r.floor, want)
 	}
 	for i := 0; i < 6; i++ {
-		r.trackFloor(mixed)
+		r.trackFloor(mixed, 1)
 	}
 	if r.floor > 1.01 {
 		t.Fatalf("after seven calls of genuine quiet the floor is %g; capping the fall must not stop it from arriving", r.floor)
@@ -183,7 +183,7 @@ func TestPersistentGlitchBlocksCannotWalkTheFloorDown(t *testing.T) {
 		}
 	}
 	for call := 0; call < 40; call++ {
-		r.trackFloor(mixed)
+		r.trackFloor(mixed, 1)
 	}
 	if r.floor < 100 {
 		t.Fatalf("forty windows of retained glitch blocks walked the floor from 300 to %g; "+
