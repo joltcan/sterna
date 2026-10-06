@@ -1137,7 +1137,26 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		for j < np && !on[j] {
 			j++
 		}
-		if i > 0 && j < np && j-i <= closeGap {
+		// A quiet run that reaches the end of what has arrived is bridged
+		// too, while it is no longer than closeGap: until more of it arrives
+		// it cannot be told from a dip the next block ends, and leaving it
+		// open let the region before it settle mid-transmission. Whether that
+		// happened depended on where the buffer ended, not on the audio — a
+		// receiver handed 256-sample periods looks at every block of a
+		// pending burst as the newest, so any single block of it dipping
+		// under threshold settled the region, which was decoded as a
+		// fragment, failed and was consumed. Measured on the 2026-09-25 f4
+		// capture fed without its silence lead, whose first frame sits a
+		// median of about 2 dB over the threshold: at 256 samples its region
+		// settled at 0.603 s on one block 0.9 dB under threshold with the
+		// next one 2.9 dB over, and the frame came out only at 2400- and
+		// 4800-sample chunks. The settle waits for the quiet that would end
+		// the run in any chunking — closeGap blocks more audio, 21 ms, after
+		// the end of a burst. A frame that decodes does not wait for it: the
+		// streaming path delivers it once its stated end has arrived, settled
+		// or not, and on synthetic frames at 16 to 25 chunk alignments each
+		// of 256, 1024 and 4800 samples none came out later than before.
+		if i > 0 && j-i <= closeGap {
 			for k := i; k < j; k++ {
 				on[k] = true
 			}

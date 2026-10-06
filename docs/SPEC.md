@@ -1893,28 +1893,33 @@ The reference chain, in order, with the reason each stage exists:
    every period, moves it per 100 ms of audio rather than per scan, as
    §20.9.1 requires — never learning from blocks below (half an LSB)² —
    which are dropouts, not channel — and deliberately surviving the
-   receiver's own Reset. Gaps up to one symbol inside a burst are bridged;
-   frames are decoded out of a burst as each completes, at the end its
-   header states (§20.8.8), without waiting for the burst to end. Regions
-   longer than any legal transmission (75 s completed, 90 s still arriving)
-   are released unread. A buffer with no below-threshold block for about 5 s
-   of audio (50 scans of 100 ms) is taken as a channel whose floor stepped
-   up — a squelch opening onto hiss — and the floor follows it. Not while a
-   frame whose header has been read is still arriving, though, nor after a
-   decoded frame until quiet follows it, for at most 90 s from the first
-   such frame. A batch with no silence between its bursts is continuous
-   energy, and until 2026-10-06 the reference receiver counted it: at 100 ms
-   chunks, five seconds past a batch's first decoded frame it read the rest
-   as a louder channel, lifted its threshold into the signal and lost the
-   bursts after, and a burst whose header was lost could cost every burst
-   after it — sooner in smaller chunks, while the count was of scans rather
-   than of audio. The price of the hold is that a channel which really does
-   get louder straight after a frame, with no quiet between, is followed up
-   to about 97 s later, rather than after about 8. Every one of these
-   clauses replaced a measured failure: percentile-of-buffer floors went
-   deaf inside long bursts, unbounded quiet buffers leaked gigabytes on an
-   idle channel, a squelch opening onto hiss became an eternal pending
-   burst.
+   receiver's own Reset. Gaps up to one symbol inside a burst are bridged,
+   and so is a quiet run that short still open at the end of the audio
+   received so far: until more arrives it cannot be told from a dip, and a
+   burst ended on one is ended by where the buffer happens to end, which
+   §20.9.1 item 5 forbids. Frames are decoded out of a burst as each
+   completes, at the end its header states (§20.8.8), without waiting for
+   the burst to end. Regions longer than any legal transmission (75 s
+   completed, 90 s still arriving) are released unread. A buffer with no
+   below-threshold block for about 5 s of audio (50 scans of 100 ms) is
+   taken as a channel whose floor stepped up — a squelch opening onto hiss —
+   and the floor follows it. Not while a frame whose header has been read is
+   still arriving, though, nor after a decoded frame until quiet follows it,
+   for at most 90 s from the first such frame. A batch with no silence
+   between its bursts is continuous energy, and until 2026-10-06 the
+   reference receiver counted it: at 100 ms chunks, five seconds past a
+   batch's first decoded frame it read the rest as a louder channel, lifted
+   its threshold into the signal and lost the bursts after, and a burst
+   whose header was lost could cost every burst after it — sooner in smaller
+   chunks, while the count was of scans rather than of audio. The price of
+   the hold is that a channel which really does get louder straight after a
+   frame, with no quiet between, is followed up to about 97 s later, rather
+   than after about 8. Every one of these clauses replaced a measured
+   failure: percentile-of-buffer floors went deaf inside long bursts,
+   unbounded quiet buffers leaked gigabytes on an idle channel, a squelch
+   opening onto hiss became an eternal pending burst, and a burst ended on
+   its newest block lost frames in 256-sample periods that 100 ms chunks
+   delivered.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
