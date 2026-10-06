@@ -433,9 +433,11 @@ func (w *Waveform) Bandwidth() string { return w.prof.bandwidth }
 // changes. That is deliberate — a cap that shrank mid-session would strand
 // frames already accepted at the old size.
 //
-// Not safe for concurrent use with Modulate or FrameDuration: stepping
-// belongs to the one goroutine that transmits, which is how the ARQ session
-// drives it.
+// Not safe for concurrent use with anything that reads the rung: Modulate and
+// FrameDuration, and equally TxMode, TxModeIndex, Name and PayloadHint.
+// Stepping belongs to the one goroutine that transmits, which is how the ARQ
+// session drives it; a reader on any other goroutine needs a lock of the
+// caller's own, as internal/radio holds one.
 func (w *Waveform) TxMode() string { return w.mode.Name }
 
 // TxModeIndex is the current rung as an index into Modes, and ModeIndex maps a

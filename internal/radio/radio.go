@@ -241,6 +241,26 @@ type Radio struct {
 	modem phy.Modem
 	rx    phy.Receiver
 
+	// ladderMu guards the modem's transmit rung. A waveform steps its rung in
+	// place and is not safe for a concurrent reader. The session's goroutine
+	// steps it — rate control, the calling and probe rungs, the
+	// acknowledgement cap, and a lowered frame borrowing a rung for its own
+	// modulation — while others read it: the host interface's, answering
+	// BITRATE, and the capture loop's, which names the waveform and builds the
+	// profile probes from it. The rung is a struct holding a string, so an
+	// unguarded read can tear, not merely go stale.
+	//
+	// So every call into the modem whose answer moves with the rung holds it:
+	// the steps, Modulate, FrameDuration, the rung's name. A lowered frame
+	// holds it across its whole borrowed rung, modulation included, so no
+	// reader ever sees the rung one frame of a batch borrows. That costs a
+	// reader one frame's Modulate at most — about 1.3 to 12 ms for a full
+	// frame on an M4 Pro, BPSK-1/2 the dearest — against the 1.7 s of audio
+	// the native ALSA and winmm captures hold (2.5 s for CoreAudio). Never
+	// nested with mu, echoMu or pathMu, in either order, so there is no lock
+	// order to keep.
+	ladderMu sync.Mutex
+
 	mu           sync.Mutex
 	transmitting bool
 	// lead is the carrier held between keying and modulation. It starts at
@@ -489,7 +509,7 @@ func (r *Radio) Start(ctx context.Context) error {
 						"selected mode, so the band is arriving and something is dispersing "+
 						"it rather than burying it. Through a handheld's speaker and "+
 						"microphone jacks that is the usual cause: try -profile mic",
-						"in_a_row", deadRun, "waveform", r.modem.Name())
+						"in_a_row", deadRun, "waveform", r.modemName())
 				}
 			}
 			// The sounding hook lives here, inside the receive loop, and not on
@@ -563,7 +583,7 @@ func (r *Radio) Start(ctx context.Context) error {
 								"and a receiver for another profile read it: the two ends "+
 								"are on different profiles, which is not negotiated and is "+
 								"a dead link rather than a slow one",
-								"heard_profile", name, "ours", r.modem.Name(),
+								"heard_profile", name, "ours", r.modemName(),
 								"seconds", busySamples/48000)
 						}
 					}
@@ -681,8 +701,14 @@ func pathCatalogue() []path.Profile {
 // Bitrate reports the transmit mode and its nominal payload rate over one
 // frame's airtime — what the TNC dialect's BITRATE means. The mode ladder
 // sources it; a modem without a ladder reports under its waveform name.
+//
+// Asked from the host interface's goroutine while the session's may be
+// stepping, so the name and the airtime are read under one hold of ladderMu:
+// a mode from one rung with a rate from another describes nothing.
 func (r *Radio) Bitrate() (mode string, bps int, ok bool) {
-	mode = r.TxMode()
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	mode = r.txModeLocked()
 	if mode == "" {
 		mode = r.modem.Name()
 	}
@@ -1150,6 +1176,8 @@ func (r *Radio) TxRungIndex() (int, bool) {
 	if !ok {
 		return 0, false
 	}
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
 	return ix.TxModeIndex(), true
 }
 
@@ -1301,6 +1329,8 @@ type payloadHinter interface {
 // number twice, which is exactly right for it.
 func (r *Radio) PayloadHint() (preferred, maximum int) {
 	if h, ok := r.modem.(payloadHinter); ok {
+		r.ladderMu.Lock()
+		defer r.ladderMu.Unlock()
 		return h.PayloadHint()
 	}
 	m := r.modem.MaxPayload()
@@ -1369,16 +1399,22 @@ func (r *Radio) AtRxCappedRung(fn func() error) error {
 	if !ok {
 		return fn()
 	}
+	// Down, and later back up, each under one hold of ladderMu, so a reader
+	// sees the rung the acknowledgement goes at or the one it returns to and
+	// never a rung passed on the way. Not held across fn: that is a whole
+	// send, carrier sense and playback included, and it modulates under the
+	// same lock itself.
+	r.ladderMu.Lock()
 	steps := 0
-	for ix.TxModeIndex() > target {
-		if !r.StepDown() {
-			break
-		}
+	for ix.TxModeIndex() > target && r.stepDownLocked() {
 		steps++
 	}
+	r.ladderMu.Unlock()
 	defer func() {
-		for i := 0; i < steps; i++ {
-			r.StepUp()
+		r.ladderMu.Lock()
+		defer r.ladderMu.Unlock()
+		for ; steps > 0; steps-- {
+			r.stepUpLocked()
 		}
 	}()
 	return fn()
@@ -1402,10 +1438,13 @@ func rungOf(modes []string, i int) string {
 // frames included, is checked against MaxTransmit after modulation by the same
 // code as every other batch, so the limit still has the last word.
 //
-// Driven from the session's single send goroutine, as AtRxCappedRung's
-// stepping is: the modem's rung is not safe to move under a concurrent
-// Modulate, and nothing else modulates.
+// It holds ladderMu throughout, fn included, which is what keeps a borrowed
+// rung invisible to every other goroutine; "" holds it too, because fn reads
+// the rung either way. So fn calls the modem directly and never anything here
+// that takes the lock.
 func (r *Radio) atRung(mode string, fn func() error) error {
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
 	if mode == "" {
 		return fn()
 	}
@@ -1464,7 +1503,7 @@ const payloadDeathsBeforeHint = 4
 // a microphone path's corner, which is the only case where the advice applies.
 // A station already on the mic profile has taken it.
 func (r *Radio) narrowBand() bool {
-	n := r.modem.Name()
+	n := r.modemName()
 	return strings.HasPrefix(n, "sterna-ofdm/") || strings.HasPrefix(n, "sterna-ofdm-wide/")
 }
 
@@ -1512,7 +1551,11 @@ func (r *Radio) probeForeignProfiles(buf []int16) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	// Built under ladderMu because a waveform builds its probes from its
+	// current rung; the probing below touches only the probes.
+	r.ladderMu.Lock()
 	probes := prober.ForeignProfileProbes()
+	r.ladderMu.Unlock()
 	names := make([]string, 0, len(probes))
 	for name := range probes {
 		names = append(names, name)
@@ -1587,10 +1630,24 @@ func (r *Radio) gateStateFull() (bursts int, floor float64, learned bool, hdrFai
 // mode ladder — which is how the link layer knows rate control has nothing
 // to work with.
 func (r *Radio) TxMode() string {
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	return r.txModeLocked()
+}
+
+// txModeLocked is TxMode for a caller already holding ladderMu.
+func (r *Radio) txModeLocked() string {
 	if m, ok := r.modem.(modeLadder); ok {
 		return m.TxMode()
 	}
 	return ""
+}
+
+// modemName is the modem's name, which names its current rung too.
+func (r *Radio) modemName() string {
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	return r.modem.Name()
 }
 
 // StepDown moves the modem one rung more robust, refusing a step whose
@@ -1600,6 +1657,13 @@ func (r *Radio) TxMode() string {
 // the moment it tried to help it. The radio owns this guard because the
 // radio owns the transmit-time limit.
 func (r *Radio) StepDown() bool {
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	return r.stepDownLocked()
+}
+
+// stepDownLocked is StepDown for a caller already holding ladderMu.
+func (r *Radio) stepDownLocked() bool {
 	m, ok := r.modem.(modeLadder)
 	if !ok || !m.StepDown() {
 		return false
@@ -1614,6 +1678,13 @@ func (r *Radio) StepDown() bool {
 // StepUp moves the modem one rung back toward its configured ceiling. Always
 // airtime-safe: more bits per symbol only ever shortens the frame.
 func (r *Radio) StepUp() bool {
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	return r.stepUpLocked()
+}
+
+// stepUpLocked is StepUp for a caller already holding ladderMu.
+func (r *Radio) stepUpLocked() bool {
 	m, ok := r.modem.(modeLadder)
 	return ok && m.StepUp()
 }
@@ -1632,6 +1703,8 @@ func (r *Radio) MaxBatch(sizes []int) int {
 		return len(sizes)
 	}
 	d := r.extraLead()
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
 	for k, n := range sizes {
 		if k > 0 {
 			d += r.cfg.InterFrameGap
@@ -1714,7 +1787,11 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 	}
 }
 
-// Modem exposes the waveform in use, for status reporting.
+// Modem exposes the waveform in use, for status reporting. What it reports
+// about its rung — the name, frame airtime, the ladder itself — moves under
+// the session once one is running, unguarded from here: ask the radio for
+// those, whose methods hold ladderMu. What is fixed at construction, the
+// payload limit and the profile, is safe to read from it at any time.
 func (r *Radio) Modem() phy.Modem { return r.modem }
 
 // Close releases the audio device and unkeys the transmitter.
