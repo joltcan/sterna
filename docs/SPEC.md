@@ -1758,13 +1758,14 @@ phy/ofdm TestFramesInOneKeyUpNeedAlmostNoGap, whose frames last 0.6–0.9 s.
 A step down the ladder keeps a frame's octets and stretches its airtime, so
 a batch can run far longer: four full `anyradio` frames built at QAM16-3/4,
 2.9 s each at QPSK-1/2 and 5.8 s at BPSK-1/2, decode the same way at 0, 3,
-50 and 250 ms — phy/ofdm TestFullSizeFramesStepDownBackToBack. Before
-2026-10-06 they did not under about 10 ms, and one corner remains; both are
-in §20.9.2 item 1. Silence inside a transmission is otherwise pure airtime;
-50 ms rather than 0 is what was measured on real radios, whose AGC the
-simulated channel does not model. This matters beyond data groups: a call,
-an answer and a CQ each share a transmission with the identification ahead
-of them, §30.7.)
+50 and 250 ms — phy/ofdm TestFullSizeFramesStepDownBackToBack — and a
+burst whose header is lost costs only itself, phy/ofdm
+TestALostHeaderCostsOnlyItsOwnFrame. Before 2026-10-06 both could fail
+below about 10 ms; §20.9.2 item 1 says why. Silence inside a transmission
+is pure airtime; 50 ms rather than 0 is what was measured on real radios,
+whose AGC the simulated channel does not model. This matters beyond data
+groups: a call, an answer and a CQ each share a transmission with the
+identification ahead of them, §30.7.)
 
 The bursts of one batch need not share a mode: mode is a per-frame choice
 (§30.9.1), and the reference sender may put a group's polled frame, and
@@ -1895,22 +1896,21 @@ The reference chain, in order, with the reason each stage exists:
    completed, 90 s still arriving) are released unread. A buffer with no
    below-threshold block for 50 consecutive scans (about 5 s of 100 ms
    chunks) is taken as a channel whose floor stepped up — a squelch opening
-   onto hiss — and the floor follows it; a decoded frame, or one whose
-   header has been read and which has not finished arriving, restarts that
-   count. A batch with no silence between its bursts is continuous energy,
-   and until 2026-10-06 the reference receiver, having no such restart,
-   read one as a louder channel five seconds past its first decoded frame,
-   lifted its threshold into the signal and lost the bursts after. It still
-   counts a burst whose header is lost: back to back, one that outlasts
-   those 50 scans costs the bursts that follow it — at 100 ms chunks a burst
-   of about five seconds, but at 256-sample periods even a one-second burst,
-   since the count is of scans, not of audio. At 100 ms chunks a lost 5.8 s
-   burst cost all that followed at 0 and 1 ms, some at 3 ms and none from
-   5 ms; at 10 and 50 ms nothing was lost at any chunking measured. Every
-   one of these clauses replaced a measured failure: percentile-of-buffer
-   floors went deaf inside long bursts, unbounded quiet buffers leaked
-   gigabytes on an idle channel, a squelch opening onto hiss became an
-   eternal pending burst.
+   onto hiss — and the floor follows it. Not while a frame whose header has
+   been read is still arriving, though, nor after a decoded frame until
+   quiet follows it, for at most 90 s from the first such frame. A
+   batch with no silence between its bursts is continuous energy, and until
+   2026-10-06 the reference receiver counted it: at 100 ms chunks, five
+   seconds past a batch's first decoded frame it read the rest as a louder
+   channel, lifted its threshold into the signal and lost the bursts after,
+   and a burst whose header was lost could cost every burst after it —
+   sooner in smaller chunks, the count being of scans, not of audio. The
+   price of the hold is that a channel which really does get louder
+   straight after a frame, with no quiet between, is followed up to about
+   95 s later, rather than after 4 to 8. Every one of these clauses replaced
+   a measured failure: percentile-of-buffer floors went deaf inside long
+   bursts, unbounded quiet buffers leaked gigabytes on an idle channel, a
+   squelch opening onto hiss became an eternal pending burst.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
@@ -3688,9 +3688,9 @@ frames last under a second, and on 2026-10-06 full-size frames stepped
 down the ladder were found to lose the later frames of four (from the
 second, at BPSK-1/2) under about 10 ms, to the reference receiver's floor
 tracker rather than its scan (§20.9.2 item 1). Fixed, and pinned at
-QPSK-1/2 and BPSK-1/2 by TestFullSizeFramesStepDownBackToBack; the question
-stays closed, the lost-header corner recorded there being a property of the
-reference receiver, not of the protocol.
+QPSK-1/2 and BPSK-1/2 by TestFullSizeFramesStepDownBackToBack; a burst whose
+header is lost no longer costs the bursts after it either
+(TestALostHeaderCostsOnlyItsOwnFrame). The question stays closed.
 
 **Q14 — Per-block repair is future work (§20.6.3), found in assembly.**
 The physical-layer draft justified per-block CRC reporting on the ground

@@ -95,6 +95,10 @@ type Rx struct {
 	// allLoud counts consecutive trackFloor calls in which no block of the
 	// buffer was below the busy threshold; see floorDeafAfter.
 	allLoud int
+	// heardAt is the absolute end of the first decoded frame that no quiet
+	// block has yet followed, or zero. For pendingBurstMax from there the
+	// all-loud count does not run; see floorDeafAfter.
+	heardAt int64
 	// idleRef is the floor the channel idled at, held while a departure below
 	// it or the chain's own silence is in the window; see followIdle.
 	idleRef float64
@@ -213,6 +217,7 @@ func (r *Rx) Reset() {
 	r.pendingNeed = 0
 	r.needRel = 0
 	r.settledNext = 0
+	r.heardAt = 0
 	r.floorStale = true
 	r.hp = newHighpass(HighpassCornerFor(r.prof))
 	r.haveSounding = false
@@ -415,8 +420,8 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
-		if p != nil {
-			r.allLoud = 0 // a transmission, not a louder channel; see floorDeafAfter
+		if p != nil && r.heardAt == 0 {
+			r.heardAt = r.base + int64(end) // a transmission, not a louder channel; see floorDeafAfter
 		}
 		if !settled {
 			// A burst still arriving: frames that decoded are consumed one
@@ -616,12 +621,17 @@ func (r *Rx) trackFloor(sorted []float64) float64 {
 		// all-loud calls to rule out any legitimate transmission's leading
 		// edge, believe the buffer again.
 		//
-		// Unless the receiver already knows what the loudness is. A frame
-		// whose header has passed its CRC and which is still arriving is a
-		// transmission, not a channel that changed; see floorDeafAfter. Only
-		// until its stated end: a header that passed by chance holds the
-		// count for no longer than the frame it describes.
-		if r.pendingNeed > r.base+int64(len(r.buf)) {
+		// Unless the receiver already knows what the loudness is: the rest
+		// of a transmission it has decoded a frame of, with no quiet since,
+		// or a frame whose header has passed its CRC and which is still
+		// arriving. Neither is a channel that changed; see floorDeafAfter.
+		// The first holds for pendingBurstMax, longer than any transmission
+		// lasts, and the second only until the header's stated end, so a
+		// header that passed by chance holds the count for no longer than the
+		// frame it describes.
+		arrived := r.base + int64(len(r.buf))
+		if r.heardAt > 0 && arrived-r.heardAt < pendingBurstMax ||
+			r.pendingNeed > arrived {
 			r.allLoud = 0
 			return r.floor
 		}
@@ -713,42 +723,52 @@ const floorFallMax = 4.0
 // five seconds — longer than any legitimate frame's leading edge, short
 // enough that a receiver on a newly noisy channel is not deaf for long.
 //
-// It counts only loudness the receiver cannot account for. A decoded frame,
-// or one whose header has been read and which is still arriving, restarts
-// the count. The count was written on the premise in trackFloor — the quiet
-// before a burst stays in the buffer however long the burst grows — and the
-// streaming decode, which came three weeks later, broke it without anyone
-// noticing: consuming the first frame of a burst still arriving trims the
-// buffer to that frame's end, the quiet goes with it, and from then on every
-// call is all-loud. Frames of one key-up spaced 10 ms or more leave a quiet
-// block between them, which holds the count at zero, and the gap test's
-// frames, under a second each, never ran five seconds past the first.
-// Full-size frames stepped down the ladder do, at gaps under ten
-// milliseconds: anyradio QPSK-1/2 is 2.9 s a frame, the count reached its
-// limit 5.2 s after the first frame was consumed, and the rise below — 2% of
-// the distance to the buffer's fifth percentile, which is now the signal,
-// 34 dB up — lifted the floor 17 dB in one call and the threshold into the
-// signal's own envelope in two. The third frame's region then settled where
-// the mask broke, short of its header's stated end, failed as truncated and
-// was consumed, and the fourth followed: four of four at 10 ms, two of four
-// at 0. In smaller chunks it came sooner, since this counts calls rather than
-// audio — at 256 and at 1024 samples a call, one of four. See
+// It counts only loudness the receiver cannot account for: not while a frame
+// whose header has been read is still arriving, and not after a decoded frame
+// until quiet follows it, for at most pendingBurstMax. The count was written
+// on the premise in trackFloor — the quiet before a burst stays in the buffer
+// however long the burst grows — and the streaming decode, which came three
+// weeks later, broke it without anyone noticing: consuming the first frame of
+// a burst still arriving trims the buffer to that frame's end, the quiet goes
+// with it, and from then on every call is all-loud. Frames of one key-up
+// spaced 10 ms or more leave a quiet block between them, which holds the count
+// at zero, and the gap test's frames, under a second each, never ran five
+// seconds past the first. Full-size frames stepped down the ladder do, at gaps
+// under ten milliseconds: anyradio QPSK-1/2 is 2.9 s a frame, the count
+// reached its limit 5.2 s after the first frame was consumed, and the rise
+// below — 2% of the distance to the buffer's fifth percentile, which is now
+// the signal, 34 dB up — lifted the floor 17 dB in one call and the threshold
+// into the signal's own envelope in two. The third frame's region then settled
+// where the mask broke, short of its header's stated end, failed as truncated
+// and was consumed, and the fourth followed: four of four at 10 ms, two of
+// four at 0. In smaller chunks it came sooner, since this counts calls rather
+// than audio — at 256 and at 1024 samples a call, one of four. See
 // TestFullSizeFramesStepDownBackToBack.
 //
-// What it still counts is loudness nothing explains, and one case of that is
-// a transmission: a frame whose header is lost. Measured with the header
-// symbol of the second of four 5.8 s BPSK-1/2 frames destroyed, the third and
-// fourth are lost at 0 and 1 ms, partly at 3, and decode from 5 ms up — at
-// 50 ms both through the open channel and squelch-closed with the radio's
-// residual in the gaps. On dataport a 4.6 s frame's lost header costs nothing
-// even back to back; a 9.0 s one's costs the rest of the batch. Those are
-// 100 ms chunks: at 256 samples a call a 1.05 s frame's lost header costs the
-// rest back to back, and at 1024 a 2.9 s one's, while at 10 ms nothing is
-// lost at either. Holding the count from a decoded frame until quiet returns,
-// with pendingBurstMax's release as its bound, should close it — not built,
-// not measured — and would cost a floor that follows a receive volume turned
-// up before that quiet as much as a minute and a half late instead of five
-// seconds: a trade for the maintainer, not one to make here.
+// The hold after a decoded frame is what covers a frame whose header is lost.
+// Nothing in that frame says how long it lasts, and with no silence before the
+// next it is only loudness, so it was counted: with the second header of four
+// destroyed, a 5.8 s BPSK-1/2 frame cost both frames after it at 0 and 1 ms
+// and some at 3, a 9.0 s dataport frame's at 0 ms, and in 256-sample periods
+// even a 1.05 s QAM16-3/4 frame's, the count being of calls. Held, every one
+// of those costs only its own frame, and two lost in a row cost two. A header
+// restarted the count before the hold existed and still holds it, which covers
+// a long frame heard before any has decoded with no quiet ahead of it in the
+// buffer.
+//
+// The hold ends pendingBurstMax after the first decoded frame that no quiet
+// has followed — longer than any transmission lasts — and frames decoded after
+// that one do not extend it. A hold each decoded frame renewed was tried
+// first, and a channel that really got louder straight after a frame — a
+// receive volume turned up, a squelch opened onto hiss — was never followed at
+// all while a frame arrived every forty seconds. Bounded, one that arrives
+// straight after the frame is followed 92 to 97 s later instead of 4 to 8,
+// frames heard meanwhile still decode, and the wait is spent in the long
+// pending burst the cap exists for: 26 to 41 ms of processing per second of
+// audio on a loaded M4 Pro at 100 ms chunks and up to 105 in 1024-sample
+// periods, against about 1 once the floor has followed. See
+// TestAHeldFloorStillFollowsALouderChannel and
+// TestALostHeaderCostsOnlyItsOwnFrame.
 const floorDeafAfter = 50
 
 // The gate is symmetric: a block far BELOW the floor the channel idled at is
@@ -972,6 +992,23 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	// nothing when fed in chunks and everything when handed one buffer. A low
 	// percentile is a noise-floor estimate, and a noise floor does not care
 	// where the buffer boundaries fall.
+	// Quiet after the frame that set the floor's hold ends it; quiet before
+	// that frame does not (see floorDeafAfter). The distinction is needed
+	// because the buffer is trimmed only when Process returns: a call that
+	// carries a scan's worth of audio past a frame decoded within it still
+	// holds the quiet the burst began with, and read anywhere in the window
+	// that quiet ended the hold the moment it was set. In 200 ms periods two
+	// lost headers after a decoded BPSK-1/2 frame then cost the frame after
+	// them at 3 alignments of 24.
+	if r.heardAt > 0 {
+		thr := r.floor * burstThreshold
+		for _, v := range pw[max(0, int(r.heardAt-r.base)/step):] {
+			if v < thr {
+				r.heardAt = 0
+				break
+			}
+		}
+	}
 	sorted := append([]float64(nil), pw...)
 	sort.Float64s(sorted)
 	floor := r.trackFloor(sorted)

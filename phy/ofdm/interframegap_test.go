@@ -2,7 +2,9 @@ package ofdm
 
 import (
 	"bytes"
+	"math"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/joltcan/sterna/channel"
@@ -114,41 +116,7 @@ func TestFullSizeFramesStepDownBackToBack(t *testing.T) {
 		{"QPSK-1/2", 0, 256},
 	}
 	for _, c := range cases[:sweep(len(cases))] {
-		rng := rand.New(rand.NewSource(int64(c.gapMs) + 23))
-		var stream []int16
-		want := make([][]byte, 4)
-		var rx *Rx
-		for i := range want {
-			w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for w.TxMode() != c.mode {
-				if !w.StepDown() {
-					t.Fatalf("%s is not below QAM16-3/4", c.mode)
-				}
-			}
-			if rx == nil {
-				rx = w.NewRx()
-			}
-			want[i] = make([]byte, w.MaxPayload())
-			rng.Read(want[i])
-			pcm, err := w.Modulate(want[i])
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream = append(stream, pcm...)
-			gap := make([]int16, 48*c.gapMs)
-			for j := range gap { // quieted-carrier residual, as on a real key-up
-				gap[j] = int16(rng.NormFloat64() * 82)
-			}
-			stream = append(stream, gap...)
-		}
-		full := append(append(make([]int16, 96000), stream...), make([]int16, 96000)...)
-		cfg := channel.NarrowFM
-		cfg.SNRdB = 20
-		full = channel.New(cfg, 48000).Apply(full)
-
+		full, want, rx := fullSizeBatch(t, c.mode, c.gapMs)
 		got := feed(rx, full, c.chunk)
 		ok := 0
 		for i, p := range got {
@@ -164,6 +132,194 @@ func TestFullSizeFramesStepDownBackToBack(t *testing.T) {
 				"frames are the ones lost, the floor tracker is reading a long "+
 				"transmission as a louder channel again",
 				c.mode, c.gapMs, c.chunk, ok, len(want))
+		}
+	}
+}
+
+// fullSizeBatch is four full-size anyradio frames, built at QAM16-3/4 and
+// stepped down to mode, gapMs apart, with two seconds of nothing either side,
+// through narrow FM at 20 dB, and a receiver for them. lost names frames
+// whose header symbol is overwritten with noise at the frame's own level, so
+// that their header cannot decode while the frame stays as loud as the rest.
+func fullSizeBatch(t *testing.T, mode string, gapMs int, lost ...int) ([]int16, [][]byte, *Rx) {
+	t.Helper()
+	rng := rand.New(rand.NewSource(int64(gapMs) + 23))
+	var stream []int16
+	want := make([][]byte, 4)
+	var rx *Rx
+	for i := range want {
+		w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for w.TxMode() != mode {
+			if !w.StepDown() {
+				t.Fatalf("%s is not below QAM16-3/4", mode)
+			}
+		}
+		if rx == nil {
+			rx = w.NewRx()
+		}
+		want[i] = make([]byte, w.MaxPayload())
+		rng.Read(want[i])
+		pcm, err := w.Modulate(want[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(lost, i) {
+			var e float64
+			for _, v := range pcm {
+				e += float64(v) * float64(v)
+			}
+			sd := math.Sqrt(e / float64(len(pcm)))
+			hdr := rampLen + (preambleSyms-1)*symLen
+			for j := hdr; j < hdr+symLen; j++ {
+				pcm[j] = int16(rng.NormFloat64() * sd)
+			}
+		}
+		stream = append(stream, pcm...)
+		gap := make([]int16, 48*gapMs)
+		for j := range gap { // quieted-carrier residual, as on a real key-up
+			gap[j] = int16(rng.NormFloat64() * 82)
+		}
+		stream = append(stream, gap...)
+	}
+	full := append(append(make([]int16, 96000), stream...), make([]int16, 96000)...)
+	cfg := channel.NarrowFM
+	cfg.SNRdB = 20
+	return channel.New(cfg, 48000).Apply(full), want, rx
+}
+
+// A frame whose header is lost must cost that frame and no other.
+//
+// It is a transmission the receiver cannot account for: nothing in it says
+// how long it lasts, and with no silence before the next frame it is just
+// loudness. The floor tracker counted it like any other, and back to back a
+// lost header on a long frame cost every frame after it, for the reason
+// TestFullSizeFramesStepDownBackToBack documents. Measured before the hold
+// that fixed it, six trials each, the second header destroyed: a 5.8 s
+// BPSK-1/2 frame lost both frames after it at 0 and 1 ms and some at 3 ms;
+// in 256-sample periods the 2.9 s QPSK-1/2 frame's did, and even a 1.05 s
+// QAM16-3/4 frame's. The last case loses two in a row in 200 ms periods,
+// placed where the frame before them ends early in a period: the hold was
+// first cleared there by the quiet ahead of that frame, still in the buffer
+// until Process returned, and the frame after them was lost at 3 of 24
+// such placements. Now the frames either side decode at every one of these.
+func TestALostHeaderCostsOnlyItsOwnFrame(t *testing.T) {
+	cases := []struct {
+		mode         string
+		gapMs, chunk int
+		lost         []int
+		shift        int // samples of silence ahead of the batch
+	}{
+		{"BPSK-1/2", 0, 4800, []int{1}, 0}, {"QPSK-1/2", 0, 256, []int{1}, 0},
+		{"BPSK-1/2", 3, 4800, []int{1}, 0}, {"BPSK-1/2", 50, 4800, []int{1}, 0},
+		{"BPSK-1/2", 0, 9600, []int{1, 2}, 2800},
+	}
+	for _, c := range cases[:sweep(len(cases))] {
+		full, want, rx := fullSizeBatch(t, c.mode, c.gapMs, c.lost...)
+		full = append(make([]int16, c.shift), full...)
+		var rest [][]byte
+		for i, w := range want {
+			if !slices.Contains(c.lost, i) {
+				rest = append(rest, w)
+			}
+		}
+		got := feed(rx, full, c.chunk)
+		ok := 0
+		for i, p := range got {
+			if i < len(rest) && bytes.Equal(p, rest[i]) {
+				ok++
+			}
+		}
+		t.Logf("%-8s x4, headers %v lost, gap=%3dms, chunk %4d  decoded %d (in order: %d of %d)",
+			c.mode, c.lost, c.gapMs, c.chunk, len(got), ok, len(rest))
+		if ok != len(rest) {
+			t.Errorf("%s at a %d ms gap in %d-sample chunks, headers %v destroyed: %d of the "+
+				"other %d frames decoded in order; a frame the receiver could not read is "+
+				"being counted as a louder channel again",
+				c.mode, c.gapMs, c.chunk, c.lost, ok, len(rest))
+		}
+	}
+}
+
+// The hold that keeps a lost header from costing a batch must end, because a
+// channel that really did get louder — a receive volume turned up, a squelch
+// opened onto hiss — straight after a frame, with no quiet between, looks
+// exactly like the rest of that transmission. It ends pendingBurstMax after
+// the first frame, as long as no transmission lasts, and frames heard
+// meanwhile must neither be lost nor extend it: a hold every decoded frame
+// renewed was tried first, and with one arriving every forty seconds the
+// floor never followed at all. Measured here: the floor follows 96.6 s after
+// the step (8.0 s before the hold existed) and every frame decodes. The wait
+// is not free — see floorDeafAfter for what it costs in processing.
+func TestAHeldFloorStillFollowsALouderChannel(t *testing.T) {
+	if testing.Short() || raceEnabled {
+		t.Skip("two and a half minutes of audio")
+	}
+	w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(77))
+	frame := func() ([]int16, []byte) {
+		p := make([]byte, w.MaxPayload())
+		rng.Read(p)
+		pcm, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pcm, p
+	}
+	var stream []int16
+	for i := 0; i < 30*sampleRate; i++ { // a closed squelch: the radio's own noise
+		stream = append(stream, int16(rng.Intn(8)-4))
+	}
+	var want [][]byte
+	for i := 0; i < 2; i++ {
+		pcm, p := frame()
+		want = append(want, p)
+		stream = append(stream, pcm...)
+	}
+	stepAt := len(stream)
+	// Then, with no quiet at all, a channel some 33 dB louder than the floor,
+	// for two and a half minutes, with a frame over it every forty seconds.
+	const sigma = 100
+	louder := make([]int16, 150*sampleRate)
+	for j := range louder {
+		louder[j] = int16(rng.NormFloat64() * sigma)
+	}
+	for at := 20; at < 150; at += 40 {
+		pcm, p := frame()
+		want = append(want, p)
+		for j, v := range pcm {
+			louder[at*sampleRate+j] += v
+		}
+	}
+	stream = append(stream, louder...)
+
+	rx := w.NewRx()
+	var got [][]byte
+	followed := -1.0
+	for lo := 0; lo < len(stream); lo += 4800 {
+		got = append(got, rx.Process(stream[lo:min(lo+4800, len(stream))])...)
+		if lo >= stepAt && followed < 0 && rx.floor >= sigma*sigma/4 {
+			followed = float64(lo-stepAt) / sampleRate
+		}
+	}
+	t.Logf("floor followed %.1f s after the step; %d of %d frames decoded", followed, len(got), len(want))
+	limit := float64(pendingBurstMax)/sampleRate + 10
+	if followed < 0 || followed > limit {
+		t.Errorf("the floor followed a channel 33 dB louder %.1f s after it arrived (want "+
+			"within %.0f s, -1 is never): a decoded frame's hold on the floor tracker "+
+			"is not ending", followed, limit)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d of %d frames decoded", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("frame %d decoded wrong or out of order", i+1)
 		}
 	}
 }
