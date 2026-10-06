@@ -98,6 +98,142 @@ func TestAFrameAfterASyntheticFailedFrameIsNotConsumedWithIt(t *testing.T) {
 	}
 }
 
+// The same failure inside a key-up that never splits must still be counted.
+//
+// With the radio's squelch closed, the quieted carrier between a key-up's
+// frames sits above a threshold learned from the mute, so the whole key-up is
+// one region still arriving and every frame comes out of the streaming scan.
+// That scan does not count a payload it cannot decode — a frame still
+// arriving is not a failure — and left the verdict to the settled pass over
+// the same audio. But when the next frame decodes, the scan moves past the
+// failed one, and no settled pass ever sees it: the frame whose header was
+// read and whose payload died was silence, the one death Undecoded exists to
+// show. On the 2026-09-25 capture this is what the failed third frame became
+// once the floor stopped jumping mid-key-up (see
+// TestAFrameAfterAFailedFrameIsNotConsumedWithIt), and the evidence replay
+// found two more on a capture of 2026-10-06 that reported none.
+//
+// Here the middle frame of three keeps its sync, references and header and
+// carries noise for data, and the 50 ms gaps carry a residual 9 dB over the
+// gate, so the key-up is one region in any chunking.
+func TestAFailedFrameThatAStreamingScanPassesIsCounted(t *testing.T) {
+	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(1))
+	var want [][]byte
+	var frames [][]int16
+	for i := 0; i < 3; i++ {
+		p := bytes.Repeat([]byte{byte(0x50 + i)}, 96)
+		pcm, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, p)
+		frames = append(frames, pcm)
+	}
+	var acc float64
+	for _, s := range frames[1] {
+		acc += float64(s) * float64(s)
+	}
+	rms := math.Sqrt(acc / float64(len(frames[1])))
+	for i := rampLen + 4*symLen; i < len(frames[1])-rampLen; i++ {
+		frames[1][i] = int16(math.Round(rng.NormFloat64() * rms))
+	}
+	noise := func(n int, sigma float64) []int16 {
+		out := make([]int16, n)
+		for i := range out {
+			out[i] = int16(math.Round(rng.NormFloat64() * sigma))
+		}
+		return out
+	}
+	// A floor of sigma 40 puts the gate at 13 dB over it; the residual's
+	// sigma of 500 is 22 dB over the floor.
+	var air []int16
+	air = append(air, noise(sampleRate, 40)...)
+	for i, f := range frames {
+		air = append(air, f...)
+		if i < len(frames)-1 {
+			air = append(air, noise(50*sampleRate/1000, 500)...)
+		}
+	}
+	air = append(air, noise(sampleRate/2, 40)...)
+
+	for _, chunk := range []int{256, 1024, 4800} {
+		rx := w.NewRx()
+		var got [][]byte
+		for i := 0; i < len(air); i += chunk {
+			got = append(got, rx.Process(air[i:min(i+chunk, len(air))])...)
+		}
+		if len(got) != 2 || !bytes.Equal(got[0], want[0]) || !bytes.Equal(got[1], want[2]) {
+			t.Errorf("%d-sample chunks: delivered %d frames, want the first and the last", chunk, len(got))
+		}
+		if u := rx.Undecoded(); u != 1 {
+			t.Errorf("%d-sample chunks: Undecoded() = %d, want 1: the failed frame's death went uncounted",
+				chunk, u)
+		}
+	}
+}
+
+// A failed frame that a settled pass reaches after a streaming scan has
+// remembered it is counted once: the settled pass's verdict replaces the
+// remembered one. The verdict that was missed is the one for a region too
+// short for the frame its header states — a fade under the gate inside the
+// frame ends the region early — which counted the frame as truncated and
+// left it remembered, so the scan moving past it counted it again. Found by
+// a sweep of strong-header, weak-body frames in a key-up that went on after
+// them: Undecoded 2 for one frame at every chunk size. Driven here through
+// decodeBurst directly, because what decides it is which pass sees the frame
+// in which order, not how the gate came to offer the regions.
+func TestAFailedFrameIsCountedOnceWhenASettledPassFindsItCut(t *testing.T) {
+	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm, err := w.Modulate(bytes.Repeat([]byte{0x5a}, 96))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(1))
+	var acc float64
+	for _, s := range pcm {
+		acc += float64(s) * float64(s)
+	}
+	rms := math.Sqrt(acc / float64(len(pcm)))
+	for i := rampLen + 4*symLen; i < len(pcm)-rampLen; i++ {
+		pcm[i] = int16(math.Round(rng.NormFloat64() * rms))
+	}
+	const lead = 4800
+	buf := make([]float64, lead+len(pcm)+4800)
+	for i := range buf {
+		buf[i] = rng.NormFloat64() * 40
+	}
+	for i, s := range pcm {
+		buf[lead+i] += float64(s)
+	}
+	for _, short := range []int{0, 3} {
+		rx := w.NewRx()
+		rx.buf = buf
+		rx.pendingScan = true
+		if p, _ := rx.decodeBurst(0, len(buf)); p != nil || len(rx.failedAt) != 1 {
+			t.Fatalf("the streaming scan decoded the frame or did not remember its failure (failedAt %v)",
+				rx.failedAt)
+		}
+		rx.pendingScan = false
+		hi := len(buf) - short*symLen - 4800
+		if short == 0 {
+			hi = len(buf)
+		}
+		rx.decodeBurst(0, hi)
+		rx.countPassed(math.MaxInt64)
+		if u := rx.Undecoded(); u != 1 {
+			t.Errorf("settled region %d symbols short of the frame: Undecoded() = %d for one failed frame, want 1",
+				short, u)
+		}
+	}
+}
+
 // A pending scan must not attempt a frame until every window the frame needs
 // has arrived, wherever the capture clock has moved those windows relative to
 // the extent the header states.

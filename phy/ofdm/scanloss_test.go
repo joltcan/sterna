@@ -63,6 +63,19 @@ func scanLossFeed(t *testing.T, rx *Rx, pcm []int16, t0 float64, got map[string]
 // settled pass tried frame three, failed, and consumed the region with its
 // four-symbol margin: 87 ms, 37 ms into frame four, sync symbol included.
 //
+// That jump no longer happens. Since 2026-10-06 the deaf-recovery count stands
+// still while a frame whose header has been read is arriving and after a frame
+// decodes (see floorDeafAfter), so this capture stays one region: frame three
+// fails in the streaming scan, and frame four's decode moves the scan past it.
+// What this test pins is what the receiver must still do with the real audio:
+// deliver the poll frame on time after the failed frame, and count the failed
+// one, which that path used to leave uncounted (see noteAttempt). The
+// settled-region consumption it was written for is pinned by its synthetic
+// twin in scanguard_test.go, because no stand-in floor brings it back here:
+// with the silence replaced by noise, the key-up stays whole from -90 to
+// -80 dBFS, frame three decodes from -78, and by -70 the poll is lost
+// whether the consumption stops at the next energy or not.
+//
 // The half second of digital silence stands in for the radio mute the live
 // floor was learned from.
 func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
@@ -81,9 +94,11 @@ func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
 	scanLossFeed(t, rx, make([]int16, int(lead*sampleRate)), 0, got)
 	scanLossFeed(t, rx, pcm, lead, got)
 
-	if _, ok := got["DATA seq 3"]; ok || rx.Undecoded() == 0 {
-		t.Fatalf("frame three decoded or never died in a settled region (undecoded=%d): "+
-			"this test is not exercising the failed-frame path it exists for", rx.Undecoded())
+	if _, ok := got["DATA seq 3"]; ok {
+		t.Fatalf("frame three decoded: this test is not exercising the failed-frame path it exists for")
+	}
+	if u := rx.Undecoded(); u != 1 {
+		t.Errorf("Undecoded() = %d, want 1: frame three's header decodes and its payload does not", u)
 	}
 	// Frame four's sync is at 6.40 s into the cut and it ends at 8.38 s; it
 	// must come out with the chunk that completes it, not seconds later.

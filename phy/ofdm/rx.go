@@ -135,6 +135,14 @@ type Rx struct {
 	// start from: everything before it has been scanned and yielded no frame
 	// start. Zero means unset. See the comment in nextBurst.
 	pendingFrom int64
+	// failedAt holds the absolute start of each frame a pending scan read the
+	// header of, had the whole of, and could not decode, until it is counted
+	// in hdr, or forgotten because it decoded or a settled pass counted it.
+	// hdrRead and notYet describe the demod attempt just made: whether it
+	// reached a verdict on the header that its pass counts, and whether it
+	// stopped for audio still to come. See noteAttempt.
+	failedAt        []int64
+	hdrRead, notYet bool
 	// lastBurstAt is the absolute start of the region most recently offered
 	// for decoding, so re-offers of a growing pending region are not counted
 	// as new bursts.
@@ -213,6 +221,7 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // it has not heard what our own transmission left on the channel, so the
 // first look trackFloor takes after this is believed outright.
 func (r *Rx) Reset() {
+	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
@@ -512,6 +521,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			r.done = hi
 		}
 	}
+	r.countPassed(r.base + int64(r.done))
 	// keep the tail: a burst may still be arriving
 	if r.done > 4*symLen {
 		keep := r.done - 2*symLen
@@ -1430,12 +1440,65 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 		if rxDebug {
 			fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
 		}
-		if p := r.demod(attempt, start, total); p != nil {
+		r.hdrRead, r.notYet = false, false
+		p := r.demod(attempt, start, total)
+		r.noteAttempt(r.base+int64(lo+start), p != nil)
+		if p != nil {
 			r.cfoHz = total
 			return p, lo + r.frameEndRel
 		}
 	}
 	return nil, 0
+}
+
+// noteAttempt keeps the books for a frame the demodulator has just tried,
+// identified by its absolute start, so that a frame whose header decoded and
+// whose payload did not is counted once, in one counter, whichever pass sees
+// it last. A settled pass that reaches the frame counts it itself — in hdr
+// whether its payload or its extent fell short, in hdrFail if the header no
+// longer reads — and its verdict stands.
+//
+// A pending scan does not count the header of a payload it cannot decode, and
+// leaves the verdict to the settled pass that later covers the same audio (see
+// demod). In a key-up that never settles until it ends — a closed squelch,
+// where the quieted carrier between frames sits above the gate, or an open
+// one, whose hiss keeps the region pending — that pass never comes for a frame
+// that fails in the middle: the next frame decodes, the scan moves past the
+// failed one, and its death went uncounted. On the evidence replay that was
+// two frames on a capture of 2026-10-06 that reported Undecoded zero, and the
+// failed third frame of the 2026-09-25 capture once the floor stopped jumping
+// mid-key-up. So a pending failure of a frame that had wholly arrived is
+// remembered, and counted when the scan passes it (countPassed) unless a
+// settled pass counts it first or it decodes after all. A frame stopped for
+// want of audio (notYet) is not a failure, and is neither remembered nor
+// forgotten.
+func (r *Rx) noteAttempt(at int64, decoded bool) {
+	if !r.hdrRead || r.notYet {
+		return
+	}
+	i := slices.IndexFunc(r.failedAt, func(f int64) bool { return f > at-symLen && f < at+symLen })
+	switch {
+	case decoded || !r.pendingScan:
+		// Counted now: with the frame, or by the settled pass's own verdict.
+		if i >= 0 {
+			r.failedAt = slices.Delete(r.failedAt, i, i+1)
+		}
+	case i < 0:
+		r.failedAt = append(r.failedAt, at)
+	}
+}
+
+// countPassed counts, as frames whose header decoded and whose payload did
+// not, the remembered pending failures that start before upTo — audio the
+// receiver will not scan again. See noteAttempt.
+func (r *Rx) countPassed(upTo int64) {
+	r.failedAt = slices.DeleteFunc(r.failedAt, func(at int64) bool {
+		if at < upTo {
+			r.hdr++
+			return true
+		}
+		return false
+	})
 }
 
 // acquireStarts finds the sync-prefix start of every distinct frame
@@ -1852,6 +1915,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// compared with anything, and which I nonetheless compared.
 		if !r.pendingScan && rn < 1 {
 			r.hdrFail++
+			r.hdrRead = true // this pass's verdict on the frame; see noteAttempt
 		}
 		return nil
 	}
@@ -1888,6 +1952,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// A settled region too short for the frame its header describes: a
 		// truncated transmission, and exactly what Undecoded exists to show.
 		r.hdr++
+		r.hdrRead = true
 		return nil
 	}
 	// A pending scan is speculative. It runs on the settled prefix of a burst
@@ -1903,10 +1968,12 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// settled-region count was identical to the old decoder's on every
 	// capture. So the header is counted below, when the frame decodes, and
 	// judging a real failure is left to the settled pass — which sees the
-	// same audio and is the pass that has the whole frame.
+	// same audio and is the pass that has the whole frame — or, where no
+	// settled pass will come, to the scan moving past it (see noteAttempt).
 	if !r.pendingScan {
 		r.hdr++
 	}
+	r.hdrRead = true
 	// Where this frame's audio ends, region-relative: sync, two references,
 	// the header, then nsym data symbols. Read by decodeBurst only when the
 	// decode below succeeds, so the scan can advance frame by frame through
@@ -2161,6 +2228,7 @@ func (r *Rx) awaitWindow(p, have int) {
 	if !r.pendingScan || need <= have {
 		return
 	}
+	r.notYet = true
 	if r.needRel == 0 || need < r.needRel {
 		r.needRel = need
 	}
