@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"testing"
 
+	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/phy/ofdm"
 )
 
@@ -170,5 +171,97 @@ func TestARadioHoldsTheHissNotThePop(t *testing.T) {
 	if lvl := dbfsOf(r.Level()); lvl < -1 {
 		t.Errorf("carrier sense's level read %.1f dBFS on the chunk with the pop; it is "+
 			"the sample peak and should have heard it", lvl)
+	}
+}
+
+func profileMeter(t *testing.T, p *ofdm.Profile) *peakMeter {
+	t.Helper()
+	w, err := ofdm.NewWaveformProfile("QPSK-1/2", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newPeakMeter(w.NewReceiver())
+	if m == nil {
+		t.Fatal("no peak meter for an OFDM receiver")
+	}
+	return m
+}
+
+// The same pop through every profile's meter. dataport and dataport-wide have
+// no receive filter at all, so before the meter had a highpass of its own the
+// pop's DC step reached it whole: tens of milliseconds near full scale, which
+// no click test can call a click.
+func TestThePeakHoldIgnoresASwitchingPopOnEveryProfile(t *testing.T) {
+	for _, p := range []*ofdm.Profile{ofdm.AnyRadio, ofdm.DataPort, ofdm.DataPortWide} {
+		rng := rand.New(rand.NewSource(1))
+		hiss := hissChunk(rng)
+		popped := withPop(hiss, 2400)
+		plain := dbfsOf(profileMeter(t, p).held(hiss))
+		got := dbfsOf(profileMeter(t, p).held(popped))
+		if got > -14.5 || math.Abs(got-plain) > 1 {
+			t.Errorf("%s: held %.1f dBFS through a pop into hiss it holds at %.1f dBFS",
+				p.Name(), got, plain)
+		}
+	}
+}
+
+// heldTicks feeds a recording through a fresh meter and returns, per
+// five-second status tick, the held peak and the sample peak through the same
+// filter, in dBFS.
+func heldTicks(t *testing.T, p *ofdm.Profile, pcm []int16) (held, sample []float64) {
+	m, ref := profileMeter(t, p), profileMeter(t, p)
+	var h, s float64
+	for off, c := 0, 0; off+4800 <= len(pcm); off, c = off+4800, c+1 {
+		chunk := pcm[off : off+4800]
+		h = math.Max(h, m.held(chunk))
+		for _, v := range chunk {
+			s = math.Max(s, math.Abs(ref.filter.Step(float64(v)))/32768)
+		}
+		if (c+1)%50 == 0 {
+			held, sample = append(held, dbfsOf(h)), append(sample, dbfsOf(s))
+			h, s = 0, 0
+		}
+	}
+	return held, sample
+}
+
+// On air 2026-10-07 birch on dataport heard alder key six frames over hiss
+// peaking at -18 dBFS. Each keyup brings a -8.6 dBFS thump as the carrier
+// arrives and a two-sample pop at the rail as the receive mute ends; through
+// no filter the hold read -8 dBFS on six ticks, and the deaf-receiver warning
+// told the operator to reduce receive gain.
+func TestADataportStationHoldsTheHissNotTheKeyupTransients(t *testing.T) {
+	const fixture = "../../debug/ofdm-dataport-hears-keyup-transients-20261007.wav"
+	pcm, err := audio.ReadWAV(fixture)
+	if err != nil {
+		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", fixture, err)
+	}
+	held, _ := heldTicks(t, ofdm.DataPort, pcm)
+	for i, h := range held {
+		if h > -15 {
+			t.Errorf("tick %d (%d-%d s): held %.1f dBFS over hiss that peaks at -18", i, 5*i, 5*i+5, h)
+		}
+	}
+}
+
+// And a real dataport signal still holds its sample peak: in the August
+// session recordings, every status tick with anything over -30 dBFS.
+func TestADataportSignalStillHoldsItsSamplePeak(t *testing.T) {
+	for _, f := range []string{
+		"ofdm-macbook-1000ppm-session.wav",
+		"ofdm-longframe-undecodable-session.wav",
+		"ofdm-ack-undecodable-session-20260807.wav",
+		"ofdm-ack-session-20260807-macbook-side.wav",
+	} {
+		pcm, err := audio.ReadWAV("../../debug/" + f)
+		if err != nil {
+			t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", f, err)
+		}
+		held, sample := heldTicks(t, ofdm.DataPort, pcm)
+		for i := range held {
+			if sample[i] > -30 && sample[i]-held[i] > 0.5 {
+				t.Errorf("%s tick %d: held %.1f dBFS of a signal whose sample peak is %.1f", f, i, held[i], sample[i])
+			}
+		}
 	}
 }

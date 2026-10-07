@@ -50,7 +50,7 @@ const clickSamples = audio.SampleRate / 1000
 // reads busy for one chunk costs a hundred milliseconds of waiting, and
 // carrier sense errs busy by design.
 type peakMeter struct {
-	filter *ofdm.ReceiveFilter
+	filter interface{ Step(float64) float64 }
 	mag    []float64
 }
 
@@ -58,12 +58,61 @@ type peakMeter struct {
 // profile's own receive filter, which is what Level reports for this receiver
 // too, and which turns the DC step of a pop into a ring of a few samples. A
 // receiver without a profile keeps its own Level in the hold.
+//
+// A profile whose receive filter passes everything — dataport and
+// dataport-wide, whose bottom carriers a filter's group delay would disperse
+// (see ofdm.HighpassCornerFor) — is measured through a highpass of the meter's
+// own at the corner the same rule gives every other profile, half its lowest
+// carrier. Without it the meter saw the raw capture, where a pop's DC step and
+// the low thump of a carrier arriving are not clicks but tens of milliseconds
+// of full-scale-ish audio, and no click test can set them aside. On air
+// (2026-10-07, birch on dataport hearing alder's keyups) the hold read -8 dBFS
+// on every keyup over hiss that peaks at -18, and the deaf-receiver warning
+// said to reduce receive gain; through anyradio's filter the same seconds read
+// -32 and -20. The meter is not the demodulator, so the group delay that keeps
+// the demodulator unfiltered costs it nothing. Through this highpass the
+// loudest keyup second read -16 dBFS, against hiss peaking at -18 to -19, and
+// over the four August dataport session recordings no status tick of a real
+// signal held more than half a decibel under its sample peak. Those ticks
+// hold 0.3 dB less to 1.0 dB more than through no filter at all: the peak of
+// the band, not of the rumble under it.
 func newPeakMeter(rx phy.Receiver) *peakMeter {
 	p, ok := rx.(interface{ Profile() *ofdm.Profile })
 	if !ok {
 		return nil
 	}
-	return &peakMeter{filter: ofdm.NewReceiveFilter(p.Profile())}
+	prof := p.Profile()
+	if ofdm.HighpassCornerFor(prof) > 0 {
+		return &peakMeter{filter: ofdm.NewReceiveFilter(prof)}
+	}
+	lo, hi, _ := prof.Carriers()
+	return &peakMeter{filter: newMeterHighpass(float64(lo) * prof.TopHz() / float64(hi) / 2)}
+}
+
+// meterHighpass is the Butterworth biquad ofdm's receive filter uses, at a
+// corner of the meter's choosing; see newPeakMeter.
+type meterHighpass struct{ b0, b1, b2, a1, a2, x1, x2, y1, y2 float64 }
+
+func newMeterHighpass(cornerHz float64) *meterHighpass {
+	w := 2 * math.Pi * cornerHz / audio.SampleRate
+	cw, sw := math.Cos(w), math.Sin(w)
+	alpha := sw / math.Sqrt2
+	a0 := 1 + alpha
+	return &meterHighpass{
+		b0: (1 + cw) / 2 / a0,
+		b1: -(1 + cw) / a0,
+		b2: (1 + cw) / 2 / a0,
+		a1: -2 * cw / a0,
+		a2: (1 - alpha) / a0,
+	}
+}
+
+// Step filters one sample.
+func (h *meterHighpass) Step(x float64) float64 {
+	y := h.b0*x + h.b1*h.x1 + h.b2*h.x2 - h.a1*h.y1 - h.a2*h.y2
+	h.x2, h.x1 = h.x1, x
+	h.y2, h.y1 = h.y1, y
+	return y
 }
 
 // held returns the loudest level of chunk outside its clicks, normalised to
