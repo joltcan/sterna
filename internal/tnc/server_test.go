@@ -258,37 +258,43 @@ func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, p
 
 func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource, mycall string) int {
 	t.Helper()
-	// Find a free port PAIR by binding and releasing both.
+	// Find a free port PAIR and keep both bound: the server is handed the
+	// listeners themselves, so there is never a moment when the ports are
+	// free for anyone else.
 	//
 	// This used to bind only the command port and assume the data port at
 	// port+1 was free too, which under `go test ./...` it often is not: the
 	// kernel hands out ephemeral ports consecutively, so two packages'
 	// servers starting together get N and N+1, and one server's data port is
-	// the other's command port. The loser's Run returned "address already in
-	// use", the error was discarded, and the test sat in dialCmd watching
-	// connections be refused until its budget ran out -- reporting "server
-	// did not start" without saying why. Diagnosed 2026-09-04 after raising
-	// the budget failed to help, which is the tell: a listener that is going
-	// to bind binds, and fifteen seconds of "connection refused" is not
-	// slowness.
-	port := 0
+	// the other's command port. Diagnosed 2026-09-04 after raising the dial
+	// budget failed to help: a listener that is going to bind binds, and
+	// fifteen seconds of "connection refused" is not slowness.
+	//
+	// The next version bound both ports and RELEASED them, then let Run bind
+	// them again, and the window between was still there: on 2026-10-07 a
+	// loaded full gate failed with "data port: bind: address already in use".
+	// Six copies of this package's tests run at once failed all six, 25 binds
+	// lost, and in 14 of them the lost port was the COMMAND port — taken by
+	// another copy's server, which this test then dialled and talked to,
+	// failing on its "EOF" or "connection reset" in milliseconds rather than
+	// on a timeout.
+	var cmdLn, dataLn net.Listener
 	for attempt := 0; ; attempt++ {
-		cmdLn, err := net.Listen("tcp", "127.0.0.1:0")
+		c, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := cmdLn.Addr().(*net.TCPAddr).Port
-		dataLn, derr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
-		cmdLn.Close()
+		d, derr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", c.Addr().(*net.TCPAddr).Port+1))
 		if derr == nil {
-			dataLn.Close()
-			port = p
+			cmdLn, dataLn = c, d
 			break
 		}
+		c.Close()
 		if attempt == 20 {
 			t.Fatalf("no free port pair after %d attempts: %v", attempt, derr)
 		}
 	}
+	port := cmdLn.Addr().(*net.TCPAddr).Port
 
 	cfg := DefaultConfig()
 	cfg.CommandPort, cfg.DataPort = port, port+1
@@ -302,11 +308,10 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	// Run's error is reported, not discarded. A server that cannot bind is
-	// the single most likely reason a test here fails, and swallowing it
-	// turns a one-word diagnosis into a timeout that names the wrong thing.
+	// serve's error is reported, not discarded: swallowing it turned a
+	// one-word diagnosis into a timeout that named the wrong thing.
 	go func() {
-		if err := srv.Run(ctx); err != nil && ctx.Err() == nil {
+		if err := srv.serve(ctx, cmdLn, dataLn); err != nil && ctx.Err() == nil {
 			t.Errorf("tnc server stopped: %v", err)
 		}
 	}()
@@ -314,30 +319,35 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 	return port
 }
 
-// dialCmd connects, retrying until the listener is up. It deliberately does not
-// probe with a throwaway connection: a throwaway is indistinguishable from a
-// real client and would race with one for ownership of the command port.
+// A test server's ports are held from the moment they are chosen: when start
+// returns, neither can be bound by anyone else. Before, they were chosen,
+// released and bound again by the server's own goroutine, and six copies of
+// this package run at once lost 25 binds to each other in that window. This
+// test sees the window only when it wins the race against that goroutine —
+// 3 runs in 20 against the old helper — so it is a guard against bringing
+// the release back, not the measurement; the six copies are.
+func TestATestServersPortsAreHeldWhenStartReturns(t *testing.T) {
+	port := start(t, newFakeSession(), false)
+	for _, p := range []int{port, port + 1} {
+		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			ln.Close()
+			t.Errorf("port %d was free to bind when start returned; another process could have taken it", p)
+		}
+	}
+}
+
+// dialCmd connects to a server startWithPathAndCall started. Its listeners
+// are bound before that returns, so there is nothing to wait for and a
+// refused connection is a fault, reported at once. This used to retry for up
+// to fifteen seconds, which only ever stretched the port collision above into
+// a timeout that blamed a slow machine.
 func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	// Generous on purpose. Three seconds was enough on an idle machine and
-	// not on a loaded one: under `go test -race ./...`, with phy/ofdm running
-	// its DSP suite alongside, this failed with "connection refused" while
-	// the listener was merely slow to bind, and passed 3/3 in isolation
-	// immediately after. A budget that assumes a quiet machine is the same
-	// fixed-timeout mistake CLAUDE.md's testing rules open by forbidding.
-	// Fifteen seconds still fails a listener that never binds at all, which
-	// is the only failure this actually guards.
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			return c, bufio.NewReader(c)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not start: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("server is not listening: %v", err)
 	}
+	return c, bufio.NewReader(c)
 }
 
 func send(t *testing.T, c net.Conn, cmd string) {

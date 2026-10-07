@@ -180,17 +180,26 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1}
 }
 
-// Run serves until ctx is cancelled.
+// Run binds the configured ports and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	cmdLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.CommandPort))
 	if err != nil {
 		return fmt.Errorf("tnc: command port: %w", err)
 	}
-	defer cmdLn.Close()
 	dataLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.DataPort))
 	if err != nil {
+		cmdLn.Close()
 		return fmt.Errorf("tnc: data port: %w", err)
 	}
+	return s.serve(ctx, cmdLn, dataLn)
+}
+
+// serve serves on listeners already bound, until ctx is cancelled, and closes
+// them. Split from Run for the tests, which have to hold their ports from the
+// moment they choose them: a port chosen, released and bound again is one any
+// other process can take in between. See startWithPathAndCall.
+func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
+	defer cmdLn.Close()
 	defer dataLn.Close()
 
 	s.log.Info("host interface ready",
