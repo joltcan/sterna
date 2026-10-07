@@ -111,9 +111,16 @@ func WriteWAV(path string, samples []int16) error {
 	return binary.Write(f, binary.LittleEndian, samples)
 }
 
-// ReadWAV reads a mono 16-bit PCM file. It is intentionally strict: anything
-// other than the format we write is a configuration mistake worth reporting
-// rather than silently misinterpreting as audio.
+// ReadWAV reads a mono 16-bit PCM file at SampleRate. It is intentionally
+// strict: anything other than the format we write is a configuration mistake
+// worth reporting rather than silently misinterpreting as audio.
+//
+// The rate is checked as well as the layout because a file at another rate
+// reads perfectly and means something else. A 44.1 kHz recording played as
+// 48 kHz runs 9% fast: every carrier, every pilot and every mains line lands
+// 9% too high, so the receiver decodes nothing and the hum meter fits nothing,
+// and neither can say why. Found in review of the hum meter, which reported a
+// 44.1 kHz recording of a 50 Hz comb as clean.
 func ReadWAV(path string) ([]int16, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -125,6 +132,7 @@ func ReadWAV(path string) ([]int16, error) {
 	// Walk the chunk list rather than assuming a 44-byte header.
 	pos := 12
 	var channels, bits uint16
+	var rate uint32
 	for pos+8 <= len(raw) {
 		id := string(raw[pos : pos+4])
 		size := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
@@ -136,11 +144,16 @@ func ReadWAV(path string) ([]int16, error) {
 		case "fmt ":
 			if size >= 16 {
 				channels = binary.LittleEndian.Uint16(raw[body+2 : body+4])
+				rate = binary.LittleEndian.Uint32(raw[body+4 : body+8])
 				bits = binary.LittleEndian.Uint16(raw[body+14 : body+16])
 			}
 		case "data":
 			if channels != 1 || bits != 16 {
 				return nil, fmt.Errorf("audio: %s must be mono 16-bit (got %d channels, %d bits)", path, channels, bits)
+			}
+			if rate != SampleRate {
+				return nil, fmt.Errorf("audio: %s is %d Hz; sterna reads %d Hz recordings only "+
+					"(resample it first, e.g. sox in.wav -r %d out.wav)", path, rate, SampleRate, SampleRate)
 			}
 			return bytesToSamples(raw[body : body+size]), nil
 		}
