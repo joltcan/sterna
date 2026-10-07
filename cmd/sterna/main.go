@@ -921,6 +921,8 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 					gateMarginDB: gateMargin, busyDBFS: math.NaN()}
 				tick.quieted, _ = r.QuietedBursts()
 				tick.headerFails, _ = r.HeaderFails()
+				tick.silentSpells = r.SilentSpells()
+				_, tick.foreignNamed = r.ForeignProfile()
 				if _, threshold, sok := r.Squelch(); sok {
 					tick.busyDBFS = dbfs(threshold)
 				}
@@ -980,6 +982,13 @@ type deafTick struct {
 	// busyDBFS is the level carrier sense calls busy above: the idle channel
 	// it measured plus its margin. NaN until it has measured one.
 	busyDBFS float64
+	// silentSpells counts busy spells that explained nothing
+	// (radio.SilentSpells): carrier sense heard a carrier long enough to be a
+	// keyup, and nothing in it decoded, not even a header.
+	silentSpells int
+	// foreignNamed says the foreign-profile probe has named the profile the
+	// far station is on (radio.ForeignProfile).
+	foreignNamed bool
 }
 
 type deafWatch struct {
@@ -987,8 +996,13 @@ type deafWatch struct {
 	lastQuieted     int
 	lastHeaderFails int
 	lastFrames      int
+	lastSilent      int
 	runs            int
 	said            bool
+	// explained holds the warning back while a named profile mismatch
+	// accounts for the deafness: set when the probe names one, cleared by
+	// anything decoded.
+	explained, sawForeign bool
 }
 
 // observe folds in one status tick and returns what to say, or "" for
@@ -1018,6 +1032,23 @@ type deafWatch struct {
 // row whose headers died, the far station transmitting in both ticks. Those
 // logs predate the quieted count, so arrivals the departure gate took are
 // not in that figure; they count here.
+//
+// A keyup carrier sense heard and nothing in it decoded counts too
+// (radio.SilentSpells). Without it a station hearing keyups no receiver can
+// read said nothing: on air (2026-10-07) birch heard six of alder's dataport
+// keyups through two mic paths, where nobody decodes dataport, and only the
+// first was quieted; after it the gate's floor sat on the receive mute and
+// the rest were ordinary bursts, under the hiss, with no header to fail.
+// Replayed through the receiver as live, 17 station captures (both ends of
+// seven ARQ transfers, three runs of short keyups) warn twice with it, both
+// on those keyups, and nowhere in the transfers.
+//
+// And a profile mismatch the probe has named holds the warning back until
+// something decodes: the cause is known, and what the level branches would
+// add is noise. On air the same day, birch on dataport heard alder's anyradio
+// keyups, the probe named anyradio, and five seconds later this said "reduce
+// receive gain before looking anywhere else" — read from switching
+// transients, which ring longer through dataport's receive filter.
 func (d *deafWatch) observe(t deafTick) string {
 	gated, gatedQuiet := t.bursts-d.lastBursts, t.quieted-d.lastQuieted
 	failed := t.headerFails > d.lastHeaderFails
@@ -1025,17 +1056,25 @@ func (d *deafWatch) observe(t deafTick) string {
 	// idle level to stand above, nothing can be said to have.
 	stoodOut := t.peakDBFS > t.busyDBFS
 	decoded := t.frames > d.lastFrames
+	silent := t.silentSpells > d.lastSilent
 	d.lastBursts, d.lastQuieted = t.bursts, t.quieted
-	d.lastHeaderFails, d.lastFrames = t.headerFails, t.frames
+	d.lastHeaderFails, d.lastFrames, d.lastSilent = t.headerFails, t.frames, t.silentSpells
+	if t.foreignNamed && !d.sawForeign {
+		d.sawForeign, d.explained = true, true
+	}
 	switch {
 	case decoded:
 		// Anything decoded means the receiver is not deaf. Reset, and allow
 		// the warning to be said again if it goes deaf later.
-		d.runs, d.said = 0, false
-	case gated > 0 && (failed || gatedQuiet > 0 || stoodOut):
+		d.runs, d.said, d.explained = 0, false, false
+	case gated > 0 && (failed || gatedQuiet > 0 || stoodOut || silent):
 		d.runs++
 	}
 	if d.runs < 2 || d.said {
+		return ""
+	}
+	if d.explained {
+		d.said = true
 		return ""
 	}
 	d.said = true

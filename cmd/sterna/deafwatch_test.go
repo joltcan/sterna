@@ -403,3 +403,77 @@ func TestSplitPath(t *testing.T) {
 		}
 	}
 }
+
+// Keyups no receiver can read: on air 2026-10-07 birch (anyradio, squelch
+// open) heard six of alder's dataport keyups through two mic paths, where
+// nobody decodes dataport, and said nothing. Only the first was quieted;
+// after it the gate's floor sat on the receive mute, the rest were ordinary
+// bursts under the hiss, and a foreign profile has no header to fail. These
+// are birch's status ticks from that run (onair-P2, 13:10 CEST), its capture
+// replayed through the receiver as live.
+func TestDeafWatchHearsKeyupsNobodyCanRead(t *testing.T) {
+	ticks := []deafTick{
+		{bursts: 0, peakDBFS: -19.2, gateMarginDB: 0.5, busyDBFS: -15.3},
+		{bursts: 0, peakDBFS: -19.2, gateMarginDB: 0.3, busyDBFS: -15.3},
+		{bursts: 2, quieted: 2, peakDBFS: -19.7, gateMarginDB: 48.1, busyDBFS: -15.3, silentSpells: 1},
+		{bursts: 4, quieted: 2, peakDBFS: -19.6, gateMarginDB: 59.9, busyDBFS: -15.3, silentSpells: 2},
+		{bursts: 6, quieted: 2, peakDBFS: -18.0, gateMarginDB: 61.5, busyDBFS: -15.3, silentSpells: 3},
+	}
+	run := func(spells bool) string {
+		var d deafWatch
+		said := ""
+		for _, tk := range ticks {
+			if !spells {
+				tk.silentSpells = 0
+			}
+			if m := d.observe(tk); m != "" {
+				said = m
+			}
+		}
+		return said
+	}
+	if m := run(false); m != "" {
+		t.Fatalf("without the keyups carrier sense heard, this run is not the silent one it was live: %q", m)
+	}
+	msg := run(true)
+	if msg == "" {
+		t.Fatal("silent through five keyups carrier sense heard and nothing decoded")
+	}
+	if !strings.Contains(msg, "carrier") || !strings.Contains(msg, "same profile") {
+		t.Errorf("did not say a carrier was arriving and name the profile to check: %q", msg)
+	}
+	for _, bad := range []string{"Raise receive gain", "Reduce receive gain"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("gave gain advice from a peak that is the hiss: %q", msg)
+		}
+	}
+}
+
+// Once the foreign-profile probe has named the far station's profile, the
+// deafness is explained and the warning holds back until something decodes.
+// On air 2026-10-07 birch on dataport heard alder's anyradio keyups, the probe
+// named anyradio, and the next tick told the operator to reduce receive gain
+// before looking anywhere else: switching transients, which ring longer
+// through dataport's receive filter, read -8 dBFS. These are that run's ticks
+// (onair-P1).
+func TestDeafWatchDefersToANamedProfile(t *testing.T) {
+	ticks := []deafTick{
+		{bursts: 1, peakDBFS: -8.6, gateMarginDB: 47.8, busyDBFS: -13.7},
+		{bursts: 8, peakDBFS: -8.2, gateMarginDB: 54.0, busyDBFS: -13.7, silentSpells: 1, foreignNamed: true},
+		{bursts: 10, peakDBFS: -8.0, gateMarginDB: 63.3, busyDBFS: -13.7, silentSpells: 2, foreignNamed: true},
+		{bursts: 12, peakDBFS: -8.0, gateMarginDB: 62.1, busyDBFS: -13.7, silentSpells: 3, foreignNamed: true},
+	}
+	var d deafWatch
+	for i, tk := range ticks {
+		if m := d.observe(tk); m != "" {
+			t.Errorf("tick %d: spoke after the probe named the far station's profile: %q", i, m)
+		}
+	}
+	// A frame decoded later means a compatible station is heard after all;
+	// a deafness after that is a new one, and is reported.
+	d.observe(deafTick{bursts: 12, frames: 1, peakDBFS: -19, busyDBFS: -13.7, silentSpells: 3, foreignNamed: true})
+	d.observe(deafTick{bursts: 14, frames: 1, peakDBFS: -19, busyDBFS: -13.7, silentSpells: 4, foreignNamed: true})
+	if m := d.observe(deafTick{bursts: 16, frames: 1, peakDBFS: -19, busyDBFS: -13.7, silentSpells: 5, foreignNamed: true}); m == "" {
+		t.Error("held back a later deafness, after frames had decoded, because of the earlier verdict")
+	}
+}

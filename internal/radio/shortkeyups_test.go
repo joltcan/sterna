@@ -179,3 +179,53 @@ func TestShortForeignKeyupsAreNamed(t *testing.T) {
 		t.Errorf("these frames decode whole under dataport, so the warning should say the frames were read, not only a header\nlog: %s", out)
 	}
 }
+
+// finiteDevice feeds a recording once and then ends, so the capture loop
+// finishes and every count it keeps is final.
+type finiteDevice struct{ audio []int16 }
+
+func (d finiteDevice) Capture(ctx context.Context) (<-chan []int16, error) {
+	ch := make(chan []int16)
+	go func() {
+		defer close(ch)
+		for off := 0; off+4800 <= len(d.audio); off += 4800 {
+			select {
+			case <-ctx.Done():
+				return
+			case ch <- d.audio[off : off+4800]:
+			}
+		}
+	}()
+	return ch, nil
+}
+func (finiteDevice) Play([]int16) error { return nil }
+func (finiteDevice) Close() error       { return nil }
+func (finiteDevice) String() string     { return "finite" }
+
+// SilentSpells, on the capture where nothing else spoke: the six keyups, and
+// neither the 2 s carrier sense reads as busy before it has measured anything
+// nor any of the 0.1 s unmute clicks.
+func TestSilentSpellsCountTheKeyupsNotTheClicks(t *testing.T) {
+	const fixture = "../../debug/ofdm-foreign-dataport-short-keyups-20261007.wav"
+	pcm, err := audio.ReadWAV(fixture)
+	if err != nil {
+		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", fixture, err)
+	}
+	w, err := ofdm.NewWaveformProfile("QAM16-3/4", ofdm.AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(DefaultConfig(), finiteDevice{audio: pcm}, &recordingKeyer{}, w, nil)
+	r.SetLogger(slog.New(slog.NewTextHandler(&syncBuffer{}, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The frames channel closes when the capture loop has finished the file.
+	for range r.Frames() {
+	}
+	if spells := r.SilentSpells(); spells != 6 {
+		t.Errorf("counted %d silent spells, want the 6 keyups", spells)
+	}
+}

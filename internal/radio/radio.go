@@ -335,6 +335,11 @@ type Radio struct {
 
 	busy atomic.Bool
 	sq   *squelch
+	// silentSpells counts the keyups carrier sense heard that explained
+	// nothing; see SilentSpells. foreign is the profile the foreign-profile
+	// probe named, once it has; see ForeignProfile.
+	silentSpells atomic.Int64
+	foreign      atomic.Pointer[string]
 	// band is the squelch's noise-band meter, nil where the profile leaves no
 	// band to measure; read only by the capture goroutine. See noiseBandFor.
 	band   *noiseBand
@@ -428,6 +433,9 @@ func (r *Radio) Start(ctx context.Context) error {
 	var heard []int16
 	var busySamples, framesWhileBusy, undecodedAtBusyStart int
 	var silent silentCarrier
+	// Whether the busy spell in progress began with carrier sense measured,
+	// and whether our own transmission fell inside it; see SilentSpells.
+	var spellReady, spellOwn bool
 	// probeDone is set once the foreign-profile question is settled for the
 	// session: answered, or there is nothing that could answer it.
 	probes := make(chan probeJob, 1)
@@ -500,6 +508,7 @@ func (r *Radio) Start(ctx context.Context) error {
 				// never keyed leaves the channel sounding exactly like an idle
 				// channel.
 				r.noteOwnTransmission(chunk)
+				spellOwn = true
 				continue
 			}
 			if r.resetWant.Swap(false) {
@@ -599,10 +608,17 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.busy.Store(now)
 				if now {
 					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded
-				} else if framesWhileBusy == 0 && undecoded == undecodedAtBusyStart && !probeDone.Load() {
-					if seconds, ask := silent.spellEnded(busySamples); ask {
-						// Handed over, never run here: see runProbes.
-						offerProbe(probes, probeJob{audio: slices.Clone(heard), seconds: seconds})
+					_, _, spellReady = r.sq.state()
+					spellOwn = false
+				} else if framesWhileBusy == 0 && undecoded == undecodedAtBusyStart {
+					if spellReady && !spellOwn && busySamples >= silentSpellMin {
+						r.silentSpells.Add(1)
+					}
+					if !probeDone.Load() {
+						if seconds, ask := silent.spellEnded(busySamples); ask {
+							// Handed over, never run here: see runProbes.
+							offerProbe(probes, probeJob{audio: slices.Clone(heard), seconds: seconds})
+						}
 					}
 				}
 				if r.onBusy != nil {
@@ -1593,6 +1609,43 @@ type probeJob struct {
 	seconds int
 }
 
+// silentSpellMin is the shortest busy spell SilentSpells counts: half a
+// second at 48 kHz. See SilentSpells.
+const silentSpellMin = 24000
+
+// SilentSpells counts busy spells that explained nothing — no frame, no
+// header of our own profile — at least silentSpellMin long, which began with
+// carrier sense measured and held none of our own transmission.
+//
+// It is the deaf-receiver warning's evidence that something arrived when
+// nothing else says so. On an open squelch a keyup that cannot be decoded
+// leaves little trace after the first: the gate's floor sits on the receive
+// mute, so the keyup is an ordinary burst rather than a quieted one, a
+// foreign profile never yields a header, and the loudest thing in the status
+// tick is the hiss. Carrier sense still hears the carrier. On air
+// (2026-10-07, birch on anyradio hearing six of alder's dataport keyups) it read
+// each as a spell of 0.9-1.0 s, and the warning, which needs two ticks of
+// evidence, had one.
+//
+// The exclusions are what a busy spell is otherwise. Replaying 17 station
+// captures through this receiver as they ran live — both ends of seven ARQ
+// transfers and three runs of short keyups, own keyups skipped and a Reset
+// after each — the unexplained spells with the far station silent were 42
+// unmute clicks of 0.1 s, one spell of 0.2 s, the spell before carrier sense
+// had measured anything (one per capture, 2 s), and spells holding our own
+// transmission (the far station's carrier tail, then our reply). The far
+// station's undecoded keyups ran 0.9 s and longer.
+func (r *Radio) SilentSpells() int { return int(r.silentSpells.Load()) }
+
+// ForeignProfile reports the profile the foreign-profile probe named as the
+// far station's, once it has named one.
+func (r *Radio) ForeignProfile() (string, bool) {
+	if p := r.foreign.Load(); p != nil {
+		return *p, true
+	}
+	return "", false
+}
+
 // silentCarrier adds up the carrier heard that explained nothing — no frame,
 // and no header of our own profile — across busy spells, and says when there
 // is enough of it to ask the foreign-profile question.
@@ -1682,6 +1735,7 @@ func (r *Radio) runProbes(ctx context.Context, jobs <-chan probeJob, done *atomi
 			return
 		}
 		if ok {
+			r.foreign.Store(&name)
 			done.Store(true)
 			read := "read it"
 			if headerOnly {
