@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/internal/hum"
 	"github.com/joltcan/sterna/phy/ofdm"
 )
 
@@ -151,20 +152,21 @@ func cmdLevels(args []string) error {
 	// and with -detail a line every humEvery of audio while it lasts, judged
 	// on the last humSpan, so an operator unplugging chargers one at a time
 	// sees the line change and then go.
-	hum := newHumMeter()
+	mains := hum.New()
 	humSamples, humShown := 0, false
 	humSummary := func() {
-		if l := hum.line(0); l != "" {
+		if rep, ok := mains.Report(0); ok {
 			if !*plain {
 				fmt.Println() // below the last reading, not over it
 			}
-			fmt.Println(l)
+			fmt.Println(rep)
 		}
 	}
 	humLive := func() {
-		from := max(0, hum.windows-int(humSpan/(time.Second*humHop/audio.SampleRate)))
-		l := hum.line(from)
-		if l == "" && humShown {
+		var l string
+		if rep, ok := mains.Report(mains.Since(humSpan)); ok {
+			l = rep.String()
+		} else if humShown {
 			l = fmt.Sprintf("hum: none in the last %s", humSpan)
 		}
 		humShown = l != "" && !strings.HasPrefix(l, "hum: none")
@@ -262,7 +264,7 @@ func cmdLevels(args []string) error {
 				}
 				bandSumSq += b * b
 				n++
-				hum.add(s)
+				mains.Add(s)
 			}
 			if humSamples += len(chunk); *detail && humSamples >= int(humEvery.Seconds()*audio.SampleRate) {
 				humSamples = 0

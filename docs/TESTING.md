@@ -250,6 +250,17 @@ comb more than 0.2 Hz off 50 or 60 Hz, as a conventional generator can run, is
 not reported. Nothing else here names hum: the level is healthy, and the
 reference-pair SNR falls without saying why.
 
+A running station (`sterna run`) watches for the same comb on what its
+receiver hears. It warns when a comb shows over the last minute, at most once
+every 30 minutes of audio while it lasts, and logs at INFO, once after each
+warning, when a minute with at least 5 s of far carrier showed none. A quiet
+minute is no evidence either way, since hum shows only under a carrier. Audio
+captured while it transmits is skipped, though the capture backlog still hands
+over the last fraction of a second of each keyup after unkey. The station's
+sound card is busy while it runs, so to follow the hum live, stop it and use
+`sterna levels -detail`, or read a `-record` WAV with `sterna levels -audio
+wav`.
+
 **Record both ends.** In a session every station is a receiver — the sender has
 to decode acknowledgements — so recording only the nominal receiver leaves the
 more likely failure with no audio to examine. `contrib/xfer-link.sh` does this

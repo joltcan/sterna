@@ -26,6 +26,7 @@ import (
 
 	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/internal/gatediag"
+	"github.com/joltcan/sterna/internal/hum"
 	"github.com/joltcan/sterna/internal/path"
 	"github.com/joltcan/sterna/internal/probe"
 	"github.com/joltcan/sterna/internal/ptt"
@@ -445,6 +446,9 @@ func (r *Radio) Start(ctx context.Context) error {
 	} else {
 		probeDone.Store(true)
 	}
+	// Mains hum on what the receiver hears; see watchHum.
+	humChunks := make(chan humChunk, humQueue)
+	go r.watchHum(ctx, humChunks, hum.New())
 	// A run of frames whose header decoded and whose payload did not, with no
 	// successful frame in between. See payloadDeathsBeforeHint.
 	deadRun, hinted := 0, false
@@ -604,6 +608,7 @@ func (r *Radio) Start(ctx context.Context) error {
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
 			was, now := r.busy.Load(), r.sq.busyBand(lvl, band)
+			offerHum(humChunks, chunk, now)
 			edge := func() {
 				r.busy.Store(now)
 				if now {

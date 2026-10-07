@@ -1,15 +1,20 @@
-package main
+// Package hum finds mains hum in received audio: a comb of lines at multiples
+// of the grid frequency, inside the band the modem's carriers occupy. It
+// serves `sterna levels`, reading a recording or a sound card, and the radio,
+// which warns from it while running.
+package hum
 
 import (
 	"fmt"
 	"math"
 	"math/cmplx"
 	"sort"
+	"time"
 
 	"github.com/joltcan/sterna/internal/audio"
 )
 
-// humMeter finds mains hum in received audio: a comb of lines at multiples of
+// Meter finds mains hum in received audio: a comb of lines at multiples of
 // the grid frequency, inside the band the modem's carriers occupy.
 //
 // It exists because hum cost two stations here weeks before anything named
@@ -53,7 +58,7 @@ import (
 // reported at 17-30 dB, and on none of them did the 60 Hz fit outscore the
 // 50 Hz one. Two windows make a report: one cut from the hum period holds
 // exactly two.
-type humMeter struct {
+type Meter struct {
 	ring  []float64 // the last humWindow samples, a ring written at next
 	next  int
 	fill  int // samples held, until the first window is complete
@@ -92,8 +97,9 @@ const (
 	humBandHi = 2672.0
 )
 
-func newHumMeter() *humMeter {
-	h := &humMeter{
+// New returns a meter that has heard nothing.
+func New() *Meter {
+	h := &Meter{
 		ring: make([]float64, humWindow),
 		fft:  newHumFFT(humFFT),
 		hann: make([]float64, humWindow),
@@ -104,9 +110,9 @@ func newHumMeter() *humMeter {
 	return h
 }
 
-// add folds in one sample. The first window is scored when it is complete,
+// Add folds in one sample. The first window is scored when it is complete,
 // and then one every humHop samples.
-func (h *humMeter) add(s int16) {
+func (h *Meter) Add(s int16) {
 	h.ring[h.next] = float64(s)
 	h.next = (h.next + 1) % humWindow
 	if h.fill < humWindow {
@@ -124,7 +130,7 @@ func (h *humMeter) add(s int16) {
 
 // score scores the current window for both grids and keeps the better one if
 // it shows a comb.
-func (h *humMeter) score() {
+func (h *Meter) score() {
 	// A muted receiver delivers digital silence, which has no floor to stand
 	// lines over.
 	x := make([]complex128, humFFT)
@@ -158,45 +164,74 @@ func (h *humMeter) score() {
 	}
 }
 
-// report summarises the windows from index from on the meter's clock: the
-// grid with the most windows showing a comb, the median fundamental and score
-// of those windows, how many there were, and how many were scored. ok is
-// false when fewer than humMinHits windows showed one.
-func (h *humMeter) report(from int) (base int, f0, score float64, hits, scored int, ok bool) {
+// Report is what the meter heard over a span of its clock.
+type Report struct {
+	Grid   int     // 50 or 60: the grid with the most windows showing a comb
+	F0     float64 // the median fundamental fitted in those windows, Hz
+	Score  float64 // the median of their scores: line over floor, dB
+	Hits   int     // windows that showed the comb
+	Scored int     // windows scored in the span, digital silence excluded
+}
+
+// Report summarises the windows from index from on the meter's clock. ok is
+// false when fewer than humMinHits windows showed a comb.
+func (h *Meter) Report(from int) (rep Report, ok bool) {
 	n := map[int][]humHit{}
 	for _, x := range h.hits {
 		if x.at >= from {
 			n[x.base] = append(n[x.base], x)
 		}
 	}
-	scored = len(h.loudAt) - sort.SearchInts(h.loudAt, from)
+	rep.Scored = len(h.loudAt) - sort.SearchInts(h.loudAt, from)
 	for _, b := range []int{50, 60} {
-		if len(n[b]) > hits {
-			base, hits = b, len(n[b])
+		if len(n[b]) > rep.Hits {
+			rep.Grid, rep.Hits = b, len(n[b])
 		}
 	}
-	if hits < humMinHits {
-		return 0, 0, 0, hits, scored, false
+	if rep.Hits < humMinHits {
+		return Report{Hits: rep.Hits, Scored: rep.Scored}, false
 	}
-	fs := make([]float64, hits)
-	ss := make([]float64, hits)
-	for i, x := range n[base] {
+	fs := make([]float64, rep.Hits)
+	ss := make([]float64, rep.Hits)
+	for i, x := range n[rep.Grid] {
 		fs[i], ss[i] = x.f0, x.score
 	}
-	return base, humMedian(fs), humMedian(ss), hits, scored, true
+	rep.F0, rep.Score = humMedian(fs), humMedian(ss)
+	return rep, true
 }
 
-// line renders a report for the operator, or "" when there is nothing to say.
-func (h *humMeter) line(from int) string {
-	base, f0, score, hits, scored, ok := h.report(from)
-	if !ok {
-		return ""
-	}
+// Windows is the meter's clock: every window it has passed, silence included.
+func (h *Meter) Windows() int { return h.windows }
+
+// Since is the window index d of audio ago on the meter's clock, for asking
+// Report about the last minute, say.
+func (h *Meter) Since(d time.Duration) int { return max(0, h.windows-WindowsIn(d)) }
+
+// Forget drops what the meter holds about windows before index before. A
+// meter that runs for days, as the radio's does, would otherwise keep every
+// window it ever scored: eight a second of audio. A Report about a span that
+// starts earlier counts only what is left.
+func (h *Meter) Forget(before int) {
+	i := sort.SearchInts(h.loudAt, before)
+	h.loudAt = append(h.loudAt[:0], h.loudAt[i:]...)
+	j := sort.Search(len(h.hits), func(k int) bool { return h.hits[k].at >= before })
+	h.hits = append(h.hits[:0], h.hits[j:]...)
+}
+
+// Held is how many scored windows the meter holds, for checking that a meter
+// asked to forget did.
+func (h *Meter) Held() int { return len(h.loudAt) }
+
+// WindowsIn is how many windows the meter's clock counts in d of audio.
+func WindowsIn(d time.Duration) int { return int(d / (time.Second * humHop / audio.SampleRate)) }
+
+// String renders a report for the operator.
+func (r Report) String() string {
 	return fmt.Sprintf("hum: a %.2f Hz mains comb (%d Hz grid) stands %.0f dB over the noise in the "+
 		"modem's band, in %d of %d quarter-second windows. It costs the carriers its lines fall next to, "+
 		"and the usual cause is a ground loop at either station: a charger, a USB lead or a "+
 		"supply shared with the radio. Unplug them one at a time while the far station keys.",
-		f0, base, score, hits, scored)
+		r.F0, r.Grid, r.Score, r.Hits, r.Scored)
 }
 
 // humHarmonics lists the multiples of f0 inside the band.
