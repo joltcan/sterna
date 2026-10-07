@@ -195,6 +195,9 @@ type Rx struct {
 	pass         uint64 // Process call counter; see emitSounding
 	soundingPass uint64 // pass the published sounding was emitted in
 	soundingAt   int64  // absolute start of the frame it measured; see emitSounding
+
+	// hum is the hum retry's state; see humretry.go.
+	hum humState
 }
 
 func newReceiver(p *Profile) *Rx {
@@ -242,6 +245,7 @@ func (r *Rx) Profile() *Profile { return r.prof }
 func (r *Rx) Reset() {
 	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
 	r.soundedAt = r.soundedAt[:0]
+	r.hum.tried = r.hum.tried[:0]
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
@@ -349,7 +353,18 @@ func (r *Rx) Sounding() (phy.Sounding, bool) { return r.sounding, r.haveSounding
 // publishes: it may be the next transmission, and with an open squelch the
 // region never settles, so the dead frame can stay ahead of the scan until
 // pendingBurstMax releases it.
+//
+// A hum retry's look at a frame publishes only a frame it decodes, and then
+// with the first look's measurements under its verdict: see humRetry.
 func (r *Rx) emitSounding(s *phy.Sounding) {
+	if first := r.hum.again; first != nil {
+		if s.Stage != phy.StagePayload {
+			return
+		}
+		m := first.snd
+		m.Stage, m.Blocks = s.Stage, s.Blocks
+		*s = m
+	}
 	if s.Stage == phy.StageAcquired && r.haveSounding && r.sounding.Stage != phy.StageAcquired &&
 		(r.soundingPass == r.pass || r.refBuried && r.retrying(r.soundingAt)) {
 		return
@@ -594,6 +609,8 @@ func (r *Rx) Process(samples []int16) [][]byte {
 	}
 	r.countPassed(r.base + int64(r.done))
 	r.soundedAt = slices.DeleteFunc(r.soundedAt, func(at int64) bool { return at < r.base+int64(r.done) })
+	// Kept well behind the scan, which re-reads a few symbols back.
+	r.hum.tried = slices.DeleteFunc(r.hum.tried, func(at int64) bool { return at < r.base+int64(r.done)-64*symLen })
 	// keep the tail: a burst may still be arriving
 	if r.done > 4*symLen {
 		keep := r.done - 2*symLen
@@ -1578,6 +1595,9 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = r.base + int64(lo+start)
 		p := r.demod(attempt, start, total)
+		if p == nil && r.hum.last != nil {
+			p = r.humRetry(attempt, total)
+		}
 		r.noteAttempt(r.attemptAt, p != nil)
 		if p != nil {
 			r.cfoHz = total
@@ -1899,6 +1919,7 @@ func (r *Rx) fftAt(x []float64, p int) []complex128 {
 // sounding can carry it: r.cfoHz is written by decodeBurst only after a
 // successful return, and the soundings that matter most are the failures.
 func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
+	r.hum.last = nil
 	// --- reference symbols ---
 	y1 := r.fftAt(x, start+symLen)
 	y2 := r.fftAt(x, start+2*symLen)
@@ -2050,7 +2071,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// <= 0 dB. Counting those turned the first on-air run into 148 failures
 		// against 56 gated regions and 17 frames — a number that could not be
 		// compared with anything, and which I nonetheless compared.
-		if !r.pendingScan && rn < 1 {
+		if !r.pendingScan && rn < 1 && r.hum.again == nil {
 			r.hdrFail++
 			r.hdrRead = true // this pass's verdict on the frame; see noteAttempt
 		}
@@ -2058,6 +2079,9 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	}
 	if mode >= len(Modes) || length == 0 || length > 4095 {
 		return nil
+	}
+	if a := r.hum.again; a != nil && (mode != a.mode || length != a.length) {
+		return nil // not the frame the retry is re-reading; see humFrame.agrees
 	}
 	md := Modes[mode]
 	nb := (length + blockBytes - 1) / blockBytes
@@ -2088,7 +2112,9 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		}
 		// A settled region too short for the frame its header describes: a
 		// truncated transmission, and exactly what Undecoded exists to show.
-		r.hdr++
+		if r.hum.again == nil {
+			r.hdr++
+		}
 		r.hdrRead = true
 		return nil
 	}
@@ -2107,7 +2133,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// judging a real failure is left to the settled pass — which sees the
 	// same audio and is the pass that has the whole frame — or, where no
 	// settled pass will come, to the scan moving past it (see noteAttempt).
-	if !r.pendingScan {
+	if !r.pendingScan && r.hum.again == nil {
 		r.hdr++
 	}
 	r.hdrRead = true
@@ -2230,6 +2256,10 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	r.ppm = -beta / symLen * 1e6
 	r.timingStep = timingStepMax(ty)
 
+	var syms []humSym // for the hum retry
+	if !r.hum.off {
+		syms = make([]humSym, nsym)
+	}
 	grid := make([]float64, nsym*per)
 	merNum := make([]float64, nCar)
 	merDen := make([]float64, nCar)
@@ -2252,6 +2282,9 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		_, ic, gain, nv, ok := r.pilotFitAt(y, h, s, slUse)
 		if !ok {
 			return nil
+		}
+		if syms != nil {
+			syms[s] = humSym{p: p, sl: slUse, ic: ic, gain: gain}
 		}
 		di := 0
 		for i := 0; i < nCar; i++ {
@@ -2335,6 +2368,18 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	r.blocks = st
 	snd.Blocks = phy.BlockStatus{Total: st.Total, OK: append([]bool(nil), st.OK...)}
 	if !allOK {
+		if syms != nil && len(coded) >= nb*cpb {
+			r.hum.last = &humFrame{
+				start: start, hdrNudge: hdrNudge, h: h, mode: mode, md: md,
+				length: length, nb: nb, nsym: nsym, sym: syms,
+				coded: coded, payload: payload, ok: st.OK,
+				snd: snd, ppm: r.ppm, ppmCoarse: r.ppmCoarse, step: r.timingStep,
+				mer: r.mer, snrDB: r.snrDB, blocks: r.blocks,
+			}
+		}
+		return nil
+	}
+	if a := r.hum.again; a != nil && !a.agrees(payload) {
 		return nil
 	}
 	r.frames++

@@ -499,6 +499,70 @@ func (w *Waveform) nSymbolsFor(n int) int {
 	return (total + per - 1) / per
 }
 
+// interleaveGrid lays a frame's coded bits into its nsym symbols of per bits
+// each: written column-wise and read row-wise (the frame interleaver), the
+// slots past the coded bits filled from the MLS, and the whole scrambled. The
+// receiver's hum retry rebuilds a frame with it, so the two cannot drift.
+func interleaveGrid(coded []uint8, nsym, per int) []uint8 {
+	slots := nsym * per
+	grid := make([]uint8, slots)
+	fill := newMLS(0x2ACE)
+	for i := 0; i < slots; i++ {
+		r := i % nsym
+		c := i / nsym
+		var bit uint8
+		if i < len(coded) {
+			bit = coded[i]
+		} else if fill.next() < 0 {
+			bit = 1
+		}
+		grid[r*per+c] = bit
+	}
+	scramble(grid, 0x7A5F)
+	return grid
+}
+
+// fillDataSymbol writes data symbol s of an interleaved grid into fd's
+// carriers: pilots where the profile has them, the mode's constellation
+// points elsewhere. fd's other bins are cleared.
+func fillDataSymbol(fd []complex128, p *Profile, md Mode, grid []uint8, s int) {
+	for i := range fd {
+		fd[i] = 0
+	}
+	cst := constFor(md.Bits)
+	per := p.nData * md.Bits
+	di := 0
+	for i := 0; i < p.nCar; i++ {
+		if p.isPilot[i] {
+			fd[p.carLo+i] = complex(pilotVal(i, s), 0)
+			continue
+		}
+		v := 0
+		for b := 0; b < md.Bits; b++ {
+			v = v<<1 | int(grid[s*per+di*md.Bits+b])
+		}
+		fd[p.carLo+i] = cst.points[v]
+		di++
+	}
+}
+
+// clipThreshold is the clip-and-refilter threshold the modulator uses for a
+// mode with bits bits per carrier. Clipping trades a little in-band EVM for
+// peak reduction; the dense constellations cannot afford the EVM, so they get
+// a looser threshold and live with a higher PAPR.
+func clipThreshold(bits int) float64 {
+	if clipOverride >= 0 {
+		return clipOverride
+	}
+	switch {
+	case bits >= 6:
+		return 3.2
+	case bits == 4:
+		return 3.0
+	}
+	return 2.6
+}
+
 func (w *Waveform) FrameDuration(n int) time.Duration {
 	sym := 4 + w.nSymbolsFor(n)
 	s := float64(sym*symLen+2*rampLen) / sampleRate
@@ -617,42 +681,14 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 		coded = append(coded, encodeBlock(padded[b*blockBytes:(b+1)*blockBytes], w.mode.Rate34)...)
 	}
 
-	// --- frame interleaver: write column-wise, read row-wise ---
 	per := w.prof.nData * w.mode.Bits
 	nsym := (len(coded) + per - 1) / per
-	slots := nsym * per
-	grid := make([]uint8, slots)
-	fill := newMLS(0x2ACE)
-	for i := 0; i < slots; i++ {
-		r := i % nsym
-		c := i / nsym
-		var bit uint8
-		if i < len(coded) {
-			bit = coded[i]
-		} else if fill.next() < 0 {
-			bit = 1
-		}
-		grid[r*per+c] = bit
-	}
-	scramble(grid, 0x7A5F)
+	grid := interleaveGrid(coded, nsym, per)
 
 	// --- symbols ---
 	total := 4 + nsym
 	out := make([]float64, 0, total*symLen+2*rampLen)
-
-	// Clip-and-refilter trades a little in-band EVM for peak reduction. The
-	// dense constellations cannot afford the EVM, so they get a looser
-	// threshold and live with a higher PAPR.
-	clipThr := 2.6
-	switch {
-	case w.mode.Bits >= 6:
-		clipThr = 3.2
-	case w.mode.Bits == 4:
-		clipThr = 3.0
-	}
-	if clipOverride >= 0 {
-		clipThr = clipOverride
-	}
+	clipThr := clipThreshold(w.mode.Bits)
 	out = append(out, w.symbolTime(w.prof.syncFD, clipThr)...)
 	rt := w.symbolTime(w.prof.refFD, clipThr)
 	out = append(out, rt...)
@@ -661,25 +697,9 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	// header: 4-bit mode, 12-bit length, CRC-16, rate 1/2, QPSK on all carriers
 	out = append(out, w.symbolTime(w.headerSymbol(len(payload)), clipThr)...)
 
-	cst := constFor(w.mode.Bits)
 	fd := make([]complex128, fftN)
 	for s := 0; s < nsym; s++ {
-		for i := range fd {
-			fd[i] = 0
-		}
-		di := 0
-		for i := 0; i < w.prof.nCar; i++ {
-			if w.prof.isPilot[i] {
-				fd[w.prof.carLo+i] = complex(pilotVal(i, s), 0)
-				continue
-			}
-			v := 0
-			for b := 0; b < w.mode.Bits; b++ {
-				v = v<<1 | int(grid[s*per+di*w.mode.Bits+b])
-			}
-			fd[w.prof.carLo+i] = cst.points[v]
-			di++
-		}
+		fillDataSymbol(fd, w.prof, w.mode, grid, s)
 		out = append(out, w.symbolTime(fd, clipThr)...)
 	}
 

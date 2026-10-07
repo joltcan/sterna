@@ -261,6 +261,15 @@ sound card is busy while it runs, so to follow the hum live, stop it and use
 `sterna levels -detail`, or read a `-record` WAV with `sterna levels -audio
 wav`.
 
+The receiver also works around it. A frame whose header decoded and whose
+payload did not is rebuilt from what did decode, the comb is fitted to what
+the rebuild leaves of the audio, and the frame is demodulated again with the
+comb taken out, up to three times while each pass saves another block. On 25
+of the stations' recordings read at the anyradio profile that recovered 19 of
+the 26 frames that had failed that way. The lead is still the fix: the retry
+runs only where a frame has already failed, and the path report and probe
+answers describe the path as it arrived, hum included.
+
 **Record both ends.** In a session every station is a receiver — the sender has
 to decode acknowledgements — so recording only the nominal receiver leaves the
 more likely failure with no audio to examine. `contrib/xfer-link.sh` does this

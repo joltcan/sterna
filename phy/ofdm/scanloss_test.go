@@ -78,6 +78,10 @@ func scanLossFeed(t *testing.T, rx *Rx, pcm []int16, t0 float64, got map[string]
 //
 // The half second of digital silence stands in for the radio mute the live
 // floor was learned from.
+//
+// The hum retry recovers frame three (see the test after this one), so it is
+// off here: what this test pins is the scan's handling of a frame that stays
+// dead, and the retry does not save every frame.
 func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
 	const path = "../../debug/ofdm-f4-after-failed-f3-20260925.wav"
 	pcm, err := readWAVForTest(path)
@@ -89,6 +93,7 @@ func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rx := w.NewRx()
+	rx.hum.off = true
 	got := map[string]float64{}
 	const lead = 0.5
 	scanLossFeed(t, rx, make([]int16, int(lead*sampleRate)), 0, got)
@@ -114,6 +119,39 @@ func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
 		if _, ok := got[want]; !ok {
 			t.Errorf("%s not delivered (got %v)", want, got)
 		}
+	}
+}
+
+// The same key-up with the hum retry on: frame three, which died at 13 of 14
+// blocks, is the frame that was sent — its SHA-256 is the one decoded from
+// the next retransmission — and the poll frame after it still comes out with
+// the chunk that completes it.
+func TestTheHumRetryRecoversFrameThreeOfTheKeyup(t *testing.T) {
+	const path = "../../debug/ofdm-f4-after-failed-f3-20260925.wav"
+	pcm, err := readWAVForTest(path)
+	if err != nil {
+		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+	}
+	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx := w.NewRx()
+	got := map[string]float64{}
+	const lead = 0.5
+	scanLossFeed(t, rx, make([]int16, int(lead*sampleRate)), 0, got)
+	scanLossFeed(t, rx, pcm, lead, got)
+
+	for _, want := range []string{"DATA seq 1", "DATA seq 2", "DATA seq 3", "DATA seq 4 (poll)"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("%s not delivered (got %v)", want, got)
+		}
+	}
+	if at, ok := got["DATA seq 4 (poll)"]; ok && at > lead+8.38+0.2 {
+		t.Errorf("poll frame delivered at %.2f s, %.2f s after it ended", at, at-lead-8.38)
+	}
+	if u := rx.Undecoded(); u != 0 {
+		t.Errorf("Undecoded() = %d, want 0: every frame whose header decoded was delivered", u)
 	}
 }
 
