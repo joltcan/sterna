@@ -427,6 +427,7 @@ func (r *Radio) Start(ctx context.Context) error {
 	// either — which is a false negative that looks just like agreement.
 	var heard []int16
 	var busySamples, framesWhileBusy, undecodedAtBusyStart int
+	var silent silentCarrier
 	// probeDone is set once the foreign-profile question is settled for the
 	// session: answered, or there is nothing that could answer it.
 	probes := make(chan probeJob, 1)
@@ -565,6 +566,9 @@ func (r *Radio) Start(ctx context.Context) error {
 				}
 			}
 			framesWhileBusy += len(frames)
+			if len(frames) > 0 || undecoded != undecodedBefore {
+				silent.explained()
+			}
 			heard = append(heard, chunk...)
 			if len(heard) > probeBufferMax {
 				heard = append(heard[:0], heard[len(heard)-probeBufferMax:]...)
@@ -595,11 +599,10 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.busy.Store(now)
 				if now {
 					busySamples, framesWhileBusy, undecodedAtBusyStart = 0, 0, undecoded
-				} else {
-					if !probeDone.Load() && framesWhileBusy == 0 && undecoded == undecodedAtBusyStart &&
-						busySamples >= probeAfterSilentBusy {
+				} else if framesWhileBusy == 0 && undecoded == undecodedAtBusyStart && !probeDone.Load() {
+					if seconds, ask := silent.spellEnded(busySamples); ask {
 						// Handed over, never run here: see runProbes.
-						offerProbe(probes, probeJob{audio: slices.Clone(heard), seconds: busySamples / 48000})
+						offerProbe(probes, probeJob{audio: slices.Clone(heard), seconds: seconds})
 					}
 				}
 				if r.onBusy != nil {
@@ -1553,21 +1556,23 @@ func (r *Radio) narrowBand() bool {
 // across most of their range.
 //
 // Gated hard, because it is only ever interesting after a failure. It is asked
-// at the end of a busy period that produced no frames *and* no undecodable
-// ones. That last condition is what distinguishes a mismatch from a bad
-// channel: a frame of our own profile whose payload dies still decodes its
-// header and still counts as undecodable, so if any of those arrived we were
-// talking to somebody compatible and the mic-path advice above is the
-// relevant one instead. It stops for the session once it has named a profile;
-// runProbes says where it runs and how often.
+// once enough carrier has been heard that produced no frames *and* no
+// undecodable ones (see silentCarrier). That last condition is what
+// distinguishes a mismatch from a bad channel: a frame of our own profile
+// whose payload dies still decodes its header and still counts as
+// undecodable, so if any of those arrived we were talking to somebody
+// compatible and the mic-path advice above is the relevant one instead. It
+// stops for the session once it has named a profile; runProbes says where it
+// runs and how often.
 type foreignProfileProber interface {
 	ForeignProfileProbes() map[string]phy.Receiver
 }
 
 const (
 	// probeAfterSilentBusy is how much unexplained carrier it takes before the
-	// question is worth asking: shorter than a frame and there was never
-	// anything to decode. One and a half seconds at 48 kHz.
+	// question is worth asking, one and a half seconds at 48 kHz — added up
+	// over busy spells until something decodes, not asked of each spell
+	// alone; see silentCarrier.
 	probeAfterSilentBusy = 72000
 	// probeBufferMax caps what is retained, at five seconds. A frame is one to
 	// three, so this holds one comfortably without following a long
@@ -1579,12 +1584,49 @@ const (
 	probeRest = 9
 )
 
-// probeJob is one unexplained busy spell with its own copy of the audio: the
-// capture loop goes on appending to heard, and trimming it rewrites the same
-// backing array underneath anything still reading it.
+// probeJob is the audio heard when the unexplained carrier added up, with its
+// own copy of it: the capture loop goes on appending to heard, and trimming it
+// rewrites the same backing array underneath anything still reading it.
+// seconds is the unexplained carrier it took, which may span several keyups.
 type probeJob struct {
 	audio   []int16
 	seconds int
+}
+
+// silentCarrier adds up the carrier heard that explained nothing — no frame,
+// and no header of our own profile — across busy spells, and says when there
+// is enough of it to ask the foreign-profile question.
+//
+// Each spell used to be judged alone, against probeAfterSilentBusy, and a
+// short keyup never reached it. On air (2026-10-07, birch on anyradio, squelch
+// open, alder keying six 247 ms dataport frames with a 500 ms TX delay, 4 s
+// apart) carrier sense read each keyup as one busy spell of 0.9-1.0 s, and the
+// probe never ran on any of them: the only probe of the run was on birch's own
+// start-up, while carrier sense still read the unlearned channel as busy. A
+// station on the wrong profile calls again and again, so the evidence is
+// there; it was only being counted one keyup at a time. Added up, the same
+// six keyups ask the question at the second, the fourth and the sixth.
+//
+// Anything decoded clears it: a frame, or a header of our own profile, means
+// a compatible station is on the channel and what failed to decode is the
+// channel's doing, not a profile's. A switching click reads busy for one chunk
+// and adds a tenth of a second; the probe it eventually prompts on its own
+// costs one rest period and names nothing.
+type silentCarrier struct{ samples int }
+
+// explained clears the count: something decoded.
+func (s *silentCarrier) explained() { s.samples = 0 }
+
+// spellEnded folds in one busy spell of n samples that explained nothing, and
+// reports whether enough has added up to ask, with the seconds it took. Asking
+// starts the count again, so the next question waits for fresh evidence.
+func (s *silentCarrier) spellEnded(n int) (seconds int, ask bool) {
+	s.samples += n
+	if s.samples < probeAfterSilentBusy {
+		return 0, false
+	}
+	seconds, s.samples = s.samples/48000, 0
+	return seconds, true
 }
 
 // offerProbe hands a spell to the prober without ever blocking the capture
@@ -1614,10 +1656,11 @@ func offerProbe(jobs chan probeJob, job probeJob) {
 // capture loop, fed at the live pace, backed the audio up 1.5 s on the M4 and
 // on the i5 overflowed it by 1.3 s. And all that time carrier sense was
 // reading old audio at the very moment the channel had just gone clear: the
-// host heard "clear" late, and a station keying up meanwhile went unseen. A
-// busy spell of 1.5 s or more that yields no frame and no undecodable one
-// qualifies, and once carrier sense hears an FM carrier through an open
-// squelch, a voice over or another mode's transmission that long does too.
+// host heard "clear" late, and a station keying up meanwhile went unseen.
+// Every 1.5 s of busy channel that yields no frame and no undecodable one
+// qualifies, added up across spells (silentCarrier), and once carrier sense
+// hears an FM carrier through an open squelch, a voice over or another mode's
+// transmission does too.
 //
 // Rested, because moving the work does not make it free. Resting in proportion
 // to the probe's own duration holds it to about a tenth of one core whatever
@@ -1633,15 +1676,19 @@ func (r *Radio) runProbes(ctx context.Context, jobs <-chan probeJob, done *atomi
 		case job = <-jobs:
 		}
 		start := time.Now()
-		name, ok := r.probeForeignProfiles(ctx, job.audio)
+		name, headerOnly, ok := r.probeForeignProfiles(ctx, job.audio)
 		took := time.Since(start)
 		if ctx.Err() != nil {
 			return
 		}
 		if ok {
 			done.Store(true)
+			read := "read it"
+			if headerOnly {
+				read = "read the header of its frames"
+			}
 			r.log.Warn("heard a station this receiver cannot read at all, "+
-				"and a receiver for another profile read it: the two ends "+
+				"and a receiver for another profile "+read+": the two ends "+
 				"are on different profiles, which is not negotiated and is "+
 				"a dead link rather than a slow one",
 				"heard_profile", name, "ours", r.modemName(),
@@ -1661,11 +1708,28 @@ func (r *Radio) runProbes(ctx context.Context, jobs <-chan probeJob, done *atomi
 }
 
 // probeForeignProfiles reports which other profile, if any, can read audio
-// that this one could not.
-func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (string, bool) {
+// that this one could not: one that decodes a whole frame, or failing any,
+// the first that reads a frame's header (headerOnly).
+//
+// A header is evidence enough because it carries its own CRC-16, the check
+// that keeps noise from being reported as a frame, and because a profile that
+// does not match the sender cannot even acquire the burst. It is needed
+// because the likeliest mismatch is the one no receiver can fully decode: a
+// station set to dataport on a microphone path, where dataport's lowest
+// carriers die. On air (2026-10-07, birch on anyradio hearing alder's dataport
+// keyups through two mic paths) a dataport receiver read two headers and no
+// payload, and nothing else read anything. Over every real recording kept on
+// the maintainer's Mac (71, 55 minutes of sessions and evidence), whole
+// frames never crossed profiles, and a header did once: a
+// dataport-wide receiver read one in a dataport session where dataport itself
+// decoded 25 frames. A frame from any profile is therefore preferred to a
+// header, and the probes are tried in name order, so dataport is asked before
+// dataport-wide; a header alone can misname a profile only between those two,
+// and the station still learns that the two ends differ.
+func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (name string, headerOnly, ok bool) {
 	prober, ok := r.modem.(foreignProfileProber)
 	if !ok {
-		return "", false
+		return "", false, false
 	}
 	// No ladderMu: a waveform builds its probes from its profile alone, never
 	// from the rung (TestForeignProfileProbesDoNotReadTheLadder in phy/ofdm).
@@ -1682,11 +1746,12 @@ func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (string, 
 	// a receiver of exactly the right profile, which is how this was first
 	// found. Feed silence afterwards to flush.
 	flush := make([]int16, 4800)
-	for _, name := range names {
+	header := ""
+	for _, n := range names {
 		if ctx.Err() != nil {
-			return "", false
+			return "", false, false
 		}
-		rx, got := probes[name], 0
+		rx, got := probes[n], 0
 		for off := 0; off < len(buf) && ctx.Err() == nil; off += 4800 {
 			got += len(rx.Process(buf[off:min(off+4800, len(buf))]))
 		}
@@ -1694,10 +1759,13 @@ func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (string, 
 			got += len(rx.Process(flush))
 		}
 		if got > 0 {
-			return name, true
+			return n, false, true
+		}
+		if u, isU := rx.(undecodedCounter); isU && u.Undecoded() > 0 && header == "" {
+			header = n
 		}
 	}
-	return "", false
+	return header, header != "", header != ""
 }
 
 type undecodedCounter interface {
