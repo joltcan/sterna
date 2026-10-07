@@ -126,7 +126,11 @@ minutes.
     ```
 
     It says `rumble below band` or `CLIPPING — turn down` outright, and it
-    would have found both of that day's faults in seconds. A one-sided
+    would have found both of that day's faults in seconds. It also names a
+    mains comb (`hum: … mains comb`) heard under the far carrier: a ground
+    loop or pickup at either station, which on 2026-10-07 was one radio's
+    charger while it charged, on top of field pickup on that station's
+    interface lead. A one-sided
     measurement cannot see an asymmetry, so decode **both** ends' captures of
     the same exchange — that comparison is what finally caught it, after hours
     spent on modem explanations.

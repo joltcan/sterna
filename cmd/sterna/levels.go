@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -74,8 +75,9 @@ func cmdLevels(args []string) error {
 	every := fs.Duration("interval", 250*time.Millisecond, "how often to print a reading")
 	plain := fs.Bool("plain", false, "one line per reading instead of a redrawn meter, for logging")
 	detail := fs.Bool("detail", false,
-		"show the converter peak, the noise floor and the crest factor as well. "+
-			"Useful when something is wrong and the verdict alone does not explain it")
+		"show the converter peak, the noise floor and the crest factor as well, and "+
+			"report mains hum every 10 s while it is heard. Useful when something is "+
+			"wrong and the verdict alone does not explain it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -145,6 +147,36 @@ func cmdLevels(args []string) error {
 	// perInterval is how many samples make one reading's worth of audio.
 	perInterval := max(1, int(float64(audio.SampleRate)*every.Seconds()))
 
+	// Mains hum is diagnosis, not a knob: one line at the end of the audio,
+	// and with -detail a line every humEvery of audio while it lasts, judged
+	// on the last humSpan, so an operator unplugging chargers one at a time
+	// sees the line change and then go.
+	hum := newHumMeter()
+	humSamples, humShown := 0, false
+	humSummary := func() {
+		if l := hum.line(0); l != "" {
+			if !*plain {
+				fmt.Println() // below the last reading, not over it
+			}
+			fmt.Println(l)
+		}
+	}
+	humLive := func() {
+		from := max(0, hum.windows-int(humSpan/(time.Second*humHop/audio.SampleRate)))
+		l := hum.line(from)
+		if l == "" && humShown {
+			l = fmt.Sprintf("hum: none in the last %s", humSpan)
+		}
+		humShown = l != "" && !strings.HasPrefix(l, "hum: none")
+		if l == "" {
+			return
+		}
+		if !*plain {
+			fmt.Print("\r\033[K")
+		}
+		fmt.Println(l)
+	}
+
 	// emit prints one reading and resets the interval. Shared by the wall
 	// clock and the audio-time trigger so the two cannot drift apart.
 	emit := func() {
@@ -197,6 +229,7 @@ func cmdLevels(args []string) error {
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(os.Stderr)
+			humSummary()
 			return nil
 		case chunk, ok := <-stream:
 			if !ok {
@@ -208,6 +241,7 @@ func cmdLevels(args []string) error {
 				if n > 0 {
 					emit()
 				}
+				humSummary()
 				fmt.Fprintln(os.Stderr, "\naudio device closed")
 				return nil
 			}
@@ -228,6 +262,11 @@ func cmdLevels(args []string) error {
 				}
 				bandSumSq += b * b
 				n++
+				hum.add(s)
+			}
+			if humSamples += len(chunk); *detail && humSamples >= int(humEvery.Seconds()*audio.SampleRate) {
+				humSamples = 0
+				humLive()
 			}
 			// Tick on AUDIO time, not only on the wall clock. Live they are
 			// the same thing and nothing changes; reading a file they are not,
@@ -389,6 +428,13 @@ func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 
 // the burst ends: long enough to read, short enough that the meter is back on
 // hiss before the next transmission matters.
 const signalHold = 3 * time.Second
+
+// humEvery is how often -detail reports mains hum, in audio time, and humSpan
+// the stretch each report judges.
+const (
+	humEvery = 10 * time.Second
+	humSpan  = time.Minute
+)
 
 // gaugeSpanTime is how much history the gauge's spread remembers, in wall
 // time — a knob being turned shows as a spread, and one that has stopped

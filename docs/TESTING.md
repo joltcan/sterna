@@ -236,6 +236,19 @@ What it says, on the recordings that produced each:
 | `rumble below band 12 dB` | a failing interface input: the radio's audio arriving as sub-audible wander, 89 % of it below 100 Hz where no carrier of ours sits |
 | `CLIPPING — turn down` | an interface overdriven by the radio's volume, samples pinned at full scale, preamble destroyed |
 | `good — -26 dBFS` | the station that decoded everything |
+| `hum: a 49.92 Hz mains comb (50 Hz grid) stands 27 dB over the noise …` | a 50 Hz comb under every far carrier, 2026-09-25 to 10-07: field pickup on one station's interface lead, plus a ground loop through its radio charger while it charged; the frames' in-band SNR 6.7-9.5 dB lower while it charged |
+
+The hum line comes once at the end of the audio — a recording's end, or
+Ctrl-C when live — judged on all of it. With `-detail` it also comes every
+10 s of audio while a comb is heard, judged on the last minute, reading a file
+as well as live, and once as `hum: none in the last 1m0s` when it goes, so
+unplugging chargers one at a time shows the line change and then stop. Hum
+shows only under a carrier — an open squelch's idle hiss buries it — so record
+while the far station keys; a keyup with no audio is the surest reading,
+because in a transfer only the quiet before and after each burst shows it. A
+comb more than 0.2 Hz off 50 or 60 Hz, as a conventional generator can run, is
+not reported. Nothing else here names hum: the level is healthy, and the
+reference-pair SNR falls without saying why.
 
 **Record both ends.** In a session every station is a receiver — the sender has
 to decode acknowledgements — so recording only the nominal receiver leaves the
@@ -337,9 +350,9 @@ order, and do not skip ahead.**
    level reading during the session that produced this rule. The service binary
    is named `sterna-ab`, so `pgrep -x sterna` misses it.
 2. **The audio path.** `sterna levels -audio wav -in capture.wav -plain
-   -detail` reads a recording and says `rumble below band` or `CLIPPING — turn
-   down` outright. See [Diagnosing a hardware fault from a
-   capture](#diagnosing-a-hardware-fault-from-a-capture).
+   -detail` reads a recording and says `rumble below band`, `CLIPPING — turn
+   down` or `hum: … mains comb` outright. See [Diagnosing a hardware fault
+   from a capture](#diagnosing-a-hardware-fault-from-a-capture).
 3. **Levels.** Clipping, headroom, gain structure.
 4. **Only then the modem.**
 
