@@ -247,9 +247,9 @@ type Radio struct {
 	// steps it — rate control, the calling and probe rungs, the
 	// acknowledgement cap, and a lowered frame borrowing a rung for its own
 	// modulation — while others read it: the host interface's, answering
-	// BITRATE, and the capture loop's, which names the waveform and builds the
-	// profile probes from it. The rung is a struct holding a string, so an
-	// unguarded read can tear, not merely go stale.
+	// BITRATE, the capture loop's, which names the waveform, and the prober's,
+	// which names it in its warning. The rung is a struct holding a string,
+	// so an unguarded read can tear, not merely go stale.
 	//
 	// So every call into the modem whose answer moves with the rung holds it:
 	// the steps, Modulate, FrameDuration, the rung's name. A lowered frame
@@ -1655,11 +1655,9 @@ func (r *Radio) probeForeignProfiles(ctx context.Context, buf []int16) (string, 
 	if !ok {
 		return "", false
 	}
-	// Built under ladderMu because a waveform builds its probes from its
-	// current rung; the probing below touches only the probes.
-	r.ladderMu.Lock()
+	// No ladderMu: a waveform builds its probes from its profile alone, never
+	// from the rung (TestForeignProfileProbesDoNotReadTheLadder in phy/ofdm).
 	probes := prober.ForeignProfileProbes()
-	r.ladderMu.Unlock()
 	names := make([]string, 0, len(probes))
 	for name := range probes {
 		names = append(names, name)
