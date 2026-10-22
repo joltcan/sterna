@@ -77,7 +77,7 @@ func cmdLevels(args []string) error {
 	plain := fs.Bool("plain", false, "one line per reading instead of a redrawn meter, for logging")
 	detail := fs.Bool("detail", false,
 		"show the converter peak, the noise floor and the crest factor as well, and "+
-			"report mains hum every 10 s while it is heard. Useful when something is "+
+			"report hum (a mains or a generator's comb) every 10 s while it is heard. Useful when something is "+
 			"wrong and the verdict alone does not explain it")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -431,7 +431,7 @@ func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 
 // hiss before the next transmission matters.
 const signalHold = 3 * time.Second
 
-// humEvery is how often -detail reports mains hum, in audio time, and humSpan
+// humEvery is how often -detail reports hum, in audio time, and humSpan
 // the stretch each report judges.
 const (
 	humEvery = 10 * time.Second

@@ -368,6 +368,10 @@ type Radio struct {
 	// with the soundings above because it is written by the capture goroutine
 	// and read by the session goroutine. Empty until one frame has decoded.
 	rxMode string
+
+	// humNow is the comb the hum watcher last heard while it stands, for the
+	// TNC's PATH reply; nil when none stands. See watchHum and Hum.
+	humNow atomic.Pointer[humSeen]
 }
 
 // SetLogger routes the radio's diagnostics to l. Debug level records every

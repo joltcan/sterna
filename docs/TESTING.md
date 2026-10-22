@@ -246,9 +246,16 @@ unplugging chargers one at a time shows the line change and then stop. Hum
 shows only under a carrier — an open squelch's idle hiss buries it — so record
 while the far station keys; a keyup with no audio is the surest reading,
 because in a transfer only the quiet before and after each burst shows it. A
-comb more than 0.2 Hz off 50 or 60 Hz, as a conventional generator can run, is
-not reported. Nothing else here names hum: the level is healthy, and the
-reference-pair SNR falls without saying why.
+comb on neither mains grid is named as such (`hum: a 61.84 Hz comb, on neither
+mains grid …`): a conventional generator's governor droops with load, one
+maker's from 62.5 Hz at no load to 58.5 ± 1 at full, and a comb from 57.5 to
+63.6 Hz is looked for (that maker's span, with a margin above it), or from 48
+to 53 Hz (the same scaled to 50 Hz: an assumption, since no source here
+covers a 50 Hz set). One carried on its even harmonics alone, as a
+rectifier's ripple is, is not named off the grid: a vowel held steady near 98
+to 126 Hz looks the same. No generator has been recorded here; that part is
+measured on synthetic combs. Nothing else here names hum: the level is
+healthy, and the reference-pair SNR falls without saying why.
 
 A running station (`sterna run`) watches for the same comb on what its
 receiver hears. It warns when a comb shows over the last minute, at most once
@@ -256,7 +263,10 @@ every 30 minutes of audio while it lasts, and logs at INFO, once after each
 warning, when a minute with at least 5 s of far carrier showed none. A quiet
 minute is no evidence either way, since hum shows only under a carrier. Audio
 captured while it transmits is skipped, though the capture backlog still hands
-over the last fraction of a second of each keyup after unkey. The station's
+over the last fraction of a second of each keyup after unkey. A host asks for
+the same verdict with `PATH`, whose `PATH HUM` line stands from the minute that
+showed the comb until a minute holding at least 5 s of far carrier shows none (see
+[TNC.md](TNC.md#the-path-report-sterna-extension)). The station's
 sound card is busy while it runs, so to follow the hum live, stop it and use
 `sterna levels -detail`, or read a `-record` WAV with `sterna levels -audio
 wav`.
@@ -371,7 +381,7 @@ order, and do not skip ahead.**
    is named `sterna-ab`, so `pgrep -x sterna` misses it.
 2. **The audio path.** `sterna levels -audio wav -in capture.wav -plain
    -detail` reads a recording and says `rumble below band`, `CLIPPING — turn
-   down` or `hum: … mains comb` outright. See [Diagnosing a hardware fault
+   down` or `hum: … comb` outright. See [Diagnosing a hardware fault
    from a capture](#diagnosing-a-hardware-fault-from-a-capture).
 3. **Levels.** Clipping, headroom, gain structure.
 4. **Only then the modem.**

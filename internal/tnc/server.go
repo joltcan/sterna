@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/hum"
 	"github.com/joltcan/sterna/internal/path"
 	"github.com/joltcan/sterna/wire"
 )
@@ -41,6 +42,9 @@ type PathSource interface {
 	LatestPath() (path.Report, bool)
 	// Bitrate names the transmit mode and its nominal payload rate.
 	Bitrate() (mode string, bps int, ok bool)
+	// Hum reports the hum comb the receiver hears under the far carrier and
+	// when it last heard it, while one stands.
+	Hum() (rep hum.Report, at time.Time, ok bool)
 }
 
 // Config configures the host interface.
@@ -676,6 +680,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			// Zero frames is reported as zero frames: no VERDICT, no
 			// SUGGEST, no number derived from noise to fill a field.
 			s.reply("PATH FRAMES 0 AGE -1")
+			s.replyHum()
 			s.reply("PATH END")
 			return
 		}
@@ -839,6 +844,7 @@ func (s *Server) replyPath(rep path.Report) {
 	if rep.SNRValid && time.Since(rep.SNRAt) <= path.MaxAge {
 		s.reply(fmt.Sprintf("PATH SNR %.1f %.1f", rep.SNRdB, rep.SNRdB-rep.WidebandGapDB))
 	}
+	s.replyHum()
 	if rep.Verdict != path.VerdictNone {
 		conf := "HIGH"
 		if !rep.ConfHigh {
@@ -865,6 +871,23 @@ func (s *Server) replyPath(rep path.Report) {
 		s.reply(fmt.Sprintf("PATH CARRIER %.0f %+.1f %+.1f %s", c.Hz, c.LevelDB, c.MERdB, pd))
 	}
 	s.reply("PATH END")
+}
+
+// replyHum renders the standing hum comb, if there is one. It comes with
+// zero frames too: the comb is measured on the far carrier's audio, not on
+// frames, and a station whose frames the hum is killing is the one that most
+// needs to hear about it. The grid is 50 or 60, or - for a comb on neither.
+func (s *Server) replyHum() {
+	h, at, ok := s.pathSrc.Hum()
+	if !ok {
+		return
+	}
+	grid := strconv.Itoa(h.Grid)
+	if h.OffGrid {
+		grid = "-"
+	}
+	s.reply(fmt.Sprintf("PATH HUM %s %.2f %.1f AGE %d", grid, h.F0, h.Score,
+		int(time.Since(at).Seconds())))
 }
 
 // replyProbe renders a completed probe as two token-prefixed lines.

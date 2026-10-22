@@ -48,6 +48,29 @@ const (
 	humQueue = 16
 )
 
+// humSeen is a comb the watcher heard, and when it last judged a minute
+// that showed it.
+type humSeen struct {
+	rep hum.Report
+	at  time.Time
+}
+
+// Hum reports the comb this station's receiver heard under the far carrier
+// and when a minute last showed it, for as long as it stands: from that
+// minute until a minute with at least humGoneCarrier of far carrier shows
+// none. A quiet channel keeps it standing, because hum shows only under a
+// carrier and a minute without one is no evidence either way. False when no
+// comb stands, and before the watcher has judged a minute.
+//
+// It is the same evidence the log's warning and its INFO answer rest on,
+// without the warning's throttle: a host that asks is told every time.
+func (r *Radio) Hum() (hum.Report, time.Time, bool) {
+	if h := r.humNow.Load(); h != nil {
+		return h.rep, h.at, true
+	}
+	return hum.Report{}, time.Time{}, false
+}
+
 // humChunk is one received chunk, copied, and whether the squelch called the
 // channel busy during it.
 type humChunk struct {
@@ -66,9 +89,11 @@ func offerHum(ch chan humChunk, chunk []int16, busy bool) {
 
 // watchHum runs the meter on its own goroutine and logs what it finds. The
 // meter is cheap, eight 16384-point transforms a second of audio: a minute of
-// audio took 0.55% of one core on alder's i5-6360U, and under 0.3% on an M4 Pro
-// and a Ryzen 5950X. But nothing that costs time belongs in the capture loop
-// (see runProbes).
+// audio took 0.55% of one core on alder's i5-6360U before it looked for a
+// generator's comb, not measured there since. Looking for one took a 300 s
+// recording from 0.26-0.27% to 0.32-0.33% of a core on birch's Ryzen 5950X
+// and from 0.17% to 0.20% on an M4 Pro. But nothing that costs time belongs
+// in the capture loop (see runProbes).
 func (r *Radio) watchHum(ctx context.Context, chunks <-chan humChunk, m *hum.Meter) {
 	check := int(humCheckEvery.Seconds() * audio.SampleRate)
 	again := hum.WindowsIn(humWarnAgain)
@@ -101,19 +126,31 @@ func (r *Radio) watchHum(ctx context.Context, chunks <-chan humChunk, m *hum.Met
 		}
 		slot = (slot + 1) % len(busy)
 		busy[slot] = 0
+		gone := !ok && carrier >= int(humGoneCarrier.Seconds()*audio.SampleRate)
+		switch {
+		case ok:
+			r.humNow.Store(&humSeen{rep: rep, at: time.Now()})
+		case gone:
+			r.humNow.Store(nil)
+		}
 		switch {
 		case ok && m.Windows()-warnedAt >= again:
-			r.log.Warn("the received audio carries mains hum under the far carrier: its lines "+
+			what, grid := "mains hum", []any{"grid_hz", rep.Grid}
+			if rep.OffGrid {
+				// A generator's governor can run that far off nominal.
+				what, grid = "a hum comb on neither mains grid, as a generator can make,", []any{"off_grid", true}
+			}
+			r.log.Warn("the received audio carries "+what+" under the far carrier: its lines "+
 				"cost the carriers they fall next to, and the usual cause is a ground loop at "+
 				"either station, a charger, a USB lead or a supply shared with the radio. "+
 				"Stop the station and `sterna levels -detail` follows it live while they are "+
 				"unplugged one at a time; or record with -record and read the WAV with "+
 				"`sterna levels -audio wav`",
-				"grid_hz", rep.Grid, "fundamental_hz", math.Round(rep.F0*100)/100,
-				"over_noise_db", math.Round(rep.Score*10)/10, "windows", rep.Hits, "of", rep.Scored)
+				append(grid, "fundamental_hz", math.Round(rep.F0*100)/100,
+					"over_noise_db", math.Round(rep.Score*10)/10, "windows", rep.Hits, "of", rep.Scored)...)
 			warned, warnedAt = true, m.Windows()
-		case !ok && warned && carrier >= int(humGoneCarrier.Seconds()*audio.SampleRate):
-			r.log.Info("no mains hum under the far carrier in the last minute",
+		case gone && warned:
+			r.log.Info("no hum comb under the far carrier in the last minute",
 				"carrier_seconds", math.Round(float64(carrier)/audio.SampleRate*10)/10)
 			warned = false
 		}

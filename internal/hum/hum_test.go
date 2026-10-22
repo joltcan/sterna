@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,60 @@ func comb(f0, a float64, rng *rand.Rand, keep func(k int) bool) func(int) float6
 		}
 		return v
 	}
+}
+
+// wandering is a comb whose fundamental swings dev either side of f0 at rate
+// hertz, as a generator's governor hunts, with the phase of every line
+// continuous. Only the harmonics k that keep accepts are present.
+func wandering(f0, dev, rate, a float64, rng *rand.Rand, keep func(k int) bool) func(int) float64 {
+	var ks []int
+	var ph []float64
+	for k := 1; float64(k)*f0 < 3000; k++ {
+		if keep(k) {
+			ks = append(ks, k)
+			ph = append(ph, rng.Float64()*2*math.Pi)
+		}
+	}
+	return func(i int) float64 {
+		t := float64(i) / audio.SampleRate
+		phase := 2 * math.Pi * f0 * t
+		if dev > 0 {
+			phase -= dev / rate * (math.Cos(2*math.Pi*rate*t) - 1)
+		}
+		var v float64
+		for j, k := range ks {
+			v += a * math.Sin(float64(k)*phase+ph[j])
+		}
+		return v
+	}
+}
+
+// bell202 is a 1200-baud AFSK burst, mark 1200 Hz and space 2200 Hz, NRZI:
+// flags (0x7E) for flagSecs, as a packet station's TXDELAY sends, then random
+// bits for dataSecs.
+func bell202(rng *rand.Rand, flagSecs, dataSecs float64) []float64 {
+	const baud = 1200.0
+	var bits []int
+	for i := 0; i < int(flagSecs*baud/8); i++ {
+		for b := 0; b < 8; b++ {
+			bits = append(bits, (0x7E>>b)&1)
+		}
+	}
+	for i := 0; i < int(dataSecs*baud); i++ {
+		bits = append(bits, rng.Intn(2))
+	}
+	var out []float64
+	tone, phase := 1200.0, 0.0
+	for i, b := range bits {
+		if b == 0 { // NRZI: a zero is a change of tone
+			tone = 3400 - tone
+		}
+		for j := int(float64(i) * audio.SampleRate / baud); j < int(float64(i+1)*audio.SampleRate/baud); j++ {
+			phase += 2 * math.Pi * tone / audio.SampleRate
+			out = append(out, math.Sin(phase))
+		}
+	}
+	return out
 }
 
 func run(h *Meter, x []int16) *Meter {
@@ -112,6 +167,67 @@ func TestHumMeterNamesTheGrid(t *testing.T) {
 	}
 }
 
+// A comb on neither mains grid can be a generator's, and is named as one:
+// off either grid, at the fundamental it holds, whether the governor holds it
+// steady or hunts, on every harmonic or the odd ones, with a beep in the
+// lead, loud, and just beyond the grid fit's edge: near the grid the grid fit
+// catches part of such a comb, and the comb's own fit must win. A 50 Hz comb
+// with the same beep stays a grid comb.
+func TestHumMeterNamesAGeneratorsComb(t *testing.T) {
+	all := func(int) bool { return true }
+	odd := func(k int) bool { return k%2 == 1 }
+	for _, c := range []struct {
+		name      string
+		f0        float64
+		dev, rate float64 // the governor's hunting: Hz either side, and how often
+		keep      func(int) bool
+		amp       float64 // each line's amplitude
+		tone      float64 // a 2390 Hz beep in the lead, amplitude
+		grid      int
+		off       bool
+	}{
+		{"steady", 48.3, 0, 0, all, 15, 0, 50, true},
+		{"steady", 51.6, 0, 0, all, 15, 0, 50, true},
+		{"steady", 52.9, 0, 0, all, 15, 0, 50, true},
+		{"steady", 57.8, 0, 0, all, 15, 0, 60, true},
+		{"steady", 62.0, 0, 0, all, 15, 0, 60, true},
+		{"steady", 63.4, 0, 0, all, 15, 0, 60, true},
+		{"loud", 49.6, 0, 0, all, 300, 0, 50, true},
+		{"loud", 51.0, 0, 0, all, 60, 0, 50, true},
+		{"loud", 51.0, 0, 0, all, 300, 0, 50, true},
+		{"loud", 52.0, 0, 0, all, 300, 0, 50, true},
+		{"loud", 61.6, 0, 0, all, 300, 0, 60, true},
+		// Beyond the grid fit's edge, which holds the near part of these:
+		{"just off the grid", 50.30, 0, 0, all, 15, 0, 50, true},
+		{"just off the grid", 59.70, 0, 0, all, 300, 0, 60, true},
+		{"the bulletin's full-load floor", 57.5, 0, 0, all, 60, 0, 60, true},
+		{"hunting", 51.5, 0.75, 0.3, all, 15, 0, 50, true},
+		{"hunting", 61.9, 0.5, 0.3, all, 15, 0, 60, true},
+		{"hunting", 51.5, 0.25, 1, all, 15, 0, 50, true},
+		{"odd harmonics", 62.3, 0, 0, odd, 15, 0, 60, true},
+		{"a beep in the lead", 51.6, 0, 0, all, 15, 1000, 50, true},
+		{"mains, a beep in the lead", 50.0, 0, 0, all, 15, 1000, 50, false},
+	} {
+		rng := rand.New(rand.NewSource(1))
+		hum := wandering(c.f0, c.dev, c.rate, c.amp, rng, c.keep)
+		x := keyUp(rng, 2, func(i int) float64 {
+			return hum(i) + c.tone*math.Sin(2*math.Pi*2390*float64(i)/audio.SampleRate)
+		})
+		rep, ok := run(New(), x).Report(0)
+		// A hunting governor's fundamental is wherever the swing had it; half
+		// a comb fits to within a bin at its top harmonic.
+		tol := math.Max(c.dev, 0.07)
+		if !ok || rep.Grid != c.grid || rep.OffGrid != c.off || math.Abs(rep.F0-c.f0) > tol || rep.Score < 15 {
+			t.Errorf("%s at %.2f Hz: report grid %d, off-grid %v, f0 %.2f, %.1f dB, %d of %d windows, ok %v; "+
+				"want off-grid %v near the %d Hz grid at %.2f", c.name, c.f0, rep.Grid, rep.OffGrid, rep.F0,
+				rep.Score, rep.Hits, rep.Scored, ok, c.off, c.grid, c.f0)
+		}
+		if c.off && !strings.Contains(rep.String(), "on neither mains grid") {
+			t.Errorf("%s at %.2f Hz: the report does not say the comb is on neither grid: %s", c.name, c.f0, rep)
+		}
+	}
+}
+
 // What must NOT read as hum: the modem's own frames, whose pilots are tones
 // on the carrier grid, over the same quieted carrier and hiss; a comb on a
 // spacing that is not a grid's, as a switching supply makes; and a receiver
@@ -147,10 +263,147 @@ func TestHumMeterIsQuietWithoutMains(t *testing.T) {
 		{"a bare quieted carrier", keyUp(rng, 3, func(int) float64 { return 0 })},
 		{"a 47.3 Hz switching comb", keyUp(rng, 3, mains(47.3, 15, rng))},
 		{"digital silence", make([]int16, 3*audio.SampleRate)},
+		{"four 1200-baud AFSK bursts, quiet", afskBursts(rng, 4, 0.4, 1000)},
+		{"four 1200-baud AFSK bursts at a frame's level", afskBursts(rng, 4, 0.4, 13000)},
+		{"two 1200-baud AFSK bursts with long flags", afskBursts(rng, 2, 1.5, 13000)},
 	} {
 		if rep, ok := run(New(), c.x).Report(0); ok {
 			t.Errorf("%s: reported a %d Hz grid comb at %.2f Hz, %.1f dB, in %d of %d windows",
 				c.name, rep.Grid, rep.F0, rep.Score, rep.Hits, rep.Scored)
+		}
+	}
+}
+
+// afskBursts is n packet transmissions over a quieted carrier, each flagSecs
+// of flags and 0.3 s of data at amplitude a, with hiss between: the preamble
+// a wider grid fit took for a comb in review. At 13000 it peaks as the
+// modem's own frames do, and from 0.4 s its flags fill neighbouring windows,
+// which named it a 50.7 Hz generator's until a comb had to light most of its
+// harmonics.
+func afskBursts(rng *rand.Rand, n int, flagSecs, a float64) []int16 {
+	var out []int16
+	for b := 0; b < n; b++ {
+		burst := bell202(rng, flagSecs, 0.3)
+		out = append(out, keyUp(rng, float64(len(burst))/audio.SampleRate, func(i int) float64 {
+			if i < len(burst) {
+				return a * burst[i]
+			}
+			return 0
+		})...)
+	}
+	return out
+}
+
+// A comb whose fundamental lies below the off-grid ranges lines up with
+// their fundamentals through its harmonics: every harmonic of 2f, the even
+// ones of 1.5f. Before the lower comb was checked for, a 34.5 Hz comb was
+// named a 51.75 Hz generator's, and a 31 Hz one a 62 Hz one. Whatever the
+// grid fit makes of such a comb, the off-grid one must not name it.
+func TestHumMeterDoesNotNameALowerCombAGenerators(t *testing.T) {
+	for _, f := range []float64{31.0, 34.5, 39.0, 41.5} {
+		for seed := int64(1); seed <= 3; seed++ {
+			rng := rand.New(rand.NewSource(seed))
+			if rep, ok := run(New(), keyUp(rng, 2, mains(f, 15, rng))).Report(0); ok && rep.OffGrid {
+				t.Errorf("a %.1f Hz comb (seed %d) was named a generator's at %.2f Hz, %.1f dB",
+					f, seed, rep.F0, rep.Score)
+			}
+		}
+	}
+}
+
+// Even harmonics alone are equally a comb at twice the fundamental, and a
+// voice held steady near 98-126 Hz is one: off the grid such a comb is not
+// named, though a generator's rectifier ripple goes unnamed with it, because
+// nothing in the spectrum tells the two apart. Whatever the grid fit makes of
+// a voice at 100 or 120 Hz is its own and unchanged.
+func TestHumMeterDoesNotNameAVoiceAGenerators(t *testing.T) {
+	even := func(k int) bool { return k%2 == 0 }
+	for _, c := range []struct {
+		name string
+		x    func(rng *rand.Rand) []int16
+	}{
+		{"a vowel held at 104 Hz", func(rng *rand.Rand) []int16 { return over(rng, heldVowel(1, 104, 8000)) }},
+		{"a vowel held at 122 Hz", func(rng *rand.Rand) []int16 { return over(rng, heldVowel(1, 122, 8000)) }},
+		{"a vowel held at 126 Hz", func(rng *rand.Rand) []int16 { return over(rng, heldVowel(1, 126, 8000)) }},
+		{"a rectifier's ripple at 2 x 51.2 Hz", func(rng *rand.Rand) []int16 {
+			return keyUp(rng, 2, wandering(51.2, 0, 0, 15, rng, even))
+		}},
+	} {
+		rng := rand.New(rand.NewSource(1))
+		if rep, ok := run(New(), c.x(rng)).Report(0); ok && rep.OffGrid {
+			t.Errorf("%s was named a generator's comb at %.2f Hz, %.1f dB", c.name, rep.F0, rep.Score)
+		}
+	}
+}
+
+// heldVowel is a vowel held at a steady pitch: the pitch's harmonics shaped
+// by three formants (730, 1090 and 2440 Hz, an /a/), peaking at a.
+func heldVowel(secs, pitch, a float64) []float64 {
+	out := make([]float64, int(secs*audio.SampleRate))
+	gain := func(f float64) float64 {
+		g := 0.15
+		for _, fm := range [][2]float64{{730, 90}, {1090, 110}, {2440, 170}} {
+			g += math.Exp(-0.5 * math.Pow((f-fm[0])/fm[1], 2))
+		}
+		return g * 100 / f
+	}
+	var peak float64
+	for i := range out {
+		t := float64(i) / audio.SampleRate
+		for k := 1; float64(k)*pitch < 3500; k++ {
+			out[i] += gain(float64(k)*pitch) * math.Sin(2*math.Pi*float64(k)*pitch*t)
+		}
+		peak = math.Max(peak, math.Abs(out[i]))
+	}
+	for i := range out {
+		out[i] *= a / peak
+	}
+	return out
+}
+
+// over lays sig over a quieted carrier between hiss, as keyUp does a comb.
+func over(rng *rand.Rand, sig []float64) []int16 {
+	return keyUp(rng, float64(len(sig))/audio.SampleRate, func(i int) float64 {
+		if i < len(sig) {
+			return sig[i]
+		}
+		return 0
+	})
+}
+
+// Two far stations heard in one span, one with mains hum and one on a
+// generator, or two generators, are two combs: the report names one of them,
+// at the fundamental it has. A median over both named a comb at a
+// fundamental neither had.
+func TestHumMeterNamesOneCombOfTwo(t *testing.T) {
+	for _, c := range [][2]float64{{50, 52}, {51, 52.5}, {60, 52}, {50, 61.5}} {
+		for seed := int64(1); seed <= 3; seed++ {
+			rng := rand.New(rand.NewSource(seed))
+			x := append(keyUp(rng, 1, mains(c[0], 15, rng)), keyUp(rng, 1, mains(c[1], 15, rng))...)
+			rep, ok := run(New(), x).Report(0)
+			if !ok || (math.Abs(rep.F0-c[0]) > 0.05 && math.Abs(rep.F0-c[1]) > 0.05) {
+				t.Errorf("%.1f then %.1f Hz (seed %d): report %.2f Hz, off-grid %v, ok %v; want one of the two",
+					c[0], c[1], seed, rep.F0, rep.OffGrid, ok)
+			}
+		}
+	}
+}
+
+// The second fit searches wider than it names, so that a comb below the
+// ranges fits to its own fundamental and is not named: searched only inside
+// them, a 42.5 Hz comb was named a 63.08 Hz generator's. 46.875 Hz is the
+// modem's own carrier spacing. Whatever the grid fit makes of such a comb is
+// its own and unchanged.
+func TestHumMeterDoesNotNameACombBelowTheRanges(t *testing.T) {
+	for _, f := range []float64{42.5, 46.875, 47.0, 47.3} {
+		for seed := int64(1); seed <= 10; seed++ {
+			for _, a := range []float64{15, 40} {
+				rng := rand.New(rand.NewSource(seed))
+				if rep, ok := run(New(), keyUp(rng, 3, mains(f, a, rng))).Report(0); ok && rep.OffGrid {
+					t.Errorf("a %.3f Hz comb (seed %d, amplitude %.0f) was named a generator's at %.2f Hz",
+						f, seed, a, rep.F0)
+				}
+			}
 		}
 	}
 }
@@ -208,6 +461,23 @@ func TestHumMeterReportRule(t *testing.T) {
 	if len(silent.loudAt) != 0 || silent.windows == 0 {
 		t.Errorf("three seconds of digital silence: %d windows, %d of them scored; want them counted, none scored",
 			silent.windows, len(silent.loudAt))
+	}
+
+	// An off-grid window counts only beside another within humOffPairHz,
+	// and only beside one inside the span asked about: one outside it is
+	// what Forget drops, and the report must not depend on it.
+	off := &Meter{windows: 20, loudAt: []int{8, 9, 10, 11, 12, 13, 14, 15, 16, 17}}
+	off.offs = []humHit{{base: 50, f0: 51.5, score: 20, at: 9}, {base: 50, f0: 51.52, score: 20, at: 10},
+		{base: 50, f0: 51.5, score: 20, at: 13}, {base: 50, f0: 52.2, score: 20, at: 14}}
+	if rep, ok := off.Report(0); !ok || !rep.OffGrid || rep.Hits != 2 || math.Abs(rep.F0-51.51) > 1e-9 {
+		t.Errorf("windows 9 and 10 agree, 13 and 14 do not: %+v, ok %v; want an off-grid report of 2 windows at 51.51", rep, ok)
+	}
+	if rep, ok := off.Report(10); ok {
+		t.Errorf("from window 10, its partner at 9 lies outside the span, and still made a report: %+v", rep)
+	}
+	off.offs = append(off.offs, humHit{base: 50, f0: 51.5, score: 20, at: 15}, humHit{base: 50, f0: 51.5, score: 20, at: 16})
+	if rep, ok := off.Report(10); !ok || rep.Hits != 2 {
+		t.Errorf("from window 10, only 15 and 16 pair inside the span: %d windows, ok %v; want 2", rep.Hits, ok)
 	}
 
 	rng := rand.New(rand.NewSource(4))

@@ -19,16 +19,25 @@ import (
 // a second of hiss, secs seconds of quieted carrier carrying a 50.01 Hz comb
 // when comb is set, and a second of hiss.
 func humKeyUp(rng *rand.Rand, secs float64, comb bool) []int16 {
+	f0 := 0.0
+	if comb {
+		f0 = 50.01
+	}
+	return humKeyUpAt(rng, secs, f0)
+}
+
+// humKeyUpAt is humKeyUp with the comb at f0, or none for 0.
+func humKeyUpAt(rng *rand.Rand, secs, f0 float64) []int16 {
 	n := int(secs * audio.SampleRate)
 	out := make([]int16, 0, n+2*audio.SampleRate)
 	for i := 0; i < n+2*audio.SampleRate; i++ {
 		v := rng.NormFloat64() * 2000
 		if j := i - audio.SampleRate; j >= 0 && j < n {
 			v = rng.NormFloat64() * 60
-			if comb {
+			if f0 > 0 {
 				t := float64(j) / audio.SampleRate
-				for k := 1; float64(k)*50.01 < 3000; k++ {
-					v += 15 * math.Sin(2*math.Pi*50.01*float64(k)*t+float64(k))
+				for k := 1; float64(k)*f0 < 3000; k++ {
+					v += 15 * math.Sin(2*math.Pi*f0*float64(k)*t+float64(k))
 				}
 			}
 		}
@@ -42,6 +51,7 @@ func humKeyUp(rng *rand.Rand, secs float64, comb bool) []int16 {
 // unbuffered, so every chunk handed over has been taken before the next is
 // sent, and the last one is finished when the watcher stops.
 type humWatch struct {
+	r      *Radio
 	ch     chan humChunk
 	m      *hum.Meter
 	cancel context.CancelFunc
@@ -52,6 +62,7 @@ type humWatch struct {
 func newHumWatch() *humWatch {
 	w := &humWatch{ch: make(chan humChunk), m: hum.New()}
 	r := &Radio{}
+	w.r = r
 	r.SetLogger(slog.New(slog.NewTextHandler(&w.log, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
@@ -76,7 +87,7 @@ func silence(s float64) []int16 { return make([]int16, int(s*audio.SampleRate)) 
 
 const (
 	warnLine = "carries mains hum"
-	goneLine = "no mains hum under the far carrier"
+	goneLine = "no hum comb under the far carrier"
 )
 
 // A station says so when its received audio carries mains hum, and says the
@@ -130,6 +141,54 @@ func TestTheRadioReportsMainsHumOnEvidence(t *testing.T) {
 	}
 	if out := w.stop(); strings.Contains(out, "hum") {
 		t.Errorf("a minute of keyups without a comb reported hum\n%s", out)
+	}
+}
+
+// The comb a host reads with PATH stands on the same evidence as the log's
+// warning and its answer, without the warning's throttle: from the minute that
+// shows it, through idle minutes that cannot see it, until a minute of far
+// carrier shows none. A generator's comb, on neither grid, is named as one in
+// the warning and in what the host reads.
+func TestTheRadioHoldsTheStandingCombForThePathReport(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	w := newHumWatch()
+	settle := func() { w.feed(silence(0.1), false) } // the last chunk is done when this is taken
+	session := func(n int, f0 float64) {
+		for i := 0; i < n; i++ {
+			w.feed(humKeyUpAt(rng, 3, f0), true)
+			w.feed(silence(7), false)
+		}
+		settle()
+	}
+	if _, _, ok := w.r.Hum(); ok {
+		t.Fatal("a comb stands before anything was heard")
+	}
+	session(6, 50.01)
+	rep, at, ok := w.r.Hum()
+	if !ok || rep.Grid != 50 || rep.OffGrid || math.Abs(rep.F0-50.01) > 0.03 || time.Since(at) > time.Minute {
+		t.Fatalf("after a minute of keyups with a 50.01 Hz comb: %+v at %v, ok %v", rep, at, ok)
+	}
+	w.feed(silence(270), false)
+	settle()
+	if _, _, ok := w.r.Hum(); !ok {
+		t.Error("idle minutes, which cannot see hum, cleared the standing comb")
+	}
+	session(8, 0)
+	if rep, _, ok := w.r.Hum(); ok {
+		t.Errorf("a minute of keyups without the comb left it standing: %+v", rep)
+	}
+	w.stop()
+
+	// A fresh station, since the warning above holds the next one off for
+	// humWarnAgain.
+	w = newHumWatch()
+	session(6, 61.84)
+	if rep, _, ok := w.r.Hum(); !ok || !rep.OffGrid || rep.Grid != 60 || math.Abs(rep.F0-61.84) > 0.05 {
+		t.Errorf("after a minute of keyups with a 61.84 Hz generator comb: %+v, ok %v", rep, ok)
+	}
+	out := w.stop()
+	if !strings.Contains(out, "on neither mains grid") || !strings.Contains(out, "off_grid=true") {
+		t.Errorf("the generator's comb was not named as one in the warning\n%s", out)
 	}
 }
 

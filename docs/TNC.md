@@ -144,6 +144,7 @@ a closed set — nothing that arrived off the air is echoed to this socket.
 PATH PROFILE DATAPORT 375 2672 50
 PATH FRAMES 14 AGE 12
 PATH SNR 21.4 11.3
+PATH HUM 50 49.96 27.2 AGE 12
 PATH VERDICT GROUPDELAY 375 703 CONF HIGH
 PATH SUGGEST ANYRADIO 1031 2672 CELLS 30 42
 PATH CARRIER 375 +9.8 -14.2 D
@@ -157,9 +158,21 @@ PATH END
 - `PATH FRAMES <n> AGE <seconds>`: how many measurable frames have been heard
   and how old the newest is. **Zero frames is reported as zero frames** —
   `PATH FRAMES 0 AGE -1`, then `PATH END`, with no verdict and no suggestion,
-  because no number is ever derived from noise to fill a field.
+  because no number is ever derived from noise to fill a field. Only a
+  `PATH HUM` line may come between, because it is not measured on frames.
 - `PATH SNR <in-band> <wideband>`: the one absolute line, omitted when the
   newest measurement is older than the 60-second staleness window.
+- `PATH HUM <grid> <fundamental> <dB> AGE <seconds>`: a hum comb heard on the
+  received audio under the far carrier — the mains grid it sits on (50 or 60,
+  or `-` for a comb on neither, as a conventional generator's is), its
+  fundamental in hertz, how far its lines stand over the noise between them,
+  and how long ago a minute of audio last showed it. It stands from that
+  minute until a minute holding at least 5 s of far carrier shows none; a
+  quiet channel is no evidence either way, since hum shows only under a
+  carrier. It is the comb the station logs as a warning (see
+  [TESTING.md](TESTING.md)), and it comes after `PATH FRAMES 0` too: a
+  station whose frames the hum is killing is the one that most needs to hear
+  about it. No comb, no line.
 - `PATH VERDICT <class> <lo> <hi> CONF <HIGH or LOW>`: the fault class (one of
   GROUPDELAY, ROLLOFF, DISTORTION, WEAK), the band it names in hertz, and
   whether the block-CRC map corroborates it. Verdicts name a band and a

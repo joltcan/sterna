@@ -1,5 +1,6 @@
-// Package hum finds mains hum in received audio: a comb of lines at multiples
-// of the grid frequency, inside the band the modem's carriers occupy. It
+// Package hum finds hum in received audio: a comb of lines at multiples of a
+// mains grid's frequency, or of a generator's, inside the band the modem's
+// carriers occupy. It
 // serves `sterna levels`, reading a recording or a sound card, and the radio,
 // which warns from it while running.
 package hum
@@ -45,13 +46,64 @@ import (
 // either side (see combScore). The median is what keeps the modem's own
 // pilots out: they are tones too, but on the 46.875 Hz carrier grid, which
 // meets a 50 Hz grid only at 1500 and 2250 Hz in the band, one line in each
-// half of the harmonics, and a 60 Hz grid only at 1500. A comb further
-// than 0.2 Hz from both, as a conventional generator can run, is not
-// reported: in review, a wider search let a single tone pull the fit off a
-// real comb and an AFSK preamble pass for one, and nothing here has recorded
-// a generator.
+// half of the harmonics, and a 60 Hz grid only at 1500.
 //
-// On 55 recordings kept here, no window without a comb reached 10 dB: 5.9 at
+// A comb on neither grid can be a generator's. A conventional generator's
+// governor droops with load: one maker's bulletin, for its 717 and 754 cc
+// engines, sets 62.5 Hz at no load and 4 +- 1 Hz less at full load (Champion
+// Power Equipment, CPETB7070001, 2015-11-17), so those sets run from about
+// 57.5 to 62.5 Hz; a 50 Hz set is assumed to run in proportion, about 48 to
+// 52. No generator
+// has been recorded here: what follows is measured on synthetic combs, and on
+// the recordings kept here, which hold none.
+//
+// Widening the grid fit to reach one was tried in review and rejected: one
+// strong tone hijacked the wider search off a real 50 Hz comb, and a
+// 1200-baud AFSK flag preamble read as a comb. So the grid fit stays as it
+// is, and every window is fitted a second time, from 44 to 66 Hz, by the mean
+// of the harmonics' log power (the number of harmonics in the band changes
+// across so wide a span). It names a comb only inside humOffRanges, which
+// start at 48 Hz, clear of the modem's own symbol rate (45.98 Hz) and carrier
+// spacing (46.875 Hz), and searches wider so that a comb outside them fits to
+// itself: searched only inside them, a 42.5 Hz comb was named a 63.08 Hz
+// generator's, and searched from 44 Hz no comb from 40 to 47.9 Hz was named
+// off the grid in 3200 trials. Close to the grid the grid fit catches part
+// of a loud generator comb at its edge, so the second fit takes a window the
+// grid fit calls a comb only by offMargin.
+//
+// An off-grid comb is held to more than the grid's rule, because more can
+// pass for one:
+//   - it must light most harmonics of its half, not just the median: an AFSK
+//     flag preamble at a frame's level, fitted at 50.7 Hz, lit only 50-69% of
+//     that half in review (its lower quartile -0.9 to 3.9 dB), and from 0.4 s
+//     of flags it does so in neighbouring windows;
+//   - its odd harmonics must stand too: even ones alone are equally a comb at
+//     2*f0, which a vowel held steady near 98-126 Hz is, so a generator's
+//     rectifier ripple goes unnamed with it;
+//   - it must not be a lower comb seen through its harmonics (lowerComb);
+//   - and a window counts only beside another within humOffPairHz.
+//
+// A report names one comb: two far stations in one span, one on mains and
+// one on a generator, are two combs, not one between them (see oneComb).
+//
+// Measured, against the meter without the second fit: swept from 30 to 130
+// Hz in 0.1 Hz steps, two trials at each of three levels, it added no report
+// at a fundamental the comb did not have, and the old meter's misnamings went
+// entirely at 9, 36 and 55 frequencies, quietest to loudest. At each level it
+// named every one of the 206 trials with a comb inside the ranges and more
+// than 0.25 Hz from 50 or 60 off the grid at its own fundamental, where the
+// old meter named none and misnamed 18, 66 and 106 as mains; combs 0.26-0.42
+// Hz off nominal, at four levels, likewise, and combs within 0.2 Hz of it
+// stayed mains. 1200-baud AFSK bursts peaking at 3000 to 20000 with 0.25-2.5 s
+// of flags, vowels held at 96-130 Hz, a loud tone over a 50 Hz comb and combs
+// at 46.875-47.8 Hz gave no off-grid report, and on the 56 recordings kept
+// here no window was even a candidate. What it cannot tell from a generator
+// is anything else that is a comb: a synthetic chord held in exact tune over
+// a root inside the ranges was named as one at that root in review (a
+// 2:3:4:5:6 chord over 18 of the 24 roots tried).
+//
+// On the 55 recordings the grid fit was measured on, 2026-10-07, no window
+// without a comb reached 10 dB: 5.9 at
 // most on the 50 Hz search and 7.0 on the 60 Hz one, over the August
 // recordings from other hardware and each station's own keyed capture. Every
 // capture from the hum period that holds a far carrier's quieted lead was
@@ -72,12 +124,15 @@ type Meter struct {
 	windows int
 	loudAt  []int
 	hits    []humHit // windows that showed a comb, oldest first
+	// offs are the windows whose second fit showed a comb on neither grid,
+	// oldest first: candidates until a neighbour agrees (see Report).
+	offs []humHit
 }
 
 // humHit is one window's comb: the grid it fitted to, the fundamental and
 // the score, and where in the audio it was.
 type humHit struct {
-	base  int     // 50 or 60
+	base  int     // 50 or 60: the grid, or the one an off-grid fit was near
 	f0    float64 // fitted fundamental, Hz
 	score float64 // median line-over-floor of its harmonics, dB
 	at    int     // window index on the meter's clock
@@ -92,6 +147,15 @@ const (
 	// coincidence, two a comb that was still there an eighth of a second on.
 	humHitDB   = 10.0
 	humMinHits = 2
+	// humOffPairHz is how far apart two neighbouring windows' off-grid
+	// fundamentals may lie and still be one comb.
+	humOffPairHz = 0.3
+	// humOffOverGridDB is how much better an off-grid fit must score to
+	// take a window the grid fit also calls a comb (but see offMargin). The
+	// grid fit catches part of a generator's comb: 0.5-2 Hz off nominal, at
+	// line amplitudes 45-1000, it caught 10-25 dB in review where the comb's
+	// own fit scored 27-42.
+	humOffOverGridDB = 6.0
 	// The modem's band, anyradio's carriers 22-57 at 46.875 Hz.
 	humBandLo = 1031.0
 	humBandHi = 2672.0
@@ -128,8 +192,10 @@ func (h *Meter) Add(s int16) {
 	}
 }
 
-// score scores the current window for both grids and keeps the better one if
-// it shows a comb.
+// score scores the current window on both grids, keeping the better fit if it
+// shows a comb, and fits it again off the grid (offGridComb). An off-grid comb
+// takes the window instead when the grid fit shows none, or scores
+// offMargin below it.
 func (h *Meter) score() {
 	// A muted receiver delivers digital silence, which has no floor to stand
 	// lines over.
@@ -159,18 +225,144 @@ func (h *Meter) score() {
 			best = humHit{base: base, f0: f0, score: s, at: idx}
 		}
 	}
+	if off, ok := offGridComb(p, idx); ok && (best.score < humHitDB || off.score >= best.score+offMargin(best, off)) {
+		h.offs = append(h.offs, off)
+		return
+	}
 	if best.score >= humHitDB {
 		h.hits = append(h.hits, best)
 	}
 }
 
+// offMargin is how much better the off-grid fit off must score to take a
+// window the grid fit, best, calls a comb: humOffOverGridDB, or nothing when
+// the grid fit stopped at the edge of its search and off lies beyond it on the
+// same side, because the grid fit then holds only the near part of a comb
+// that is not on the grid. A comb 0.26-0.34 Hz off nominal was named mains at
+// that edge in every review trial, its own fit winning by only 1.3-3.1 dB at
+// 0.30 Hz off (and by 7.1-8.9 at 0.38).
+func offMargin(best, off humHit) float64 {
+	d, e := best.f0-float64(best.base), off.f0-float64(best.base)
+	if off.base == best.base && math.Abs(d) >= humGridHz-0.01 && d*e > 0 && math.Abs(e) >= humGridHz+0.04-1e-6 {
+		return 0
+	}
+	return humOffOverGridDB
+}
+
+// offGridComb fits the window's spectrum p over humOffFit and reports the
+// comb it holds on neither grid, if it holds one by every test below.
+func offGridComb(p []float64, idx int) (humHit, bool) {
+	f0 := fitOffGrid(p, humOffFit)
+	base := 50 // the nearer nominal, which the report names it off
+	if f0 > 55 {
+		base = 60
+	}
+	if !inOffRanges(f0) || onGrid(f0, base) {
+		return humHit{}, false // outside the ranges, or the grid fit's own ground
+	}
+	even, odd := combHalves(p, f0)
+	s := math.Max(humMedian(even), humMedian(odd))
+	lit := even
+	if humMedian(odd) > humMedian(even) {
+		lit = odd
+	}
+	switch {
+	case s < humHitDB:
+		return humHit{}, false
+	case humQuartile(lit) < humHitDB/2:
+		// A comb lights nearly every harmonic in its half; a 1200-baud
+		// AFSK flag preamble fitted at 50.7 Hz lit 50-69% of it in review,
+		// enough to carry the half's median.
+		return humHit{}, false
+	case humMedian(odd) < humHitDB/2:
+		// Even harmonics alone are equally a comb at 2*f0: a voice held
+		// steady near 98-126 Hz is one. A generator's rectifier ripple goes
+		// unnamed with it, because nothing here tells the two apart.
+		return humHit{}, false
+	case lowerComb(p, f0):
+		return humHit{}, false
+	}
+	return humHit{base: base, f0: f0, score: s, at: idx}, true
+}
+
+// humQuartile is the lower quartile of v.
+func humQuartile(v []float64) float64 {
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	return s[len(s)/4]
+}
+
+// lowerComb reports whether a comb fitted at f0 is really one at a lower
+// fundamental, f0/2 or 2*f0/3, seen through its harmonics: a comb at f lines
+// up with every harmonic of 2f, and with the even ones of 1.5f, which is
+// enough for combScore. Each lower comb also has lines that no comb at f0
+// has, the harmonics of g = f0/2 or 2*f0/3 that are not harmonics of f0, and
+// it is those that decide. A comb at f0 has nothing there, a rectifier's
+// even-only one included.
+func lowerComb(p []float64, f0 float64) bool {
+	df := float64(audio.SampleRate) / humFFT
+	lo, hi := int(math.Ceil(5/df)), int(20/df)
+	for _, q := range [][2]int{{1, 2}, {2, 3}} { // g = f0*q[0]/q[1]
+		g := f0 * float64(q[0]) / float64(q[1])
+		var own []float64
+		for _, f := range humHarmonics(g) {
+			if int(math.Round(f/g))%q[1] == 0 {
+				continue // a harmonic of f0 as well: no evidence either way
+			}
+			i := int(math.Round(f / df))
+			var ring []float64
+			for d := lo; d <= hi; d++ {
+				ring = append(ring, p[i-d], p[i+d])
+			}
+			own = append(own, 10*math.Log10((p[i-1]+p[i]+p[i+1])/(3*humMedian(ring)+1e-30)+1e-30))
+		}
+		if len(own) > 0 && humMedian(own) >= humHitDB {
+			return true
+		}
+	}
+	return false
+}
+
+// humOffFit is the span the second fit searches: wider than humOffRanges, so
+// that a comb outside them fits to its own fundamental rather than to a
+// partial match inside them.
+var humOffFit = [2]float64{44.0, 66.0}
+
+func inOffRanges(f float64) bool {
+	for _, r := range humOffRanges {
+		if f >= r[0]-1e-9 && f <= r[1]+1e-9 {
+			return true
+		}
+	}
+	return false
+}
+
+// humGridHz is how far from 50 or 60 Hz the grid fit looks.
+const humGridHz = 0.2
+
+// onGrid reports whether f lies on the grid fit's ground around base. The
+// fits step in hundredths that floating point does not hold exactly, and a
+// fundamental of 59.80 must not read as off the grid it is the edge of.
+func onGrid(f float64, base int) bool { return math.Abs(f-float64(base)) <= humGridHz+1e-6 }
+
+// humOffRanges are where the second fit names a comb (it searches humOffFit).
+// The 60 Hz range holds the cited bulletin's 57.5-62.5 Hz with about a hertz
+// of margin above, and the 50 Hz range is the same assumed in proportion, its
+// floor at 48 Hz to stay clear of the modem's own grids. The margin and the
+// scaling were chosen in review, not measured or sourced: the bulletin covers
+// one maker's 717 and 754 cc engines.
+var humOffRanges = [2][2]float64{{48.0, 53.0}, {57.5, 63.6}}
+
 // Report is what the meter heard over a span of its clock.
 type Report struct {
-	Grid   int     // 50 or 60: the grid with the most windows showing a comb
+	Grid   int     // 50 or 60: the grid with the most windows showing a comb, or the one nearest it
 	F0     float64 // the median fundamental fitted in those windows, Hz
 	Score  float64 // the median of their scores: line over floor, dB
 	Hits   int     // windows that showed the comb
 	Scored int     // windows scored in the span, digital silence excluded
+	// OffGrid says the comb is on neither mains grid: F0 lies further than
+	// humGridHz from Grid, as a generator's does.
+	OffGrid bool
 }
 
 // Report summarises the windows from index from on the meter's clock. ok is
@@ -181,6 +373,21 @@ func (h *Meter) Report(from int) (rep Report, ok bool) {
 		if x.at >= from {
 			n[x.base] = append(n[x.base], x)
 		}
+	}
+	for i, x := range h.offs {
+		if x.at < from {
+			continue
+		}
+		// Neighbours within the span only, so that what Forget drops
+		// before it cannot change the report.
+		paired := i > 0 && h.offs[i-1].at == x.at-1 && x.at-1 >= from && math.Abs(h.offs[i-1].f0-x.f0) <= humOffPairHz ||
+			i+1 < len(h.offs) && h.offs[i+1].at == x.at+1 && math.Abs(h.offs[i+1].f0-x.f0) <= humOffPairHz
+		if paired {
+			n[x.base] = append(n[x.base], x)
+		}
+	}
+	for b, xs := range n {
+		n[b] = oneComb(xs)
 	}
 	rep.Scored = len(h.loudAt) - sort.SearchInts(h.loudAt, from)
 	for _, b := range []int{50, 60} {
@@ -197,7 +404,30 @@ func (h *Meter) Report(from int) (rep Report, ok bool) {
 		fs[i], ss[i] = x.f0, x.score
 	}
 	rep.F0, rep.Score = humMedian(fs), humMedian(ss)
+	rep.OffGrid = !onGrid(rep.F0, rep.Grid)
 	return rep, true
+}
+
+// oneComb keeps the largest group of hits whose fundamentals lie within
+// 2*humGridHz of the next. Two far stations heard in one minute, one with
+// mains hum and one on a generator, are two combs, and a median over both
+// named one at a fundamental neither had. Grid hits never lie further apart
+// than that, so the group they make is never split.
+func oneComb(xs []humHit) []humHit {
+	s := append([]humHit(nil), xs...)
+	sort.Slice(s, func(i, j int) bool { return s[i].f0 < s[j].f0 })
+	var best []humHit
+	for i := 0; i < len(s); {
+		j := i + 1
+		for j < len(s) && s[j].f0-s[j-1].f0 <= 2*humGridHz+1e-6 {
+			j++
+		}
+		if j-i > len(best) {
+			best = s[i:j]
+		}
+		i = j
+	}
+	return best
 }
 
 // Windows is the meter's clock: every window it has passed, silence included.
@@ -216,6 +446,8 @@ func (h *Meter) Forget(before int) {
 	h.loudAt = append(h.loudAt[:0], h.loudAt[i:]...)
 	j := sort.Search(len(h.hits), func(k int) bool { return h.hits[k].at >= before })
 	h.hits = append(h.hits[:0], h.hits[j:]...)
+	k := sort.Search(len(h.offs), func(k int) bool { return h.offs[k].at >= before })
+	h.offs = append(h.offs[:0], h.offs[k:]...)
 }
 
 // Held is how many scored windows the meter holds, for checking that a meter
@@ -227,6 +459,14 @@ func WindowsIn(d time.Duration) int { return int(d / (time.Second * humHop / aud
 
 // String renders a report for the operator.
 func (r Report) String() string {
+	if r.OffGrid {
+		return fmt.Sprintf("hum: a %.2f Hz comb, on neither mains grid, stands %.0f dB over the noise in the "+
+			"modem's band, in %d of %d quarter-second windows. A generator's governor can run that far off "+
+			"50 or 60 Hz, so if either station runs from one, start there. It costs the carriers its lines "+
+			"fall next to, and it reaches the audio as mains hum does: a charger, a USB lead or a supply "+
+			"shared with the radio.",
+			r.F0, r.Score, r.Hits, r.Scored)
+	}
 	return fmt.Sprintf("hum: a %.2f Hz mains comb (%d Hz grid) stands %.0f dB over the noise in the "+
 		"modem's band, in %d of %d quarter-second windows. It costs the carriers its lines fall next to, "+
 		"and the usual cause is a ground loop at either station: a charger, a USB lead or a "+
@@ -243,6 +483,35 @@ func humHarmonics(f0 float64) []float64 {
 	return out
 }
 
+// fitOffGrid finds the fundamental in r, in 0.02 Hz steps, whose harmonics
+// carry the most power by the mean of their logarithms. The logarithms are
+// taken once, for the bins the band's harmonics can reach: there are a
+// thousand candidates and thirty-odd harmonics each.
+func fitOffGrid(p []float64, r [2]float64) float64 {
+	df := float64(audio.SampleRate) / humFFT
+	lp := make([]float64, int(math.Round(humBandHi/df))+1)
+	for i := int(humBandLo/df) - 1; i < len(lp); i++ {
+		lp[i] = math.Log(p[i] + 1e-30)
+	}
+	best, bestMean := r[0], math.Inf(-1)
+	for i := 0; ; i++ {
+		c := r[0] + 0.02*float64(i)
+		if c > r[1]+1e-9 {
+			break
+		}
+		var sum float64
+		n := 0
+		for k := math.Ceil(humBandLo / c); k*c <= humBandHi; k++ { // humHarmonics, unallocated
+			sum += lp[int(math.Round(k*c/df))]
+			n++
+		}
+		if m := sum / float64(n); m > bestMean {
+			best, bestMean = c, m
+		}
+	}
+	return best
+}
+
 // fitFundamental finds the fundamental within 0.2 Hz of base, in 0.02 Hz
 // steps, whose harmonics carry the most power — summed as logarithms, so that
 // thirty weak lines outvote one loud tone. Summed as powers, a single tone in
@@ -254,7 +523,7 @@ func humHarmonics(f0 float64) []float64 {
 func fitFundamental(p []float64, base float64) float64 {
 	df := float64(audio.SampleRate) / humFFT
 	best, bestSum := base, math.Inf(-1)
-	for c := base - 0.2; c <= base+0.2+1e-9; c += 0.02 {
+	for c := base - humGridHz; c <= base+humGridHz+1e-9; c += 0.02 {
 		var sum float64
 		for _, f := range humHarmonics(c) {
 			sum += math.Log(p[int(math.Round(f/df))] + 1e-30)
@@ -277,9 +546,18 @@ func fitFundamental(p []float64, base float64) float64 {
 // review, every recording of this hum, filtered to its 100 Hz lines, went
 // unreported.
 func combScore(p []float64, f0 float64) float64 {
+	even, odd := combHalves(p, f0)
+	if len(even) == 0 || len(odd) == 0 {
+		return math.Inf(-1)
+	}
+	return math.Max(humMedian(even), humMedian(odd))
+}
+
+// combHalves is each harmonic's line over its floor, in dB, as combScore
+// takes it, the even harmonics and the odd ones apart.
+func combHalves(p []float64, f0 float64) (even, odd []float64) {
 	df := float64(audio.SampleRate) / humFFT
 	lo, hi := int(math.Ceil(5/df)), int(20/df)
-	var even, odd []float64
 	for _, f := range humHarmonics(f0) {
 		i := int(math.Round(f / df))
 		line := p[i-1] + p[i] + p[i+1]
@@ -294,10 +572,7 @@ func combScore(p []float64, f0 float64) float64 {
 			odd = append(odd, db)
 		}
 	}
-	if len(even) == 0 || len(odd) == 0 {
-		return math.Inf(-1)
-	}
-	return math.Max(humMedian(even), humMedian(odd))
+	return even, odd
 }
 
 func humMedian(v []float64) float64 {

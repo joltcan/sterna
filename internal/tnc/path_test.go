@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joltcan/sterna/internal/hum"
 	"github.com/joltcan/sterna/internal/path"
 )
 
@@ -15,6 +16,9 @@ type fakePath struct {
 	has bool
 	age time.Duration
 	rep path.Report
+	// hum is the comb the fake's watcher hears, and humAge how long ago.
+	hum    *hum.Report
+	humAge time.Duration
 }
 
 func (f *fakePath) LatestPath() (path.Report, bool) {
@@ -28,6 +32,13 @@ func (f *fakePath) LatestPath() (path.Report, bool) {
 }
 
 func (f *fakePath) Bitrate() (string, int, bool) { return "QAM16-3/4", 3344, true }
+
+func (f *fakePath) Hum() (hum.Report, time.Time, bool) {
+	if f.hum == nil {
+		return hum.Report{}, time.Time{}, false
+	}
+	return *f.hum, time.Now().Add(-f.humAge), true
+}
 
 // freshFakePath is the healthy default every stock test server carries: one
 // narrow-profile measurement, just taken.
@@ -99,6 +110,60 @@ func TestPathReportsZeroFramesAsZero(t *testing.T) {
 	send(t, c, "PATH")
 	expect(t, r, "PATH FRAMES 0 AGE -1")
 	expect(t, r, "PATH END")
+}
+
+// The hum comb the receiver hears under the far carrier rides in the report as
+// one more PATH line: the grid, the fundamental, how far its lines stand over
+// the noise, and how long ago a minute last showed it. A comb on neither mains
+// grid, a generator's, names its grid as "-". It is measured on the carrier's
+// audio, not on frames, so it comes after FRAMES 0 too: the station whose
+// frames the hum is killing is the one that most needs to hear about it. With
+// no comb standing there is no line, and nothing else changes.
+func TestPathCarriesTheStandingHumComb(t *testing.T) {
+	read := func(t *testing.T, src *fakePath) []string {
+		t.Helper()
+		port := startWithPath(t, newFakeSession(), false, "", src)
+		c, r := dialCmd(t, port)
+		defer c.Close()
+		send(t, c, "PATH")
+		var lines []string
+		for {
+			line, err := r.ReadString('\r')
+			if err != nil {
+				t.Fatal(err)
+			}
+			line = strings.TrimSuffix(line, "\r")
+			lines = append(lines, line)
+			if line == "PATH END" || len(lines) > 64 {
+				return lines
+			}
+		}
+	}
+	with := func(src *fakePath, h hum.Report, age time.Duration) *fakePath {
+		src.hum, src.humAge = &h, age
+		return src
+	}
+	for _, c := range []struct {
+		name string
+		src  *fakePath
+		want []string
+	}{
+		{"mains, with frames", with(freshFakePath(), hum.Report{Grid: 50, F0: 49.96, Score: 27.24}, 12*time.Second),
+			[]string{"PATH PROFILE DATAPORT 375 2672 50", "PATH FRAMES 14 AGE 0", "PATH SNR 21.4 11.3",
+				"PATH HUM 50 49.96 27.2 AGE 12", "PATH END"}},
+		{"a generator, with frames", with(freshFakePath(), hum.Report{Grid: 60, F0: 61.84, Score: 19.0, OffGrid: true}, 0),
+			[]string{"PATH PROFILE DATAPORT 375 2672 50", "PATH FRAMES 14 AGE 0", "PATH SNR 21.4 11.3",
+				"PATH HUM - 61.84 19.0 AGE 0", "PATH END"}},
+		{"mains, no frames", with(&fakePath{}, hum.Report{Grid: 60, F0: 60.02, Score: 15.5}, 3*time.Second),
+			[]string{"PATH FRAMES 0 AGE -1", "PATH HUM 60 60.02 15.5 AGE 3", "PATH END"}},
+		{"no comb", freshFakePath(),
+			[]string{"PATH PROFILE DATAPORT 375 2672 50", "PATH FRAMES 14 AGE 0", "PATH SNR 21.4 11.3", "PATH END"}},
+	} {
+		got := read(t, c.src)
+		if strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
 }
 
 // Every PATH line is token-prefixed — a client that does not know the word
