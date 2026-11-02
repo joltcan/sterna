@@ -78,7 +78,8 @@ pair (§20.7.2); the ladder is the frozen ordered table of modes; a rung is
 one entry of it.
 
 **calling rung** — one rung above the ladder's most robust mode; used for
-establishment and the identification that accompanies it (§30.4.1).
+establishment and teardown, and the identifications that accompany them
+(§30.4.1, §30.10.1).
 
 **block** — the 32-octet independently coded FEC unit of the physical
 layer (§20.6.3).
@@ -236,7 +237,7 @@ second implementation may expose any host interface or none.
     - 30.9.2 What the sender measures
     - 30.9.3 The reference controller **[guidance]**
     - 30.9.4 The answering station's signal **[guidance]**
-    - 30.9.5 Establishment (normative)
+    - 30.9.5 Establishment and teardown (normative)
   - 30.10 Disconnect and abort
     - 30.10.1 Orderly disconnect
     - 30.10.2 Abort
@@ -2259,9 +2260,11 @@ ladder, the pre-call ID, every CONNECT, every CONNACK answering a
 CONNECT, and the identification that accompanies an accepting CONNACK
 MUST be transmitted at the **calling rung**: one rung above
 the most robust mode of the ladder, or the most robust mode when the
-ladder has only one rung. The previous mode is restored afterwards
-for data. When adaptation is disabled the operator has pinned a mode,
-and calls go out at that mode.
+ladder has only one rung — or at the station's current rung, where that
+is already below it. The previous mode is restored afterwards for data.
+The frames of an orderly teardown go at the calling rung too
+(§30.10.1). When adaptation is disabled the operator has pinned a mode,
+and calls and teardowns go out at that mode.
 
 > **Why one above the bottom, not the bottom:** the bottom rung is the
 > most robust *modulation*, not the most robust *frame* — its symbols
@@ -2274,7 +2277,14 @@ and calls go out at that mode.
 > than slow — there is no session yet for rate control to converge on.
 > Both ends stepping down one rung per retry cannot cross a large gap
 > inside a shared retry budget. A call is a few dozen bytes; the extra
-> airtime at a low rung is a fraction of a second.
+> airtime at a low rung is a fraction of a second. Teardown starts low
+> for a reason of its own (§30.10.1): nothing in it is retried, so rate
+> control cannot repair it, and a DISC the far end cannot decode leaves
+> that end connected.
+>
+> **Why not climb to it:** a station already below the calling rung got
+> there on rate control's own evidence; a call or a teardown does not
+> override it.
 
 ### 30.4.2 CONNECT / CONNACK
 
@@ -2783,15 +2793,16 @@ MUST NOT require any particular value there.
 
 Identification MUST be transmitted:
 
-- ahead of the first CONNECT of a call attempt (§30.4.1) — at the
-  calling rung, because identification sent in a mode the far end
-  cannot demodulate identifies nobody;
-- when accepting an inbound session (§30.4.3, rule 5) — at the calling
-  rung, for the same reason;
+- ahead of the first CONNECT of a call attempt (§30.4.1) — when
+  adapting, at the calling rung, because identification sent in a mode
+  the far end cannot demodulate identifies nobody;
+- when accepting an inbound session (§30.4.3, rule 5) — when adapting,
+  at the calling rung, for the same reason;
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
 - during a session, at least every identification interval;
-- at the end of an orderly disconnect (§30.10.1).
+- at the end of an orderly disconnect (§30.10.1) — when adapting, at
+  the calling rung, for the same reason.
 
 An identification owed with a frame — the first CONNECT of a call
 attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4) —
@@ -2990,12 +3001,12 @@ rather than at an operator ceiling it may have had no reason to leave. The
 frame decoded last before a reply is the poll, so where a reference sender
 lowered its poll (§30.9.3) the acknowledgement follows it down a rung.
 
-### 30.9.5 Establishment (normative)
+### 30.9.5 Establishment and teardown (normative)
 
 The calling-rung rule of §30.4.1 is part of adaptation and MUST be
-followed when adapting: calls and their answers go out near the
-bottom of the ladder, and data resumes at the ceiling once the
-session is open.
+followed when adapting: calls and their answers, and every frame of a
+teardown (§30.10.1), go out no higher than the calling rung, and data
+resumes at the ceiling once the session is open.
 
 ---
 
@@ -3004,11 +3015,58 @@ session is open.
 ### 30.10.1 Orderly disconnect
 
 The disconnecting station sends DISC citing the session, with reason
-`normal`, then waits briefly for DISCACK (reference: 2 s
+`normal`, then waits for DISCACK as long as for the reply to a
+one-frame group (reference: the acknowledgement timeout, multiplied on
+a routed session by one plus the number of relays, as in §30.5.7
 **[guidance]**), identifies (§30.7), and drops the session **whether
 or not the DISCACK arrived**. A link that cannot be torn down cleanly
 must still be torn down, or the station is stuck forever. Queued data
 is drained before the DISC by the natural ordering of requests.
+
+When rate adaptation is enabled (§30.9) and the modem has a mode
+ladder, every frame of a teardown MUST be transmitted at the calling
+rung, or at the current rung where that is already below it (§30.4.1),
+the previous mode restored afterwards: the DISC; every
+DISCACK, whether it answers a DISC citing the current session, a DISC
+crossing the station's own, or a repeated DISC for the previous
+session; the identification that ends the disconnect; and the
+best-effort DISC on process shutdown. When adaptation is disabled they
+go at the pinned mode.
+
+> **Why the calling rung:** a teardown, like a call, is an exchange
+> rate control cannot repair. Nothing in it is retried — one DISC, and
+> one DISCACK for each DISC heard — and the session it would adapt
+> within is ending. The rung a station holds when its host hangs up is
+> not evidence about the path back: a station that has only received
+> steps down only on repeated frames (§30.9.4), so it may never have
+> left its ceiling, and capping a DISCACK as §30.9.4 caps
+> acknowledgements would not help, because a DISC is a lone frame
+> (§30.9.3) and arrives at its sender's own rung. Between two adapting
+> stations the calling rung is the one rung the session has already
+> used in both directions, for its CONNECT and its CONNACK. Measured
+> on the air, twelve 2000-octet transfers between two stations
+> configured at QAM64-3/4 (2026-10-07 to 2026-11-02): in the ten where
+> the DISC was decoded, the answering station's DISCACK went at its
+> untouched QAM64-3/4 ceiling and none was decoded — the header heard,
+> the payload lost — though in two of them the DISC itself had arrived
+> three and four rungs lower. The same station's CONNACK at the
+> calling rung was decoded in all twelve. Of the other two, in one the
+> DISC, sent at QAM64-3/4, arrived as a header alone; the far end
+> stayed connected for 64 s until its own host gave up, and the DISC
+> it then sent at its untouched QAM64-3/4 ceiling arrived the same
+> way. In the last the DISC was not heard at all.
+>
+> **Why the acknowledgement timeout:** a DISCACK is one reply to one
+> frame, which is what that timeout is sized for (§30.12). The fixed
+> 2 s this section once gave was barely more than the reply takes:
+> over those transfers the DISCACK's header had been decoded
+> 1.25–1.77 s after the DISC's audio ended, by the disconnecting
+> station's own clock, the answering station's carrier sense having
+> held it 401–803 ms ahead of a 500 ms TX delay. On the anyradio
+> profile a 24-octet frame lasts 152 ms longer at QPSK-1/2 than at
+> QAM64-3/4, and one lengthening of the answering station's TX delay
+> (§30.12) adds 200 ms more. The wait ends when the DISCACK arrives,
+> so the longer bound is paid only when it is lost.
 
 Both ends may start a teardown at once, each DISC crossing the other. A
 DISC citing the session being closed that arrives during the wait is the
@@ -3105,7 +3163,7 @@ Receiving — a CQ is information and nothing else:
 | Tunable                        | Reference value    | Constraint that *is* protocol            |
 |--------------------------------|--------------------|------------------------------------------|
 | Acknowledgement timeout        | 4 s                | must comfortably exceed the longest reply plus two radio turnarounds — for a call, the accepting CONNACK with the identification sharing its transmission (§30.7) |
-| Group await                    | timeout × group size | —                                       |
+| Group await                    | timeout × group size × (1 + relays) | —                        |
 | Retry budget (call and data)   | 6 attempts total   | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
@@ -3113,7 +3171,7 @@ Receiving — a CQ is information and nothing else:
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
 | Timer tick                     | 30 s               | liveness floor uses the real beacon rate |
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
-| DISCACK wait                   | 2 s                | teardown proceeds regardless (§30.10.1)  |
+| DISCACK wait                   | timeout × (1 + relays) | teardown proceeds regardless (§30.10.1) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls (see §30.9.3) | contract of §30.9.1 only |
 | TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
@@ -3592,13 +3650,15 @@ Housekeeping:
     sense (§30.6).
 25. On DISC: reply DISCACK, drop the session; retain the last-closed
     session identifier and re-answer a repeated DISC for it (§30.10.1).
+    When adapting, send every teardown frame at the calling rung
+    (§30.10.1).
 
 ## A.4 Explicitly not required
 
 * The host interface (chapter 50) — a local matter.
 * Rate adaptation (§30.9) — OPTIONAL; a pinned transmit mode
-  interoperates. If you do adapt, the calling-rung rule of §30.4.1 is
-  normative.
+  interoperates. If you do adapt, the calling-rung rule of §30.4.1,
+  with its extension to teardown in §30.10.1, is normative.
 * Generating NAK, MODE, PING, PONG, or any extension TLV (§30.13) — but
   you must tolerate them as chapter 10 directs.
 * Matching the reference's timers, window, retry budget, chunk size or

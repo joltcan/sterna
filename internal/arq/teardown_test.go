@@ -41,7 +41,7 @@ func TestATeardownRefusesEveryCallerBusy(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ea, eb, _ := newPair()
-			w := newStation(t, "W1AW", ea, true)
+			w := newClosingStation(t, "W1AW", ea, true)
 			hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
 			w.await(t, EventConnected, 2*time.Second)
 			w.sess.SetListen(c.listen)
@@ -83,6 +83,25 @@ func TestATeardownRefusesEveryCallerBusy(t *testing.T) {
 	}
 }
 
+// newClosingStation is newStation with a 2 s acknowledgement timeout, and so a
+// 2 s teardown wait, the wait these tests were written against. The wait is
+// the acknowledgement timeout now, and newStation's 300 ms would leave a test
+// that puts a frame on the air mid-teardown racing the wait's end, and let one
+// that says a frame ended the wait pass when the wait had simply run out.
+func newClosingStation(t *testing.T, call string, tx Transceiver, listen bool) *station {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.MyCall = call
+	cfg.AckTimeout = 2 * time.Second
+	cfg.Retries = 4
+	sess, err := New(cfg, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.SetListen(listen)
+	return runStation(t, sess)
+}
+
 // eventsThrough collects a station's events up to and including the first of
 // kind, so a test can see everything the host was told before it.
 func eventsThrough(t *testing.T, st *station, kind EventKind, within time.Duration) []Event {
@@ -122,7 +141,7 @@ func lastIDOf(s *Session) uint32 {
 // station keeps the session's identifier to answer a repeat of that DISC.
 func TestACrossingDiscIsAnsweredAndEndsTheWait(t *testing.T) {
 	ea, eb, _ := newPair()
-	w := newStation(t, "W1AW", ea, true)
+	w := newClosingStation(t, "W1AW", ea, true)
 	hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
 	w.await(t, EventConnected, 2*time.Second)
 	sentSince(eb.inbox)
@@ -160,7 +179,7 @@ func TestACrossingDiscIsAnsweredAndEndsTheWait(t *testing.T) {
 // closing its session when the next frame arrives.
 func TestADiscForAnotherSessionDoesNotEndTheWait(t *testing.T) {
 	ea, eb, _ := newPair()
-	w := newStation(t, "W1AW", ea, true)
+	w := newClosingStation(t, "W1AW", ea, true)
 	hear(t, ea, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
 	w.await(t, EventConnected, 2*time.Second)
 	sentSince(eb.inbox)
@@ -226,8 +245,8 @@ func (c *crossingEndpoint) Send(ctx context.Context, frame []byte) error {
 func TestTwoStationsDisconnectingAtOnceBothFinishAtOnce(t *testing.T) {
 	ea, eb, _ := newPair()
 	x := &discCrossing{}
-	a := newStation(t, "N0CALL", &crossingEndpoint{ea, x}, false)
-	b := newStation(t, "W1AW", &crossingEndpoint{eb, x}, true)
+	a := newClosingStation(t, "N0CALL", &crossingEndpoint{ea, x}, false)
+	b := newClosingStation(t, "W1AW", &crossingEndpoint{eb, x}, true)
 	if err := a.sess.Connect("W1AW"); err != nil {
 		t.Fatal(err)
 	}

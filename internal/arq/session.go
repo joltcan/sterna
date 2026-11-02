@@ -592,9 +592,13 @@ func (s *Session) Run(ctx context.Context) error {
 			if s.State() == StateConnected {
 				// Shutdown needs its own deadline: the cancelled context would
 				// refuse the transmission, leaving the far end waiting on a
-				// station that has actually gone.
+				// station that has actually gone. At the calling rung, as every
+				// frame of a teardown goes (see disconnect): nothing will
+				// repeat this one.
 				bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = s.sendFrame(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil)
+				_ = s.atTheCallingRung(func() error {
+					return s.sendFrame(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil)
+				})
 				cancel()
 			}
 			return nil
@@ -946,6 +950,21 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // waveform works at all. Data resumes at the ceiling the moment the handshake
 // is done, which is where the two-sided step-down does its work.
 //
+// Teardown comes here too, for a reason of its own: nothing in it is
+// retried, so rate control cannot repair it. A DISC goes once and each DISC
+// heard is answered once, and a DISC the far end cannot decode leaves that end
+// connected. The rung a station holds when its host hangs up says nothing
+// about the way back: a station that has only received moves its own rung
+// only when frames it already holds are repeated (§30.9.4), so it may still be
+// at the ceiling it was configured with, and the cap acknowledgements get
+// (AckRungCapper) would read the DISC being answered, which came at its
+// sender's rung. Between two adapting stations this rung is the one the
+// session has already carried both ways, because the handshake went here.
+// disconnect has the measurement.
+//
+// A ladder already below this rung stays where it is, for a teardown as for a
+// call: the session went there on rate control's own evidence.
+//
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
 func (s *Session) atTheCallingRung(fn func() error) error {
@@ -1134,15 +1153,37 @@ func (s *Session) disconnect(ctx context.Context) error {
 	}
 	peer := s.Peer()
 	s.mu.Lock()
-	closing := s.sessID
+	closing, hops := s.sessID, len(s.path.Hops)
 	s.mu.Unlock()
 	s.setState(StateDisconnecting, peer)
-	// Best effort: ask, wait briefly, then drop the session regardless. A link
-	// that cannot be torn down cleanly must still be torn down, or the station
-	// is stuck forever.
-	_ = s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil)
+	// Best effort: ask, wait, then drop the session regardless. A link that
+	// cannot be torn down cleanly must still be torn down, or the station is
+	// stuck forever.
+	//
+	// Every frame of a teardown goes at the calling rung, or lower where the
+	// session already is — this DISC, either end's DISCACK and the closing
+	// identification (see atTheCallingRung). Measured on the air, twelve
+	// 2000-byte transfers between two stations configured at QAM64-3/4
+	// (2026-10-07 to 2026-11-02): in the ten whose DISC was decoded, the
+	// answering station's DISCACK went at its untouched QAM64-3/4 ceiling and
+	// none was decoded, the header heard and the payload lost, though in two
+	// of them the DISC had come three and four rungs lower. Its CONNACK, at
+	// the calling rung, was decoded in all twelve. In one of the other two our
+	// DISC, at QAM64-3/4, arrived as a header alone, and the far end stayed
+	// connected for 64 s until its own host gave up.
+	_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil) })
 	reason := wire.ReasonNormal
-	deadline := time.Now().Add(2 * time.Second)
+	// As long as a one-frame group's reply is waited for (sendChunks), route
+	// and all: AckTimeout is defined to cover one frame and two turnarounds,
+	// and a DISCACK is exactly that. It was a fixed 2 s, whatever the route,
+	// and barely more than the reply takes. Measured over those transfers, the
+	// DISCACK's header had been decoded 1.25-1.77 s after our DISC's audio
+	// ended, the answering station's carrier sense having held it 401-803 ms
+	// ahead of a 500 ms TX delay. At the calling rung a 24-byte frame lasts
+	// 152 ms longer than at QAM64-3/4, which still fits, but one 200 ms
+	// lengthening of the far station's TX delay does not. The wait ends on the
+	// DISCACK, so the longer bound is paid only when it is lost.
+	deadline := time.Now().Add(s.cfg.AckTimeout * time.Duration(1+hops))
 	for {
 		f, err := s.awaitAny(ctx, time.Until(deadline), wire.TypeDiscAck, wire.TypeDisc)
 		if err != nil || f.Type == wire.TypeDiscAck {
@@ -1164,11 +1205,13 @@ func (s *Session) disconnect(ctx context.Context) error {
 		// in dispatch, which would close the session a second time on top
 		// of the close below: a second event for the host, and the
 		// closed session's identifier overwritten with 0.
-		_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+		_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil) })
 		reason = f.Reason
 		break
 	}
-	_ = s.identify(ctx) // identify at the end of the exchange
+	// Identify at the end of the exchange, where the far end can decode it
+	// (§30.7): an identification it cannot demodulate identifies nobody.
+	_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
 	s.finishSession(peer, reason)
 	return nil
 }
@@ -2425,7 +2468,11 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.mu.Unlock()
 		switch {
 		case connected && f.Session == ours:
-			_ = s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			// At the calling rung, as every frame of a teardown goes (see
+			// disconnect): a station that has only received may still be at
+			// its ceiling, and the DISC it answers says nothing about the way
+			// back.
+			_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil) })
 			s.finishSession(s.Peer(), f.Reason)
 		case last != 0 && f.Session == last:
 			// A teardown for the session we just closed: our acknowledgement
@@ -2433,9 +2480,14 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// the way to its own timeout. Along that session's route, or a
 			// peer that hears us only through its relay never gets it, and
 			// citing session 0 (§30.10.1): whatever session is current now
-			// is not the one being answered.
+			// is not the one being answered. At the calling rung, as the
+			// first answer went, borrowed as answerCall borrows it for a
+			// repeated call so that a session now under way keeps its rung.
+			// The rung held now is whatever the closed session left behind or
+			// the next one has reached since, and neither says anything about
+			// the way back to this peer.
 			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
-				_ = s.tx.Send(ctx, raw)
+				_ = s.atTheCallingRung(func() error { return s.tx.Send(ctx, raw) })
 			}
 		}
 	}
