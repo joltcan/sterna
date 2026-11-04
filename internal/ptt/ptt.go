@@ -98,6 +98,11 @@ type Guarded struct {
 	keyed  bool
 	cancel chan struct{}
 	onTrip func()
+	// after starts the guard's timer. It is time.After except in a test,
+	// which needs to know the timer has fired and committed to tripping
+	// before it lets Unkey run: that interleaving is the one the trip
+	// suppression exists for, and a sleep cannot be relied on to produce it.
+	after func(time.Duration) <-chan time.Time
 	// lost latches when a release has definitively failed.
 	//
 	// Measured on a Digirig on 2026-08-04, not imagined: RF from the station's
@@ -129,7 +134,7 @@ func (g *Guarded) Lost() bool {
 // NewGuarded wraps k so that PTT is force-released after timeout. onTrip, if
 // non-nil, is called from a separate goroutine when the guard fires.
 func NewGuarded(k Keyer, timeout time.Duration, onTrip func()) *Guarded {
-	return &Guarded{inner: k, timeout: timeout, onTrip: onTrip}
+	return &Guarded{inner: k, timeout: timeout, onTrip: onTrip, after: time.After}
 }
 
 func (g *Guarded) Key() error {
@@ -148,10 +153,17 @@ func (g *Guarded) Key() error {
 	cancel := make(chan struct{})
 	g.cancel = cancel
 	if g.timeout > 0 {
+		// A Guarded built without NewGuarded has no timer function, and a nil
+		// call here would panic with the transmitter already keyed.
+		after := g.after
+		if after == nil {
+			after = time.After
+		}
+		fired := after(g.timeout)
 		go func() {
 			select {
 			case <-cancel:
-			case <-time.After(g.timeout):
+			case <-fired:
 				// Only report a trip if we actually released the
 				// transmitter. The timer and Unkey can reach here at the
 				// same moment: the timer commits to this branch, blocks on

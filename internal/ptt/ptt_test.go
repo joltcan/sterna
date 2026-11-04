@@ -135,6 +135,49 @@ func TestGuardedReleasesAfterTimeout(t *testing.T) {
 // finds nothing to do. Reporting that as a trip would tell an operator their
 // modem wedged when it behaved perfectly — and an alarm that cries wolf is
 // ignored when it finally matters.
+//
+// This builds that interleaving on purpose instead of hoping a race produces
+// it. The test owns the timer, so it knows the guard's goroutine has taken the
+// trip branch before Unkey's work runs under the lock.
+func TestGuardedTimerThatLosesToUnkeyIsNotATrip(t *testing.T) {
+	f := &fakeKeyer{}
+	tripped := make(chan struct{}, 1)
+	g := NewGuarded(f, time.Hour, func() { tripped <- struct{}{} })
+	fire := make(chan time.Time)
+	g.after = func(time.Duration) <-chan time.Time { return fire }
+	if err := g.Key(); err != nil {
+		t.Fatal(err)
+	}
+
+	g.mu.Lock()
+	// An unbuffered send returns only once the guard's goroutine has received
+	// it: from here on it is committed to the trip branch and will block on
+	// the mutex this test holds.
+	fire <- time.Now()
+	// What Unkey does, while the timer waits for the lock.
+	close(g.cancel)
+	g.cancel = nil
+	if err := g.releaseLocked(); err != nil {
+		g.mu.Unlock()
+		t.Fatal(err)
+	}
+	g.mu.Unlock()
+
+	// The goroutine now takes the lock, finds the transmitter already
+	// released and must do nothing. A regression trips at once and releases a
+	// second time; nothing else is running to delay it.
+	select {
+	case <-tripped:
+		t.Fatal("the guard reported a trip for a transmitter Unkey had already released")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, unkeys := f.counts(); unkeys != 1 {
+		t.Fatalf("transmitter released %d times, want 1", unkeys)
+	}
+}
+
+// The same race left to the scheduler, as a smoke test: whichever side wins,
+// the transmitter is released once and a trip is reported at most once.
 func TestGuardedDoesNotTripSpuriously(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		f := &fakeKeyer{}
