@@ -2508,14 +2508,22 @@ is abandoned: the station remains unconnected and answers later
 CONNECTs afresh.
 
 Two degenerate CONNECTs that rule 5 would once have "accepted" into a session
-that cannot work are refused before rule 5 is reached. A CONNECT whose Session
-field is 0 is refused with a CONNACK bearing `ReasonProtocolError` — a zero
-identifier could never match a session frame (§30.3 accepts them only for a
-live, non-zero identifier). A CONNECT with no source callsign is dropped
-silently: its CONNACK would be addressed to nobody and no conforming caller
-accepts one (§30.3), and there is no station to refuse to. No conforming v1
-station emits either frame; an independent implementation MUST reject both the
-same way (Appendix B, Q25).
+that cannot work are refused instead. A CONNECT with no source callsign is
+dropped silently, ahead of everything else in this section, the route rules
+included: its CONNACK would be addressed to nobody and no conforming caller
+accepts one (§30.3), and there is no station to refuse to. A CONNECT whose
+Session field is 0 is refused with a CONNACK bearing `ReasonProtocolError` — a
+zero identifier could never match a session frame (§30.3 accepts them only for
+a live, non-zero identifier). No conforming v1 station emits either frame; an
+independent implementation MUST reject both the same way (Appendix B, Q25).
+
+The Session-0 refusal and the refusal of a CONNECT bearing a critical extension
+this station does not implement (`ReasonUnsupportedCritical`, §10.10.2) come
+after rule 4 and before rule 5, in that order. They are reached only by a call
+the station would otherwise accept — including the call that wins a crossed
+call, and a restarted peer's — so a station that is closing a session, busy or
+not listening answers either CONNECT with `busy` or `not accepting` instead,
+and a re-answer under rule 1 does not reach them.
 
 A refusing CONNACK is an ordinary transmission (carrier sense
 applies, §30.6); an accepting or re-answering CONNACK is an immediate
@@ -2551,17 +2559,24 @@ station whose operator has since disabled listening refuses with
 Version 1 answering stations transmit exactly these reasons in
 CONNACK:
 
-| Reason           | Value | Meaning                                         |
-|------------------|-------|-------------------------------------------------|
-| normal           | 0x00  | call accepted; session open                     |
-| busy             | 0x01  | in or closing a session, or making a call       |
-| not accepting    | 0x04  | listening disabled; try later or not at all     |
+| Reason               | Value | Meaning                                         |
+|----------------------|-------|-------------------------------------------------|
+| normal               | 0x00  | call accepted; session open                     |
+| busy                 | 0x01  | in or closing a session, or making a call       |
+| unsupported critical | 0x03  | the CONNECT bears a critical extension this station does not implement (§10.10.2) |
+| not accepting        | 0x04  | listening disabled; try later or not at all     |
+| protocol error       | 0x08  | the CONNECT's route cannot be decoded, or its Session is 0 (§30.4.3) |
+
+Where in the decision procedure each is chosen is §30.4.3's: normal at rules 1
+and 5, busy at the teardown rule and rule 3, not accepting at rule 4, protocol
+error for an undecodable route ahead of the numbered rules and for Session 0
+after rule 4, and unsupported critical after that.
 
 The remaining reason codes defined by chapter 10 (§10.11)
-(unsupported version, unsupported critical capability, authentication
-codes, retry later, protocol error, idle timeout) are reserved for
-their stated purposes; a v1 caller MUST treat **any** non-zero reason
-as a final refusal, including codes it does not recognise.
+(unsupported version, authentication codes, retry later, idle timeout)
+are reserved for their stated purposes; a v1 caller MUST treat **any**
+non-zero reason as a final refusal, including codes it does not
+recognise.
 
 ---
 
