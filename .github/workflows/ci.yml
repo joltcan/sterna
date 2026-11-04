@@ -4,7 +4,8 @@ name: CI
 # few and this matrix is expensive (macOS bills 10x, Windows 2x). Run
 # `make check` and golangci-lint locally instead; dispatch this by hand
 # before a release or when a platform-specific change needs proving.
-# Restore the push/pull_request triggers when the project goes public.
+# Restore the push/pull_request triggers when the project goes public;
+# docs/RELEASING.md has the exact block and the rest of that checklist.
 on:
   workflow_dispatch:
 
@@ -52,7 +53,7 @@ jobs:
         run: go test -race -timeout 30m ./...
 
   crossbuild:
-    name: Cross-build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm }}
+    name: Cross-build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -62,12 +63,14 @@ jobs:
           - { goos: linux, goarch: arm64 }          # Raspberry Pi 3/4/5, 64-bit
           - { goos: linux, goarch: arm, goarm: '7' } # 32-bit Pi images, Zero 2 W
           - { goos: windows, goarch: amd64 }
-          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: arm64 }          # compile check only; see below
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # The newest Go, as release.yml uses: a binary left behind here should
+          # be what a release would build, not what go.mod's floor resolves to.
+          go-version: '1.x'
           check-latest: true
 
       # The job above builds natively on three runners, which is the better test
@@ -79,6 +82,12 @@ jobs:
       # dependency-free binary is what makes deploying to a Pi one command. If
       # this ever fails, something pulled in cgo and that is a decision to make
       # deliberately rather than discover here.
+      #
+      # darwin is the exception to the rule above, and here it only proves that
+      # the cgo-less fallback (sox) still compiles. The macOS release binaries
+      # are built natively with CoreAudio by release.yml, and the macOS leg of
+      # the job above builds that code, so no artifact is kept for this leg: a
+      # downloadable macOS binary that cannot hear an AIOC would be a trap.
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
@@ -95,8 +104,12 @@ jobs:
 
       # Short retention on purpose: these are a convenience for carrying a fresh
       # build to the radio, not an archive. Tagged releases are the durable ones.
+      #
+      # armv7, not arm7: one character should not be all that separates a 32-bit
+      # download from a 64-bit one (see the Makefile).
       - uses: actions/upload-artifact@v7
+        if: matrix.goos != 'darwin'
         with:
-          name: sterna-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm }}
+          name: sterna-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
           path: dist/
           retention-days: 14
