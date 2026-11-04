@@ -77,9 +77,6 @@ func (f *fakeRigctld) reply(cmd string) string {
 	switch {
 	case cmd == "f":
 		return strconv.FormatInt(f.freq, 10) + "\n"
-	case strings.HasPrefix(cmd, "F "):
-		f.freq, _ = strconv.ParseInt(fields[1], 10, 64)
-		return "RPRT 0\n"
 	case cmd == "m":
 		return string(f.mode) + "\n" + strconv.Itoa(f.passband) + "\n"
 	case strings.HasPrefix(cmd, "M "):
@@ -116,12 +113,6 @@ func TestFrequencyAndMode(t *testing.T) {
 	hz, err := c.Frequency()
 	if err != nil || hz != 145012500 {
 		t.Fatalf("Frequency() = %d, %v; want 145012500", hz, err)
-	}
-	if err := c.SetFrequency(144800000); err != nil {
-		t.Fatal(err)
-	}
-	if hz, _ := c.Frequency(); hz != 144800000 {
-		t.Fatalf("frequency did not change, got %d", hz)
 	}
 
 	mode, passband, err := c.Mode()
@@ -181,7 +172,7 @@ func TestHamlibErrorsSurface(t *testing.T) {
 	f.mu.Lock()
 	f.failNext = true
 	f.mu.Unlock()
-	if err := c.SetFrequency(144800000); err == nil {
+	if err := c.SetMode(ModeFM, 0); err == nil {
 		t.Fatal("expected a hamlib error to surface")
 	}
 }

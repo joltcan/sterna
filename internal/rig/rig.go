@@ -32,8 +32,6 @@ type Mode string
 const (
 	ModeFM  Mode = "FM"
 	ModeUSB Mode = "USB"
-	ModeLSB Mode = "LSB"
-	ModePKT Mode = "PKTFM" // FM via the data port on many radios
 )
 
 // Controller is a connection to rigctld.
@@ -149,12 +147,6 @@ func (c *Controller) Frequency() (int64, error) {
 	return hz, nil
 }
 
-// SetFrequency tunes the radio.
-func (c *Controller) SetFrequency(hz int64) error {
-	_, err := c.exchange(fmt.Sprintf("F %d", hz), 0)
-	return err
-}
-
 // Mode reports the operating mode and its passband in Hz. A passband of zero
 // means the radio did not report one.
 func (c *Controller) Mode() (Mode, int, error) {
@@ -247,9 +239,6 @@ func (c *Controller) Close() error {
 
 // String describes the connection for logs and status output.
 func (c *Controller) String() string { return "rigctld " + c.addr }
-
-// Addr reports the rigctld address in use.
-func (c *Controller) Addr() string { return c.addr }
 
 // Readiness is the result of a pre-flight check against the radio.
 type Readiness struct {
