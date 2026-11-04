@@ -146,10 +146,13 @@ type Server struct {
 	lastBuf  int
 	// bandwidth is the token reported in CONNECTED. VARA *HF* names bandwidths
 	// numerically (500/2300/2750); VARA *FM* names them NARROW and WIDE. This
-	// is an FM modem, so it must use the words: BPQ32 maps the token onto
-	// Winlink CMS mode numbers, and reporting "2300" from an FM station
-	// mis-classifies it upstream. A node filed under the wrong mode is worse
-	// off than one that is not listed at all.
+	// is an FM modem, so it must use the words: BPQ32 reads the token, and is
+	// understood to map it onto Winlink CMS mode numbers, so reporting "2300"
+	// from an FM station risks mis-classifying it upstream. What BPQ32 and the
+	// CMS actually record a sterna session as has not been verified, and a
+	// gateway recorded as VARA FM would be advertised as a mode it is not;
+	// docs/TNC.md ("What a gateway reports upstream") says what has to be
+	// checked before a gateway relies on this.
 	//
 	// It is fixed at construction from Config.Bandwidth and a client cannot
 	// move it. It used to be whatever the last BWnnnn command asked for, which

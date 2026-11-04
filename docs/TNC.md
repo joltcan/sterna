@@ -1,12 +1,18 @@
 # The host interface
 
-sterna is driven over TCP by the same plain-text dialect existing soundcard
-modems use, so Winlink Express, Pat, BPQ32 and VarAC can drive it without
-modification. Two sockets: **commands on 8300**, **session data on 8301**.
+sterna is driven over TCP by the plain-text dialect existing soundcard modems
+use, the one Winlink Express, Pat, BPQ32 and VarAC speak to them, so that those
+clients can drive it without modification. **Pat has been run end to end**: a
+Winlink message with an attachment, Pat to Pat over two radios, delivered
+byte-exact. **Winlink Express, BPQ32 and VarAC speak the same dialect and have
+not yet been tested against sterna**; reports are welcome. Two sockets:
+**commands on 8300**, **session data on 8301**.
 
 This is a compatibility interface, not a disguise. sterna never claims to be
-another mode — see [VERSION](#version) — and a node running it must not be
-advertised as one.
+another mode — see `VERSION` under [Commands](#commands) — and a node running it
+must not be advertised as one. What a gateway's sessions are recorded as
+upstream is not yet known: see
+[what a gateway reports upstream](#what-a-gateway-reports-upstream).
 
 ## Conventions
 
@@ -37,9 +43,9 @@ advertised as one.
 | Command | Effect |
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. |
-| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`. Chat clients send this instead of `LISTEN`. |
-| `LISTEN ON` / `OFF` | Answer, or stop answering, incoming connections. An argument is required. |
-| `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. |
+| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included. Chat clients send this instead of `LISTEN`, and send no separate `LISTEN`, so `CHAT ON` implying `LISTEN ON` is a hard dependency: without it they would never receive a call. |
+| `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
+| `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. |
 | `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
 | `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`; any other request already in progress (a data block, a probe) finishes first, since the link layer serves host requests one at a time. |
@@ -112,7 +118,7 @@ first:
   and nothing else.
 - `HEARD <call> <last> <first> <frames>` — the callsign, how long ago its
   last frame was decoded, how long ago its first was, and how many of its
-  frames have been decoded in total. For example, `HEARD SM0XYZ 1m30s 12m0s 47`
+  frames have been decoded in total. For example, `HEARD N0PEER 1m30s 12m0s 47`
   is a station heard ninety seconds ago, first heard twelve minutes ago, with
   47 frames decoded since. Times are **ages, not timestamps**: the dialect has
   no date vocabulary, and an age is true regardless of whose clock reads it.
@@ -207,11 +213,11 @@ arrives? `PROBE <call>` asks a named station to answer it — the far station
 measures the probe frame as it decodes it and sends the measurement back.
 
 ```
-PROBE SM0XYZ
+PROBE N0PEER
 OK
-PROBE PENDING SM0XYZ
-PROBE RESULT SM0XYZ DATAPORT BPSK-1/2 11.3 GROUPDELAY ANYRADIO
-PROBE DONE SM0XYZ
+PROBE PENDING N0PEER
+PROBE RESULT N0PEER DATAPORT BPSK-1/2 11.3 GROUPDELAY ANYRADIO
+PROBE DONE N0PEER
 ```
 
 - `PROBE PENDING <call>` — the request has reached the link layer. It is sent before any probe frame, so it arrives even when the probe is then refused (for example during a session, below).
@@ -285,9 +291,17 @@ rather than quietly pretended:
 `PUBLIC`, `CWID`, `COMPRESSION`, `P2P`, `WINLINK`, `RETRIES`, `CALLINT`,
 `IGNOREKISSDCD`, `CLEANTXBUFFER`.
 
-`CHAT ON` / `CHAT OFF` is now implemented and **implies `LISTEN ON` / `OFF`** —
-a hard dependency, since clients that use it issue no separate `LISTEN` and
-would otherwise never receive a call.
+Arguments accepted and not read:
+
+- the `<mycall>` of `CONNECT` and the `<sourcecall>` of `CQFRAME`. Both go out
+  under `MYCALL`, whatever the argument names.
+- the `<bandwidth>` of `CQFRAME`, beyond being checked: the call goes out at
+  this station's own profile (see [the general call](#the-general-call)).
+
+And on the data socket, bytes written while no session is up are discarded
+rather than queued: see [the data socket](#the-data-socket).
+
+### Routes and the relay
 
 `CONNECT … VIA …` — digipeated paths — is **accepted and carried**, up to two
 hops, matching VARA FM's form. The path travels on every addressed frame of
@@ -353,6 +367,25 @@ this station (including one of its aliases), or the same relay twice is caught
 one layer deeper: the call is accepted with `OK` and then refused by the link
 layer, which reaches the client as `DISCONNECTED` with nothing transmitted.
 
+### What a gateway reports upstream
+
+`CONNECTED` ends with `NARROW` or `WIDE` because that is how VARA FM reports
+bandwidth, and BPQ32 reads that token. sterna's code is written on the
+understanding that BPQ32 maps it onto Winlink CMS mode numbers, which is why a
+number of hertz is never reported. **That understanding has not been verified
+for sterna**, and neither has what follows from it: which mode name or number
+BPQ32 and the CMS record a sterna session under, and what a gateway's channel
+listing then says. If the only FM modes a VARA-dialect port can be recorded as
+are VARA FM's, a gateway running sterna would be listed as VARA FM — the one
+place a directory sees, and exactly what the paragraph at the top of this page
+rules out.
+
+Until it has been checked — from BPQ32's source, or from the CMS record of a
+session through a test gateway — **no gateway should rely on sterna for
+Winlink traffic**, and none may be listed in a Winlink channel list under a VARA
+mode. If no honest mapping exists, the answer is to raise it with the BPQ32 and
+Winlink maintainers, not to report something else.
+
 ## Notifications
 
 Sent unsolicited on the command socket, interleaved with command replies.
@@ -362,7 +395,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `PENDING` | A call addressed to us has been decoded, **or** a general call of ours has started transmitting. Hosts pause channel scanning on this. |
 | `CANCELPENDING` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
-| `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 maps that token onto Winlink CMS mode numbers, so a number here files an FM station upstream as something it is not. |
+| `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |

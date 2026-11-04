@@ -728,8 +728,9 @@ func TestConnectViaIsCarriedRatherThanFlattened(t *testing.T) {
 }
 
 // VARA FM names bandwidths NARROW and WIDE where VARA HF uses a number of
-// hertz. BPQ32 maps that token onto Winlink CMS mode numbers, so an FM station
-// reporting "2300" is filed upstream as something it is not.
+// hertz. BPQ32 reads that token, and an FM station reporting "2300" risks
+// being filed upstream as something it is not (what it is filed as is
+// unverified: docs/TNC.md, "What a gateway reports upstream").
 func TestBandwidthIsReportedInFMVocabulary(t *testing.T) {
 	if got := fmBandwidth(2300); got != bwNarrow {
 		t.Errorf("2300 Hz mapped to %q, want %q", got, bwNarrow)
