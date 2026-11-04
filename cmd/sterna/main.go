@@ -98,7 +98,11 @@ func usage() string {
 // because a 64-bit ARM machine runs a 32-bit binary without complaint — it is
 // simply a third slower — so "which build is this?" has to be answerable
 // without deducing it from a benchmark.
-func cmdVersion(_ []string) error {
+func cmdVersion(args []string) error {
+	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	fmt.Printf("sterna %s %s/%s%s\n", version, runtime.GOOS, runtime.GOARCH, buildStamp())
 	for _, note := range bench.BuildNotes() {
 		fmt.Printf("note: %s\n", note)
@@ -645,7 +649,7 @@ func cmdRun(args []string) error {
 	probeCall := fs.String("probe", "",
 		"probe one station at startup and print what it heard: a measurement of this "+
 			"station's own transmit path, which no receiver here can make of itself")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	// The host interface authenticates nothing — by design, because the
@@ -1340,7 +1344,7 @@ func deviceVolume(name, kind string) string {
 
 func cmdDevices(args []string) error {
 	fs := flag.NewFlagSet("devices", flag.ExitOnError)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if capture, playback, ok := audio.ListDevices(); ok {
@@ -1404,7 +1408,7 @@ func cmdTX(args []string) error {
 	text := fs.String("text", "sterna test frame", "text to send in each frame")
 	count := fs.Int("count", 5, "number of frames to send")
 	interval := fs.Duration("interval", 2*time.Second, "gap between frames")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	call, err := stationCall(*mycall)
@@ -1466,7 +1470,7 @@ func cmdRX(args []string) error {
 	fs := flag.NewFlagSet("rx", flag.ExitOnError)
 	var rf radioFlags
 	rf.register(fs)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	logger := rf.logger()
@@ -1546,7 +1550,7 @@ func cmdPTTTest(args []string) error {
 			", the -max-transmit default")
 	cycles := fs.Int("cycles", 1, "repeat this many times; the way to reproduce an interface that wedges after a while")
 	gap := fs.Duration("gap", 2*time.Second, "idle time between cycles when -cycles is more than one")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *spec == "" {
@@ -1657,7 +1661,7 @@ func cmdRig(args []string) error {
 	fs := flag.NewFlagSet("rig", flag.ExitOnError)
 	addr := fs.String("rig", rig.DefaultAddr, "rigctld address")
 	setMode := fs.String("set-mode", "", "switch the radio to this mode first, e.g. FM")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	ctl, err := rig.Dial(*addr)
@@ -1800,7 +1804,7 @@ func cmdBench(args []string) error {
 		"with -waveform ofdm, the carrier profile to measure: "+
 			strings.Join(ofdm.ProfileNames(), ", ")+
 			" (default: narrow, the profile a station runs unless told otherwise)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	modems, err := benchModems(*waveform, *mode, *profile)
@@ -1891,7 +1895,7 @@ func cmdBench(args []string) error {
 func cmdSelftest(args []string) error {
 	fs := flag.NewFlagSet("selftest", flag.ExitOnError)
 	out := fs.String("wav", "", "also write the modulated audio to this WAV file")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	m := fsk.New()

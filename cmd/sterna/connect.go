@@ -48,7 +48,7 @@ func cmdConnect(args []string) error {
 			"Ignored when listening: a station waiting for a call waits until "+
 			"you stop it")
 	verbose := fs.Bool("v", false, "show PTT, busy and buffer notifications as they arrive")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*mycall) == "" {

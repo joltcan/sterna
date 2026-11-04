@@ -39,7 +39,7 @@ func cmdEval(args []string) error {
 	dir := fs.String("dir", "eval", "where baselines and results live")
 	seeds := fs.Int("seeds", 5, "runs per point; the median is compared, so seed noise does not trip the ratchet")
 	profile := fs.String("profile", defaultOFDMProfile.Name(), "carrier profile to measure")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 

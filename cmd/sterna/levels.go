@@ -79,7 +79,7 @@ func cmdLevels(args []string) error {
 		"show the converter peak, the noise floor and the crest factor as well, and "+
 			"report hum (a mains or a generator's comb) every 10 s while it is heard. Useful when something is "+
 			"wrong and the verdict alone does not explain it")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
