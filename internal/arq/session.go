@@ -336,6 +336,10 @@ type Session struct {
 	leadFor  map[string]time.Duration
 	lead     leadEvidence
 	lastIDAt time.Time
+	// txSinceID says something has gone on the air since this station last
+	// identified; see identifyIfOwed. Set by every way out (send, sendGroup,
+	// sendGroupAt, transmitBuilt) and cleared by markIdentified.
+	txSinceID bool
 	// lastHeard is when a frame from the far end last arrived. A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
@@ -597,10 +601,12 @@ func (s *Session) Run(ctx context.Context) error {
 				// refuse the transmission, leaving the far end waiting on a
 				// station that has actually gone. At the calling rung, as every
 				// frame of a teardown goes (see disconnect): nothing will
-				// repeat this one.
-				bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				// repeat this one. With the identification ahead of it in the
+				// same transmission, because this is the end of the
+				// communication and nothing else will be sent to identify it.
+				bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
 				_ = s.atTheCallingRung(func() error {
-					return s.sendFrame(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil)
+					return s.sendIdentified(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil, false)
 				})
 				cancel()
 			}
@@ -616,7 +622,7 @@ func (s *Session) Run(ctx context.Context) error {
 			req.reply <- s.handleRequest(ctx, req)
 
 		case <-idTicker.C:
-			s.dropIfPeerHasGone()
+			s.dropIfPeerHasGone(ctx)
 			s.maybeIdentify(ctx)
 		}
 	}
@@ -1182,6 +1188,7 @@ func (s *Session) disconnect(ctx context.Context) error {
 	// connected for 64 s until its own host gave up.
 	_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil) })
 	reason := wire.ReasonNormal
+	identified := false
 	// As long as a one-frame group's reply is waited for (sendChunks), route
 	// and all: AckTimeout is defined to cover one frame and two turnarounds,
 	// and a DISCACK is exactly that. It was a fixed 2 s, whatever the route,
@@ -1214,13 +1221,21 @@ func (s *Session) disconnect(ctx context.Context) error {
 		// in dispatch, which would close the session a second time on top
 		// of the close below: a second event for the host, and the
 		// closed session's identifier overwritten with 0.
-		_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil) })
+		//
+		// Identified, as every DISCACK answering this session's DISC is (see
+		// dispatch), and that identification ends the exchange: a second,
+		// keyed after it, would only meet the peer's own.
+		identified = s.atTheCallingRung(func() error {
+			return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
+		}) == nil
 		reason = f.Reason
 		break
 	}
 	// Identify at the end of the exchange, where the far end can decode it
 	// (§30.7): an identification it cannot demodulate identifies nobody.
-	_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+	if !identified {
+		_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+	}
 	s.finishSession(peer, reason)
 	return nil
 }
@@ -1375,6 +1390,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 		// beaconed identification into a dead link for two hours. The only
 		// honest state after a failed send is down.
 		if s.State() == StateConnected {
+			s.identifyIfOwed(ctx)
 			s.finishSession(peer, wire.ReasonProtocolError)
 		}
 		return err
@@ -1654,6 +1670,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				"nor at the calling rung",
 				"from", first+uint16(idx[0]), "mode", s.txMode(), //nolint:gosec // bounded above
 				"unacknowledged_bytes", s.Outbound())
+			s.identifyIfOwed(ctx)
 			s.finishSession(s.Peer(), wire.ReasonProtocolError)
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
 		}
@@ -1965,7 +1982,11 @@ func (s *Session) oneKeyupFitsAt(frames [][]byte, modes []string) bool {
 // any to honour.
 func (s *Session) sendGroupAt(ctx context.Context, frames [][]byte, modes []string) error {
 	if rb, ok := s.tx.(RungBatcher); ok && modes != nil {
-		return rb.SendBatchAt(ctx, frames, modes)
+		if err := rb.SendBatchAt(ctx, frames, modes); err != nil {
+			return err
+		}
+		s.noteTransmitted()
+		return nil
 	}
 	return s.sendGroup(ctx, frames)
 }
@@ -1974,10 +1995,14 @@ func (s *Session) sendGroupAt(ctx context.Context, frames [][]byte, modes []stri
 // transceiver can do that, and one at a time where it cannot.
 func (s *Session) sendGroup(ctx context.Context, frames [][]byte) error {
 	if b, ok := s.tx.(BatchTransceiver); ok {
-		return b.SendBatch(ctx, frames)
+		if err := b.SendBatch(ctx, frames); err != nil {
+			return err
+		}
+		s.noteTransmitted()
+		return nil
 	}
 	for _, raw := range frames {
-		if err := s.tx.Send(ctx, raw); err != nil {
+		if err := s.send(ctx, raw); err != nil {
 			return err
 		}
 	}
@@ -2646,7 +2671,16 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// disconnect): a station that has only received may still be at
 			// its ceiling, and the DISC it answers says nothing about the way
 			// back.
-			_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil) })
+			//
+			// With the identification ahead of it, in the same transmission:
+			// this is the answering station's last transmission of the
+			// communication, and it used to end on a DISCACK and no ID. First,
+			// not after, and in one keyup: the disconnecting station keys its
+			// own closing identification as soon as the DISCACK decodes, and
+			// an ID keyed after the DISCACK would land on it.
+			_ = s.atTheCallingRung(func() error {
+				return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
+			})
 			s.finishSession(s.Peer(), f.Reason)
 		case last != 0 && f.Session == last:
 			// A teardown for the session we just closed: our acknowledgement
@@ -2661,7 +2695,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// the next one has reached since, and neither says anything about
 			// the way back to this peer.
 			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
-				_ = s.atTheCallingRung(func() error { return s.tx.Send(ctx, raw) })
+				_ = s.atTheCallingRung(func() error { return s.send(ctx, raw) })
 			}
 		}
 	}
@@ -2693,7 +2727,7 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 	if err != nil {
 		return err
 	}
-	return s.atTheCallingRung(func() error { return s.tx.Send(ctx, raw) })
+	return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
@@ -2701,7 +2735,7 @@ func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason
 	if err != nil {
 		return err
 	}
-	if err := s.tx.Send(ctx, raw); err != nil {
+	if err := s.send(ctx, raw); err != nil {
 		return err
 	}
 	if t == wire.TypeID {
@@ -2758,21 +2792,21 @@ func (s *Session) sendWithID(ctx context.Context, id, raw []byte, idAfter bool) 
 		return nil
 	}
 	if idAfter {
-		if err := s.tx.Send(ctx, raw); err != nil {
+		if err := s.send(ctx, raw); err != nil {
 			return err
 		}
-		if err := s.tx.Send(ctx, id); err != nil {
+		if err := s.send(ctx, id); err != nil {
 			s.log.Warn("could not transmit the identification owed after this frame", "err", err)
 			return nil
 		}
 		s.markIdentified()
 		return nil
 	}
-	if err := s.tx.Send(ctx, id); err != nil {
+	if err := s.send(ctx, id); err != nil {
 		return err
 	}
 	s.markIdentified()
-	return s.tx.Send(ctx, raw)
+	return s.send(ctx, raw)
 }
 
 // oneKeyupFits reports whether these frames can go out as one transmission:
@@ -2810,7 +2844,29 @@ func (s *Session) budgetRoom(frames [][]byte) int {
 func (s *Session) markIdentified() {
 	s.mu.Lock()
 	s.lastIDAt = time.Now()
+	s.txSinceID = false
 	s.mu.Unlock()
+}
+
+// noteTransmitted records that something has gone on the air. A transmission
+// that carried an identification is marked identified after it, which clears
+// this again.
+func (s *Session) noteTransmitted() {
+	s.mu.Lock()
+	s.txSinceID = true
+	s.mu.Unlock()
+}
+
+// send is tx.Send for every frame this station transmits. With sendGroup,
+// sendGroupAt and transmitBuilt it is the only way to the air, which is what
+// lets identifyIfOwed know whether anything has gone out since the last
+// identification.
+func (s *Session) send(ctx context.Context, raw []byte) error {
+	if err := s.tx.Send(ctx, raw); err != nil {
+		return err
+	}
+	s.noteTransmitted()
+	return nil
 }
 
 // frameBytes encodes a frame from this station, stamped with the current
@@ -3020,7 +3076,7 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	if s.idLapsed() {
 		return s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
 	}
-	return s.tx.Send(ctx, raw)
+	return s.send(ctx, raw)
 }
 
 // identify transmits the station's callsign in clear text.
@@ -3075,8 +3131,10 @@ func (s *Session) peerGoneAfter() time.Duration {
 	return 3 * every
 }
 
-// dropIfPeerHasGone tears down a session whose far end has stopped existing.
-func (s *Session) dropIfPeerHasGone() {
+// dropIfPeerHasGone tears down a session whose far end has stopped existing,
+// identifying first if anything has gone out since the last identification
+// (see identifyIfOwed).
+func (s *Session) dropIfPeerHasGone(ctx context.Context) {
 	s.mu.Lock()
 	state, peer, last := s.state, s.peer, s.lastHeard
 	s.mu.Unlock()
@@ -3087,7 +3145,41 @@ func (s *Session) dropIfPeerHasGone() {
 		s.log.Warn("no frame from the peer for three identification intervals; "+
 			"treating the session as gone", "peer", peer,
 			"silent_for", silence.Round(time.Second), "limit", s.peerGoneAfter())
+		s.identifyIfOwed(ctx)
 		s.finishSession(peer, wire.ReasonProtocolError)
+	}
+}
+
+// farewellWait bounds a transmission made as a session ends with nobody to
+// cooperate: the shutdown DISC, and the identification of a session dropped
+// without a teardown. The context it would otherwise use may already be
+// cancelled, which refuses the transmission, and nothing waits for either.
+const farewellWait = 5 * time.Second
+
+// identifyIfOwed identifies once, at the calling rung, as a session ends
+// without a teardown — a link failure, a send that failed, a peer that has
+// gone — when anything has gone on the air since this station last
+// identified.
+//
+// An orderly teardown ends with an identification from each end (disconnect,
+// and the DISCACK in dispatch). These ended on whatever the station had sent
+// last, and after a link failure that is a DATA frame, which names nobody: the
+// last transmission of the communication identified nothing. Best effort, as
+// the shutdown DISC is: the link is gone and nothing will answer, so a failure
+// is logged and the session closes regardless. Nothing is sent when nothing
+// has gone out since the last identification, so a station that has said
+// nothing since identifying on its timer stays silent.
+func (s *Session) identifyIfOwed(ctx context.Context) {
+	s.mu.Lock()
+	owed := s.txSinceID
+	s.mu.Unlock()
+	if !owed {
+		return
+	}
+	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
+	defer cancel()
+	if err := s.atTheCallingRung(func() error { return s.identify(bye) }); err != nil {
+		s.log.Info("could not identify as the session ended", "err", err)
 	}
 }
 

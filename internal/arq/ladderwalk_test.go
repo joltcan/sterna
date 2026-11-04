@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/wire"
 )
 
 // A group that draws no reply steps down one rung per attempt, so the retry
@@ -21,7 +23,10 @@ import (
 //
 // deafPeer is the cleanest statement of the conditions: a station whose frames
 // go out and whose peer never answers, recording the mode of every
-// transmission.
+// transmission but the identifications. What is counted here is the walk of
+// the data attempts, and a station identifies on its own schedule: ahead of a
+// group once the interval has lapsed, and once more when the link is declared
+// lost.
 type deafPeer struct {
 	mu    sync.Mutex
 	modes []string
@@ -34,9 +39,11 @@ func newDeafPeer(rungs []string) *deafPeer {
 	return &deafPeer{rung: len(rungs) - 1, rungs: rungs, in: make(chan []byte)}
 }
 
-func (d *deafPeer) Send(_ context.Context, _ []byte) error {
+func (d *deafPeer) Send(_ context.Context, raw []byte) error {
 	d.mu.Lock()
-	d.modes = append(d.modes, d.rungs[d.rung])
+	if f, err := wire.Decode(raw); err != nil || f.Type != wire.TypeID {
+		d.modes = append(d.modes, d.rungs[d.rung])
+	}
 	d.mu.Unlock()
 	return nil // transmitted, and nobody ever answers
 }

@@ -37,10 +37,12 @@ func (a *ackRecorder) recorded() []recordedSend {
 var teardownLadder = []string{"BPSK-1/2", "QPSK-1/2", "QPSK-3/4", "QAM16-1/2", "QAM16-3/4"}
 
 // Every frame of a teardown goes at the calling rung: the DISC, the DISCACK
-// answering it whichever way it arrives, and the identification that closes
-// the exchange. Like a call, a teardown has nothing after it for rate control
-// to learn from, and the station answering a DISC has often only received, so
-// its own rung may still be the ceiling it was configured with.
+// answering it whichever way it arrives, and the identifications that end the
+// exchange at both ends — the disconnecting station's after its wait, the
+// answering station's ahead of its DISCACK, and the shutdown's ahead of its
+// DISC. Like a call, a teardown has nothing after it for rate control to learn
+// from, and the station answering a DISC has often only received, so its own
+// rung may still be the ceiling it was configured with.
 //
 // Measured on the air: twelve 2000-byte transfers between two stations
 // configured at QAM64-3/4. In the ten whose DISC was decoded, the answering
@@ -62,7 +64,7 @@ func TestEveryTeardownFrameGoesOutAtTheCallingRung(t *testing.T) {
 	}{
 		{"answering the peer's DISC", nil,
 			func(ctx context.Context, s *Session) { s.dispatch(ctx, disc()) },
-			[]wire.Type{wire.TypeDiscAck}, false},
+			[]wire.Type{wire.TypeID, wire.TypeDiscAck}, false},
 		{"answering a repeated DISC for the session just closed", nil,
 			func(ctx context.Context, s *Session) {
 				s.finishSession("N0CALL", wire.ReasonNormal)
@@ -76,14 +78,14 @@ func TestEveryTeardownFrameGoesOutAtTheCallingRung(t *testing.T) {
 		{"disconnecting, the peer's DISC crossing ours",
 			[]*wire.Frame{disc()},
 			func(ctx context.Context, s *Session) { _ = s.disconnect(ctx) },
-			[]wire.Type{wire.TypeDisc, wire.TypeDiscAck, wire.TypeID}, false},
+			[]wire.Type{wire.TypeDisc, wire.TypeID, wire.TypeDiscAck}, false},
 		{"shutting down while connected", nil,
 			func(ctx context.Context, s *Session) {
 				done, cancel := context.WithCancel(ctx)
 				cancel()
 				_ = s.Run(done)
 			},
-			[]wire.Type{wire.TypeDisc}, true},
+			[]wire.Type{wire.TypeID, wire.TypeDisc}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tx := &hearingRecorder{
@@ -253,7 +255,7 @@ func TestATeardownKeepsAPinnedMode(t *testing.T) {
 	t.Run("answering a DISC", func(t *testing.T) {
 		s, tx := newPinned(t)
 		s.dispatch(context.Background(), &wire.Frame{Type: wire.TypeDisc, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
-		check(t, tx, []wire.Type{wire.TypeDiscAck})
+		check(t, tx, []wire.Type{wire.TypeID, wire.TypeDiscAck})
 	})
 	t.Run("disconnecting", func(t *testing.T) {
 		s, tx := newPinned(t)

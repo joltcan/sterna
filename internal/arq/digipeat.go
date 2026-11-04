@@ -256,7 +256,11 @@ func (s *Session) takeHeld() ([]byte, bool) {
 // sees to that.
 func (s *Session) transmitBuilt(ctx context.Context, build func(channelWait time.Duration) ([][]byte, error)) error {
 	if cw, ok := s.tx.(ChannelWaitTransceiver); ok {
-		return cw.SendBatchAfterWait(ctx, build)
+		if err := cw.SendBatchAfterWait(ctx, build); err != nil {
+			return err
+		}
+		s.noteTransmitted()
+		return nil
 	}
 	frames, err := build(0)
 	if err != nil {

@@ -217,7 +217,7 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome) erro
 		// probes has nothing else carrying its callsign. A lapsed ID shares
 		// the PING's transmission, ahead of it, as a call's does (see
 		// sendIdentified), and so goes at the probe rung with it.
-		send := func() error { return s.tx.Send(ctx, raw) }
+		send := func() error { return s.send(ctx, raw) }
 		if s.idLapsed() {
 			id, err := s.idFrame()
 			if err != nil {

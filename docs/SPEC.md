@@ -2808,30 +2808,41 @@ Identification MUST be transmitted:
   transmitting for minutes, every retransmission of a group included, and
   an identification that waits for the write to end can overrun the
   interval;
-- at the end of an orderly disconnect (§30.10.1) — when adapting, at
-  the calling rung, for the same reason.
+- at the end of every session, by both stations — when adapting, at
+  the calling rung, for the same reason. In an orderly teardown
+  (§30.10.1) the disconnecting station identifies after its wait for the
+  DISCACK, or with the DISCACK it sends a crossing DISC, and the
+  answering station identifies with its DISCACK; a station shutting down
+  identifies with its best-effort DISC. A station that drops a session
+  with no teardown — a link failure (§30.5.8), a transmission it could
+  not make, a peer it has stopped hearing (§30.8) — identifies once if
+  it has transmitted anything since it last identified; like the
+  shutdown DISC this is attempted, not waited on, since nothing will
+  answer it.
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4), and
-the data group or acknowledgement a connected station sends once the
-interval has lapsed — SHOULD share that frame's transmission and precede
-it, so the transmission ends on the frame the far station is waiting
-for.
+attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4), the
+data group or acknowledgement a connected station sends once the
+interval has lapsed, the DISCACK answering a DISC that cites the
+session, and the shutdown DISC — SHOULD share that frame's transmission
+and precede it, so the transmission ends on the frame the far station
+is waiting for.
 
 Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
 still the identification, not its placement, and the order SHOULD keep
 a carrier drop away from the awaited frame: a call and a CQ identify
 first; an answer sends the CONNACK first and identifies after it. A data
-group and an acknowledgement identify first: their far station keys as
-soon as it has what it waited for, so an identification keyed after
-them lands on its next transmission, as the identification after the
-CONNACK below did in every transfer. A routed session shares as a
-direct one does: its relays repeat each incoming transmission as one of
-their own (§10.10.4), so the identification and its frame can stay
-together at every hop. A relay that repeats frame by frame puts the
-carrier drop back, just ahead of the frame the identification travelled
-with.
+group, an acknowledgement, a DISCACK and the shutdown DISC identify
+first: the far station keys as soon as it has what it waited for — its
+reply, or after a DISCACK its own closing identification — so an
+identification keyed after them lands on its next transmission, as the
+identification after the CONNACK below did in every transfer. A routed
+session shares as a direct one does: its relays repeat each incoming
+transmission as one of their own (§10.10.4), so the identification and
+its frame can stay together at every hop. A relay that repeats frame by
+frame puts the carrier drop back, just ahead of the frame the
+identification travelled with.
 
 > **Why one transmission, ID first:** measured on the air (2026-09-25,
 > four transfers between a slow-turnaround radio and a fast one), an
