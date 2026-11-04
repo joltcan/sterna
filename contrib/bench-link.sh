@@ -61,11 +61,22 @@ a=$(ssh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
 b=$(ssh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
 [ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
 # A stale process holds the sound card and every later result is garbage.
+# Both names: the systemd service runs the binary as "sterna-ab", so a check
+# for "sterna" alone misses the very process most likely to be holding the card.
 for h in "$RX_HOST" "$TX_HOST"; do
-  ssh "$h" 'pgrep -x sterna >/dev/null' && die "$h already has sterna running"
+  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+    && die "$h already has sterna running (check for the sterna-ab service too); it holds the sound card"
 done
 
 echo "build: $a   waveform: $WAVE   mode: $MODE   frames: $COUNT"
+
+# Stop the remote receiver: SIGINT it and wait for it to exit before the ssh
+# connection goes, or its shutdown never runs and the -record WAV is never
+# written. Both names, since BIN may be the service's sterna-ab.
+stop_rx() {
+  ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done'
+  wait $RX_SSH 2>/dev/null
+}
 
 # --- start the receiver and WAIT FOR IT TO BE READY --------------------------
 ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_RX -record /tmp/bench.wav" \
@@ -83,7 +94,7 @@ for _ in $(seq 1 60); do
   fi
   echo -n .; sleep 1
 done
-[ "${READY:-}" = 1 ] || { kill $RX_SSH 2>/dev/null; die "squelch never settled; check audio levels"; }
+[ "${READY:-}" = 1 ] || { stop_rx; die "squelch never settled; check audio levels"; }
 
 # --- transmit, and wait for the SENDER to finish -----------------------------
 ssh "$TX_HOST" "$BIN tx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_TX -out $DEV_TX \
@@ -95,8 +106,7 @@ SENT=$(grep -c 'msg=sent' "$WORK/tx.log")
 # scored as lost. Then SIGINT the remote process and let it exit, or the
 # -record WAV is never written.
 sleep 8
-ssh "$RX_HOST" 'pkill -INT -x sterna; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || break; sleep 1; done'
-wait $RX_SSH 2>/dev/null
+stop_rx
 
 GOT=$(grep -c 'msg=frame ' "$WORK/rx.log")
 echo
