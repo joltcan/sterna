@@ -40,7 +40,7 @@ type serialKeyer struct {
 	h  syscall.Handle
 
 	keyOps  []uintptr // escape codes asserting the keyed state, in order
-	idleOps []uintptr // escape codes returning both lines low
+	idleOps []uintptr // escape codes returning both lines low, keying line first
 
 	dev  string
 	mode string
@@ -108,28 +108,13 @@ func configurePort(h syscall.Handle) error {
 	return nil
 }
 
-// EscapeCommFunction codes, from winbase.h.
-const (
-	setRTS = 3 // SETRTS
-	clrRTS = 4 // CLRRTS
-	setDTR = 5 // SETDTR
-	clrDTR = 6 // CLRDTR
-)
-
 func openSerial(dev, mode string) (Keyer, error) {
-	k := &serialKeyer{dev: dev, mode: mode, idleOps: []uintptr{clrRTS, clrDTR}}
-	switch mode {
-	case "rts":
-		k.keyOps = []uintptr{setRTS}
-	case "dtr":
-		k.keyOps = []uintptr{setDTR}
-	case "dtr-rts":
-		// Clear first: the "low" line must already be low before the "high"
-		// line goes up, or the radio sees a brief invalid state.
-		k.keyOps = []uintptr{clrRTS, setDTR}
-	default:
-		return nil, fmt.Errorf("ptt: serial mode must be rts, dtr or dtr-rts, got %q", mode)
+	// The sequences and why their order matters are in escape.go.
+	keyOps, idleOps, err := escapeSequences(mode)
+	if err != nil {
+		return nil, err
 	}
+	k := &serialKeyer{dev: dev, mode: mode, keyOps: keyOps, idleOps: idleOps}
 
 	h, err := openPort(dev)
 	if err != nil {
