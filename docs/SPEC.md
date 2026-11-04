@@ -2705,9 +2705,10 @@ missing above it:
   holding out of order; it is a whole number of octets, and the final
   octet's unused high bits are padded with zeros.
 
-Example: contiguous point 4; frames 5, 7, 8 held; 6 missing. SREJ
-carries Ack = 4 and a one-octet bitmap 0x02 (bit 1 set, for sequence
-6).
+Example: contiguous point 5; frames 7 and 8 held; 6 missing. SREJ
+carries Ack = 5 and a one-octet bitmap 0x01 (bit 0 set, for sequence
+6). A frame held directly above the contiguous point would already have
+advanced it, so the first bit of every SREJ is set.
 
 On receiving a SREJ the sender MUST mark received: everything at or
 before Ack, and everything covered by a **clear** bit. It MUST
@@ -3051,10 +3052,10 @@ not protocol]**
   between adjacent rungs sits at 83–93%), resetting the statistics
   with the step.
 - **Step down** on *silence* — a transmission that drew no reply at all.
-  Not on the first: a rung with a proven record (it has carried a group and
-  its measured first-try success clears 0.5) is allowed two consecutive
-  unanswered transmissions before it steps, an unproven rung only one, so a
-  single lost acknowledgement does not walk a good rung down. When it does
+  A rung with a proven record (it has carried a group and its measured
+  first-try success clears 0.5) steps on the second consecutive unanswered
+  transmission, so a single lost acknowledgement does not walk a good rung
+  down; an unproven rung steps on the first. When it does
   step, it retreats not one rung but straight to the highest rung below it
   whose measured first-try success clears 0.85 — the ladder already knows
   which rungs worked, so it need not re-walk them.
