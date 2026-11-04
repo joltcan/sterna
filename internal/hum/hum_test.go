@@ -410,9 +410,12 @@ func TestHumMeterDoesNotNameACombBelowTheRanges(t *testing.T) {
 
 // The recordings: cuts from the stations that had the hum, whose keyups carry
 // a 50 Hz comb in their leads, and two from August, on other hardware, with no
-// comb anywhere in 213 and 238 s of frames, hiss and keyups. Skipped where
-// debug/ lacks them.
+// comb anywhere in 213 and 238 s of frames, hiss and keyups. A recording that
+// debug/ lacks is passed over, and a run that finds none of them skips: this
+// is the only check of the meter against real audio, and a PASS that read
+// nothing would say it had been made.
 func TestHumMeterOnRecordings(t *testing.T) {
+	read := 0
 	for _, c := range []struct {
 		file string
 		hum  bool
@@ -430,11 +433,15 @@ func TestHumMeterOnRecordings(t *testing.T) {
 			t.Logf("skipping %s: %v", c.file, err)
 			continue
 		}
+		read++
 		rep, ok := run(New(), x).Report(0)
 		if ok != c.hum || (ok && rep.Grid != 50) {
 			t.Errorf("%s: report grid %d, f0 %.2f, %.1f dB, %d of %d windows, ok %v; want hum %v on the 50 Hz grid",
 				c.file, rep.Grid, rep.F0, rep.Score, rep.Hits, rep.Scored, ok, c.hum)
 		}
+	}
+	if read == 0 {
+		t.Skip("recordings not in this checkout; see docs/TESTING.md, Recordings")
 	}
 }
 
