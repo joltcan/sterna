@@ -2058,8 +2058,23 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			}
 			s.noteHeard(f)
 			if !s.forMe(f) {
-				s.log.Debug("heard a frame for another station while waiting",
-					"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
+				// A frame this station is named to relay is not repeated here,
+				// nor later (SPEC §10.10.4). Repeating means a keyup of our own
+				// while the reply we are waiting for may be arriving, on top of
+				// it; and assembling the repeat drains the receive channel into
+				// the hold that only the run loop reads (collectRepeats), so the
+				// awaited ACK, SREJ or CONNACK would be put aside and the wait
+				// would time out with its answer in hand. The endpoints' own
+				// retransmissions recover the frame once the wait is over. Said
+				// at Info, because a relay that drops what it was named to carry
+				// is otherwise invisible to its operator.
+				if _, relay := s.repeatOf(f); relay {
+					s.log.Info("not repeating a frame while waiting for a reply of our own",
+						"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
+				} else {
+					s.log.Debug("heard a frame for another station while waiting",
+						"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
+				}
 				continue
 			}
 			// Before the frame can be taken for the reply being waited for:

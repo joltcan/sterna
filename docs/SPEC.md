@@ -846,7 +846,8 @@ NOT relay a frame it originated, and MUST NOT relay a frame whose route it
 cannot parse.
 
 A relay MUST repeat every frame it is named to carry, every time it hears
-one — there is no duplicate suppression, for any frame type. The relay is the
+one, except while it waits for a reply of its own (below) — there is no
+duplicate suppression, for any frame type. The relay is the
 endpoints' only path and never learns whether an earlier repeat arrived, so a
 frame heard again is a retransmission it must carry, not a copy it already
 delivered. This was measured: with a 30-second suppression window, a single
@@ -860,6 +861,16 @@ sequence-number reassembly. The only cost of repeating a true duplicate is
 airtime; the cost of suppressing a retransmission is the session. Loop safety
 rests on `Next`, `HopCount`, `Origin` and the rule that a station never relays
 a frame it originated — not on suppression.
+
+The one exception is a relay that is itself waiting for a reply — to a call
+of its own, a data group of its own, or its own teardown (§30.4, §30.5,
+§30.10.1). It MAY leave unrepeated what it hears during that wait, and the
+reference does, then and afterwards: a keyup for a third party while its own
+reply may be arriving would land on that reply, and a repeat held back until
+the wait ends would go out stale. The endpoints' own retransmissions recover
+the frame, and the relay carries those once its wait is over. A station that
+relays for others while working sessions of its own therefore costs the
+others retransmissions; one that must carry every frame makes no calls.
 
 A relay SHOULD repeat the frames it decodes from one incoming transmission in
 one transmission of its own, in the order it received them, and SHOULD
