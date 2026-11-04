@@ -18,15 +18,23 @@ const raceEnabled = true
 //
 // At ten times the cost the package took 596 s under -race without debug/'s
 // recordings and ~700 s with them (M4 Pro, 2026-09-28), against go test's
-// 600 s default timeout, which CI and the hand-back check both run under.
-// Most of it was tests repeating one assertion across grid alignments,
-// placements, seeds or trials to pin a knife-edge decode. The modulator and
-// receiver start no goroutines, and the detector has nothing to find in a
-// test that runs on one, so the repeats bought the race build nothing its
-// first cases had not; the plain suite still runs every case. The tests that
-// do run concurrently — TestConcurrentReceiversDoNotRace,
-// TestModulateAndDemodulateConcurrently and
+// 600 s default timeout, and one run panicked on it. Most of that was tests
+// repeating one assertion across grid alignments, placements, seeds or trials
+// to pin a knife-edge decode. The modulator and receiver start no goroutines,
+// and the detector has nothing to find in a test that runs on one, so the
+// repeats bought the race build nothing its first cases had not; the plain
+// suite still runs every case. The tests that do run concurrently —
+// TestConcurrentReceiversDoNotRace, TestModulateAndDemodulateConcurrently and
 // TestConcurrentReceiversOfTwoProfilesDoNotRace — run whole.
+//
+// Thinning brought the no-recordings figure to 274 s, and the package has
+// grown back: 511 s on the same 12-core M4 Pro on 2026-11-05, with the two
+// hum-retry tests alone 93 s of it. Neither calls sweep(), and the first
+// asserts a count over its whole sample, so neither can be thinned. That is
+// 85 % of the default timeout on a fast laptop, and a hosted runner is slower
+// per core. So the timeout is raised rather than more tests trimmed: the
+// default 10 m is a hang detector, not a speed gate for the race build, and
+// CI, the release gate and the hand-back check pass -timeout 30m.
 //
 // A measurement whose bar is a count over its whole sample, a recording or a
 // rate across seeds, cannot be thinned without changing what it asserts.
