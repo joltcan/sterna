@@ -17,8 +17,10 @@ input can still change the design, which is the best time to offer it.
    hardware. Honest numbers, including unflattering ones.
 4. **Code**, once the structural work below settles.
 
-You do not need a radio to contribute. The waveform can be exercised entirely
-in software (`sterna selftest`), and the test suite runs with no hardware at all.
+You do not need a radio to contribute. Both waveforms can be exercised entirely
+in software — `sterna selftest` round-trips a frame on the `fsk1200` bring-up
+waveform, and `sterna eval` measures OFDM against the simulated channel — and
+the test suite runs with no hardware at all.
 
 ## Developer Certificate of Origin
 

@@ -118,9 +118,11 @@ go build ./cmd/sterna
 ./sterna selftest
 ```
 
-That modulates a frame, demodulates it, and reports the result. No sound card,
-no radio, no dependencies — the whole project builds with plain `go build` on a
-fresh Raspberry Pi.
+That modulates a frame on the `fsk1200` bring-up waveform, demodulates it, and
+reports the result; `sterna eval` (under [Contributing](#contributing)) puts
+the OFDM waveform through a simulated channel. No sound card, no radio, no
+dependencies — the whole project builds with plain `go build` on a fresh
+Raspberry Pi.
 
 ## Try it with two sound cards and a cable
 
@@ -131,12 +133,16 @@ Connect the output of one USB sound card to the input of another, then:
 ```
 
 ```bash
-./sterna tx -audio alsa -out plughw:CARD=Device_1,DEV=0 -text "hello"
+./sterna tx -mycall N0CALL -audio alsa -out plughw:CARD=Device_1,DEV=0 -text "hello"
 ```
 
 `tx` and `rx` are bring-up diagnostics for checking cabling and levels one
-direction at a time. Normal operation is `sterna run`, which listens continuously
-and transmits when there is something to send.
+direction at a time. `tx` identifies the station: an identification frame
+carrying the `-mycall` callsign goes out in the same transmission as its first
+test frame and its last, and every nine minutes on a long run. On a radio it
+is a transmission like any other, so start into a dummy load. Normal
+operation is `sterna run`, which listens continuously and transmits when there
+is something to send.
 
 On macOS the backend is CoreAudio and `-audio` can be left off, as can `-in` and
 `-out` when exactly one recognisable radio interface is attached — sterna picks
@@ -179,7 +185,7 @@ card directly (winmm). `sterna devices` lists what is available, and `-in` and
 ```
 sterna.exe devices
 sterna.exe rx -in pnp
-sterna.exe tx -in pnp -out pnp -text "hello"
+sterna.exe tx -mycall N0CALL -in pnp -out pnp -text "hello"
 ```
 
 (`pnp` matches the "USB PnP Sound Device" that Digirig-style interfaces
