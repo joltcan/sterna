@@ -529,7 +529,7 @@ func (r *radioFlags) logger() *slog.Logger {
 	if r.verbose {
 		level = slog.LevelDebug
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	return slog.New(slog.NewTextHandler(operatorStderr, &slog.HandlerOptions{Level: level}))
 }
 
 // signalContext is cancelled by anything that asks the process to stop, so
@@ -539,22 +539,38 @@ func (r *radioFlags) logger() *slog.Logger {
 // is left to release it.
 //
 // A lost ssh session is the case that matters, because a station run in the
-// foreground over ssh is what a newcomer does: it arrives as SIGHUP on a pty,
-// or, without one, as SIGPIPE on the next write to a stderr whose reader has
-// gone. SIGHUP is caught only when it is not already ignored, so `nohup
-// sterna run` still survives a logout as it always has — Notify would
-// otherwise un-ignore it. SIGPIPE is ignored rather than caught: the write
-// then fails with EPIPE, which the log handler already discards, and the
-// station carries on as it would under nohup. Catching it would be wrong:
-// once SIGPIPE is notified it arrives for every descriptor, not only stderr,
-// so a TNC client vanishing mid-write would stop the modem.
+// foreground over ssh is what a newcomer does, and it is a hangup either way:
+// SIGHUP on a pty, or, without one, a stderr whose reader has gone. SIGHUP is
+// caught only when it is not already ignored, so `nohup sterna run` still
+// survives a logout as it always has — Notify would otherwise un-ignore it,
+// and nohup puts output bound for a terminal in a file, which never loses its
+// reader. A lost reader is noticed by the first write that finds it gone
+// (operatorGone), and stops the process as SIGHUP does. SIGPIPE itself is
+// ignored, so that write, and the shutdown's own log lines after it, fail
+// with EPIPE instead of killing the process before it has unkeyed. It is
+// ignored rather than caught because once SIGPIPE is notified it arrives for
+// every descriptor, not only stderr, so a TNC client vanishing mid-write
+// would stop the modem.
+//
+// The returned func also unregisters the signals, which returns them to
+// Go's default of exiting on the spot. It belongs in a defer and nowhere
+// else: a caller that wants to cancel early derives a context of its own.
 func signalContext() (context.Context, context.CancelFunc) {
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
 		sigs = append(sigs, syscall.SIGHUP)
 	}
 	signal.Ignore(syscall.SIGPIPE)
-	return signal.NotifyContext(context.Background(), sigs...)
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), sigs...)
+	ctx, cancel := context.WithCancel(sigCtx)
+	go func() {
+		select {
+		case <-operatorGone.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(); stopSignals() }
 }
 
 // checkProbeBudget enforces for the operator's -probe-budget the range the
@@ -671,7 +687,13 @@ func cmdRun(args []string) error {
 	if doubt := callsignDoubt(call); doubt != "" {
 		logger.Warn(doubt, "mycall", call)
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stopSignals := signalContext()
+	defer stopSignals()
+	// The host interface failing stops the station too. It cancels this
+	// context and not the signal one, whose stop would also hand the signals
+	// back to Go's default: the shutdown that follows, DISC and all, could
+	// then be cut short by a Ctrl-C with nothing unkeyed.
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
 
 	var server *tnc.Server
@@ -818,14 +840,14 @@ func cmdRun(args []string) error {
 // 2026-08-08 fault stayed invisible to the station that owned it, in its own
 // receiver, its own level meter and its own peak reading.
 func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
-	fmt.Fprintf(os.Stderr, "\nprobing %s at BPSK-1/2, waiting up to %s\n",
+	fmt.Fprintf(operatorStderr, "\nprobing %s at BPSK-1/2, waiting up to %s\n",
 		strings.ToUpper(call), probe.HardDeadline)
 	out, err := sess.Probe(call)
 	if err != nil {
 		// The ambiguity is real and is not papered over: a probe can only be
 		// heard by a station running the same carrier profile, so a station on
 		// another one, and a station that is not there, look exactly alike.
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(operatorStderr,
 			"\nno answer from %s after %s (%d attempts, %d octets each)\n"+
 				"  %v\n\n"+
 				"  A probe can only be heard by a station running the same profile as you\n"+
@@ -838,13 +860,13 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		return
 	}
 	m := out.M
-	fmt.Fprintf(os.Stderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
+	fmt.Fprintf(operatorStderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
 		strings.ToUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
 		m.ChannelWait.Truncate(100*time.Millisecond))
 	// Everything on this line is a number that was range-checked on decode or a
 	// token compiled into this build. The callsign is the one the operator
 	// typed, not one echoed back off the air.
-	fmt.Fprintf(os.Stderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
+	fmt.Fprintf(operatorStderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
 		strings.ToUpper(call), m.ModeName(),
 		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
 	if out.Rep.Frames == 0 {
@@ -852,11 +874,11 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		// discriminator between the two edge verdicts and no chart to draw. A
 		// flat curve invented to fill the gap would answer GROUP DELAY to every
 		// question.
-		fmt.Fprint(os.Stderr, "\n  no per-carrier shape in that answer: it carried the "+
+		fmt.Fprint(operatorStderr, "\n  no per-carrier shape in that answer: it carried the "+
 			"scalars only, so there is nothing to classify\n\n")
 		return
 	}
-	fmt.Fprint(os.Stderr, "\n"+path.Render(out.Rep, strings.ToUpper(call), 0)+"\n")
+	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, strings.ToUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level
@@ -1292,7 +1314,7 @@ func printPathChart(r *radio.Radio, from func() string) {
 	if from != nil {
 		label = from()
 	}
-	fmt.Fprint(os.Stderr, "\n"+path.Render(rep, label, time.Since(rep.LastAt))+"\n")
+	fmt.Fprint(operatorStderr, "\n"+path.Render(rep, label, time.Since(rep.LastAt))+"\n")
 }
 
 // cmdDevices answers "what do I type after -in and -out" without making the
@@ -1547,6 +1569,10 @@ func cmdPTTTest(args []string) error {
 	// was last written, and once the process is gone nothing releases it.
 	ctx, stop := signalContext()
 	defer stop()
+	// Through the watched stdout, so that losing whoever reads it stops the
+	// test as a hangup does, rather than leaving a long -cycles run keying a
+	// carrier with nobody watching.
+	out := operatorStdout
 	key, err := ptt.Open(*spec)
 	if err != nil {
 		return err
@@ -1561,12 +1587,12 @@ func cmdPTTTest(args []string) error {
 		}
 	}
 
-	fmt.Printf("Using %s\n", key)
+	fmt.Fprintf(out, "Using %s\n", key)
 	// Into a dummy load and nothing else. This keys a bare carrier: there is
 	// no audio device here to send an identification with, and no receiver
 	// to listen before keying, so on an antenna it is an unidentified
 	// emission keyed blind.
-	fmt.Println("Make sure the radio is on a dummy load: this keys a bare carrier, " +
+	fmt.Fprintln(out, "Make sure the radio is on a dummy load: this keys a bare carrier, "+
 		"which carries no identification and does not listen before keying.")
 	if *cycles > 1 {
 		// Repeated cycling is the discriminator for an interface that hangs
@@ -1575,13 +1601,13 @@ func cmdPTTTest(args []string) error {
 		// transmitted, the cause is the USB device or its driver, not RF
 		// getting back into the cable. Each cycle is timed and numbered so
 		// "it froze" becomes "it froze on cycle 47, after four minutes".
-		fmt.Printf("%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
+		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
 	}
 
 	started := time.Now()
 	for i := 1; i <= *cycles; i++ {
 		if ctx.Err() != nil {
-			fmt.Printf("Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
 			return nil
 		}
 		keyedAt := time.Now()
@@ -1596,7 +1622,7 @@ func cmdPTTTest(args []string) error {
 				i, *cycles, time.Since(started).Round(time.Second), err)
 		}
 		if !held {
-			fmt.Printf("Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
+			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
 				i, *cycles, time.Since(keyedAt).Round(time.Millisecond))
 			return nil
 		}
@@ -1604,21 +1630,21 @@ func cmdPTTTest(args []string) error {
 			// Printed every cycle rather than at the end, because the failure
 			// being hunted is a freeze: the last line to appear is the
 			// evidence, and it has to have already been flushed.
-			fmt.Printf("  cycle %d/%d ok  (keyed %s, %s into the run)\n",
+			fmt.Fprintf(out, "  cycle %d/%d ok  (keyed %s, %s into the run)\n",
 				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
 				time.Since(started).Round(time.Second))
 			if i < *cycles && !wait(*gap) {
-				fmt.Printf("Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
 				return nil
 			}
 		}
 	}
 	if *cycles > 1 {
-		fmt.Printf("All %d cycles completed in %s with no hang.\n",
+		fmt.Fprintf(out, "All %d cycles completed in %s with no hang.\n",
 			*cycles, time.Since(started).Round(time.Second))
 		return nil
 	}
-	fmt.Println("Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
+	fmt.Fprintln(out, "Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
 	return nil
 }
 

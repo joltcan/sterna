@@ -70,16 +70,40 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 		}
 	})
 
-	t.Run("a stderr nobody reads is not fatal", func(t *testing.T) {
+	// The reader goes away, as when an ssh session without a pty drops, and
+	// nothing else happens: no signal arrives. That is a hangup too. The
+	// process must stop rather than carry on unseen holding the sound card,
+	// the PTT device and the TNC ports, and must stop in order: the first
+	// write into the broken pipe, and the shutdown's own log lines after it,
+	// would otherwise kill it with SIGPIPE before it had unkeyed anything.
+	// rx and run log a receive line every 5 s, which finds the pipe broken.
+	t.Run("a lost stderr stops rx in order", func(t *testing.T) {
 		p := startStopping(t, exec.Command(bin, "rx", "-audio", "null", "-ptt", "none"), "listening")
-		// The reader goes away, as when an ssh session without a pty drops,
-		// and the shutdown's own log lines are then written into a broken
-		// pipe. Without SIGPIPE ignored the first of them kills the process
-		// before it has unkeyed anything.
 		p.closeOutput()
-		p.signal(t, syscall.SIGINT)
 		if err := p.wait(t); err != nil {
 			t.Fatalf("rx exited with %v after its stderr reader went away", err)
+		}
+	})
+
+	t.Run("a lost stderr stops run in order", func(t *testing.T) {
+		port := freePortPair(t)
+		cmd := exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
+			"-port", strconv.Itoa(port))
+		p := startStopping(t, cmd, "modem running")
+		p.closeOutput()
+		if err := p.wait(t); err != nil {
+			t.Fatalf("run exited with %v after its stderr reader went away", err)
+		}
+	})
+
+	t.Run("a lost stdout stops ptt-test in order", func(t *testing.T) {
+		// 100 cycles take over three minutes; the first line written after
+		// the reader goes, cycle 1's, has to end it well inside wait's 20 s.
+		cmd := exec.Command(bin, "ptt-test", "-ptt", "none", "-cycles", "100", "-hold", "1s", "-gap", "1s")
+		p := startStopping(t, cmd, "cycles,")
+		p.closeOutput()
+		if err := p.wait(t); err != nil {
+			t.Fatalf("ptt-test exited with %v after its stdout reader went away", err)
 		}
 	})
 
