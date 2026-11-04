@@ -245,11 +245,54 @@ jobs:
           # this, publishing the draft would make an alpha the "Latest" release.
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            Verify a download against `SHA256SUMS`:
+            **This is an alpha.** It is for trying the modem and reporting what
+            you find, not yet for traffic anyone depends on. Nothing is frozen:
+            the on-air protocol (version 1; `docs/SPEC.md` is a draft, and until
+            it is published for review the code is what defines the protocol),
+            the host interface, the command-line flags and the Go API of `wire`
+            and `phy` can all change incompatibly between alpha releases, so run
+            the same release at both ends of a link.
 
-                sha256sum -c SHA256SUMS --ignore-missing
+            **Transmitting needs your own callsign.** Keying a transmitter is a
+            licensed activity. `sterna run` needs `-mycall` and a PTT setting,
+            and the station identifies itself on the air; that cannot be turned
+            off. Try your PTT setting into a dummy load first (`sterna ptt-test`).
 
-            The Linux and Windows binaries are static and dependency-free; the
-            macOS ones link only Apple's own frameworks. On Linux, HID PTT needs
-            the udev rule in `contrib/udev/`; serial PTT needs membership of the
-            `dialout` group. `sterna version` prints what you are running.
+            **Which file.** Names are `sterna-${{ github.ref_name }}-<os>-<arch>`.
+            On a Raspberry Pi `uname -m` says `aarch64` for `linux-arm64` and
+            `armv7l` for `linux-armv7`; a 64-bit Pi runs the 32-bit file without
+            complaint, about a third slower, so check. Intel Macs take
+            `darwin-amd64`, Apple silicon `darwin-arm64`. The macOS builds use
+            CoreAudio natively and need macOS 12 or later.
+
+            **Verify the download** against `SHA256SUMS`, from the folder you
+            downloaded into. Unpack the archive first and the same command checks
+            the binary inside it too.
+
+            ```
+            sha256sum -c SHA256SUMS --ignore-missing         # Linux
+            shasum -a 256 -c SHA256SUMS --ignore-missing     # macOS
+            ```
+
+            Windows has no such command; in PowerShell, run
+            `Get-FileHash -Algorithm SHA256 .\sterna-${{ github.ref_name }}-windows-amd64.zip`
+            and compare the hash with the matching line in `SHA256SUMS`.
+
+            `SHA256SUMS` is not signed. It catches a damaged download; a checksum
+            that comes from the same place as the file cannot say who made it.
+
+            **macOS.** The binary is not signed by Apple or notarised. If macOS
+            refuses to open it because it came from the internet, clear the mark
+            once on the unpacked folder:
+            `xattr -dr com.apple.quarantine sterna-${{ github.ref_name }}-darwin-arm64`.
+            The first run asks for microphone access, and because the binary
+            carries only an ad-hoc signature macOS may ask again after you
+            replace it with a newer release.
+
+            **Linux.** HID PTT needs the udev rule in `contrib/udev/`; serial
+            PTT needs membership of the `dialout` group. The Linux and Windows
+            binaries are static and dependency-free; the macOS ones link only
+            Apple's own frameworks.
+
+            `sterna version` prints what you are running. Start with `README.md`
+            in the archive, then `docs/HARDWARE.md` for your interface.
