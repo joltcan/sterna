@@ -60,8 +60,9 @@ the race suite, but a failure there lands on the tag, so find it first.
 4. **The slow contracts, by hand.** A few tests in `internal/link` wait out
    timers built for a real channel, or a physical period, and skip unless
    `LINK_SOAK=1`. They are not part of any gate. They cover a session that
-   failed to tear down (on the bench it went on keying a transmitter for two
-   hours) and long frames through clock wander. Run them without `-race`, which
+   failed to tear down (on the bench both stations went on beaconing their
+   identification into a dead link every nine minutes for two hours) and long
+   frames through clock wander. Run them without `-race`, which
    the clock-wander one is written for, with the evidence fixtures in `debug/`:
 
    ```bash
