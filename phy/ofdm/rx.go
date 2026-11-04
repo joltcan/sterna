@@ -297,9 +297,6 @@ func (r *Rx) SNR() float64 { return r.snrDB }
 // ClockPPM returns the tracked sample-clock offset of the last frame.
 func (r *Rx) ClockPPM() float64 { return r.ppm }
 
-// ClockPPMCoarse returns the one-shot preamble estimate, for comparison.
-func (r *Rx) ClockPPMCoarse() float64 { return r.ppmCoarse }
-
 // CFOHz returns the carrier frequency offset measured on the last frame.
 func (r *Rx) CFOHz() float64 { return r.cfoHz }
 

@@ -410,6 +410,8 @@ func (w *Waveform) SampleRate() int { return sampleRate }
 func (w *Waveform) MaxPayload() int {
 	return min(w.blocks*blockBytes, maxFrameBytes)
 }
+
+// Mode reports the rung this waveform was built at.
 func (w *Waveform) Mode() Mode { return w.mode }
 
 // Profile reports the carrier layout this waveform was built with. The TNC
@@ -789,26 +791,4 @@ func (w *Waveform) headerSymbol(length int) []complex128 {
 		fd[w.prof.carLo+i] = q.points[v]
 	}
 	return fd
-}
-
-// PAPR measures the peak-to-average power ratio of a burst in dB, over the
-// steady part only (the ramps would flatter the average).
-func PAPR(pcm []int16) float64 {
-	if len(pcm) < 2*rampLen+symLen {
-		return 0
-	}
-	x := pcm[rampLen : len(pcm)-rampLen]
-	var pk, mean float64
-	for _, s := range x {
-		v := float64(s)
-		if a := math.Abs(v); a > pk {
-			pk = a
-		}
-		mean += v * v
-	}
-	mean /= float64(len(x))
-	if mean == 0 {
-		return 0
-	}
-	return 10 * math.Log10(pk*pk/mean)
 }
