@@ -3704,13 +3704,20 @@ and close the link cleanly.
 As the called station:
 
 11. Answer or refuse every CONNECT addressed to you — never silence by
-    policy — using the decision procedure of §30.4.3, including the
-    restarted-peer rule of §30.4.4; when accepting, identify at the
-    calling rung — in the CONNACK's transmission, ahead of it, where
+    policy — using the decision procedure of §30.4.3: the REQUIRED
+    crossed-call tiebreak (the call of the callsign earlier in ASCII
+    order, compared case-insensitively, wins), the teardown rule, the
+    numbered rules with the restarted-peer rule of §30.4.4, and the
+    refusal of the degenerate CONNECTs (no source callsign: drop it;
+    Session 0: refuse with `protocol error`). When accepting, identify at
+    the calling rung — in the CONNACK's transmission, ahead of it, where
     you can (§30.4.3 rule 5, §30.7).
-12. Adopt the caller's session identifier; accept session frames only
-    for the current session identifier; treat session identifier 0 as
-    "no session" (§30.3).
+12. Adopt the caller's session identifier and cite it in the accepting
+    CONNACK; accept session frames only for the current session
+    identifier; treat session identifier 0 as "no session"; accept a
+    frame addressed to nobody or to a broadcast destination only on ID,
+    BEACON and CQ — never answer a CONNECT to `CQ` or `ALL` (§30.3,
+    §30.4.2).
 13. Answer every DATA frame carrying FlagPoll with exactly one ACK or
     SREJ, and never answer a DATA frame without it (§30.5.3).
 
@@ -3718,9 +3725,12 @@ As the calling station:
 
 14. Identify ahead of the first CONNECT of a call, at the calling rung —
     in the same transmission where you can (§30.4.1, §30.7); choose
-    a cryptographically random non-zero session identifier (§30.3).
+    a cryptographically random non-zero session identifier (§30.3);
+    never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
-    refused call (§30.4.2).
+    refused call — and do not filter refusals by session identifier: a
+    refuser cannot cite the session you proposed (§30.4.2, §30.4.5). The
+    reference ignores an accepting CONNACK that cites another session.
 
 Data transfer, both roles:
 
@@ -3732,29 +3742,39 @@ Data transfer, both roles:
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
     bit k%8 **LSB-first**, set = missing, clear = received; bound your
     reading by the highest sequence you actually sent — never trust pad
-    bits (§10.9.2, §30.5.5).
-19. Deliver payload to the host in order, exactly once; hold
-    out-of-order frames at least a sender's window deep (§30.5.6).
-20. Delay a random interval before every retransmission; the randomness
+    bits (§10.9.2, §30.5.5). With no frames held out of order, answer a
+    poll with ACK, never with a SREJ whose bitmap is empty (§30.5.5).
+19. Carry FlagPoll on the last frame of each group actually transmitted,
+    and FlagHasData on the others; a sender that trims a group MUST move
+    the poll to the new last frame (§30.5.3).
+20. Deliver payload to the host in order, exactly once; hold
+    out-of-order frames at least a sender's window deep (§30.5.6); accept
+    any DATA payload up to the frame service's limit, whatever chunk size
+    you send yourself (§30.5.2).
+21. Delay a random interval before every retransmission; the randomness
     is REQUIRED, its distribution is guidance (§30.5.7).
-21. Tear the session down (silently) when the retry budget is exhausted
+22. Tear the session down (silently) when the retry budget is exhausted
     or a transmission fails after sequence numbers were assigned
     (§30.5.8).
 
 Housekeeping:
 
-22. Identify in cleartext at least every 10 minutes while active; the
-    ceiling is REQUIRED and MUST NOT be disableable (§30.7).
-23. Keep a peer-liveness backstop floored at your real identification
+23. Identify in cleartext at least every 10 minutes while active, and on
+    every other occasion §30.7 lists, among them before every CQ and at
+    the end of an orderly disconnect; the ceiling is REQUIRED and MUST
+    NOT be disableable (§30.7).
+24. Keep a peer-liveness backstop floored at your real identification
     rate; a stranger's traffic never refreshes it (§30.8).
-24. Wait for a clear channel before every transmission you originate;
+25. Wait for a clear channel before every transmission you originate;
     only genuine immediate answers (an accepting CONNACK with any ID
     sharing its transmission, ACK/SREJ to a poll) may skip carrier
     sense (§30.6).
-25. On DISC: reply DISCACK, drop the session; retain the last-closed
+26. To disconnect: send DISC citing the session, wait for the DISCACK as
+    for the reply to a one-frame group, identify, and drop the session
+    whether or not the DISCACK arrived. When adapting, every frame of a
+    teardown goes at the calling rung (§30.10.1, §30.7).
+27. On DISC: reply DISCACK, drop the session; retain the last-closed
     session identifier and re-answer a repeated DISC for it (§30.10.1).
-    When adapting, send every teardown frame at the calling rung
-    (§30.10.1).
 
 ## A.4 Explicitly not required
 
@@ -3764,6 +3784,10 @@ Housekeeping:
   with its extension to teardown in §30.10.1, is normative.
 * Generating NAK, MODE, PING, PONG, or any extension TLV (§30.13) — but
   you must tolerate them as chapter 10 directs.
+* Routing (ExtPath, §10.10.4, §30.5.9) — neither relaying nor answering
+  by a route. A station that does not implement ExtPath MUST NOT act on a
+  routed frame as though it understood it, and refuses a routed CONNECT,
+  saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4).
 * Matching the reference's timers, window, retry budget, chunk size or
   controller constants — all [guidance] (§30.12).
 
