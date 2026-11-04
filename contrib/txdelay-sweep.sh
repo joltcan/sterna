@@ -63,9 +63,18 @@
 #   contrib/txdelay-sweep.sh <tx-host> <rx-host> [frames] [rounds] [mode]
 #
 # TXCALL, the transmitting station's callsign, is required: this keys a real
-# transmitter for minutes, and every keyup identifies as it. It, and anything
-# else that belongs to a bench, can live in an env file; see
+# transmitter for minutes, and the run identifies as it. It names the role of
+# <tx-host>, so give it on the command line for each run rather than keeping it
+# in an env file. Anything else that belongs to a bench can live in one; see
 # contrib/bench.env.example.
+#
+# `sterna tx` sends its station identification in the same keyup as its first
+# frame, ahead of it, and frame 1 therefore starts an identification burst and
+# a gap after the carrier comes up. That shelters it from the clipped front
+# this sweep exists to find. Frame 1 is not scored: a cell is N-1 frames, and
+# the last frame, which carries its identification after it, is. Needs N >= 2.
+# (A cell that runs past nine minutes sees another identification ahead of a
+# later frame; the default N is far from that.)
 set -uo pipefail
 
 # Station details belong to a bench, not to this script.
@@ -92,6 +101,12 @@ RX_HOST=${2:?rx host, e.g. user@host-b.example}
 TXCALL=${TXCALL:?set TXCALL to the transmitting station callsign: it is what goes on the air (see contrib/bench.env.example)}
 check_call TXCALL "$TXCALL"
 N=${3:-10}
+case $N in
+  ''|*[!0-9]*) die "frames wants a number, not '$N'" ;;
+esac
+[ "$N" -ge 2 ] || die "frames must be at least 2: frame 1 is not scored (see the head of this script), so one frame would score nothing"
+# Frames scored per cell.
+K=$((N - 1))
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
@@ -127,7 +142,7 @@ sb=$(ssh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ "$sa" = "$sb" ] || die "different builds: tx $sa, rx $sb"
 
 echo "build: $(ssh "$TX_HOST" "$BIN version" | head -1)"
-echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value"
+echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value, frame 1 not scored (${K} scored)"
 echo "delays: $DELAYS"
 echo "$TX_HOST transmits as $TXCALL"
 echo
@@ -147,7 +162,12 @@ rx_start() {
                   exit 1" \
     || die "$RX_HOST never learned a noise floor; it treats the channel as busy"
 }
-rx_count() { ssh "$RX_HOST" "awk '/msg=frame /{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
+# Counted with awk, not `grep -c ... || echo 0`, which prints two lines when
+# nothing matches. Frame 1 is left out: tx sends its identification ahead of it
+# in the same keyup, which shelters it from the clipped front this sweep looks
+# for. tx numbers its frames "<text> #<n>", and rx logs a frame's text, so frame
+# 1 is the one whose text ends in " #1".
+rx_count() { ssh "$RX_HOST" "awk '/msg=frame / && !/ #1\"/{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
 rx_stop() { ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
 
 declare -A GOT
@@ -174,13 +194,13 @@ for r in $(seq 1 "$ROUNDS"); do
     rx_stop
     n=$((after - before))
     GOT[$d]="${GOT[$d]} $n"
-    line="$line  ${d}=${n}/${N}"
+    line="$line  ${d}=${n}/${K}"
   done
   echo "$line"
 done
 
 echo
-tot=$((N * ROUNDS))
+tot=$((K * ROUNDS))
 for d in $DELAYS; do
   s=0; for v in ${GOT[$d]}; do s=$((s+v)); done
   printf '%-8s %2d/%d  (%3d%%)   per round:%s\n' "$d" "$s" "$tot" $((100*s/tot)) "${GOT[$d]}"
