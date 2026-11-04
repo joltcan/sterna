@@ -290,11 +290,25 @@ verdict=PASS
 # A direction whose transmitter put fewer frames on the air than asked is not
 # a result about the path, whatever the receiver counted.
 [ "$AB_T" -eq "$FRAMES" ] && [ "$BA_T" -eq "$FRAMES" ] || verdict=FAIL
+# The history keeps how many frames each transmitter put on the air (columns 9
+# and 10) beside how many arrived. A run whose keyer failed received nothing
+# because nothing was sent, not because the path got worse, and recorded as a
+# bare 0 it would make the next healthy run read as BETTER. Such a run is not
+# compared, and is not a baseline for the next one either. Rows from before
+# these columns existed have no sent count and are compared as they always were.
+comparable=1
+[ "$AB_T" -eq "$FRAMES" ] && [ "$BA_T" -eq "$FRAMES" ] || comparable=0
 if [ -f "$HISTORY" ]; then
   prev=$(tail -1 "$HISTORY")
   p_ab=$(printf '%s' "$prev" | cut -f4); p_ba=$(printf '%s' "$prev" | cut -f6)
+  p_fr=$(printf '%s' "$prev" | cut -f3)
+  p_abt=$(printf '%s' "$prev" | cut -f9); p_bat=$(printf '%s' "$prev" | cut -f10)
   say "-- previous run: A->B $p_ab, B->A $p_ba   ($(printf '%s' "$prev" | cut -f1))"
-  if [ -n "$p_ab" ] && [ -n "$p_ba" ]; then
+  if [ -n "$p_abt" ] && [ -n "$p_bat" ] && { [ "$p_abt" -lt "$p_fr" ] || [ "$p_bat" -lt "$p_fr" ]; }; then
+    say "-- the previous run's transmitter did not send every frame; not comparing"
+  elif [ "$comparable" = 0 ]; then
+    say "-- this run's transmitter did not send every frame; not comparing"
+  elif [ -n "$p_ab" ] && [ -n "$p_ba" ]; then
     if [ "$AB_N" -lt "$p_ab" ] || [ "$BA_N" -lt "$p_ba" ]; then
       say "-- WORSE than the previous run"
     elif [ "$AB_N" -gt "$p_ab" ] || [ "$BA_N" -gt "$p_ba" ]; then
@@ -304,9 +318,10 @@ if [ -f "$HISTORY" ]; then
     fi
   fi
 fi
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$(date '+%Y-%m-%d %H:%M:%S')" "$WAVEFORM" "$FRAMES" \
-  "$AB_N" "$AB_S" "$BA_N" "$BA_S" "idleA=${A_IDLE// /,} idleB=${B_IDLE// /,}" >> "$HISTORY"
+  "$AB_N" "$AB_S" "$BA_N" "$BA_S" "idleA=${A_IDLE// /,} idleB=${B_IDLE// /,}" \
+  "$AB_T" "$BA_T" >> "$HISTORY"
 
 say "== $verdict   history: $HISTORY"
 [ "$verdict" = PASS ]
