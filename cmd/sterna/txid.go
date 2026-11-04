@@ -39,8 +39,9 @@ func decodedID(f []byte) (string, bool) {
 }
 
 // txLoop sends tx's test frames with the station's identification in the
-// same keyup as the first frame and the last, and ahead of any frame that
-// would otherwise go out idEvery or more after the last identification.
+// same keyup as the first frame and the last, and beside any frame that
+// would otherwise go out idEvery or more after the last identification:
+// always behind the test frame, never ahead of it.
 //
 // It used to send none at all: tx's frames are raw payloads, not wire
 // frames, and identification lived only in the link layer, so a bare
@@ -76,12 +77,18 @@ func (t *txLoop) run(ctx context.Context, text string, count int, interval time.
 		payload := []byte(fmt.Sprintf("%s #%d", text, i))
 		start := t.now()
 		frames, withID := [][]byte{payload}, false
-		switch {
-		case !identified || start.Sub(lastID) >= t.idEvery:
-			// First, so a receiver that hears the start of the keyup knows
-			// whose it is before anything else.
-			frames, withID = [][]byte{t.id, payload}, true
-		case i == count:
+		if !identified || start.Sub(lastID) >= t.idEvery || i == count {
+			// Behind the test frame, so that frame keeps the front of the
+			// keyup it had before tx identified at all. The front is where a
+			// too-short TXDelay clips the preamble and where the far squelch
+			// is still opening, and contrib/txdelay-sweep.sh exists to
+			// measure exactly that loss: an identification ahead would take
+			// the clip in the test frame's place, and every clipped cell
+			// would read one frame better than it is, which points the sweep
+			// at a TXDelay shorter than is safe. The identification still
+			// decodes behind a clipped test frame. lastID stays the keyup's
+			// start, which measures the interval from earlier than the
+			// identification really went out, never later.
 			frames, withID = [][]byte{payload, t.id}, true
 		}
 		keyed, err := t.send(ctx, frames)

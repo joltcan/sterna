@@ -1415,7 +1415,7 @@ func cmdTX(args []string) error {
 	// The identification shares a keyup with a test frame, so the pair has to
 	// fit the transmit cap; refused here rather than as every send failing.
 	longest := len(fmt.Sprintf("%s #%d", *text, max(*count, 1)))
-	if !r.BatchFitsAt([]int{len(id), longest}, nil) {
+	if !r.BatchFitsAt([]int{longest, len(id)}, nil) {
 		return fmt.Errorf("a %d-byte test frame and the station's identification do not fit one "+
 			"transmission under -max-transmit %s: shorten -text", longest, rf.maxTransmit)
 	}

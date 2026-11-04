@@ -88,6 +88,15 @@ func txRun(t *testing.T, a *fakeAir, count, cancelAt int) (shape []string, log s
 		log: slog.New(slog.NewTextHandler(&buf, nil)),
 	}
 	loop.run(ctx, "x", count, 0)
+	// Whatever the schedule, a test frame keeps the front of its keyup: that
+	// is where a short TXDelay or a slow squelch clips, and the loss
+	// contrib/txdelay-sweep.sh measures. Only a lone closing identification,
+	// which carries no test frame, starts with one.
+	for k, b := range a.batches {
+		if len(b) > 1 && bytes.Equal(b[0], id) {
+			t.Errorf("keyup %d starts with the identification, ahead of its test frame", k+1)
+		}
+	}
 	return a.shape(id), buf.String()
 }
 
@@ -100,10 +109,10 @@ func TestTXIdentifiesInItsFirstAndLastKeyup(t *testing.T) {
 		count int
 		want  []string
 	}{
-		{5, []string{"ID 1", "2", "3", "4", "5 ID"}},
-		{2, []string{"ID 1", "2 ID"}},
+		{5, []string{"1 ID", "2", "3", "4", "5 ID"}},
+		{2, []string{"1 ID", "2 ID"}},
 		// One keyup is both first and last; one identification covers it.
-		{1, []string{"ID 1"}},
+		{1, []string{"1 ID"}},
 		{0, nil},
 	} {
 		a := &fakeAir{step: time.Second}
@@ -123,7 +132,7 @@ func TestTXIdentifiesInItsFirstAndLastKeyup(t *testing.T) {
 func TestTXIdentifiesAgainOnALongRun(t *testing.T) {
 	a := &fakeAir{step: 2 * time.Minute}
 	got, _ := txRun(t, a, 12, 0)
-	want := []string{"ID 1", "2", "3", "4", "5", "ID 6", "7", "8", "9", "10", "ID 11", "12 ID"}
+	want := []string{"1 ID", "2", "3", "4", "5", "6 ID", "7", "8", "9", "10", "11 ID", "12 ID"}
 	if !sameShape(got, want) {
 		t.Fatalf("keyed %q, want %q", got, want)
 	}
@@ -154,18 +163,18 @@ func TestTXIdentifiesOnTheWayOutWhenItOwesIt(t *testing.T) {
 	}{
 		{
 			name: "interrupted after unidentified keyups", count: 5, cancelAt: 3,
-			want: []string{"ID 1", "2", "3", "ID"},
+			want: []string{"1 ID", "2", "3", "ID"},
 		},
 		{
 			// The only keyup carried an identification; nothing is owed.
 			name: "interrupted during the first keyup", count: 5, cancelAt: 1,
-			want: []string{"ID 1"},
+			want: []string{"1 ID"},
 		},
 		{
 			// Nothing went out, so nothing is owed.
 			name: "interrupted before anything keyed", count: 5, cancelAt: 1,
 			result: func(n int) (bool, error) { return false, context.Canceled },
-			want:   []string{"ID 1"},
+			want:   []string{"1 ID"},
 		},
 		{
 			// Carrier sense refused the first keyup: the identification it
@@ -177,7 +186,7 @@ func TestTXIdentifiesOnTheWayOutWhenItOwesIt(t *testing.T) {
 				}
 				return true, nil
 			},
-			want: []string{"ID 1", "ID 2", "3 ID"},
+			want: []string{"1 ID", "2 ID", "3 ID"},
 		},
 		{
 			// Keyed and cut short: its identification may not have made it.
@@ -188,7 +197,7 @@ func TestTXIdentifiesOnTheWayOutWhenItOwesIt(t *testing.T) {
 				}
 				return true, nil
 			},
-			want: []string{"ID 1", "ID 2", "3 ID"},
+			want: []string{"1 ID", "2 ID", "3 ID"},
 		},
 		{
 			// The last keyup, the one that was to identify, never went out,
@@ -200,7 +209,7 @@ func TestTXIdentifiesOnTheWayOutWhenItOwesIt(t *testing.T) {
 				}
 				return true, nil
 			},
-			want: []string{"ID 1", "2", "3 ID", "ID"},
+			want: []string{"1 ID", "2", "3 ID", "ID"},
 		},
 	} {
 		a := &fakeAir{step: time.Second, result: c.result}
@@ -269,8 +278,8 @@ func TestTXRefusesToRunUnidentified(t *testing.T) {
 	}
 }
 
-// End to end through the receiver: a keyup shaped as tx's first one, the
-// identification then a test frame, replayed as bench-link.sh replays a
+// End to end through the receiver: a keyup shaped as tx's first one, a test
+// frame then the identification, replayed as bench-link.sh replays a
 // capture. rx must name the station and count exactly one frame, because the
 // harnesses count msg=frame lines as test frames delivered.
 func TestRXReportsAnIdentificationApartFromFrames(t *testing.T) {
@@ -304,7 +313,7 @@ func TestRXReportsAnIdentificationApartFromFrames(t *testing.T) {
 		return out
 	}
 	samples := hiss(2 * audio.SampleRate)
-	for i, f := range [][]byte{id, []byte("sterna test frame #1")} {
+	for i, f := range [][]byte{[]byte("sterna test frame #1"), id} {
 		if i > 0 {
 			samples = append(samples, hiss(audio.SampleRate/20)...) // the inter-frame gap
 		}
