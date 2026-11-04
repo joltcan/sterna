@@ -1399,9 +1399,16 @@ All other carriers are data cells. Every profile MUST satisfy
     (nCar - 1) mod 7 == 0
 
 so that the pilots are uniformly spaced 7 carriers apart and the top carrier
-is a pilot without duplicating one. Additionally `carLo >= 1` (bin 0 is DC)
-and `carHi < 512` (the Nyquist bin). An implementation MUST refuse, at
-configuration time, any profile that violates these constraints.
+is a pilot without duplicating one. Additionally `carLo >= 1` (bin 0 is DC),
+`carHi < 512` (the Nyquist bin), and
+
+    2 * nCar >= 64
+
+so that the header word and its CRC — the first 64 of the 76 coded header
+bits — are carried at least once (§20.8.4 step 4); only tail positions may go
+untransmitted. Together with the congruence, 36 carriers is the narrowest
+legal profile. An implementation MUST refuse, at configuration time, any
+profile that violates these constraints.
 
 Pilot bins of the defined profiles:
 
@@ -1415,6 +1422,15 @@ Pilot cell values are BPSK, ±1, and change per data symbol; see §20.8.5.
 > bin of 128, exactly 6 kHz — puts two pilots side by side at the band edge,
 > which wastes a data cell exactly where the channel estimate is worst.
 > Refusing the range at configuration beats shipping it.
+>
+> **Why the header must fit.** The header symbol wraps its 76 coded bits
+> over `2 * nCar` cells, and on a profile too narrow for them the bits that
+> fall off the end are the last of the CRC. Such a profile modulates and
+> transmits correctly and is undecodable by every receiver, including one
+> running the same profile and its own loopback, with nothing reporting an
+> error. Measured on a clean simulated channel at 30 dB: 36 carriers decode
+> 5 of 5, 29 carriers 0 of 5. The tail bits may be lost because they are
+> known zeros; nothing before them may.
 
 ### 20.4.3 No negotiation, by construction
 
@@ -3645,8 +3661,13 @@ and close the link cleanly.
    scrambler of §20.8.2, cyclic-extension ramps of §20.8.7. The burst
    payload is exactly one frame PDU with **no whole-PDU CRC appended**,
    and the PHY header's length field equals the PDU's Length (§20.8.9).
-2. Use the `dataport` profile unless both ends are configured otherwise;
-   both ends MUST share a profile (§20.4).
+2. Use the same profile as the far station; both ends MUST share one
+   (§20.4). The reference `sterna` command defaults to `anyradio`
+   (§20.4.1); `dataport` is only the library constructor's default. A
+   profile of your own, which no unmodified reference station can hear
+   (§20.4.3), MUST still meet every constraint of §20.4.2, including
+   `2 * nCar >= 64`: a narrower one transmits perfectly and is undecodable
+   by everyone, its own loopback included.
 3. Verify CRC-16/CCITT-FALSE against the check value:
    `CRC16("123456789") = 0x29B1` (§10.14, §40.2).
 4. Separate batched bursts by a short silence (the reference leaves
