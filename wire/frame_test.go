@@ -211,6 +211,51 @@ func TestCallsignCaseIsPreservedButComparedInsensitively(t *testing.T) {
 	}
 }
 
+// The characters a callsign may not carry beyond the ASCII ones: Unicode
+// whitespace, which a client splitting on it the way strings.Fields does reads
+// as a field boundary; the C1 controls, whose CSI and OSC start escape
+// sequences on a terminal; format characters, invisible, among them the
+// bidirectional overrides that make one callsign display as another; and
+// octets that are not UTF-8 at all, which no character rule can check. Each
+// went through the octet rule this replaced, into CONNECTED, HEARD and the
+// operator's terminal. Refused on both sides of the wire.
+func TestCallsignsCarryNoUnicodeWhitespaceControlOrFormatCharacters(t *testing.T) {
+	for _, hostile := range []string{
+		"N0CALL\u00a0EVIL", // no-break space
+		"N0CALL\u2028EVIL", // line separator
+		"N0CALL\u3000EVIL", // ideographic space
+		"N0CALL\u0085EVIL", // next line, a C1 control and whitespace both
+		"\u009b2J",         // C1 CSI: erase the screen
+		"\u009d0;pwned\u009c",
+		"N0CALL\u202eLAWN", // right-to-left override
+		"N0\u200bCALL",     // zero-width space
+		"N0CALL\ufeff",     // byte order mark
+		"N0CALL\xff",       // not UTF-8
+		"N0\xc3CALL",       // a truncated sequence
+	} {
+		if err := ValidCallsign(hostile); !errors.Is(err, ErrCallsign) {
+			t.Errorf("ValidCallsign(%q) = %v, want ErrCallsign", hostile, err)
+		}
+		if _, err := (&Frame{Type: TypeConnect, Src: hostile, Dst: "W1AW"}).Encode(); !errors.Is(err, ErrCallsign) {
+			t.Errorf("Encode put %q on the air as a source (%v)", hostile, err)
+		}
+		// The receiving side, which is the one that matters: a frame built by
+		// an encoder that does not check, laid out by hand.
+		raw := mustEncode(t, &Frame{Type: TypeConnect, Src: strings.Repeat("A", len(hostile)), Dst: "W1AW"})
+		copy(raw[HeaderLen+2:], hostile)
+		if _, err := Decode(raw); !errors.Is(err, ErrCallsign) {
+			t.Errorf("Decode accepted %q as a source (%v)", hostile, err)
+		}
+	}
+	// And the rule refuses nothing an operator would type: SSIDs, portable
+	// indicators and letters outside ASCII still pass.
+	for _, ok := range []string{"N0CALL", "N0CALL-7", "SM0ABC-10", "DL/N0CALL/P", "N0CALL/MM", "SM0ÅÄÖ", "Ж0ABC"} {
+		if err := ValidCallsign(ok); err != nil {
+			t.Errorf("ValidCallsign(%q) = %v, want it accepted", ok, err)
+		}
+	}
+}
+
 // A remote station must not be able to smuggle host-protocol syntax through a
 // callsign: the host interface is line- and space-delimited.
 func TestHostProtocolInjectionIsRejected(t *testing.T) {

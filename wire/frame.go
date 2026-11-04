@@ -39,6 +39,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Version is the wire format this package implements.
@@ -610,9 +612,21 @@ func (f *Frame) Extension(typ uint8) ([]byte, bool) {
 }
 
 // ValidCallsign checks a station identifier against the constraints that are
-// genuinely structural: whitespace would break host-protocol parsing, control
-// characters would corrupt terminals and logs, and the length bound is the wire
-// field itself. It imposes no character-class or length policy beyond those.
+// genuinely structural (SPEC §10.12): the length bound is the wire field
+// itself, and the identifier is well-formed UTF-8 with no whitespace, control
+// or format character in it. It imposes no policy on which characters a
+// callsign uses beyond those.
+//
+// Callsigns arrive from the air and go on into line- and space-delimited host
+// protocols, logs and operators' terminals, and each excluded class does harm
+// there. Whitespace splits a field — not only ASCII space: a client that
+// tokenises on Unicode whitespace, as Go's strings.Fields does, splits
+// "N0CALL\u00a0EVIL" in two, which the octet rule this replaces let through.
+// Control characters include the C1 set, whose CSI (U+009B) and OSC (U+009D)
+// begin escape sequences on a terminal that honours them. Format characters
+// are invisible: a bidirectional override makes one callsign display as
+// another. And the classes are defined over characters, so an octet string
+// that is not UTF-8 is one nothing downstream can check.
 func ValidCallsign(s string) error {
 	if s == "" {
 		return fmt.Errorf("%w: empty", ErrCallsign)
@@ -620,9 +634,12 @@ func ValidCallsign(s string) error {
 	if len(s) > MaxCallsign {
 		return fmt.Errorf("%w: %d octets exceeds %d", ErrCallsign, len(s), MaxCallsign)
 	}
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%w: %q is not valid UTF-8", ErrCallsign, s)
+	}
 	for _, r := range s {
-		if r <= ' ' || r == 0x7f {
-			return fmt.Errorf("%w: %q contains whitespace or control characters", ErrCallsign, s)
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return fmt.Errorf("%w: %q contains whitespace, control or format characters", ErrCallsign, s)
 		}
 	}
 	return nil

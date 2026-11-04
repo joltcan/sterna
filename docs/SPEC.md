@@ -955,25 +955,42 @@ octets (§10.8.1); zero length means absent.
 
 A non-empty identifier is valid iff:
 
-* it is 1–255 octets long, and
-* no octet is in the range 0x00–0x20, and no octet is 0x7F.
+* it is 1–255 octets long;
+* it is well-formed UTF-8; and
+* no character in it is a control character (Unicode general category Cc:
+  U+0000–U+001F and U+007F–U+009F), a format character (general category
+  Cf, which includes the bidirectional embeddings, overrides and isolates
+  and the zero-width characters), or a character with the Unicode
+  White_Space property (which includes U+0020 SPACE, U+00A0 NO-BREAK
+  SPACE, U+0085 NEXT LINE and U+2028 LINE SEPARATOR).
 
-That is the complete rule. It forbids exactly the ASCII control characters,
-space, and DEL; every other octet value is permitted, including octets
-≥ 0x80 (an identifier is not required to be ASCII, or even valid UTF-8).
+That is the complete rule. Every other character is permitted: an
+identifier is not required to be ASCII. The categories and the property are
+those of the Unicode version an implementation uses; the reference uses
+Unicode 15.0.0. A character assigned in a later version may be refused by
+one implementation and accepted by another, so such an identifier is not
+interoperable: a station that cannot classify it rejects the frame at
+decode (§10.13, rule 7).
 
 *Why these exclusions, and only these.* Callsigns arrive from the air and
 are echoed into host protocols that are line- and space-delimited, so an
 identifier carrying whitespace or control characters would let a remote
-station inject text into a client's command stream. The receiver MUST reject
-such an identifier at decode time rather than trusting every consumer
-downstream to escape it. Beyond that, the rule is a structural bound, not a
-policy: fixed six-character callsigns are an AX.25 restriction that nothing
-here inherits. Portable prefixes with slashes (`DL/N0CALL/P`), SSIDs
-(`SM0ABC-10`), tactical addresses and organisational identifiers are all
-ordinary identifiers; which of them are acceptable is the application's
-business, so that users outside one particular network are not boxed in by
-its conventions.
+station inject text into a client's command stream — and not only ASCII
+whitespace: a client that splits on any Unicode whitespace, as the
+reference's own command parser does, reads a no-break space or a line
+separator as a field boundary. Control characters reach operators'
+terminals, where the C1 controls CSI (U+009B) and OSC (U+009D) begin
+escape sequences. Format characters are invisible: a bidirectional
+override makes one callsign display as another. And the classes are
+defined over characters, so an octet string that is not UTF-8 cannot be
+checked at all. The receiver MUST reject such an identifier at decode time
+rather than trusting every consumer downstream to escape it. Beyond that,
+the rule is a structural bound, not a policy: fixed six-character
+callsigns are an AX.25 restriction that nothing here inherits. Portable
+prefixes with slashes (`DL/N0CALL/P`), SSIDs (`SM0ABC-10`), tactical
+addresses and organisational identifiers are all ordinary identifiers;
+which of them are acceptable is the application's business, so that users
+outside one particular network are not boxed in by its conventions.
 
 Further rules:
 
