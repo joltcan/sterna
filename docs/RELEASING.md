@@ -151,7 +151,7 @@ Six archives, named `sterna-TAG-OS-ARCH`:
 |---|---|
 | Linux | `linux-amd64`, `linux-arm64` (64-bit Raspberry Pi OS), `linux-armv7` (32-bit) — `.tar.gz` |
 | Windows | `windows-amd64` — `.zip` |
-| macOS | `darwin-arm64` (Apple silicon), `darwin-amd64` (Intel) — `.tar.gz`; macOS 12 or later |
+| macOS | `darwin-arm64` (Apple silicon), `darwin-amd64` (Intel) — `.tar.gz`; macOS 13 (Ventura) or later |
 
 `armv7` is spelled with the `v` on purpose: a 64-bit Pi runs the 32-bit binary
 without complaint, about a third slower, so one character should not be all that

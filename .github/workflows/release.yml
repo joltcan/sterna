@@ -110,12 +110,15 @@ jobs:
             # external linker, which darwin+cgo always uses.
             ldflags="$ldflags -extldflags -Wl,-sectcreate,__TEXT,__info_plist,$PWD/packaging/darwin/Info.plist"
             # Without a floor the binary is stamped with the runner's own macOS
-            # version and refuses to start on anything older. 12 is the oldest
-            # macOS the Go toolchain itself supports. The Makefile's dist target
-            # uses the same flags, so a local build and a released one differ
-            # only in where they were produced.
-            export CGO_CFLAGS="-O2 -g -mmacosx-version-min=12.0"
-            export CGO_LDFLAGS="-mmacosx-version-min=12.0"
+            # version and refuses to start on anything older. 13 is the oldest
+            # macOS supported by Go 1.27, the newest Go and so the one this job
+            # builds with (Go 1.26 was the last to run on macOS 12). The floor
+            # follows the toolchain: raise it when a Go release drops another
+            # macOS version. The Makefile's dist target uses the same flags, so
+            # a local build and a released one differ only in where they were
+            # produced.
+            export CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0"
+            export CGO_LDFLAGS="-mmacosx-version-min=13.0"
           fi
           go build -trimpath -ldflags "$ldflags" -o "stage/$bin" ./cmd/sterna
           # The binary carries the Go runtime and standard library statically,
@@ -146,6 +149,9 @@ jobs:
               echo "::error::the macOS binary carries no Info.plist"
               exit 1
             fi
+            # Show the floor, so the dry run's log says which macOS this
+            # binary will start on (minos), not only that one was asked for.
+            grep -A4 LC_BUILD_VERSION <<<"$sections" || echo "::warning::no LC_BUILD_VERSION load command in the macOS binary"
           fi
           # Run it where this runner can: the native target only.
           if [ "$GOOS/$GOARCH" = "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" ]; then
@@ -263,7 +269,7 @@ jobs:
             `armv7l` for `linux-armv7`; a 64-bit Pi runs the 32-bit file without
             complaint, about a third slower, so check. Intel Macs take
             `darwin-amd64`, Apple silicon `darwin-arm64`. The macOS builds use
-            CoreAudio natively and need macOS 12 or later.
+            CoreAudio natively and need macOS 13 (Ventura) or later.
 
             **Verify the download** against `SHA256SUMS`, from the folder you
             downloaded into. Unpack the archive first and the same command checks

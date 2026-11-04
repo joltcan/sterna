@@ -34,9 +34,11 @@ HOSTCGO := $(if $(filter darwin,$(HOSTOS)),1,0)
 
 # The oldest macOS a cgo build is allowed to need. Without it the binary is
 # stamped with the build machine's own macOS version and refuses to start on
-# anything older. 12 is the oldest the Go toolchain itself supports, and the
-# release workflow passes the same flags.
-MACOS_MIN := 12.0
+# anything older. 13 is the oldest macOS Go 1.27 supports, which is the newest
+# Go and so the one the release builds with (Go 1.26 was the last to run on
+# macOS 12). The floor follows the toolchain: raise it when a Go release drops
+# another macOS version. The release workflow passes the same flags.
+MACOS_MIN := 13.0
 
 # macOS: give the binary a bundle identifier and a microphone usage string.
 #
