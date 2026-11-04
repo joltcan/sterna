@@ -88,22 +88,21 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # git describe needs the tags
           persist-credentials: false # nothing here pushes
       - uses: actions/setup-go@v7
         with:
           go-version: '1.x' # the toolchain verify tested; see the comment there
           check-latest: true
 
+      # This job produces only the binary. The archives are assembled once, on
+      # one OS, in the publish job, so that they come out byte-for-byte the
+      # same whoever builds them: the macOS runners' tar cannot be told to be
+      # reproducible, and the binaries here are the part worth comparing.
       - name: Build
         run: |
-          # armv7, not arm7: one character should not be all that separates a
-          # 32-bit download from a 64-bit one, because a 64-bit ARM machine
-          # runs both happily and only tells you in the performance.
-          name="sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM:+v$GOARM}"
           bin=sterna
           [ "$GOOS" = windows ] && bin=sterna.exe
-          mkdir -p "build/$name"
+          mkdir -p stage
           ldflags="-s -w -X main.version=${GITHUB_REF_NAME}"
           if [ "$GOOS" = darwin ]; then
             # Give the binary a bundle identifier and a microphone usage string
@@ -118,20 +117,13 @@ jobs:
             export CGO_CFLAGS="-O2 -g -mmacosx-version-min=12.0"
             export CGO_LDFLAGS="-mmacosx-version-min=12.0"
           fi
-          go build -trimpath -ldflags "$ldflags" -o "build/$name/$bin" ./cmd/sterna
-          # Ship the things an operator needs alongside the binary: what it is,
-          # how it is licensed, how to wire an interface, and the udev rule
-          # without which HID PTT fails with a bare permission error.
-          cp README.md LICENSE "build/$name/"
-          cp -r docs "build/$name/docs"
-          cp -r contrib "build/$name/contrib"
-          mkdir -p dist
-          if [ "$GOOS" = windows ]; then
-            (cd build && zip -qr "../dist/$name.zip" "$name")
-          else
-            tar -C build -czf "dist/$name.tar.gz" "$name"
-          fi
-          ls -l dist/
+          go build -trimpath -ldflags "$ldflags" -o "stage/$bin" ./cmd/sterna
+          # The binary carries the Go runtime and standard library statically,
+          # and those are BSD-3-Clause, whose binary-redistribution clause
+          # requires the notice to be reproduced in the documentation shipped
+          # with it. It is the licence of the toolchain that built this binary.
+          cp "$(go env GOROOT)/LICENSE" stage/LICENSE-go
+          ls -l stage/
 
       # A binary that built is not a binary that works. The one that matters
       # here is the macOS one: if the cgo build quietly turned into a cgo-less
@@ -139,8 +131,8 @@ jobs:
       # where that cannot hear an AIOC.
       - name: Check the binary
         run: |
-          bin="build/sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM:+v$GOARM}/sterna"
-          [ "$GOOS" = windows ] && bin="$bin.exe"
+          bin=stage/sterna
+          [ "$GOOS" = windows ] && bin=stage/sterna.exe
           file "$bin"
           if [ "$GOOS" = darwin ]; then
             libs=$(otool -L "$bin")
@@ -162,8 +154,13 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm }}
-          path: dist/
+          # The name carries the target, and the publish job names the archive
+          # from it. armv7, not arm7: one character should not be all that
+          # separates a 32-bit download from a 64-bit one, because a 64-bit ARM
+          # machine runs both happily and only tells you in the performance.
+          name: build-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
+          path: stage/
+          if-no-files-found: error
           retention-days: 7
 
   publish:
@@ -178,16 +175,59 @@ jobs:
           persist-credentials: false # the release goes through the API, not git
       - uses: actions/download-artifact@v8
         with:
-          path: staging
-          merge-multiple: true
+          path: staging # one directory per target: staging/build-linux-amd64/
+          pattern: build-*
 
-      # One checksum file for everything, so a recipient can verify a binary
-      # that reached them on a USB stick rather than over the network.
-      - name: Checksums
+      # Archives and checksums, in one place so they are made the same way for
+      # every target. The archives are deterministic: entries sorted, every
+      # timestamp the commit's, owner root, no name or time in the gzip header.
+      # With the same Go, rebuilding the tag therefore gives the same bytes,
+      # apart from the macOS binaries, which also depend on the path they were
+      # built at.
+      - name: Archives and checksums
         run: |
-          cd staging
-          sha256sum * > SHA256SUMS
-          cat SHA256SUMS
+          umask 022
+          export TZ=UTC LC_ALL=C
+          epoch=$(git log -1 --format=%ct)
+          mkdir -p pkg dist
+          for dir in staging/build-*/; do
+            target=${dir#staging/build-}
+            target=${target%/}
+            name="sterna-${GITHUB_REF_NAME}-${target}"
+            bin=sterna
+            case "$target" in windows-*) bin=sterna.exe ;; esac
+            mkdir -p "pkg/$name"
+            # upload-artifact does not carry file modes, so set them here.
+            install -m 755 "${dir}${bin}" "pkg/$name/$bin"
+            install -m 644 "${dir}LICENSE-go" "pkg/$name/LICENSE-go"
+            # What an operator needs alongside the binary: what it is, how it
+            # is licensed (and the provenance, contribution and security
+            # policies README links to, which would otherwise be dead links
+            # offline), how to wire an interface, and the udev rule without
+            # which HID PTT fails with a bare permission error.
+            cp README.md LICENSE AI_POLICY.md CONTRIBUTING.md SECURITY.md "pkg/$name/"
+            cp -R docs contrib "pkg/$name/"
+            find "pkg/$name" -exec touch -h -d "@$epoch" {} +
+            # The bare binary is hashed too, so someone who rebuilds the tag
+            # has something to compare with: the archive around it is not
+            # something they can reproduce by running a compiler.
+            (cd pkg && sha256sum "$name/$bin") >> binaries.sum
+            if [ "$bin" = sterna.exe ]; then
+              (cd pkg && find "$name" | sort | zip -X -q "../dist/$name.zip" -@)
+            else
+              tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+                -C pkg -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
+            fi
+          done
+
+          # One checksum file for everything, so a recipient can verify a
+          # download that reached them on a USB stick rather than over the
+          # network. Archives first, then the binaries inside them, by their
+          # path in the unpacked archive.
+          (cd dist && sha256sum -- *.tar.gz *.zip) > archives.sum
+          cat archives.sum binaries.sum > dist/SHA256SUMS
+          ls -l dist/
+          cat dist/SHA256SUMS
 
       - name: Publish
         # Pinned by commit: this is a third-party action in the one job that
@@ -197,7 +237,8 @@ jobs:
         # github-actions entry keeps the pin current.
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
-          files: staging/*
+          files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
           draft: true # review before it is visible, even privately
           # A tag with a suffix (v0.1.0-alpha.1) is a pre-release. Without
