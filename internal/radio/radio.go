@@ -1184,16 +1184,14 @@ func (r *Radio) ownEcho(f []byte) bool {
 	return false
 }
 
-// keyAndPlay is everything after carrier sense: modulate, check the
-// transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
-// the three call sites differ in exactly that and in nothing else.
-// maxLeadTime bounds the lead-in SetLeadTime will grant. The lead is
+// MaxLeadTime bounds the lead-in SetLeadTime will grant. The lead is
 // unmodulated carrier: it exists to cover the far radio's return to receive
 // after its own transmission, which is a fraction of a second on the radios
 // measured (0.65 s from the end of its audio on the slowest, 2026-09-25,
 // most of it a carrier tail). A lead past this is not a turnaround any radio
-// has; it is dead air on a shared channel.
-const maxLeadTime = 2 * time.Second
+// has; it is dead air on a shared channel. Exported because the command
+// refuses a -txdelay past it, on the same argument.
+const MaxLeadTime = 2 * time.Second
 
 // LeadTime reports the carrier currently held between keying and modulation.
 func (r *Radio) LeadTime() time.Duration {
@@ -1203,12 +1201,12 @@ func (r *Radio) LeadTime() time.Duration {
 }
 
 // SetLeadTime sets the carrier held between keying and modulation and returns
-// the value that took effect. It is clamped to [Config.TXDelay, maxLeadTime]:
+// the value that took effect. It is clamped to [Config.TXDelay, MaxLeadTime]:
 // never shorter than the operator configured, never an unbounded carrier. A
 // zero argument therefore restores the configured TXDelay. It takes effect
 // from the next keyup; one already in progress keeps the lead it started with.
 func (r *Radio) SetLeadTime(d time.Duration) time.Duration {
-	lo, hi := r.cfg.TXDelay, max(maxLeadTime, r.cfg.TXDelay)
+	lo, hi := r.cfg.TXDelay, max(MaxLeadTime, r.cfg.TXDelay)
 	d = min(max(d, lo), hi)
 	r.mu.Lock()
 	r.lead = d
@@ -1274,6 +1272,9 @@ func (r *Radio) AckRungIndex() (int, bool) {
 	return idx, true
 }
 
+// keyAndPlay is everything after carrier sense: modulate, check the
+// transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
+// the three call sites differ in exactly that and in nothing else.
 func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) error {
 	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {

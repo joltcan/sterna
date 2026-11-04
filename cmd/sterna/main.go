@@ -193,11 +193,12 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"default of 50 ms. It is pure airtime — the receiver decodes several "+
 			"frames from one burst and needs no silence to tell them apart — so "+
 			"raise it only for a radio whose AGC disagrees with that")
-	// One number, shared with the radio package, measured rather than guessed.
-	// See radio.DefaultTXDelay for the sweep that chose it and for what is
-	// still not understood about it.
+	// One number, shared with the radio package. See radio.DefaultTXDelay for
+	// the measurements behind it and why none of them settles it; the help
+	// text must not present as settled what that comment calls contaminated.
 	fs.DurationVar(&r.txDelay, "txdelay", radio.DefaultTXDelay,
-		"delay between keying the transmitter and sending audio. It has to cover "+
+		"delay between keying the transmitter and sending audio, from 0 to "+
+			radio.MaxLeadTime.String()+". It has to cover "+
 			"two things, and the second is easy to forget: this radio's own ramp, "+
 			"and the time the far end needs before it can hear — a closed squelch "+
 			"has to open, and a receiver in battery-save is asleep until its next "+
@@ -206,14 +207,16 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"is at the front, such a burst arrives loud and decodes as nothing. "+
 			"It is also the most expensive setting here: every transmission pays "+
 			"it and so does every acknowledgement, so a round trip is charged "+
-			"twice. It is nonetheless worth what it costs: measured end to end "+
-			"with contrib/xfer-link.sh, 500 ms moved a 2000-byte file in 19 s "+
-			"while 200 ms never finished it at all, because the far station "+
-			"needs this long to recover from its own transmission before it can "+
-			"hear your reply. Measure your own pair the same way — with a real "+
-			"transfer, never by counting one-way frames, which cannot see a "+
-			"turnaround — and turn battery save OFF on both radios, which "+
-			"docs/FIELD-TEST.md requires anyway. Set it for the common case: "+
+			"twice. The default is the safe choice, not a measured optimum: the "+
+			"end-to-end comparison that chose it ran over a link later found to "+
+			"be badly asymmetric, and a clean one is still owed. If you measure "+
+			"your own pair, prove both directions with contrib/link-asymmetry.sh "+
+			"first, then use a real transfer (contrib/xfer-link.sh) — never a "+
+			"count of one-way frames, which cannot see a turnaround — and turn "+
+			"battery save OFF on both radios, which docs/FIELD-TEST.md requires "+
+			"anyway. Nothing past "+radio.MaxLeadTime.String()+" is accepted: it "+
+			"is unmodulated carrier on every keyup, which no radio's turnaround "+
+			"needs. Set it for the common case: "+
 			"when a far station keeps missing our answers to its calls, or our "+
 			"acknowledgements of its data, sent at a rate it can demonstrably "+
 			"hear — a radio slow to come back to receive after it transmits — "+
@@ -222,8 +225,11 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"until sterna restarts, and tries shorter again once replies have "+
 			"been heard for a while. The extra delay counts against -max-transmit")
 	fs.DurationVar(&r.maxTransmit, "max-transmit", defaultMaxTransmit,
-		"longest single transmission; frame groups are trimmed to fit it. "+
-			"0 disables the software cap and trusts the radio's own time-out timer. "+
+		"longest single transmission; frame groups are trimmed to fit it. It must "+
+			"be positive, and no value turns it off: on a VOX station (-ptt none) it is "+
+			"the only thing in software that ends a keyup, and the PTT guard is sized "+
+			"from it. Set the radio's own time-out timer as well, as the backstop if "+
+			"this process dies keyed. "+
 			"Lower it on a handheld: an HT's PA is rated for conversation duty, "+
 			"not minutes of continuous data at full power")
 	fs.StringVar(&r.record, "record", "",
@@ -384,7 +390,54 @@ func dataFrameOverhead() int {
 	return len(empty)
 }
 
+// validate refuses, before anything is opened, the values that would disarm a
+// bound on transmission. Refused rather than clamped, as PROBEBUDGET is: a
+// station running something other than what its operator typed has told them
+// something untrue.
+func (r *radioFlags) validate() error {
+	// The PTT guard's deadline is -max-transmit plus this plus 5 s, and a
+	// guard with no positive deadline is never armed, so a negative delay can
+	// remove the backstop for a wedged Play; and every value is unmodulated
+	// carrier the transmit cap does not count, so a long one is dead air on
+	// every keyup with the guard growing to allow it.
+	if r.txDelay < 0 || r.txDelay > radio.MaxLeadTime {
+		return fmt.Errorf("-txdelay %s is outside 0..%s: a negative delay can leave the PTT guard "+
+			"unarmed, and anything longer is unmodulated carrier on every keyup that no "+
+			"radio's turnaround needs", r.txDelay, radio.MaxLeadTime)
+	}
+	// Zero used to mean "no software cap", which under VOX is no bound at all:
+	// the guard can only release a keyer, and a VOX station has none to
+	// release, so the cap on the modulated length is the only thing that ends
+	// its keyup.
+	if r.maxTransmit <= 0 {
+		return fmt.Errorf("-max-transmit %s: the longest transmission must be a positive duration. "+
+			"No value turns it off: on a VOX station it is the only thing in software that ends "+
+			"a keyup. Lower it rather than remove it, and set the radio's own time-out timer "+
+			"as the backstop", r.maxTransmit)
+	}
+	return nil
+}
+
 func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	// The waveform is built before any device is opened, so that a mistyped
+	// -profile, -mode or -blocks is refused without the PTT port ever being
+	// touched — it used to be refused after the keyer was already open.
+	modem, err := r.buildModem()
+	if err != nil {
+		return nil, err
+	}
+	// A group of frames is trimmed to the transmit-time limit at send time,
+	// but a single frame that cannot fit on its own has no smaller group to
+	// fall back to — it would surface mid-session as a refused transmission
+	// that reads like a dead link. Refuse it here, where the operator can
+	// still change the configuration.
+	if d := modem.FrameDuration(modem.MaxPayload()); d > r.maxTransmit {
+		return nil, fmt.Errorf("one full frame is %s of airtime, over the %s single-transmission limit; lower -blocks",
+			d.Round(time.Millisecond), r.maxTransmit)
+	}
 	dev, err := audio.Open(audio.Config{
 		Backend:  r.backend,
 		Capture:  r.capture,
@@ -415,12 +468,9 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 	// margin above the longest legal transmission — it exists to catch a
 	// modem that has stopped making progress, not to cut a long frame that is
 	// still sending, which is what a fixed 30 s did the day -max-transmit
-	// grew past it. With the cap disabled it falls back to ten minutes: a
-	// backstop for a wedged process, far above any sane transmission.
+	// grew past it. validate has made both terms non-negative and the cap
+	// positive, so this is always a deadline the guard arms.
 	guardAt := r.maxTransmit + r.txDelay + 5*time.Second
-	if r.maxTransmit <= 0 {
-		guardAt = 10 * time.Minute
-	}
 	guarded := ptt.NewGuarded(key, guardAt, func() {
 		logger.Error("PTT guard tripped: transmitter was keyed too long and has been released")
 	})
@@ -464,23 +514,6 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 	if r.monitor {
 		logger.Warn("MONITOR ONLY: this station will not transmit under any circumstances, " +
 			"and has not opened a PTT device")
-	}
-	modem, err := r.buildModem()
-	if err != nil {
-		dev.Close()
-		_ = key.Close()
-		return nil, err
-	}
-	// A group of frames is trimmed to the transmit-time limit at send time,
-	// but a single frame that cannot fit on its own has no smaller group to
-	// fall back to — it would surface mid-session as a refused transmission
-	// that reads like a dead link. Refuse it here, where the operator can
-	// still change the configuration.
-	if d := modem.FrameDuration(modem.MaxPayload()); cfg.MaxTransmit > 0 && d > cfg.MaxTransmit {
-		dev.Close()
-		_ = key.Close()
-		return nil, fmt.Errorf("one full frame is %s of airtime, over the %s single-transmission limit; lower -blocks",
-			d.Round(time.Millisecond), cfg.MaxTransmit)
 	}
 	logger.Info("radio ready", "audio", dev.String(), "ptt", guarded.String(),
 		"waveform", modem.Name(), "max_payload", modem.MaxPayload(),

@@ -27,7 +27,7 @@ func TestSetLeadTimeKeepsToTheConfiguredDelayAndTheCap(t *testing.T) {
 		{0, 500 * time.Millisecond},                      // zero restores the configured delay
 		{300 * time.Millisecond, 500 * time.Millisecond}, // never shorter than configured
 		{900 * time.Millisecond, 900 * time.Millisecond},
-		{10 * time.Second, maxLeadTime},
+		{10 * time.Second, MaxLeadTime},
 	} {
 		if got := r.SetLeadTime(c.ask); got != c.want {
 			t.Errorf("SetLeadTime(%v) = %v, want %v", c.ask, got, c.want)
@@ -182,8 +182,8 @@ func TestALengthenedLeadCountsAgainstTheTransmitCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	extra := cfg.MaxTransmit - d + 10*time.Millisecond
-	if cfg.TXDelay+extra > maxLeadTime {
-		t.Fatalf("test needs a %v lead, past the %v cap", cfg.TXDelay+extra, maxLeadTime)
+	if cfg.TXDelay+extra > MaxLeadTime {
+		t.Fatalf("test needs a %v lead, past the %v cap", cfg.TXDelay+extra, MaxLeadTime)
 	}
 	r.SetLeadTime(cfg.TXDelay + extra)
 	err = r.Send(context.Background(), make([]byte, size))
