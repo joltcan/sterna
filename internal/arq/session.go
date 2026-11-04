@@ -418,18 +418,13 @@ func (s *Session) SetLogger(l *slog.Logger) {
 	}
 }
 
-// newSessionID draws an unpredictable session identifier.
-//
-// This must come from a cryptographic source even though the identifier is not
-// a secret: until frames are authenticated it is the only thing distinguishing
-// our peer's traffic from a stranger's, so one an attacker can predict is one
-// an attacker can inject against.
 // criticalExtensionsImplemented lists the critical extension types this
-// build understands. It is empty, and that is a statement rather than an
-// oversight: every extension defined so far is optional, so any critical one
-// on the wire today comes from a station speaking something this build does
-// not. A future suite adds its type here in the same commit that implements
-// it, and the refusal below stops being reachable for it.
+// build understands: ExtPath alone. Any other critical extension on a frame
+// addressed to this station comes from a station speaking something this
+// build does not, and the frame is not acted on (SPEC §10.10.2): a CONNECT is
+// refused with ReasonUnsupportedCritical, and anything else is dropped (see
+// unknownCritical). A future suite adds its type here in the same commit that
+// implements it, and both stop being reachable for it.
 var criticalExtensionsImplemented = map[uint8]bool{
 	// Registered in the same commit that acts on it, as the note above
 	// requires: a connect carrying a route is now answered along that route
@@ -439,9 +434,6 @@ var criticalExtensionsImplemented = map[uint8]bool{
 	wire.ExtPath: true,
 }
 
-// reversePath turns an inbound route into the one an answer travels. The hops
-// are walked back in the opposite order, starting again at the beginning:
-// A -> D1 -> D2 -> B becomes B -> D2 -> D1 -> A.
 // route names this session's digipeaters, or nil when it is direct.
 func (s *Session) route() []string {
 	s.mu.Lock()
@@ -452,6 +444,9 @@ func (s *Session) route() []string {
 	return append([]string(nil), s.path.Hops...)
 }
 
+// reversePath turns an inbound route into the one an answer travels. The hops
+// are walked back in the opposite order, starting again at the beginning:
+// A -> D1 -> D2 -> B becomes B -> D2 -> D1 -> A.
 func reversePath(p wire.Path) wire.Path {
 	out := wire.Path{Hops: make([]string, 0, len(p.Hops))}
 	for i := len(p.Hops) - 1; i >= 0; i-- {
@@ -460,6 +455,12 @@ func reversePath(p wire.Path) wire.Path {
 	return out
 }
 
+// newSessionID draws an unpredictable session identifier.
+//
+// This must come from a cryptographic source even though the identifier is not
+// a secret: until frames are authenticated it is the only thing distinguishing
+// our peer's traffic from a stranger's, so one an attacker can predict is one
+// an attacker can inject against.
 func newSessionID() uint32 {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -1939,6 +1940,12 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 					"want", want, "src", f.Src, "dst", f.Dst, "type", f.Type)
 				continue
 			}
+			// Before the frame can be taken for the reply being waited for:
+			// an ACK carrying a critical extension this build does not
+			// implement may mean something other than what an ACK means here.
+			if s.unknownCritical(f) {
+				continue
+			}
 			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
 				"seq", f.Seq, "ack", f.Ack, "bytes", len(f.Payload))
 			// Here too, not only in handleIncoming: an acknowledgement is
@@ -2137,9 +2144,39 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 			"src", f.Src, "dst", f.Dst, "type", f.Type, "we_answer_to", strings.Join(s.callsigns(), ","))
 		return
 	}
+	// After the relay, not before: a relay acts on the route alone, which it
+	// implements, and must carry every frame it is named to (SPEC §10.10.4)
+	// whatever else the frame says. Checked ahead of the relay, it would have
+	// a digipeater drop exactly the frames a newer pair of endpoints relies on
+	// it to carry.
+	if s.unknownCritical(f) {
+		return
+	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
 	s.heard(f)
 	s.dispatch(ctx, f)
+}
+
+// unknownCritical reports, and logs, a frame addressed to this station that
+// carries a critical extension this build does not implement. It is not to be
+// acted on (SPEC §10.10.2): a sender marks an extension critical when
+// proceeding without it would be wrong, so delivering the payload of such a
+// DATA, taking such an ACK as an answer, or tearing a session down on such a
+// DISC would each act on a frame whose meaning this station does not know.
+// Only a CONNECT has a reply that can say why, so it goes on to dispatch and is
+// refused there with ReasonUnsupportedCritical; anything else is dropped, and
+// nothing is transmitted for it.
+func (s *Session) unknownCritical(f *wire.Frame) bool {
+	if f.Type == wire.TypeConnect {
+		return false
+	}
+	unknown := f.UnknownCriticalExtensions(criticalExtensionsImplemented)
+	if len(unknown) == 0 {
+		return false
+	}
+	s.log.Info("ignored a frame carrying a critical extension this build does not implement",
+		"type", f.Type, "src", f.Src, "session", f.Session, "extensions", unknown)
+	return true
 }
 
 // versionWarnEvery is how often a frame of another protocol version is
