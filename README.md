@@ -2,10 +2,14 @@
 
 An open, permissively licensed soundcard modem for amateur radio data over FM.
 
-> **Status: pre-alpha, and honest about it.** The waveform in this repository is
-> a deliberately simple 1200 baud FSK modem used to bring hardware up — not the
-> high-rate waveform this project exists to build. The protocol is not frozen,
-> the Go API is not stable, and nothing here has been on the air at scale yet.
+> **Status: alpha, and honest about it.** The default waveform is OFDM
+> ([docs/SPEC.md](docs/SPEC.md) chapter 20) on the `anyradio` profile, with an
+> adaptive mode ladder from BPSK-1/2 to QAM256-3/4 that is capped at QAM16-3/4
+> unless you raise it. `fsk1200` stays in the tree as a slow bring-up and
+> diagnostic waveform. The wire format is frozen; the rest of
+> the protocol is not, and the Go API is not stable. It has carried Winlink
+> messages between two stations over the air, and nothing here has been on the
+> air at scale yet.
 > The name is a working title.
 
 ## Why

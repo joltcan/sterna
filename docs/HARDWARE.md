@@ -249,7 +249,6 @@ sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
 
 Testing with two USB sound cards and a cable between them works, with one
 caveat worth knowing: they run from independent oscillators and can differ by a
-couple of hundred parts per million. The current bring-up waveform holds its
-symbol timing for a whole frame rather than tracking that drift, which is why
-its frames are kept short. A real waveform tracks it; this one does not pretend
-to.
+couple of hundred parts per million. The OFDM waveform tracks that drift with
+its pilots. The `fsk1200` bring-up waveform does not: it holds its symbol
+timing for a whole frame, which is why its frames are kept short.

@@ -1,9 +1,10 @@
 # Contributing
 
-Thanks for looking. This project is early: the protocol is not frozen, the Go
-API is not stable, and the waveform in the tree today is a placeholder for
-bringing hardware up rather than the one the project is aiming at. That means
-your input can still change the design, which is the best time to offer it.
+Thanks for looking. This project is early: the wire format is frozen (see
+[docs/SPEC.md](docs/SPEC.md) §1), but the rest of the protocol is not, the Go
+API is not stable, and the OFDM waveform that `sterna run` uses by default has
+been on the air between test stations rather than at scale. That means your
+input can still change the design, which is the best time to offer it.
 
 ## What is most useful right now
 
