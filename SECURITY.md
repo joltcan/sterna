@@ -11,8 +11,10 @@ not ordinary bugs:
   prevents the transmitter from being released.
 - Anything that lets a remote station influence the host interface — for
   example by smuggling host-protocol syntax through a field carried on the air.
-- Anything that lets a party other than the connected peer inject, alter or
-  truncate session data.
+- Anything that lets a station that has not heard a session inject into it,
+  alter it or truncate it — for example by predicting its session identifier.
+  A station that *has* heard the session can do all three; see
+  [Known limitations](#known-limitations).
 - Anything that causes the modem to transmit without identifying the station,
   or that allows identification to be suppressed.
 - Crashes or resource exhaustion triggered by received frames, since an
@@ -23,10 +25,36 @@ to a network without authentication lets anyone who can reach it transmit under
 the operator's licence; that is a documented consequence of overriding the
 default, not a vulnerability in itself.
 
+## Known limitations
+
+These are properties of this release, documented rather than hidden. A report
+that one of them can be made worse than described here is welcome; a report
+that it exists is not news.
+
+- **Version 1 authenticates nothing.** Frames carry no authentication, so a
+  station that can hear a session can inject data into it or tear it down with
+  a forged disconnect. The random session identifier stops blind injection by
+  a station that never heard the session; it does nothing against one that
+  did. Authentication is reserved in the frame format (`FlagAuth` and the
+  `ExtAuthSuites` extension, [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not
+  yet built.
+- **Callsigns are not authenticated either.** A forged path probe makes a
+  station that answers probes transmit towards a third party, bounded by its
+  probe budget. Answering is off unless `-answer-probes` or a client's
+  `PROBERESPOND ON` turns it on. See the path probe in
+  [docs/TNC.md](docs/TNC.md).
+- **The transmit guard lives inside the process.** If sterna dies while
+  keyed — a panic in any goroutine but the one transmitting, a kill, the
+  out-of-memory killer — nothing in it is left to unkey the radio, and
+  depending on the interface the transmitter can stay keyed. Set the radio's
+  own time-out timer; it is the backstop.
+
 ## Reporting
 
-Please report privately first, and allow time for a fix before public
-disclosure. Contact details are in the repository metadata.
+Please report privately first, through GitHub's private vulnerability
+reporting: the **Report a vulnerability** button on the repository's Security
+tab, which is switched on when the repository goes public. Allow time for a
+fix before public disclosure.
 
 Include what you need to make it reproducible: the frame or command sequence,
 the configuration, and the observed behaviour. A recorded WAV file of the
