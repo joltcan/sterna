@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1364,40 +1365,70 @@ func cmdTX(args []string) error {
 	fs := flag.NewFlagSet("tx", flag.ExitOnError)
 	var rf radioFlags
 	rf.register(fs)
+	// Required, exactly as run's is, and whatever -ptt says: -ptt none is also
+	// how a VOX station is configured, and the audio backends that cannot
+	// reach a transmitter are not exempted either, because run exempts none.
+	mycall := fs.String("mycall", "",
+		"your callsign (required). tx identifies with it in the same transmission as "+
+			"its first test frame and its last, and at least every "+txIDEvery.String()+" between")
 	text := fs.String("text", "sterna test frame", "text to send in each frame")
 	count := fs.Int("count", 5, "number of frames to send")
 	interval := fs.Duration("interval", 2*time.Second, "gap between frames")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	call, err := stationCall(*mycall)
+	if err != nil {
+		return err
+	}
+	id, err := encodeID(call)
+	if err != nil {
+		return err
+	}
 	logger := rf.logger()
+	if doubt := callsignDoubt(call); doubt != "" {
+		logger.Warn(doubt, "mycall", call)
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	r, err := rf.open(logger, nil)
+	// Counted so a send can say whether it keyed the transmitter at all,
+	// which decides whether the run owes an identification on its way out.
+	var keyups atomic.Int64
+	r, err := rf.open(logger, func(on bool) {
+		if on {
+			keyups.Add(1)
+		}
+	})
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	if err := r.Start(ctx); err != nil {
+	// The identification shares a keyup with a test frame, so the pair has to
+	// fit the transmit cap; refused here rather than as every send failing.
+	longest := len(fmt.Sprintf("%s #%d", *text, max(*count, 1)))
+	if !r.BatchFitsAt([]int{len(id), longest}, nil) {
+		return fmt.Errorf("a %d-byte test frame and the station's identification do not fit one "+
+			"transmission under -max-transmit %s: shorten -text", longest, rf.maxTransmit)
+	}
+	// The radio listens on a context an interrupt does not cancel, so carrier
+	// sense is still live for the identification sent on the way out; it
+	// stops when tx returns.
+	listening, stopListening := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopListening()
+	if err := r.Start(listening); err != nil {
 		return err
 	}
 
-	for i := 1; i <= *count && ctx.Err() == nil; i++ {
-		payload := fmt.Sprintf("%s #%d", *text, i)
-		start := time.Now()
-		if err := r.Send(ctx, []byte(payload)); err != nil {
-			logger.Error("send failed", "frame", i, "err", err)
-			continue
-		}
-		logger.Info("sent", "frame", i, "bytes", len(payload), "airtime", time.Since(start).Round(time.Millisecond))
-		if i < *count {
-			select {
-			case <-ctx.Done():
-			case <-time.After(*interval):
-			}
-		}
+	loop := txLoop{
+		send: func(ctx context.Context, frames [][]byte) (bool, error) {
+			before := keyups.Load()
+			err := r.SendBatch(ctx, frames)
+			return keyups.Load() != before, err
+		},
+		id: id, call: call, idEvery: txIDEvery, now: time.Now, log: logger,
 	}
+	loop.run(ctx, *text, *count, *interval)
 	return nil
 }
 
@@ -1427,8 +1458,10 @@ func cmdRX(args []string) error {
 	// `sterna levels` remains the instrument for clipping and dead audio.
 	//
 	// The station label on the chart comes from wire headers this process
-	// decoded itself; `tx` test frames are not wire frames, so it often stays
-	// empty here, which the renderer treats as "unknown".
+	// decoded itself. `tx` test frames are not wire frames, but the
+	// identification tx sends beside them is, so the label names the sending
+	// station once one has been heard; until then it is empty, which the
+	// renderer treats as "unknown".
 	var fromMu sync.Mutex
 	lastFrom := ""
 	from := func() string { fromMu.Lock(); defer fromMu.Unlock(); return lastFrom }
@@ -1454,13 +1487,23 @@ func cmdRX(args []string) error {
 				logger.Info("stopped", "frames", n)
 				return nil
 			}
-			n++
-			logger.Info("frame", "n", n, "bytes", len(f), "text", printable(f))
 			if wf, err := wire.Decode(f); err == nil && wf.Src != "" {
 				fromMu.Lock()
 				lastFrom = wf.Src
 				fromMu.Unlock()
 			}
+			// An identification is reported on a line of its own and not
+			// counted. The bench harnesses count msg=frame lines as test
+			// frames delivered, and tx puts an identification in its first
+			// keyup and its last: counted, it would double those keyups, and
+			// a lost test frame whose identification survived would read as
+			// delivered.
+			if call, ok := decodedID(f); ok {
+				logger.Info("station identified", "call", printable([]byte(call)))
+				continue
+			}
+			n++
+			logger.Info("frame", "n", n, "bytes", len(f), "text", printable(f))
 		}
 	}
 }
