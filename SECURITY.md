@@ -44,8 +44,8 @@ that it exists is not news.
   `PROBERESPOND ON` turns it on. See the path probe in
   [docs/TNC.md](docs/TNC.md).
 - **The transmit guard lives inside the process.** If sterna dies while
-  keyed — a panic in any goroutine but the one transmitting, a kill, the
-  out-of-memory killer — nothing in it is left to unkey the radio, and
+  keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
+  the out-of-memory killer — nothing in it is left to unkey the radio, and
   depending on the interface the transmitter can stay keyed. Set the radio's
   own time-out timer; it is the backstop.
 

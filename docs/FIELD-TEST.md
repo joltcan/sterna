@@ -87,8 +87,8 @@ minutes.
    live. Untested either way, and worth an A/B of its own if there is time.
 6. **Time-out timer longer than the longest transmission.** Two minutes is
    plenty; sterna's own guard cuts at 65 s. The guard lives inside the
-   process, so if sterna crashes or is killed while keyed, the radio's timer
-   is the only thing left to end the transmission.
+   process, so if sterna crashes or is killed outright while keyed, the
+   radio's timer is the only thing left to end the transmission.
 7. **Levels, using `sterna levels` at both ends.** Judge by the **in-band**
    column, not the peak — they differ by however much sub-audible rumble the
    radio adds, and on one handheld that was 33 dB. Aim for a *received signal*

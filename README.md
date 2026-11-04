@@ -70,6 +70,10 @@ From a download to a first contact. Each step has more detail further down.
    ./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
    ```
 
+   On Linux, join the `audio` and `dialout` groups first, and set the radio's
+   time-out timer to about two minutes;
+   [Before going on the air](#before-going-on-the-air) says why.
+
 5. **Run the modem**, with your own callsign in place of `N0CALL`. An AIOC on
    Linux:
 
@@ -308,6 +312,8 @@ practical reason: a radio's CAT port can only be held by one process, and Pat
 and Winlink Express do their own rig control. Going through `rigctld` lets the
 modem and the client share one radio instead of fighting over the port.
 
+### Before going on the air
+
 On Linux, HID PTT needs a udev rule, [contrib/udev/99-sterna.rules](contrib/udev/99-sterna.rules),
 which gives the HID device to the `audio` group; serial PTT needs the
 `dialout` group (`uucp` on Arch). Join both and log in again:
@@ -316,7 +322,7 @@ which gives the HID device to the `audio` group; serial PTT needs the
 sudo usermod -aG audio,dialout $USER     # audio,uucp on Arch
 ```
 
-Check your wiring before going on the air, into a dummy load:
+Check your wiring into a dummy load:
 
 ```bash
 ./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
@@ -326,9 +332,10 @@ Check your wiring before going on the air, into a dummy load:
 sterna's longest transmission (`-max-transmit`, 60 s by default). sterna has a
 guard of its own that releases PTT a few seconds past that limit if the modem
 stops making progress, but the guard lives inside the process. If sterna
-crashes or is killed while it is transmitting, nothing of it is left to unkey
-the radio, and depending on the interface the transmitter can stay keyed. The
-radio's own timer is the backstop for that, and the only one.
+crashes or is killed outright (`kill -9`, the out-of-memory killer) while it is
+transmitting, nothing of it is left to unkey the radio, and depending on the
+interface the transmitter can stay keyed. The radio's own timer is the
+backstop for that, and the only one.
 
 ### Setting the receive audio level
 
