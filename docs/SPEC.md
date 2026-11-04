@@ -2512,8 +2512,13 @@ field is as §30.4.2 describes.
 it has sent a CONNECT and is awaiting the CONNACK — and the arriving CONNECT is
 from the very station it is calling, the two calls have crossed. This is settled
 before the numbered rules below, deterministically and with no extra frame: the
-two callsigns are compared case-insensitively in ASCII order, and **the earlier
-callsign wins.** The station whose callsign wins ignores the crossing CONNECT
+two callsigns are compared octet by octet, as unsigned values, after mapping
+ASCII `a`–`z` to `A`–`Z` and nothing else (§10.12), a callsign that is a prefix
+of the other being the lower, and **the lower callsign wins.** The direction of
+the fold is part of the rule: `[`, `\`, `]`, `^`, `_` and `` ` `` sit between
+the upper- and lower-case letters, so two stations that folded in opposite
+directions could order the same pair differently and both answer, or both
+wait. The station whose callsign wins ignores the crossing CONNECT
 and keeps waiting for the CONNACK it is owed; the station whose callsign loses
 abandons its own outstanding call and answers the crossing CONNECT under rule 5.
 Because both ends compute the same comparison, exactly one answers and the
@@ -3804,8 +3809,8 @@ As the called station:
 
 11. Answer or refuse every CONNECT addressed to you — never silence by
     policy — using the decision procedure of §30.4.3: the REQUIRED
-    crossed-call tiebreak (the call of the callsign earlier in ASCII
-    order, compared case-insensitively, wins), the teardown rule, the
+    crossed-call tiebreak (the call of the callsign that is lower octet
+    by octet after upper-casing ASCII letters wins), the teardown rule, the
     numbered rules with the restarted-peer rule of §30.4.4, and the
     refusal of the degenerate CONNECTs (no source callsign: drop it;
     Session 0: refuse with `protocol error`). When accepting, identify at
@@ -4049,11 +4054,13 @@ absence of authentication.
 **Q16 — Simultaneous cross-connect now has a deterministic tiebreak (§30.4).**
 Two stations calling each other at the same moment resolve it without a coin
 flip: on hearing the peer's crossing CONNECT while still connecting, each
-compares the two callsigns case-insensitively and the alphabetically lower
-one's call wins — the winner ignores the crossing call and waits for the answer
-it is owed, the loser abandons its own call and answers. No negotiation, no
-extra frame, no dependence on timing. Now normative and REQUIRED of all
-implementations (§30.4.3): the earlier callsign in ASCII order wins.
+compares the two callsigns octet by octet after upper-casing ASCII letters,
+and the lower one's call wins — the winner ignores the crossing call and waits
+for the answer it is owed, the loser abandons its own call and answers. No
+negotiation, no extra frame, no dependence on timing. Now normative and
+REQUIRED of all implementations (§30.4.3), the direction of the fold included:
+folding to lower case orders `[`, `\`, `]`, `^`, `_` and `` ` `` differently
+against letters.
 
 **Q17 — Reassembly buffer (§30.5.6). Closed.** The reference now bounds the
 buffer at eight windows (32 frames at the default window), drops a frame beyond
