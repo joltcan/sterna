@@ -101,12 +101,12 @@ minutes.
    a Baofeng. It has to cover this radio's turn-on, the far end's squelch
    attack, and the far radio's recovery from its own transmission — a
    property of the *far* radio, and radios differ. A session lengthens the
-   delay on its own for a station whose replies keep going unheard, in 200 ms
-   steps up to 2 s, and tries shorter again once they are heard. A data-port
-   radio keyed by CAT or a proper PTT line may be quicker, and since the delay
-   is dead airtime on every transmission a shorter one is worth finding — but
-   only with a real transfer, as measurement 5 describes. Leave the default
-   until then.
+   delay on its own for a far station that keeps missing our replies, in
+   200 ms steps up to 2 s, and tries shorter again once they are heard. A
+   data-port radio keyed by CAT or a proper PTT line may be quicker, and since
+   the delay is dead airtime on every transmission a shorter one is worth
+   finding — but only with a real transfer, as measurement 5 describes. Leave
+   the default until then.
 10. **Prove each direction carries *modulation*, not just carrier — and
     re-prove it whenever results change character.** Transmit from each end
     while watching the far end's level line: a healthy transmission arrives
@@ -243,9 +243,10 @@ Record: goodput and settled mode at three or four levels of degradation, plus a
 Dead airtime on every key-up, so on a fast-keying radio a shorter delay is free
 throughput — but only a real transfer can measure it. A one-way frame count
 cannot see a turnaround: its receiver never transmits, so it never has to
-recover from its own transmission, and that recovery is one of the two things
-the delay buys. A sweep of one-way frames once pointed firmly the wrong way;
-the comment on `radio.DefaultTXDelay` tells the story.
+recover from its own transmission, and that recovery is one of the things
+the delay buys. A one-way sweep once favoured 150–200 ms; the comment on
+`radio.DefaultTXDelay` records why that measurement cannot decide this
+setting, and what is still unsettled.
 
 1. **Prove both directions first**, with `contrib/link-asymmetry.sh`. A
    comparison across a link that is weak one way measures the weak direction,
