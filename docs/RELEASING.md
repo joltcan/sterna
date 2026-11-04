@@ -168,9 +168,14 @@ Apple's own frameworks.
 The macOS binaries are not signed by Apple or notarised. If macOS refuses to
 open one because it came from the internet, `xattr -dr com.apple.quarantine` on
 the unpacked folder clears the mark. They carry the bundle identifier and
-microphone usage string from `packaging/darwin/Info.plist`, and only an ad-hoc
-signature, so macOS may ask for microphone access again after an upgrade.
-`make sign` is the local answer to that for your own builds.
+microphone usage string from `packaging/darwin/Info.plist`, but no stable
+signature: the arm64 binary has only the linker's ad-hoc signature, and the
+amd64 one (checked with `codesign -dv`) none at all. Run from a terminal,
+microphone access belongs to the terminal: macOS asks once, and the grant
+covers later releases too. Run from a LaunchAgent or cron job, macOS judges the
+binary itself, and with no stable signature each new release is asked about
+again. "Signing the macOS build" in the README, and `make sign`, are the local
+answer to that for your own builds.
 
 ## Verifying a download
 

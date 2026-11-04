@@ -265,9 +265,10 @@ jobs:
             the same release at both ends of a link.
 
             **Transmitting needs your own callsign.** Keying a transmitter is a
-            licensed activity. `sterna run` needs `-mycall` and a PTT setting,
-            and the station identifies itself on the air; that cannot be turned
-            off. Try your PTT setting into a dummy load first (`sterna ptt-test`).
+            licensed activity. `sterna run` needs `-mycall`, and `-ptt` unless
+            the radio keys on VOX (`-ptt none`, the default). The station
+            identifies itself on the air; that cannot be turned off. Try your
+            PTT setting into a dummy load first (`sterna ptt-test`).
 
             **Which file.** Names are `sterna-${{ github.ref_name }}-<os>-<arch>`.
             On a Raspberry Pi `uname -m` says `aarch64` for `linux-arm64` and
@@ -292,13 +293,17 @@ jobs:
             `SHA256SUMS` is not signed. It catches a damaged download; a checksum
             that comes from the same place as the file cannot say who made it.
 
-            **macOS.** The binary is not signed by Apple or notarised. If macOS
-            refuses to open it because it came from the internet, clear the mark
-            once on the unpacked folder:
-            `xattr -dr com.apple.quarantine sterna-${{ github.ref_name }}-darwin-arm64`.
-            The first run asks for microphone access, and because the binary
-            carries only an ad-hoc signature macOS may ask again after you
-            replace it with a newer release.
+            **macOS.** The binaries are not signed by Apple or notarised. If
+            macOS refuses to open one because it came from the internet, clear
+            the mark once on the unpacked folder:
+            `xattr -dr com.apple.quarantine sterna-${{ github.ref_name }}-darwin-arm64`
+            (or `-darwin-amd64`). Run from a terminal, microphone access belongs
+            to the terminal: macOS asks once, and the grant covers later
+            releases too. Run from a LaunchAgent or cron job, macOS judges the
+            binary itself. These binaries carry no stable signature (the arm64
+            one has only the linker's ad-hoc signature, the amd64 one none), so
+            each new release is asked about again; "Signing the macOS build" in
+            `README.md` says how to avoid that.
 
             **Linux.** HID PTT needs the udev rule in `contrib/udev/`; serial
             PTT needs membership of the `dialout` group. The Linux and Windows
