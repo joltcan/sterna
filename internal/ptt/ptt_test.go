@@ -61,6 +61,13 @@ func TestOpenSpecParsing(t *testing.T) {
 			t.Errorf("Open(%q) should have failed", bad)
 		}
 	}
+
+	// "vox" is what an operator who wants VOX types first. It is refused, and
+	// the refusal has to say what to type instead.
+	_, err := Open("vox")
+	if err == nil || !strings.Contains(err.Error(), "none (VOX)") || !strings.Contains(err.Error(), "dtr-rts") {
+		t.Errorf("Open(\"vox\") = %v; want a refusal listing the forms, none (VOX) among them", err)
+	}
 }
 
 // The three serial modes exist because real interfaces differ: an AIOC keys on

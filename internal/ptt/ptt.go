@@ -74,7 +74,12 @@ func Open(spec string) (Keyer, error) {
 		// wiring. Frequency and mode handling is available there too.
 		return rig.Dial(rest)
 	default:
-		return nil, fmt.Errorf("ptt: unknown backend %q in spec %q", kind, spec)
+		// The forms are listed because the likeliest wrong guess is a word
+		// for what the operator wants rather than a backend: "vox" above all,
+		// which is spelt none here.
+		return nil, fmt.Errorf("ptt: unknown backend %q in spec %q; the forms are none (VOX), "+
+			"serial:<dev>[:rts|dtr|dtr-rts], cm108:auto or cm108:<hidraw node>, and rig[:host:port]",
+			kind, spec)
 	}
 }
 

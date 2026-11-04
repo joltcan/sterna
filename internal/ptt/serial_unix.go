@@ -3,8 +3,10 @@
 package ptt
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -56,7 +58,7 @@ func openSerial(dev, mode string) (Keyer, error) {
 
 	f, err := os.OpenFile(dev, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, fmt.Errorf("ptt: opening %s: %w (is your user in the dialout group?)", dev, err)
+		return nil, serialOpenError(dev, err)
 	}
 	k.f = f
 	// Opening the port asserted the control lines; drop them before anything
@@ -66,6 +68,32 @@ func openSerial(dev, mode string) (Keyer, error) {
 		return nil, fmt.Errorf("ptt: %s: cannot control modem lines: %w", dev, err)
 	}
 	return k, nil
+}
+
+// serialOpenError says what a failed open most likely means. It used to ask
+// "is your user in the dialout group?" whatever the failure, which sent an
+// operator whose interface was simply unplugged off to change their group
+// membership, and on macOS, which has no dialout group, nowhere at all.
+func serialOpenError(dev string, err error) error {
+	var hint string
+	switch {
+	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ENXIO), errors.Is(err, syscall.ENODEV):
+		list := "ls /dev/ttyACM* /dev/ttyUSB*"
+		if runtime.GOOS == "darwin" {
+			list = "ls /dev/cu.*"
+		}
+		hint = "is the interface plugged in? " + list + " lists the serial ports"
+	case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+		hint = "this user may not open it"
+		if runtime.GOOS == "linux" {
+			hint += "; add it to the dialout group, then log in again"
+		}
+	case errors.Is(err, syscall.EBUSY):
+		hint = "another program has the port open"
+	default:
+		return fmt.Errorf("ptt: opening %s: %w", dev, err)
+	}
+	return fmt.Errorf("ptt: opening %s: %w (%s)", dev, err, hint)
 }
 
 func (k *serialKeyer) ioctl(req uintptr, bits int32) error {
