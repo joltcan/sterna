@@ -1552,7 +1552,10 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					"mode", cur)
 				modes = nil
 			}
-			if err := s.sendGroupAt(ctx, batch, modes); err != nil {
+			// Every attempt, not only the first, may carry the identification:
+			// a group retried until its deadline is minutes of callsign-less
+			// frames on a poor channel (see sendGroupIdentifying).
+			if err := s.sendGroupIdentifying(ctx, batch, modes); err != nil {
 				return err
 			}
 			for n, i := range idx {
@@ -1868,6 +1871,94 @@ func (s *Session) groupRungs(idx []int, missed []bool, sentAt []string) []string
 		}
 	}
 	return modes
+}
+
+// sendGroupIdentifying is sendGroupAt for a transmission a connected station
+// makes on its own account — a data group, or the reply to one — with the
+// station's identification at its front once the interval has lapsed.
+//
+// The timer alone cannot keep the interval. The run loop consults it between
+// requests, and a host write is one request: every group of it, and every
+// retry of every group, goes out before the loop looks at the timer again. The
+// host interface passes up to 4096 bytes at a time, which takes more than the
+// 30 s tick below about 137 B/s, and 61-142 B/s was measured on the bench
+// (see Config.Adapt) — so with a 9-minute interval one slow write could carry a
+// station past the 10-minute ceiling on frames that name nobody (SPEC §30.7).
+// Every transmission therefore looks at the interval itself.
+//
+// The identification goes first and in the same transmission, as a call's
+// does (see sendIdentified), at the calling rung where the session is above it
+// (see idRung), so the transmission still ends on the frame the far station is
+// waiting for. Where the two cannot share one transmission — no room under the
+// transmit-time limit, or a transceiver that cannot batch or cannot mix rungs —
+// it goes alone, first, at the calling rung. After the frames instead, it would
+// be keyed into whatever the far station sends next: on the air an
+// identification keyed after the CONNACK overlapped the caller's first data
+// group in four transfers of four, where the carrier drop ahead of the CONNECT
+// cost the CONNECT in two (2026-09-25).
+func (s *Session) sendGroupIdentifying(ctx context.Context, frames [][]byte, modes []string) error {
+	if !s.idLapsed() {
+		return s.sendGroupAt(ctx, frames, modes)
+	}
+	id, err := s.idFrame()
+	if err != nil {
+		return err
+	}
+	all := append([][]byte{id}, frames...)
+	var allModes []string
+	if at := s.idRung(); at != "" || modes != nil {
+		allModes = make([]string, len(all))
+		allModes[0] = at
+		copy(allModes[1:], modes)
+	}
+	if s.oneKeyupFitsAt(all, allModes) {
+		if err := s.sendGroupAt(ctx, all, allModes); err != nil {
+			return err
+		}
+		s.markIdentified()
+		return nil
+	}
+	if err := s.atTheCallingRung(func() error { return s.identify(ctx) }); err != nil {
+		return err
+	}
+	return s.sendGroupAt(ctx, frames, modes)
+}
+
+// idRung names the rung an identification goes at inside a transmission of
+// other frames, as SendBatchAt reads it: the calling rung where rate control
+// is on and the session is above it, and "" — the current rung — otherwise.
+// It is where atTheCallingRung would put the identification on its own.
+func (s *Session) idRung() string {
+	if s.rate == nil {
+		return ""
+	}
+	names := s.rate.ladderNames()
+	cur := s.txMode()
+	floor := min(callingRungIndex, len(names)-1)
+	for i, n := range names {
+		if n == cur && i > floor {
+			return names[floor]
+		}
+	}
+	return ""
+}
+
+// oneKeyupFitsAt is oneKeyupFits for frames at the rungs modes names, as
+// SendBatchAt reads them; nil puts every frame at the current rung. Naming a
+// rung needs a transceiver that can mix them in one transmission.
+func (s *Session) oneKeyupFitsAt(frames [][]byte, modes []string) bool {
+	if modes == nil {
+		return s.oneKeyupFits(frames...)
+	}
+	rb, ok := s.tx.(RungBatcher)
+	if !ok {
+		return false
+	}
+	sizes := make([]int, len(frames))
+	for i, f := range frames {
+		sizes[i] = len(f)
+	}
+	return rb.BatchFitsAt(sizes, modes)
 }
 
 // sendGroupAt is sendGroup with the rungs groupRungs chose, where there are
@@ -2921,6 +3012,14 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The reply carries the identification when it is due, as a data group
+	// does (see sendGroupIdentifying). A station that only receives otherwise
+	// identifies on its timer alone, as a keyup of its own at whatever moment
+	// the timer fires, which in a transfer is most likely while the sender is
+	// keying its next group.
+	if s.idLapsed() {
+		return s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
+	}
 	return s.tx.Send(ctx, raw)
 }
 
@@ -2945,9 +3044,10 @@ func (s *Session) idLapsed() bool {
 }
 
 // idCheckInterval is how often the session loop looks at its timers. It is
-// also the floor on how often a connected station identifies: a shorter
+// also the floor on how often an idle connected station identifies: a shorter
 // IDInterval does not make beacons more frequent, it only guarantees one at
-// every tick.
+// every tick. A station that is transmitting does not wait for the tick; see
+// sendGroupIdentifying.
 const idCheckInterval = 30 * time.Second
 
 // peerGoneAfter is how long a connected station will wait to hear anything at

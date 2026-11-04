@@ -2802,25 +2802,36 @@ Identification MUST be transmitted:
   otherwise silent station, so nothing else will carry the callsign;
 - during a session, at least every identification interval — when
   adapting, at the calling rung, for the same reason: a station that has
-  only received may still be at its configured ceiling (§30.10.1);
+  only received may still be at its configured ceiling (§30.10.1). A
+  station transmitting once the interval has lapsed identifies in that
+  transmission, not after it: one host write can keep a sender
+  transmitting for minutes, every retransmission of a group included, and
+  an identification that waits for the write to end can overrun the
+  interval;
 - at the end of an orderly disconnect (§30.10.1) — when adapting, at
   the calling rung, for the same reason.
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4) —
-SHOULD share that frame's transmission and precede it, so the
-transmission ends on the frame the far station is waiting for.
+attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4), and
+the data group or acknowledgement a connected station sends once the
+interval has lapsed — SHOULD share that frame's transmission and precede
+it, so the transmission ends on the frame the far station is waiting
+for.
 
 Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
 still the identification, not its placement, and the order SHOULD keep
 a carrier drop away from the awaited frame: a call and a CQ identify
-first; an answer sends the CONNACK first and identifies after it. A
-routed session shares as a direct one does: its relays repeat each
-incoming transmission as one of their own (§10.10.4), so the
-identification and its frame can stay together at every hop. A relay
-that repeats frame by frame puts the carrier drop back, just ahead of
-the frame the identification travelled with.
+first; an answer sends the CONNACK first and identifies after it. A data
+group and an acknowledgement identify first: their far station keys as
+soon as it has what it waited for, so an identification keyed after
+them lands on its next transmission, as the identification after the
+CONNACK below did in every transfer. A routed session shares as a
+direct one does: its relays repeat each incoming transmission as one of
+their own (§10.10.4), so the identification and its frame can stay
+together at every hop. A relay that repeats frame by frame puts the
+carrier drop back, just ahead of the frame the identification travelled
+with.
 
 > **Why one transmission, ID first:** measured on the air (2026-09-25,
 > four transfers between a slow-turnaround radio and a fast one), an
@@ -2849,8 +2860,9 @@ REQUIRED]**.
 > puts the operator, not the software, in the wrong.
 
 The reference checks its timers every 30 s **[guidance]**; a shorter
-identification interval therefore does not identify more often than
-that tick.
+identification interval therefore does not identify an idle session
+more often than that tick. A transmission made once the interval has
+lapsed carries the identification itself, whatever the tick.
 
 Received ID and BEACON frames are informational. They MUST NOT change
 session state and need no reply.
