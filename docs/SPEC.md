@@ -1900,8 +1900,9 @@ chain caps one keyed transmission, batching included, at 60 seconds.
      ofdm.(*Waveform).Modulate (phy/ofdm/ofdm.go) appends no CRC and no
      trailer: it zero-pads the payload to whole 32-byte blocks, and
      headerSymbol(len(payload)) writes len(payload) — the PDU length — into
-     the 12-bit PHY header length field. On receive, decodeBurst in
-     phy/ofdm/rx.go ends with `return payload[:length]`: the block padding
+     the 12-bit PHY header length field. On receive, demod in
+     phy/ofdm/rx.go (called by decodeBurst) ends with
+     `return payload[:length]`: the block padding
      is trimmed by the PHY header's length field before delivery. Function
      names, not line numbers, so the note survives the code moving. -->
 
@@ -3382,9 +3383,10 @@ note):
   another how its transmissions arrive, and a station with probe-answering
   enabled replies PONG with its measurement. Both carry their content in an
   `ExtCapability` (0x0B, optional) extension, not in the payload. Its value
-  layout — a payload version, 1, in its first octet, then fixed-width fields
-  — is defined only by the reference implementation (`internal/probe`), not
-  by this document (Appendix B, Q26). The exchange is outside the v1
+  layout — a payload version, 1, in its first octet, then flag and
+  measurement fields, some of them arrays whose length the geometry fields
+  set — is defined only by the reference implementation (`internal/probe`),
+  not by this document (Appendix B, Q26). The exchange is outside the v1
   interoperability contract: a station need neither send nor answer a probe
   (Appendix A.4), and one that does not implement it ignores both types,
   and the optional extension with them (§10.10.2).
@@ -3428,8 +3430,10 @@ have since been closed in the reference: the reassembly buffer is now bounded
 simultaneous cross-connect resolves by a deterministic callsign tiebreak
 (§30.4, Q16, now normative and REQUIRED), an accepting CONNACK is matched
 by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
-are refused (§30.4.3, Q25). No link-layer question remains open; Q15 leaves
-the CONNACK's source unchecked by design, for want of authentication.
+are refused (§30.4.3, Q25). No question in Appendix B's link-layer group
+remains open; the probe exchange's layout (§30.13) is open as Q26, outside
+the interoperability contract. Q15 leaves the CONNACK's source unchecked by
+design, for want of authentication.
 Independent implementers should still handle establishment defensively.
 
 ---
@@ -3878,8 +3882,9 @@ Housekeeping:
     for the reply to a one-frame group, identify, and drop the session
     whether or not the DISCACK arrived. When adapting, every frame of a
     teardown goes at the calling rung (§30.10.1, §30.7).
-27. On DISC: reply DISCACK, drop the session; retain the last-closed
-    session identifier and re-answer a repeated DISC for it (§30.10.1).
+27. On DISC: reply DISCACK — when adapting, at the calling rung — and
+    drop the session; retain the last-closed session identifier and
+    re-answer a repeated DISC for it (§30.10.1).
 
 ## A.4 Explicitly not required
 
