@@ -30,9 +30,9 @@ licensing. It is slow because there is physically less room to work in.
 ## Choosing one
 
 ```bash
-sterna run                                   # ofdm on the anyradio profile, the default
-sterna run -profile dataport                 # data port: 21-37% faster, ~2 dB more sensitive
-sterna run -profile dataport-wide            # data port only, roughly twice dataport again
+sterna run -mycall N0CALL                          # ofdm on the anyradio profile, the default
+sterna run -mycall N0CALL -profile dataport        # data port: 21-37% faster, ~2 dB more sensitive
+sterna run -mycall N0CALL -profile dataport-wide   # data port only, roughly twice dataport again
 ```
 
 The default is the microphone profile, because a profile is not negotiated and
@@ -60,13 +60,14 @@ worth knowing before you accept them:
 | | `anyradio` | `dataport` | `dataport-wide` |
 |---|---|---|---|
 | carriers | 36 | 50 | 99 |
-| airtime for the same data | — | **21-37% less** | less again |
+| speed for the same data, same mode | — | **21-37% faster** | faster again |
 | acquisition floor | ~8.5 dB | **~6.5 dB** | ~5.5 dB |
 
-The airtime figure is a range because the four-symbol preamble is fixed: it is
-21% on a 60-byte frame and 37% on a full one, approaching the 40% ratio of
-their per-symbol payloads as frames get longer. So the gain is larger for file
-transfer than for chat.
+The speed figure is a range because the four-symbol preamble is fixed: at
+QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
+39% ratio of their per-symbol payloads as frames get longer. In airtime that is
+18% to 27% less for the same data. So the gain is larger for file transfer than
+for chat.
 
 The sensitivity figure was not documented at all for a long time, and its
 absence changed advice: an operator with a data port was told they were
@@ -81,7 +82,8 @@ for, `dataport` is not 2 dB worse, it is unusable — 0 frames of 4. You cannot
 spend sensitivity you never had. But if you have a data port, name it: you are
 leaving both speed and range on the table.
 
-`dataport-wide` occupies 4.9 kHz of audio and needs the data port. At the same mode it
+`dataport-wide` occupies 4.6 kHz of audio, from 375 Hz to 4.97 kHz, and needs
+the data port. At the same mode it
 carries exactly twice the payload rate — 18.6 kbps at the top of the ladder
 against 9.5.
 
@@ -95,21 +97,17 @@ rungs down for twice the cells is a wash.
 So wide pays only where the link has signal to spare: where narrow is already
 at the top of its ladder and cannot climb further, the extra bandwidth is the
 only place left to go. On a link that is working near its limit, wide will
-make it slower. Try both and measure; do not assume.
-
-**Check your band plan before you check your radio.** Audio bandwidth is not
-channel bandwidth: a wide signal occupies roughly **20 kHz of RF**, which does
-not fit IARU Region 1's 12.5 kHz channel plan on 2 m at all. 70 cm has room. In
-the United States the limit is regulatory rather than planned — data emissions
-on 2 m are capped at 20 kHz, which wide only just meets. **Narrow is the
-default everywhere for this reason**, and it is not a compromise: it is the
-only profile that is both legal and plannable worldwide.
+make it slower. Try both and measure; do not assume. Check your band plan
+first, too: see below.
 
 **Both stations must be set the same.** The profile is not negotiated and
 cannot be: a receiver looks for a synchronisation symbol built from its own
 carriers, so it never finds a transmission of the other profile at all. A
-mismatch is not a slow link, it is a dead one, and neither end is told why. Set
-it out of band, the same way you agree a frequency.
+mismatch is not a slow link, it is a dead one. A station that hears carrier it
+cannot read tries receivers for the other profiles on it, and when one of them
+reads it, logs a warning naming the profile the far station is on — but that
+is diagnosis after the fact, not negotiation. Set the profile out of band, the
+same way you agree a frequency.
 
 Wide has been measured through a simulated data port, not yet over the air.
 
@@ -134,14 +132,15 @@ audio frequency**, because an FM signal occupies roughly
 
 | profile | top carrier | at ±2.5 kHz (12.5 kHz channels) | at ±5 kHz (25 kHz channels) |
 |---|---|---|---|
-| `anyradio` (default) | 3000 Hz | ~11.0 kHz | ~16.0 kHz |
+| `anyradio` (default) | 2672 Hz | ~10.3 kHz | ~15.3 kHz |
 | `dataport` | 2672 Hz | ~10.3 kHz | ~15.3 kHz |
 | `dataport-wide` | 4969 Hz | ~14.9 kHz | ~19.9 kHz |
 
-Note the ordering. `anyradio` occupies *less* audio bandwidth than `dataport`
-— 1.97 kHz against 2.30 — because it starts higher up, but it emits a
-*slightly wider* signal, because it also ends higher up. Both fit a 12.5 kHz
-channel; `anyradio` does so with about 1.5 kHz of margin rather than 2.2.
+`anyradio` spans 1031–2672 Hz, 1.64 kHz against `dataport`'s 2.30, because it
+starts higher up — but it ends where `dataport` does, so the two emit the same
+width. Both fit a 12.5 kHz channel with about 2.2 kHz of margin. (A top
+carrier at 3000 Hz was tried for `anyradio` and measured; narrow FM's own
+audio filtering cost it half the link, and it was taken back.)
 
 **Deviation is a property of your radio and of how hard you drive it**, not of
 sterna. Feed a mic input too much audio and the deviation rises with it, and
@@ -163,10 +162,14 @@ Short of measuring, the questions in order:
 3. Is your cable wired to that port rather than the microphone socket? A
    Digirig or AIOC can be wired either way depending on the adapter cable.
 
-sterna will eventually answer this by measurement rather than by asking you: the
-difference between the two paths *is* a frequency response, so a swept tone
-through the radio reveals which one you are on — along with the right drive
-level and the distortion floor. That is planned, not built.
+Part of this can already be measured. The `PATH` query reports what your
+receive path did to each carrier, names a fault such as group delay or
+roll-off, and suggests the widest profile whose carriers all measured usable —
+never wider than the one in use, since nothing was transmitted on the rest. A
+`PROBE` asks a far station to make the same measurement of your transmit path.
+Both are described in [TNC.md](TNC.md). What is planned and not built is the
+rest: telling a data port from a microphone path by a swept tone, along with
+the right drive level and the distortion floor.
 
 ## Interfaces
 
