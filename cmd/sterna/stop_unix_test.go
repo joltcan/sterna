@@ -109,7 +109,9 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 
 	t.Run("ptt-test unkeys on an interrupt", func(t *testing.T) {
 		cmd := exec.Command(bin, "ptt-test", "-ptt", "none", "-hold", "30s")
-		p := startStopping(t, cmd, "dummy load")
+		// Ready once keyed, so the interrupt lands in the hold the test is
+		// about rather than, now and then, before cycle 1 has begun.
+		p := startStopping(t, cmd, "Keyed;")
 		start := time.Now()
 		p.signal(t, syscall.SIGINT)
 		if err := p.wait(t); err != nil {

@@ -1615,6 +1615,11 @@ func cmdPTTTest(args []string) error {
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
 				i, *cycles, time.Since(started).Round(time.Second), err)
 		}
+		if *cycles == 1 {
+			// Said once the keyer has accepted the key, which is the moment
+			// worth watching the radio's TX lamp for.
+			fmt.Fprintf(out, "Keyed; holding for %s.\n", *hold)
+		}
 		held := wait(*hold)
 		if err := key.Unkey(); err != nil {
 			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
