@@ -436,10 +436,57 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(co
 	}
 }
 
+// The command socket's two limits on what a connection may send.
+const (
+	// maxCommandLine bounds one command line. The longest legitimate command
+	// is a MYCALL with aliases, and at wire.MaxCallsign octets each 64 KiB
+	// holds about 250 of them, far more than any client registers. Without a
+	// bound one connection could make the station allocate until it ran out
+	// of memory, and an unattended gateway that does is off the air.
+	maxCommandLine = 64 << 10
+	// firstCommandWait is how long a new connection may stay silent before
+	// it takes the command port over anyway. See serveCommand.
+	firstCommandWait = 10 * time.Second
+)
+
+var (
+	errLineTooLong = errors.New("tnc: command line too long")
+	errHTTP        = errors.New("tnc: an HTTP request on the command port")
+)
+
 // serveCommand handles the control socket. One client at a time, matching how
 // the clients themselves behave.
+//
+// The port is plain text that ends a command at CR or LF and answers WRONG to
+// anything it does not know, and that tolerance makes it obey a web browser.
+// A page can POST to http://127.0.0.1:8300 without ever reading the reply,
+// and the body "x\rMYCALL N0EVIL\rPROBERESPOND ON\rCONNECT N0EVIL W1AW\r"
+// arrives as a request line, some headers answered WRONG, and then three
+// commands obeyed: a call under any callsign, under the operator's licence.
+// Loopback keeps the port from the network but not from every browser on
+// this machine; whether one delivers such a request depends on its own
+// protections for local addresses, which nothing here controls. So a line
+// shaped like HTTP ends the connection before anything after it is read, the
+// defence Redis uses on its own plain-text port.
+//
+// And a new connection does not take the port over until it has sent one
+// command that is not HTTP. "Last connection wins" used to happen at accept,
+// so the same page, or a port scan, closed the working client's connection
+// and ran hostGone, which switches listening off. A connection that sends
+// nothing at all still takes over after firstCommandWait, because a client
+// that connects and waits to be spoken to must still get the port; a browser
+// never does that, since its request goes out with the connection.
 func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	tuneKeepAlive(conn, s.log)
+	// Commands are carriage-return terminated. Tolerate LF too: some clients
+	// and every human with a telnet session send it.
+	r := bufio.NewReader(conn)
+	first, ok := s.firstCommand(r, conn)
+	if !ok {
+		conn.Close()
+		return
+	}
+
 	s.mu.Lock()
 	prev := s.cmdConn
 	s.cmdConn = conn
@@ -473,21 +520,72 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	// Commands are carriage-return terminated. Tolerate LF too: some clients
-	// and every human with a telnet session send it.
-	r := bufio.NewReader(conn)
+	if first != "" {
+		s.handleCommand(ctx, first)
+	}
 	for {
-		line, err := readCommandLine(r)
+		cmd, err := s.readCommand(r, conn)
 		if err != nil {
 			return
+		}
+		s.handleCommand(ctx, cmd)
+	}
+}
+
+// firstCommand waits for a new connection's first command. ok is false when
+// the connection must be closed without ever having taken the port over: it
+// went away first, or what it sent ended it. One that stays silent for
+// firstCommandWait takes over with no command to run.
+func (s *Server) firstCommand(r *bufio.Reader, conn net.Conn) (cmd string, ok bool) {
+	// Peek rather than read the line under the deadline, so a deadline that
+	// fires partway through a line cannot cost the bytes already read.
+	_ = conn.SetReadDeadline(time.Now().Add(firstCommandWait))
+	_, err := r.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		var ne net.Error
+		return "", errors.As(err, &ne) && ne.Timeout()
+	}
+	cmd, err = s.readCommand(r, conn)
+	return cmd, err == nil
+}
+
+// readCommand returns the next command, skipping empty lines. A line that is
+// too long, or shaped like HTTP, ends the connection, and is logged here with
+// the peer it came from.
+func (s *Server) readCommand(r *bufio.Reader, conn net.Conn) (string, error) {
+	for {
+		line, err := readCommandLine(r)
+		if errors.Is(err, errLineTooLong) {
+			s.log.Warn("closing a command connection: a line ran past the limit",
+				"peer", conn.RemoteAddr(), "limit_bytes", maxCommandLine)
+		}
+		if err != nil {
+			return "", err
 		}
 		cmd := strings.TrimSpace(line)
 		if cmd == "" {
 			continue
 		}
+		if httpShaped(cmd) {
+			s.log.Warn("closing a command connection that spoke HTTP: a web page or "+
+				"another web client reached the command port, and nothing from that "+
+				"line on is acted on", "peer", conn.RemoteAddr())
+			return "", errHTTP
+		}
 		s.log.Debug("command", "line", cmd)
-		s.handleCommand(ctx, cmd)
+		return cmd, nil
 	}
+}
+
+// httpShaped reports a line that belongs to an HTTP request: a request line,
+// whose last field is the protocol version, or the Host header every HTTP/1.1
+// request carries. No command in the dialect has either shape.
+func httpShaped(line string) bool {
+	if f := strings.Fields(line); len(f) >= 2 && strings.HasPrefix(strings.ToUpper(f[len(f)-1]), "HTTP/") {
+		return true
+	}
+	return len(line) >= 5 && strings.EqualFold(line[:5], "host:")
 }
 
 // readCommandLine reads one command, ended by <CR> or <LF>. The dialect
@@ -506,6 +604,9 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 		}
 		if b == '\r' || b == '\n' {
 			return sb.String(), nil
+		}
+		if sb.Len() >= maxCommandLine {
+			return "", errLineTooLong
 		}
 		sb.WriteByte(b)
 	}

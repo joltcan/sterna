@@ -565,9 +565,11 @@ func cmdRun(args []string) error {
 	}
 	// The host interface authenticates nothing — by design, because the
 	// clients this dialect exists for cannot speak a handshake we invent —
-	// so reaching it is the same as holding the microphone. Loopback is the
-	// only address where that is true of the operator alone, and an
-	// unattended node is exactly where a hurried "just bind it to the LAN"
+	// so reaching it is the same as holding the microphone. Loopback keeps
+	// it to this machine, though not to the operator alone: every local
+	// program can reach it, and so can a web page if the browser allows it,
+	// which is why the command port closes a connection that speaks HTTP.
+	// An unattended node is exactly where a hurried "just bind it to the LAN"
 	// gets typed and forgotten for six months. Refuse it unless the operator
 	// says the words, and point at the answer that actually works: every
 	// machine this has ever run on already has ssh.

@@ -17,15 +17,23 @@ advertised as one.
 - Commands are uppercase. Several may arrive before any reply is read, and
   several replies may arrive in one packet — neither side may assume lock-step.
 - Every command answers `OK` or `WRONG`, except the queries noted below.
+- A command line may be at most **64 KiB**. A longer one closes the connection.
 - **Bind address defaults to loopback.** The command socket can key a
   transmitter and set the station callsign, so exposing it to a network without
   authentication lets anyone who can reach it transmit under your licence.
+- **Loopback is not the operator alone.** Every program on the machine can
+  reach it, and so can a web page if the browser lets public pages reach local
+  addresses. A browser's request is the one shape of input the command port
+  recognises as hostile: a line shaped like HTTP (a request line ending in a
+  protocol version such as HTTP/1.1, or a Host header) closes the connection
+  unanswered, and nothing after it is read. The data port carries binary and cannot be screened the
+  same way — see [Robustness](#robustness).
 
 ## Commands
 
 | Command | Effect |
 |---|---|
-| `MYCALL <call> [alias…]` | Sets the station callsign and up to any number of aliases. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. |
+| `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. |
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`. Chat clients send this instead of `LISTEN`. |
 | `LISTEN ON` / `OFF` | Answer, or stop answering, incoming connections. An argument is required. |
 | `CONNECT <mycall> <target>` | Open a session. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. |
@@ -384,9 +392,19 @@ nobody answers.
 
 ## Robustness
 
-- **A new client displaces the old one.** A client that died without closing its
+- **A new client displaces the old one** once it has sent its first command, or
+  after 10 seconds of saying nothing. A client that died without closing its
   socket can never lock the modem out — the failure this dialect is otherwise
-  prone to.
+  prone to. Waiting for the first command is what stops a connection that is
+  not a client — a port scan, a health check, a web page's request — from
+  pushing the working client off and releasing everything it held.
+- **The data port has no such screen.** It is a raw byte stream, so nothing on
+  it can be told apart from payload, and a new data connection replaces the old
+  one at once, since a receive-only client may never write a byte. Anything
+  that can reach 8301 — any local program, or a web page if the browser lets
+  it — can therefore close the client's data connection and have what it sends
+  carried as session payload while a session is up. Loopback, or an ssh tunnel
+  to it, is the whole of the protection.
 - **When the client disappears, everything it held is released**: the radio link
   is torn down, listening is switched off, the data socket is closed, and a
   callsign set with `MYCALL` reverts to the one the station was started with.
