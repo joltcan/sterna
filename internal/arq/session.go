@@ -346,6 +346,9 @@ type Session struct {
 	// handles it before anything still waiting on the channel, which arrived
 	// later; see collectRepeats.
 	held [][]byte
+	// versionWarnedAt is when a frame of another protocol version was last
+	// reported at Warn; see reportedVersion. Touched only by the run loop.
+	versionWarnedAt time.Time
 }
 
 type request struct {
@@ -1924,8 +1927,10 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 				// uncomparable with an offline decode of the same audio, which
 				// is the one diagnostic that separates a capture-path fault
 				// from a waveform fault.
-				s.log.Debug("heard an undecodable frame while waiting",
-					"want", want, "bytes", len(raw), "err", err)
+				if !s.reportedVersion(raw, err) {
+					s.log.Debug("heard an undecodable frame while waiting",
+						"want", want, "bytes", len(raw), "err", err)
+				}
 				continue
 			}
 			s.noteHeard(f)
@@ -2113,7 +2118,9 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 		// reports channel occupancy to the host on both edges (internal/radio);
 		// a per-frame busy signal here would be a second, edge-less source that
 		// could only ever latch ON.
-		s.log.Debug("heard an undecodable frame", "bytes", len(raw), "err", err)
+		if !s.reportedVersion(raw, err) {
+			s.log.Debug("heard an undecodable frame", "bytes", len(raw), "err", err)
+		}
 		return
 	}
 	s.noteHeard(f)
@@ -2133,6 +2140,39 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
 	s.heard(f)
 	s.dispatch(ctx, f)
+}
+
+// versionWarnEvery is how often a frame of another protocol version is
+// reported at Warn. Often enough that an operator who looks at the log while a
+// station is calling sees why nothing answers; seldom enough that a busy
+// channel of newer stations cannot fill the log.
+const versionWarnEvery = 5 * time.Minute
+
+// reportedVersion reports a frame Decode refused for its protocol version, at
+// Warn and at most once per versionWarnEvery, and says whether it did.
+// Everything else undecodable stays at Debug, where it always was.
+//
+// Such a frame decoded at the physical layer, so the operator sees a good frame
+// arrive (the PHY reports its quality at Info) and then nothing at all: no
+// answer, no contact in the heard list. That is a number that does not make
+// sense, and the one thing this layer knows that explains it went only to
+// Debug. Nothing is transmitted in reply: no v1 exchange carries a reason for
+// it (SPEC §10.4, §30.13). Which version the other end speaks is all that can
+// be said; the frame may come from another implementation as well as from
+// another build of this one.
+func (s *Session) reportedVersion(raw []byte, err error) bool {
+	if !errors.Is(err, wire.ErrVersion) {
+		return false
+	}
+	if !s.versionWarnedAt.IsZero() && time.Since(s.versionWarnedAt) < versionWarnEvery {
+		return false
+	}
+	s.versionWarnedAt = time.Now()
+	v, _ := wire.PeekVersion(raw)
+	s.log.Warn("heard a frame of a protocol version this station does not speak, and ignored it; "+
+		"the sending station cannot be worked until one end changes version",
+		"version", v, "speaks", wire.Version, "bytes", len(raw), "next_report_after", versionWarnEvery)
+	return true
 }
 
 func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
