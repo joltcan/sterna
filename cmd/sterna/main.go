@@ -140,6 +140,15 @@ func main() {
 // its carrier to the same bound.
 const defaultMaxTransmit = 60 * time.Second
 
+// pttForms is the -ptt help, shared by every command that opens a keyer.
+// Each serial example is paired with the interface it keys, because the line
+// is not interchangeable: an AIOC keys on DTR with RTS held low and plain RTS
+// leaves it unkeyed, while a Digirig's DTR pin is not connected at all. The
+// help used to pair the AIOC's device with the Digirig's line, which an AIOC
+// owner copying it got as a radio that never transmitted.
+const pttForms = "serial:/dev/ttyACM0:dtr-rts (AIOC) | serial:/dev/ttyUSB0:rts (Digirig) | " +
+	"cm108:auto | rig[:host:port] | none (VOX)"
+
 // radioFlags collects the hardware options every on-air subcommand needs.
 type radioFlags struct {
 	backend     string
@@ -166,7 +175,7 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), winmm (Windows), sox, wav, null")
 	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
 	fs.StringVar(&r.playback, "out", "", "playback device")
-	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: none | serial:/dev/ttyACM0:rts | cm108:auto | rig[:host:port]")
+	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: "+pttForms)
 	fs.StringVar(&r.rigAddr, "rig", "", "rigctld address for frequency/mode control, e.g. 127.0.0.1:4532 (also usable for PTT via -ptt rig)")
 	fs.BoolVar(&r.monitor, "monitor", false,
 		"receive only: transmission is disabled outright and the PTT device is never opened. "+
@@ -1544,7 +1553,7 @@ func cmdRX(args []string) error {
 
 func cmdPTTTest(args []string) error {
 	fs := flag.NewFlagSet("ptt-test", flag.ExitOnError)
-	spec := fs.String("ptt", "", "PTT spec, e.g. serial:/dev/ttyACM0:rts or cm108:auto")
+	spec := fs.String("ptt", "", "PTT spec: "+pttForms)
 	hold := fs.Duration("hold", 2*time.Second,
 		"how long to keep the transmitter keyed, into a dummy load; at most "+defaultMaxTransmit.String()+
 			", the -max-transmit default")
