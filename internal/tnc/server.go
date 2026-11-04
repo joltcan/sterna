@@ -129,7 +129,6 @@ type Server struct {
 	mu       sync.Mutex
 	cmdConn  net.Conn
 	dataConn net.Conn
-	listen   bool
 	lastBuf  int
 	// bandwidth is the token reported in CONNECTED. VARA *HF* names bandwidths
 	// numerically (500/2300/2750); VARA *FM* names them NARROW and WIDE. This
@@ -557,9 +556,6 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			return
 		}
 		on := !strings.EqualFold(args[0], "OFF")
-		s.mu.Lock()
-		s.listen = on
-		s.mu.Unlock()
 		s.sess.SetListen(on)
 		s.reply("OK")
 
@@ -653,9 +649,6 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
-		s.mu.Lock()
-		s.listen = on
-		s.mu.Unlock()
 		s.sess.SetListen(on)
 		s.reply("OK")
 
@@ -1099,7 +1092,6 @@ func (s *Server) hostGone() {
 
 	// Stop answering calls: the client that asked us to is gone.
 	s.mu.Lock()
-	s.listen = false
 	dataConn := s.dataConn
 	s.dataConn = nil
 	restore := s.callOverridden
