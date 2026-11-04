@@ -180,6 +180,7 @@ second implementation may expose any host interface or none.
     - 10.10.1 Encoding
     - 10.10.2 Critical and optional semantics
     - 10.10.3 Assigned extension types (version 1)
+    - 10.10.4 ExtPath — digipeater route (0x8E, critical)
   - 10.11 Reason codes
   - 10.12 Callsign encoding and validity
   - 10.13 Decoder requirements
@@ -220,7 +221,7 @@ second implementation may expose any host interface or none.
   - 20.9 Receiver obligations
     - 20.9.1 Normative (interoperation and integrity)
     - 20.9.2 Quality of implementation (informative): the reference receiver
-  - 20.9.3 Residual error: what "never wrong" costs
+    - 20.9.3 Residual error: what "never wrong" costs
   - 20.10 Known-answer vectors
 - 30 The ARQ layer: sessions and reliable delivery
   - 30.1 Model
@@ -241,6 +242,7 @@ second implementation may expose any host interface or none.
     - 30.5.6 Receiver obligations
     - 30.5.7 Retransmission, timeout and backoff
     - 30.5.8 Link failure
+    - 30.5.9 Routed sessions
   - 30.6 Replies, carrier sense and channel behaviour
   - 30.7 Identification
   - 30.8 Peer liveness
@@ -816,14 +818,15 @@ The value MUST be consumed exactly: an octet remaining after the last hop
 means sender and receiver disagree about the layout, and a receiver that
 guesses which of them is right delivers a frame by a route nobody chose.
 
-**Why the origin leads the value.** Session frames (DATA, ACK, SREJ — §10.4)
+**Why the origin leads the value.** Session frames (DATA, ACK, SREJ — §10.8.2)
 carry no Src on the wire, so a routed one cannot otherwise be attributed to a
 sender. The attribution that matters most is a station recognising its OWN
 frame: the originator is by construction within range of the first relay, so
 it hears that relay repeat its own DATA onward, and on a one-hop route the
 repeated frame is otherwise indistinguishable from the peer's data to it.
 Without Origin the originator would accept its own payload as received — a
-delivered frame that was never sent by the peer, which §2 forbids absolutely.
+delivered frame that was never sent by the peer, which §20.9.1 and §20.9.3
+forbid absolutely.
 Origin was added to the layout after that failure was demonstrated; an
 implementation of the earlier layout reads OriginLength where it expects Next
 and refuses the frame, which is the intended outcome — a station that cannot
@@ -1888,17 +1891,17 @@ chain caps one keyed transmission, batching included, at 60 seconds.
 
 <!-- Maintainer note: this subsection is derived from the code, not
      inferred. The seam, traced: internal/arq/session.go (sendFrame,
-     sendReplyFrame, encodeSession) calls wire.Frame.Encode() and hands the
-     returned byte slice unmodified to Radio.Send/SendBatch/SendReply;
-     internal/radio/radio.go sendBatch() passes each slice straight to
-     phy.Modem.Modulate (r.modem.Modulate(payload), radio.go:457) with
-     nothing added between wire and PHY. ofdm.(*Waveform).Modulate
-     (phy/ofdm/ofdm.go:540) appends no CRC and no trailer: it zero-pads the
-     payload to whole 32-byte blocks and headerSymbol(len(payload))
-     (ofdm.go:603,667-669) writes len(payload) — the PDU length — into the
-     12-bit PHY header length field. On receive, phy/ofdm/rx.go decodeBurst
-     ends with `return payload[:length]` (rx.go:1153): the block padding is
-     trimmed by the PHY header's length field before delivery. -->
+     frameBytes, encodeSession) calls wire.Frame.Encode() and hands the
+     returned byte slice unmodified to the radio's Send and SendBatch
+     family; internal/radio/radio.go sendBatch() passes each slice straight
+     to the modem's Modulate with nothing added between wire and PHY.
+     ofdm.(*Waveform).Modulate (phy/ofdm/ofdm.go) appends no CRC and no
+     trailer: it zero-pads the payload to whole 32-byte blocks, and
+     headerSymbol(len(payload)) writes len(payload) — the PDU length — into
+     the 12-bit PHY header length field. On receive, decodeBurst in
+     phy/ofdm/rx.go ends with `return payload[:length]`: the block padding
+     is trimmed by the PHY header's length field before delivery. Function
+     names, not line numbers, so the note survives the code moving. -->
 
 The octet string this waveform carries — the "payload" of §20.8.1 and of
 every formula in this chapter — is **exactly one frame PDU of chapter 10,
@@ -2132,7 +2135,7 @@ None of the constants in this subsection are interoperation requirements;
 all of them are answers to failures an independent implementation will
 eventually reproduce.
 
-## 20.9.3 Residual error: what "never wrong" costs
+### 20.9.3 Residual error: what "never wrong" costs
 
 The delivery rule of §20.9.1 — a payload reaches the layer above only when
 the header CRC and every block CRC verified — is an arithmetic guarantee,
