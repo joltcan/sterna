@@ -1,0 +1,274 @@
+# Releasing
+
+How a release is made, what is in it, how to check it, and what has to be done
+once, before the repository goes public. Pushing and tagging are the
+maintainer's: nothing here is run by an automated session.
+
+The release workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml).
+It runs when a tag starting with `v` is pushed, and it has not yet run on a real
+tag, which is why the dry run below comes first.
+
+## Naming
+
+Versions are `v0.1.0-alpha.N`, counting `N` up from 1. The suffix is a semver
+pre-release marker, and the workflow reads it: a tag containing `-` publishes a
+**pre-release**, so GitHub never offers an alpha as the latest stable release.
+`v0.1.0-alpha.1` also sorts before `v0.1.0`, so the first stable release
+supersedes the alphas without renumbering anything.
+
+A tag is permanent once the repository is public: the Go module proxy caches a
+version the first time anyone fetches it, and moving the tag would give two
+people different code under the same name. If a
+public release is wrong, ship `alpha.N+1`. While the repository is private a tag
+can still be deleted and made again.
+
+## Before tagging
+
+Everything below is the maintainer's to run. The release gate re-runs vet and
+the race suite, but a failure there lands on the tag, so find it first.
+
+1. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
+   pre-push hook refuses an unsigned commit, and a tag over one.
+
+   ```bash
+   git rebase origin/main --exec 'git commit --amend --no-edit -s'
+   ```
+
+   Then check that no content moved (`git diff --quiet ORIG_HEAD HEAD`), and push.
+   [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act.
+
+2. **The local gate**, from a clean tree at the commit to be tagged:
+
+   ```bash
+   gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+   ```
+
+   `gofmt -l .` must print nothing. `phy/ofdm` takes about 500 s of the race run
+   on a fast workstation; `-timeout 30m` matters, because `go test`'s default of
+   ten minutes is a hang detector, not a limit this suite is meant to fit in.
+   Run it where `debug/` (the recorded on-air evidence the fixture tests read)
+   exists: without it those tests skip, silently, and the gate passes on less
+   than it looks like.
+
+3. **The checks that are manual-only while the repository is private.** From
+   the Actions tab, dispatch `CI`, `Lint`, `Vulnerabilities` and `Licenses` on
+   the commit. The `-timeout 30m` on the race suite was set from a workstation's
+   measurements, not a hosted runner's, so on this first run note how long
+   `phy/ofdm` and `internal/link` take under `-race`, and raise the timeout in
+   `ci.yml` and `release.yml` if either is anywhere near it.
+
+4. **The slow contracts, by hand.** A few tests in `internal/link` wait out
+   timers built for a real channel, or a physical period, and skip unless
+   `LINK_SOAK=1`. They are not part of any gate. They cover a session that
+   failed to tear down (on the bench it went on keying a transmitter for two
+   hours) and long frames through clock wander. Run them without `-race`, which
+   the clock-wander one is written for, with the evidence fixtures in `debug/`:
+
+   ```bash
+   LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/ 2>&1 | grep -E 'set LINK_SOAK=1 to run|^(ok|FAIL)'
+   ```
+
+   `grep -n 'soakOnly(t' internal/link/*_test.go` lists which tests they are. Any
+   line saying `set LINK_SOAK=1 to run` means the variable did not reach a test.
+
+5. **Look for what should not ship.** The archives carry `docs/` and `contrib/`
+   whole, so anything in either is published. Search the tree for the
+   maintainer's private paths and home-network addresses:
+
+   ```bash
+   git grep -n -i -E 'seafile|/Users/' ; git grep -n -E '(^|[^0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\.[0-9]+'
+   ```
+
+   The second search will also match documentation addresses and test data;
+   read each hit rather than expecting none.
+
+## The dry run
+
+`release.yml` has never run, so its publish path (artifact download, archive
+assembly, checksums, the release action) is untested, and a tag that fails
+there is a tag that has to be deleted. Find out on a throwaway one, **while the
+repository is still private**:
+
+```bash
+git fetch origin ; SHA=$(git rev-parse origin/main) ; git tag -a v0.0.0-dryrun.1 -m "throwaway: dry run of release.yml" "$SHA" ; git push origin v0.0.0-dryrun.1
+```
+
+The tag has to be on a commit that is **already on `origin/main`**: the pre-push
+hook checks the sign-off of every commit a push would newly put on the remote,
+tag or not. It also has to contain the workflow being tried, because a tag push
+runs the workflow file as it is at that commit. Watch the run from the Actions
+tab, or with `gh run list --workflow release.yml`.
+
+The release it makes is a draft and a pre-release, so nobody else sees it. Check:
+
+- All six archives are there, plus `SHA256SUMS`.
+- `SHA256SUMS` verifies (see below), and an unpacked archive passes it too.
+- `sterna version` in an unpacked binary prints `v0.0.0-dryrun.1`.
+- The macOS build is the CoreAudio one: `otool -L sterna` lists `CoreAudio.framework`,
+  and `sterna rx -h` shows `coreaudio` as the default backend. (The workflow
+  fails the job if the framework is missing; this is the same check by eye.)
+- The archive holds what the list below says and nothing else.
+
+Then remove the release and the tag:
+
+```bash
+gh release delete v0.0.0-dryrun.1 --yes ; git push origin --delete v0.0.0-dryrun.1 ; git tag -d v0.0.0-dryrun.1
+```
+
+Deleting a tag is safe only while the repository is private and the module proxy
+has never fetched it; after that, never. If the dry run was green, the real tag
+can go on **the same commit**: it is already on `origin/main` and has already
+been through the workflow.
+
+## Tagging the release
+
+```bash
+git tag -s v0.1.0-alpha.1 -m "first alpha" ; git push origin v0.1.0-alpha.1
+```
+
+The workflow then:
+
+1. runs `go vet` and `go test -race -count=1 -timeout 30m ./...` on the newest
+   Go (not on the 1.23 that `go.mod` declares as the floor: that one no longer
+   gets security fixes, and a release carries the standard library it was built
+   with);
+2. builds six targets, the four Linux and Windows ones on Linux with
+   `CGO_ENABLED=0`, the two macOS ones on a macOS runner with cgo, which is how
+   they get CoreAudio;
+3. assembles the archives and `SHA256SUMS` in one job;
+4. publishes a **draft** pre-release.
+
+Read the draft, edit the notes, and publish it by hand. Nothing is public until
+you do. To run a release again, dispatch `Release` from the Actions tab with the
+**tag** chosen in "Use workflow from"; run from a branch it does nothing. It
+uses the workflow file as it is at that tag, so a workflow fix needs a new tag.
+
+## What is in a release
+
+Six archives, named `sterna-TAG-OS-ARCH`:
+
+| OS | Archives |
+|---|---|
+| Linux | `linux-amd64`, `linux-arm64` (64-bit Raspberry Pi OS), `linux-armv7` (32-bit) — `.tar.gz` |
+| Windows | `windows-amd64` — `.zip` |
+| macOS | `darwin-arm64` (Apple silicon), `darwin-amd64` (Intel) — `.tar.gz`; macOS 12 or later |
+
+`armv7` is spelled with the `v` on purpose: a 64-bit Pi runs the 32-bit binary
+without complaint, about a third slower, so one character should not be all that
+tells the two apart.
+
+Each unpacks to one directory holding `sterna` (`sterna.exe` on Windows),
+`README.md`, `LICENSE`, `LICENSE-go`, `AI_POLICY.md`, `CONTRIBUTING.md`,
+`SECURITY.md`, `docs/` and `contrib/`. `LICENSE-go` is the Go licence of the
+toolchain that built the binary: the runtime and standard library are linked in
+statically, and their BSD-3-Clause terms ask for the notice to travel with a
+binary. The Linux and Windows binaries are static; the macOS ones link only
+Apple's own frameworks.
+
+The macOS binaries are not signed by Apple or notarised. If macOS refuses to
+open one because it came from the internet, `xattr -dr com.apple.quarantine` on
+the unpacked folder clears the mark. They carry the bundle identifier and
+microphone usage string from `packaging/darwin/Info.plist`, and only an ad-hoc
+signature, so macOS may ask for microphone access again after an upgrade.
+`make sign` is the local answer to that for your own builds.
+
+## Verifying a download
+
+`SHA256SUMS` lists every archive and then every bare binary, by its path inside
+its archive. In the folder you downloaded into:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+On macOS use `shasum -a 256 -c SHA256SUMS --ignore-missing`. In Windows
+PowerShell there is no equivalent: run `Get-FileHash -Algorithm SHA256` on the
+`.zip` and compare it by eye with its line in the file. Unpack an archive first
+and the same command also checks the binary inside it.
+
+**`SHA256SUMS` is not signed.** It shows that a download is the file the release
+page lists, not who made it; a checksum fetched from the same place as the file
+cannot do more than that. Signing it, or attaching a build-provenance
+attestation, is not done yet and is a decision to take before the first stable
+release.
+
+**Rebuilding and comparing.** The archives are assembled deterministically
+(sorted entries, the commit's time on every file, owner root, no name or time in
+the gzip header), but you cannot reproduce one by running a compiler, which is
+why each bare binary has a line of its own. To check a binary, build the tag
+from a clean git checkout and compare:
+
+```bash
+TAG=v0.1.0-alpha.1 ; git worktree add "../sterna-$TAG" "$TAG" && make -C "../sterna-$TAG" dist VERSION="$TAG" && shasum -a 256 "../sterna-$TAG/dist/sterna-linux-amd64"
+```
+
+Two things decide whether the bytes match. The Go: `go version -m sterna` on a
+released binary prints which one built it, and the workflow uses the newest at
+the time. And the checkout: the toolchain stamps the commit and whether the
+tree is clean into the binary, so a source archive or a modified tree gives a
+different file. Given those, the Linux and Windows binaries come out identical
+at any path. The macOS ones also depend on the path they were built at, which
+the runner's is not yours, so expect those two lines not to match.
+
+## Going public
+
+Everything above works while the repository is private. These are the things
+that have to be done before, or as, it stops being. Several are decisions;
+none is done by a session.
+
+- **Decide the name.** The README calls it a working title. The name appears in
+  the repository, the module path in `go.mod` (which every import of `wire` and
+  `phy` carries), the binary, and the macOS bundle identifier in
+  `packaging/darwin/Info.plist`. Change them together, before anyone imports
+  the packages.
+- **Run the similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
+  before a public release. It has not been run yet, and nothing should say it
+  has until it has.
+- **Enable private vulnerability reporting**: Settings, Code security, Private
+  vulnerability reporting. `SECURITY.md` names it as the way to report ("Report a
+  vulnerability" on the Security tab), and the button does not exist until this
+  is on.
+- **Restore the automatic triggers.** The commit "ci: manual-only workflows
+  while the project is private" made the four check workflows manual-only to
+  save Actions minutes; a public repository's standard runners are free, so the
+  reason goes away. Without this, a pull request gets no CI at all, the race
+  detector runs nowhere automatically, and nothing watches for a
+  standard-library advisory. In each file, replace the `on:` block and delete
+  the "Manual-only" comment above it.
+
+  `ci.yml`, `lint.yml` and `licenses.yml`:
+
+  ```yaml
+  on:
+    push:
+      branches: [main]
+    pull_request:
+    workflow_dispatch:
+  ```
+
+  `vuln.yml`, which also needs the weekly run (a new advisory arrives between
+  commits):
+
+  ```yaml
+  on:
+    push:
+      branches: [main]
+    pull_request:
+    schedule:
+      # Mondays 05:17 UTC. Off the hour so we are not in the crowd.
+      - cron: '17 5 * * 1'
+    workflow_dispatch:
+  ```
+
+  Then update the CI section of `docs/TESTING.md` and the "private" note at the
+  top of `release.yml`, which both describe the manual-only state, and
+  `CONTRIBUTING.md`'s account of what CI checks.
+- **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
+  commit that has no `Signed-off-by`. It checks every non-merge commit, as the
+  hook does, so a Dependabot pull request fails it until the change is
+  re-committed with `-s`. Either accept that, exempt Dependabot, or use the DCO
+  GitHub App in its place. Then mark the `CI`, `Lint` and DCO checks as required
+  for `main` in the branch protection rules.
+- **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
+- **Dry-run `release.yml`** on a throwaway tag first, while it can still be
+  deleted.

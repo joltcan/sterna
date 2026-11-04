@@ -21,6 +21,8 @@ Documents that ship with the code and describe what it does:
 - [ALPHA-READINESS.md](ALPHA-READINESS.md) — what exists, what is measured,
   and what stands between here and a first release. A snapshot with the
   commands to retake it.
+- [RELEASING.md](RELEASING.md) — how a release is made and checked, what is in
+  one, and what has to be done once before the repository goes public.
 
 ## What deliberately does not live here
 
