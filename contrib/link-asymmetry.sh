@@ -33,11 +33,38 @@
 #   contrib/link-asymmetry.sh <host-A> <host-B> [frames] [rounds] [mode]
 #
 # Example:
-#   contrib/link-asymmetry.sh op@birch op@alder 20 3 QAM16-3/4
+#   contrib/link-asymmetry.sh user@host-a.example user@host-b.example 20 3 QAM16-3/4
+#
+# Both stations transmit, each as its own callsign: A_CALL is <host-A>'s and
+# B_CALL is <host-B>'s, and both are required. They, and anything else that
+# belongs to a bench, can live in an env file; see contrib/bench.env.example.
 set -uo pipefail
 
-A=${1:?station A, e.g. op@birch}
-B=${2:?station B, e.g. op@alder}
+# Station details belong to a bench, not to this script.
+BENCH_ENV=${STERNA_BENCH_ENV:-$HOME/.config/sterna/bench.env}
+if [ -r "$BENCH_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$BENCH_ENV"
+elif [ -n "${STERNA_BENCH_ENV:-}" ]; then
+  echo "STERNA_BENCH_ENV=$STERNA_BENCH_ENV is not a readable file" >&2; exit 1
+fi
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+# A callsign is pasted into a shell command run on the far host, so hold it to
+# the characters a callsign has, and never let it start with "-", where it
+# would read as a flag.
+check_call() { # $1 variable name, $2 value
+  case $2 in
+    ''|-*|*[!A-Za-z0-9/-]*) die "$1='$2' is not a callsign (letters, digits, / and -, not starting with -)" ;;
+  esac
+}
+
+A=${1:?station A, e.g. user@host-a.example}
+B=${2:?station B, e.g. user@host-b.example}
+A_CALL=${A_CALL:?set A_CALL to station A callsign: it is what goes on the air (see contrib/bench.env.example)}
+B_CALL=${B_CALL:?set B_CALL to station B callsign: it is what goes on the air (see contrib/bench.env.example)}
+check_call A_CALL "$A_CALL"
+check_call B_CALL "$B_CALL"
 N=${3:-20}
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
@@ -66,6 +93,7 @@ PTT_B=${PTT_B:-$PTT}
 # devfor/pttfor map a station to its own hardware.
 devfor() { [ "$1" = "$A" ] && echo "$DEV_A" || echo "$DEV_B"; }
 pttfor() { [ "$1" = "$A" ] && echo "$PTT_A" || echo "$PTT_B"; }
+callfor() { [ "$1" = "$A" ] && echo "$A_CALL" || echo "$B_CALL"; }
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
 # 60 printable bytes, which fits EVERY mode's payload -- BPSK-1/2 carries 64,
 # against QAM16-3/4's 448. A fixed payload is also what makes a comparison
@@ -78,7 +106,7 @@ BIN=${BIN:-'$HOME/src/sterna/sterna'}
 # full-size data frame on a mode that can carry one.
 TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 60))}
 
-die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+[ "$A" != "$B" ] || die "station A and station B are the same host ($A)"
 
 for h in "$A" "$B"; do
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
@@ -89,7 +117,8 @@ done
 # Compared by checksum, not by the version string: that string embeds the
 # binary's mtime rendered in LOCAL time, so two hosts in different timezones
 # report different versions for byte-identical files. This check failed that
-# way on its first run, with birch on CEST and alder on BST three seconds apart.
+# way on its first run, with one station on CEST and the other on BST three
+# seconds apart.
 sa=$(ssh "$A" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 sb=$(ssh "$B" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ "$sa" = "$sb" ] || die "different builds:
@@ -102,6 +131,7 @@ for h in "$A" "$B"; do
 done
 echo "build: $va"
 echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds each way"
+echo "$A transmits as $A_CALL, $B as $B_CALL"
 echo
 
 # rx_start <host> <logfile> -- receive-only, then WAIT for a learned floor.
@@ -146,9 +176,11 @@ one_cell() {
   # silently transmitted nothing reads as a channel that heard nothing, which
   # is the same number for the opposite reason.
   local sent
-  local d p
-  d=$(devfor "$tx"); p=$(pttfor "$tx")
-  sent=$(ssh "$tx" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
+  local d p c
+  d=$(devfor "$tx"); p=$(pttfor "$tx"); c=$(callfor "$tx")
+  # -mycall is not optional: this keys a real transmitter, and every keyup
+  # carries the sender's identification.
+  sent=$(ssh "$tx" "$BIN tx -mycall '$c' -waveform ofdm -mode '$MODE' -profile $PROFILE \
       -count $N -interval 1s -text '$TEXT' -in $d -out $d -ptt $p 2>&1 \
       | grep -c 'msg=sent'")
   if [ "${sent:-0}" -ne "$N" ]; then
