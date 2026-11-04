@@ -173,6 +173,9 @@ type Server struct {
 	// waiting for the link layer. A second of either asks for nothing the
 	// first does not already do, and each one queued is a goroutine.
 	discQueued, abortQueued bool
+	// refusedVerbs are the verbs this client has already been refused and
+	// had logged at Info. See logRefusedVerb.
+	refusedVerbs map[string]bool
 
 	pathSrc PathSource
 	// Unsolicited SN state: the last wideband value observed and when one was
@@ -268,7 +271,8 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 		// is not is a fault upstream.
 		bw = bwNarrow
 	}
-	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1}
+	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
+		refusedVerbs: map[string]bool{}}
 }
 
 // Listeners are the host interface's two ports, bound and not yet served.
@@ -405,15 +409,22 @@ func parseBandwidth(tok string) (string, bool) {
 	case bwWide:
 		return bwWide, true
 	}
-	// Digits only. strconv.Atoi accepts a leading sign, and "+2300" is a form
-	// neither dialect defines; a token we do not recognise should be refused
-	// rather than guessed at.
-	if tok != "" && strings.IndexFunc(tok, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
-		if hz, err := strconv.Atoi(tok); err == nil && hz > 0 {
-			return fmBandwidth(hz), true
-		}
+	if hz, ok := positiveDecimal(tok); ok {
+		return fmBandwidth(hz), true
 	}
 	return "", false
+}
+
+// positiveDecimal reads a number of hertz. Digits only: strconv.Atoi accepts
+// a leading sign, and "+2300" is a form neither dialect defines; a token we
+// do not recognise should be refused rather than guessed at. Zero is not a
+// bandwidth either.
+func positiveDecimal(tok string) (int, bool) {
+	if tok == "" || strings.IndexFunc(tok, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(tok)
+	return n, err == nil && n > 0
 }
 
 // formatAge renders how long ago something happened, for the HEARD reply.
@@ -522,6 +533,9 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// seen a BUFFER value, and clients block waiting for one before they will
 	// send or finish sending data.
 	s.lastBuf = -1
+	// A new client's refusals are worth logging even where an earlier
+	// client's identical ones were: it may be a different program.
+	s.refusedVerbs = map[string]bool{}
 	s.mu.Unlock()
 
 	if prev != nil {
@@ -1086,8 +1100,12 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		// hertz. A request that agrees with the configured profile is accepted;
 		// one that does not is refused, because answering OK and then
 		// transmitting something else is the dishonest option.
+		//
+		// The number is read the way CQFRAME reads one, digits only and more
+		// than zero: strconv.Atoi alone took BW0, BW-5 and BW+2300, forms
+		// neither dialect defines, and two parsers for one token disagreed.
 		if strings.HasPrefix(verb, "BW") {
-			if n, err := strconv.Atoi(strings.TrimPrefix(verb, "BW")); err == nil {
+			if n, ok := positiveDecimal(strings.TrimPrefix(verb, "BW")); ok {
 				s.mu.Lock()
 				have := s.bandwidth
 				s.mu.Unlock()
@@ -1095,15 +1113,44 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 					s.reply("OK")
 					return
 				}
-				s.log.Debug("bandwidth request refused: the profile is set on this station",
+				s.logRefusedVerb(verb, "bandwidth request refused: the profile is set on this station",
 					"asked", n, "profile", have)
 				s.reply("WRONG")
 				return
 			}
 		}
-		s.log.Debug("unsupported command", "verb", verb)
+		s.logRefusedVerb(verb, "unsupported command")
 		s.reply("WRONG")
 	}
+}
+
+// refusedVerbsLogged bounds how many distinct refused verbs one client gets
+// logged: they are chosen by whoever is on the socket.
+const refusedVerbsLogged = 32
+
+// logRefusedVerb logs a verb this station refused, at Info, once per verb per
+// client. A client that fails to initialise on this modem fails on one of
+// these, and at Debug the one line that said which was invisible at the
+// default level - the interop evidence for extending the dialect, lost. Once
+// per verb, because a client that retries in a loop, or a writer with nothing
+// to say, would otherwise fill the log.
+func (s *Server) logRefusedVerb(verb, msg string, attrs ...any) {
+	s.mu.Lock()
+	seen := s.refusedVerbs[verb]
+	if !seen && len(s.refusedVerbs) < refusedVerbsLogged {
+		s.refusedVerbs[verb] = true
+	} else {
+		seen = true
+	}
+	s.mu.Unlock()
+	if seen {
+		s.log.Debug(msg, append([]any{"verb", verb}, attrs...)...)
+		return
+	}
+	if len(verb) > 32 {
+		verb = verb[:32] + "..."
+	}
+	s.log.Info(msg, append([]any{"verb", verb}, attrs...)...)
 }
 
 // claimCall takes the one slot for a CONNECT or a PROBE, and reports false

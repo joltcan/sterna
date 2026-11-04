@@ -16,7 +16,10 @@ advertised as one.
   sterna also tolerates lines ending in LF, because humans reach for `telnet`.
 - Commands are uppercase. Several may arrive before any reply is read, and
   several replies may arrive in one packet — neither side may assume lock-step.
-- Every command answers `OK` or `WRONG`, except the queries noted below.
+- Every command answers `OK` or `WRONG`, except the queries noted below. A
+  command this station does not know, or a bandwidth it refuses, is logged at
+  the default level once per client, naming the verb, so the operator can see
+  what a client that failed to initialise asked for.
 - A command line may be at most **64 KiB**. A longer one closes the connection.
 - **Bind address defaults to loopback.** The command socket can key a
   transmitter and set the station callsign, so exposing it to a network without
@@ -50,7 +53,7 @@ advertised as one.
 | `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60, or `-probe-budget`, and back to that when the client goes. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted with `OK` and **not acted on**: nothing is dropped, and data already queued drains on `DISCONNECT`. A client that needs the queue discarded must use `ABORT`. |
-| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
+| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. The number is read as `CQFRAME` reads one, digits only and more than zero, so a zero, a sign or a unit after the digits answers `WRONG`. |
 
 ### The general call
 
