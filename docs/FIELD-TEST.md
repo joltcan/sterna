@@ -36,10 +36,10 @@ it stopped on the way out, and appends each run to `~/.sterna-linkcheck.tsv`,
 so "worse than yesterday" is a fact rather than an impression.
 
 It keys both radios, so tell it about both stations first: their ssh hosts,
-their callsigns and their hardware go in `~/.config/sterna/bench.env`, which
-[`contrib/bench.env.example`](../contrib/bench.env.example) documents, and it
-refuses to start without them. Each station's test transmissions identify it
-with its own callsign, as every transmission must.
+their callsigns and their hardware go in `~/.config/sterna/bench.env` (or the
+environment), which [`contrib/bench.env.example`](../contrib/bench.env.example)
+documents, and it refuses to start without them. Each station's test
+transmissions identify it with its own callsign, as every transmission must.
 
 Run it:
 

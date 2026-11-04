@@ -83,9 +83,8 @@ spend sensitivity you never had. But if you have a data port, name it: you are
 leaving both speed and range on the table.
 
 `dataport-wide` occupies 4.6 kHz of audio, from 375 Hz to 4.97 kHz, and needs
-the data port. At the same mode it
-carries exactly twice the payload rate — 18.6 kbps at the top of the ladder
-against 9.5.
+the data port. At the same mode it carries exactly twice the payload rate —
+18.6 kbps at the top of the ladder against 9.5.
 
 **But that is not free, and on a marginal link it is not a gain at all.**
 Spreading the same transmit power across twice the bandwidth leaves every
@@ -236,11 +235,13 @@ belongs. The Digirig measured about 15 dB more sensitive than the AIOC it
 replaced, so a setting that gave −15 dBFS through an AIOC hits the rail here.
 Aim for a received peak near −20 to −26 dBFS.
 
-Every harness in [`contrib/`](../contrib/) reads each station's host,
-callsign, audio device and PTT setting from `~/.config/sterna/bench.env` (or
-the file `STERNA_BENCH_ENV` names), so a pair whose two ends are different
+The harnesses in [`contrib/`](../contrib/) carry no station defaults. Each
+station's settings — host, callsign, audio device, PTT — come from
+`~/.config/sterna/bench.env` (or the file `STERNA_BENCH_ENV` names) when it
+exists, or from the environment, so a pair whose two ends are different
 interfaces sets each end there. [`contrib/bench.env.example`](../contrib/bench.env.example)
-lists the variables, and a harness that is missing one stops and says which.
+documents the variables, and a harness missing one it needs stops and says
+which.
 
 On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/),
 which gives the HID device to the `audio` group, and serial PTT needs the
