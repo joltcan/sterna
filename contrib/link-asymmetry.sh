@@ -176,7 +176,12 @@ rx_quality() {
 }
 rx_stop()  { ssh "$1" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
 
-# one_cell <tx-host> <rx-host> <rx-log> -- returns "decoded/N"
+# one_cell <tx-host> <rx-host> <rx-log> -- leaves the number of frames decoded
+# in CELL. It is not printed and captured with $(...), because a die inside a
+# command substitution ends only that subshell: a transmitter that sent fewer
+# frames than asked would print its failure and the script would go on to key
+# the other direction and print a round that was never measured.
+CELL=0
 one_cell() {
   local tx=$1 rx=$2 log=$3
   local before after
@@ -195,23 +200,26 @@ one_cell() {
       -count $N -interval 1s -text '$TEXT' -in $d -out $d -ptt $p 2>&1 \
       | grep -c 'msg=sent'")
   if [ "${sent:-0}" -ne "$N" ]; then
+    # The receiver is still up and holding its sound card; the script is about
+    # to end, so stop it here.
+    rx_stop "$rx"
     die "$tx put $sent of $N frames on the air at $MODE; the payload may not fit
   the mode (BPSK-1/2 carries 64 bytes, QAM16-3/4 carries 448) or the card is busy"
   fi
   after=$(rx_count "$rx" "$log")
-  echo $((after - before))
+  CELL=$((after - before))
 }
 
 declare -a AB BA
 for r in $(seq 1 "$ROUNDS"); do
   # A -> B
   rx_stop "$B"; rx_start "$B" /tmp/asym-b.log
-  ab=$(one_cell "$A" "$B" /tmp/asym-b.log)
+  one_cell "$A" "$B" /tmp/asym-b.log; ab=$CELL
   qab=$(rx_quality "$B" /tmp/asym-b.log)
   rx_stop "$B"
   # B -> A
   rx_stop "$A"; rx_start "$A" /tmp/asym-a.log
-  ba=$(one_cell "$B" "$A" /tmp/asym-a.log)
+  one_cell "$B" "$A" /tmp/asym-a.log; ba=$CELL
   qba=$(rx_quality "$A" /tmp/asym-a.log)
   rx_stop "$A"
   AB+=("$ab"); BA+=("$ba")
