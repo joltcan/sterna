@@ -2619,9 +2619,11 @@ continue the same numbering within the session.
 The payload limit has two parts:
 
 - a **maximum** fixed for the life of the session (the modem's
-  capacity at the session's construction, default 128 octets
-  **[guidance]**), which every already-numbered chunk remains legal
-  against; and
+  capacity at the session's construction less the DATA frame's own
+  13 octets — 435 octets at the reference command's defaults, the
+  `anyradio` profile at QAM16-3/4 — or 128 octets in the reference
+  library's default configuration **[guidance]**), which every
+  already-numbered chunk remains legal against; and
 - a **preference** that MAY move downward as the modem walks its mode
   ladder; new chunks are cut against the preference.
 
@@ -3119,8 +3121,10 @@ lowered its poll (§30.9.3) the acknowledgement follows it down a rung.
 
 The calling-rung rule of §30.4.1 is part of adaptation and MUST be
 followed when adapting: calls and their answers, and every frame of a
-teardown (§30.10.1), go out no higher than the calling rung, and data
-resumes at the ceiling once the session is open.
+teardown (§30.10.1), go out no higher than the calling rung. Data then
+resumes at the rung the station held before the exchange (§30.4.1), not
+at the ceiling; on the calling side each CONNECT that drew no reply has
+counted as a silence against that rung (§30.4.2, §30.9.3).
 
 ---
 
@@ -3281,7 +3285,7 @@ Receiving — a CQ is information and nothing else:
 | Retry budget (call and data)   | 6 attempts total   | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
-| Payload maximum                | 128 octets         | fixed for the session (§30.5.2)          |
+| Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
 | Timer tick                     | 30 s               | liveness floor uses the real beacon rate |
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
