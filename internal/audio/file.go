@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"log/slog"
+	"math"
 	"os"
 	"sync"
 )
@@ -71,6 +73,8 @@ func (d *wavDevice) String() string {
 	return fmt.Sprintf("wav in=%s out=%s", d.cfg.Capture, d.cfg.Playback)
 }
 
+func (d *wavDevice) logger() *slog.Logger { return d.cfg.Logger }
+
 type nullDevice struct{}
 
 func openNull(Config) Device { return &nullDevice{} }
@@ -87,15 +91,28 @@ func (d *nullDevice) Play([]int16) error { return nil }
 func (d *nullDevice) Close() error       { return nil }
 func (d *nullDevice) String() string     { return "null" }
 
+// maxWAVSamples is the most audio a WAV file can describe in this format. The
+// RIFF size field is 32 bits and counts the 36 header bytes after it as well
+// as the data, so the data can be at most 2^32-1-36 bytes: 2147483629 samples,
+// 12 h 25 min at SampleRate. Past that the size fields wrap, and the file
+// claims to be a fraction of its real length.
+const maxWAVSamples = (math.MaxUint32 - 36) / 2
+
 // WriteWAV writes mono 16-bit PCM at SampleRate.
 func WriteWAV(path string, samples []int16) error {
+	if len(samples) > maxWAVSamples {
+		return fmt.Errorf("audio: %s: %d samples is more than a WAV file can describe (%d)",
+			path, len(samples), maxWAVSamples)
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	dataLen := uint32(len(samples) * 2) //nolint:gosec // WAV header field, bounded by the format
+	// Multiplied as uint32, not int: the bound above fits a 32-bit int, its
+	// byte count does not.
+	dataLen := uint32(len(samples)) * 2 //nolint:gosec // bounded by maxWAVSamples above
 	hdr := []any{
 		[4]byte{'R', 'I', 'F', 'F'}, uint32(36 + dataLen), //nolint:gosec // WAV header field, bounded by the format
 		[4]byte{'W', 'A', 'V', 'E'},

@@ -728,6 +728,8 @@ func (d *alsaDevice) Close() error {
 	return nil
 }
 
+func (d *alsaDevice) logger() *slog.Logger { return d.log }
+
 func (d *alsaDevice) String() string {
 	return fmt.Sprintf("alsa in=hw:%d,%d (%s) out=hw:%d,%d (%s) @%d Hz",
 		d.inCard, d.inDev, d.inName, d.outCard, d.outDev, d.outName, SampleRate)

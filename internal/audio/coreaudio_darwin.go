@@ -13,6 +13,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -478,6 +479,8 @@ func (d *coreAudioDevice) Close() error {
 	}
 	return nil
 }
+
+func (d *coreAudioDevice) logger() *slog.Logger { return d.cfg.Logger }
 
 func (d *coreAudioDevice) String() string {
 	return fmt.Sprintf("coreaudio in=%s out=%s @%d Hz", d.in.Name, d.out.Name, SampleRate)

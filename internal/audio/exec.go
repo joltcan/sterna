@@ -232,6 +232,8 @@ func (d *execDevice) Close() error {
 	return nil
 }
 
+func (d *execDevice) logger() *slog.Logger { return d.log }
+
 func (d *execDevice) String() string {
 	capture, playback := d.cfg.Capture, d.cfg.Playback
 	if capture == "" {

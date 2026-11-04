@@ -2,7 +2,10 @@ package audio
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"sync"
+	"time"
 )
 
 // NewRecorder wraps dev so that every captured sample is also kept and
@@ -11,18 +14,25 @@ import (
 // the exact samples the demodulator saw can be replayed offline with the wav
 // backend and examined, on any machine.
 //
-// The recording is held in memory (5.5 MB per minute), which is fine for the
-// test runs this is meant for and keeps the hot path to an append.
+// The recording is held in memory, which keeps the hot path to an append and
+// is fine for the test runs this is meant for. It is not free on a long run:
+// 96 kB a second is about 5.5 MiB a minute and 330 MiB an hour, which a small
+// Raspberry Pi runs out of within hours. At the most a WAV file can describe,
+// 12 h 25 min, recording stops with a warning rather than writing a file whose
+// size fields have wrapped; the modem carries on regardless.
 func NewRecorder(dev Device, path string) Device {
-	return &recorder{Device: dev, path: path}
+	return &recorder{Device: dev, path: path, limit: maxWAVSamples, log: loggerOf(dev)}
 }
 
 type recorder struct {
 	Device
-	path string
+	path  string
+	limit int // samples kept before recording stops; maxWAVSamples outside tests
+	log   *slog.Logger
 
 	mu      sync.Mutex
 	samples []int16
+	full    bool
 }
 
 func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
@@ -35,8 +45,17 @@ func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 		defer close(out)
 		for chunk := range in {
 			r.mu.Lock()
-			r.samples = append(r.samples, chunk...)
+			take := min(len(chunk), r.limit-len(r.samples))
+			r.samples = append(r.samples, chunk[:take]...)
+			stopped := take < len(chunk) && !r.full
+			r.full = r.full || take < len(chunk)
 			r.mu.Unlock()
+			if stopped {
+				r.log.Warn("audio: recording stopped — a WAV file cannot describe any more; "+
+					"the file will hold the start of the run, and the modem carries on",
+					"path", r.path,
+					"recorded", (time.Duration(r.limit) * time.Second / SampleRate).Round(time.Second))
+			}
 			out <- chunk
 		}
 	}()
@@ -59,4 +78,17 @@ func (r *recorder) Close() error {
 
 func (r *recorder) String() string {
 	return r.Device.String() + " recording to " + r.path
+}
+
+// loggerOf finds the Logger a device was opened with, so a wrapper such as the
+// recorder reports into the same log without every caller passing it twice.
+// A device that has none gets a discard logger, as Open gives a Config
+// without one.
+func loggerOf(dev Device) *slog.Logger {
+	if d, ok := dev.(interface{ logger() *slog.Logger }); ok {
+		if l := d.logger(); l != nil {
+			return l
+		}
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

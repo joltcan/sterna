@@ -26,6 +26,7 @@ package audio
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"sync"
 	"syscall"
@@ -382,6 +383,8 @@ func (d *winmmDevice) Close() error {
 	d.closed = true
 	return nil
 }
+
+func (d *winmmDevice) logger() *slog.Logger { return d.cfg.Logger }
 
 func (d *winmmDevice) String() string {
 	in, out := d.cfg.Capture, d.cfg.Playback
