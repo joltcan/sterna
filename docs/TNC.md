@@ -381,6 +381,23 @@ one: there is nobody to send them to. Nothing on either socket says so; the
 station logs the first refusal and, when the client next has something accepted
 or closes the data connection, how much was discarded in all.
 
+**Received data that cannot be delivered ends the session.** By the time it
+reaches this socket the link layer has decoded it, checked it and acknowledged
+it, so the far end believes it was delivered. If no client is attached to the
+data port, or a write to the client fails — 30 seconds without the client
+reading, once its socket buffers are full — sterna closes the data connection,
+so the client sees its stream end rather than continue past a hole, and
+disconnects the session, so the far end stops being told its data arrived.
+What was acknowledged before that is lost, and the far end's client may already
+have reported it sent; this bounds the loss, it cannot undo it.
+
+That includes a station running with **no client attached at all**. It answers
+calls by default (`-listen`), so a caller is connected and the first data it
+sends ends the session; a Winlink caller, which waits for the called side to
+speak first, sends nothing and times out instead. Whether such a station should
+refuse calls rather than answer them is an open decision; until it is taken,
+start the client before expecting traffic, or run with `-listen=false`.
+
 ## Client lifecycle
 
 **Outgoing session:** client sends `CONNECT` → `OK` immediately → `PTT ON`/`OFF`

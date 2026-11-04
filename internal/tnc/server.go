@@ -190,6 +190,8 @@ type Server struct {
 	// inHand counts octets serveData has read from the data socket and not
 	// yet stopped counting. See buffered.
 	inHand atomic.Int64
+	// dataWait bounds one write to the data client. See writeData.
+	dataWait time.Duration
 
 	pathSrc PathSource
 	// Unsolicited SN state: the last wideband value observed and when one was
@@ -286,7 +288,8 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 		bw = bwNarrow
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
-		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue)}
+		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
+		dataWait: 30 * time.Second}
 }
 
 // Listeners are the host interface's two ports, bound and not yet served.
@@ -1817,16 +1820,49 @@ func (s *Server) reply(msg string) {
 	}
 }
 
+// writeData delivers received session data to the data client.
+//
+// The link layer has already decoded, checked and acknowledged it, so the
+// sender believes it delivered; what cannot be delivered here is lost, and
+// the one honest thing left is to stop the session going on as if it were
+// not. A write that fails used to be logged at Info and the next event
+// written after it, so a client that froze long enough was handed a stream
+// with a hole in it and no error, and a station with no data client at all
+// acknowledged every frame of a call into nothing. Now the data connection
+// is closed, so the client sees the stream end rather than a splice, and the
+// session is disconnected, so the far end stops being told its data arrived.
+// What was acknowledged before that, up to the link layer's event queue, is
+// lost either way; this bounds the loss, it cannot undo it.
 func (s *Server) writeData(b []byte) {
 	s.mu.Lock()
 	conn := s.dataConn
 	s.mu.Unlock()
 	if conn == nil {
-		s.log.Warn("received data but no client is attached to the data port", "bytes", len(b))
+		s.cutStream(len(b), "no client is attached to the data port")
 		return
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-	if _, err := conn.Write(b); err != nil {
-		s.log.Info("data write failed", "err", err)
+	_ = conn.SetWriteDeadline(time.Now().Add(s.dataWait))
+	n, err := conn.Write(b)
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.dataConn == conn {
+		s.dataConn = nil
+	}
+	s.mu.Unlock()
+	conn.Close()
+	s.cutStream(len(b)-n, "the write to the data client failed: "+err.Error())
+}
+
+// cutStream ends a session whose received data could not be delivered. The
+// disconnect is queued, never waited for: this runs on pumpEvents, and the
+// run loop that would serve the request may itself be waiting for pumpEvents
+// to take the next event.
+func (s *Server) cutStream(lost int, why string) {
+	s.log.Warn("received data could not be delivered to the client and is lost; "+
+		"ending the session", "bytes", lost, "reason", why)
+	if s.sess.State() == arq.StateConnected {
+		s.queueDisconnect()
 	}
 }
