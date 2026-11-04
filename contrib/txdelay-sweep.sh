@@ -61,10 +61,36 @@
 #
 # Usage:
 #   contrib/txdelay-sweep.sh <tx-host> <rx-host> [frames] [rounds] [mode]
+#
+# TXCALL, the transmitting station's callsign, is required: this keys a real
+# transmitter for minutes, and every keyup identifies as it. It, and anything
+# else that belongs to a bench, can live in an env file; see
+# contrib/bench.env.example.
 set -uo pipefail
 
-TX_HOST=${1:?tx host, e.g. op@birch}
-RX_HOST=${2:?rx host, e.g. op@alder}
+# Station details belong to a bench, not to this script.
+BENCH_ENV=${STERNA_BENCH_ENV:-$HOME/.config/sterna/bench.env}
+if [ -r "$BENCH_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$BENCH_ENV"
+elif [ -n "${STERNA_BENCH_ENV:-}" ]; then
+  echo "STERNA_BENCH_ENV=$STERNA_BENCH_ENV is not a readable file" >&2; exit 1
+fi
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+# A callsign is pasted into a shell command run on the far host, so hold it to
+# the characters a callsign has, and never let it start with "-", where it
+# would read as a flag.
+check_call() { # $1 variable name, $2 value
+  case $2 in
+    ''|-*|*[!A-Za-z0-9/-]*) die "$1='$2' is not a callsign (letters, digits, / and -, not starting with -)" ;;
+  esac
+}
+
+TX_HOST=${1:?tx host, e.g. user@host-a.example}
+RX_HOST=${2:?rx host, e.g. user@host-b.example}
+TXCALL=${TXCALL:?set TXCALL to the transmitting station callsign: it is what goes on the air (see contrib/bench.env.example)}
+check_call TXCALL "$TXCALL"
 N=${3:-10}
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
@@ -88,8 +114,6 @@ BIN=${BIN:-'$HOME/src/sterna/sterna'}
 DELAYS=${DELAYS:-"500ms 300ms 200ms 150ms 100ms"}
 TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 60))}
 
-die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
-
 for h in "$TX_HOST" "$RX_HOST"; do
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
   ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
@@ -105,6 +129,7 @@ sb=$(ssh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 echo "build: $(ssh "$TX_HOST" "$BIN version" | head -1)"
 echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value"
 echo "delays: $DELAYS"
+echo "$TX_HOST transmits as $TXCALL"
 echo
 
 RXLOG=/tmp/txdelay-rx.log
@@ -133,7 +158,7 @@ for r in $(seq 1 "$ROUNDS"); do
   for d in $DELAYS; do
     rx_stop; rx_start
     before=$(rx_count)
-    sent=$(ssh "$TX_HOST" "$BIN tx -waveform ofdm -mode '$MODE' -profile $PROFILE \
+    sent=$(ssh "$TX_HOST" "$BIN tx -mycall '$TXCALL' -waveform ofdm -mode '$MODE' -profile $PROFILE \
         -count $N -interval 1s -txdelay $d -text '$TEXT' -in $DEV_TX -out $DEV_TX -ptt $PTT_TX 2>&1 \
         | grep -c 'msg=sent'")
     if [ "${sent:-0}" -ne "$N" ]; then
