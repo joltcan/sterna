@@ -77,7 +77,7 @@ the race suite, but a failure there lands on the tag, so find it first.
    maintainer's private paths and home-network addresses:
 
    ```bash
-   git grep -n -i -E 'seafile|/Users/' ; git grep -n -E '(^|[^0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\.[0-9]+'
+   git grep -n -i -E 'seafile|/Users/' ; git grep -n -E '(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}($|[^0-9])'
    ```
 
    The second search will also match documentation addresses and test data;
