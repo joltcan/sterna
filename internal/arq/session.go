@@ -812,6 +812,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	s.mu.Lock()
 	ours := s.sessID
 	s.mu.Unlock()
+	// Waited for as a one-frame group's reply is (sendChunks), route and all.
+	// A routed CONNACK crosses each relay as the CONNECT did, two more keyups
+	// with their carrier sense and TX delay for every relay, and an unscaled
+	// wait spent the call's attempts on answers already on their way back.
+	// Not measured on the air: a routed path needs a third station.
+	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
 		// Abandoned — the host that asked for the call has gone. Stop before
 		// keying again rather than transmitting into an empty room.
@@ -834,7 +840,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 			s.failCall()
 			return err
 		}
-		reply, err := s.await(ctx, wire.TypeConnAck, s.cfg.AckTimeout)
+		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
 		}
