@@ -546,7 +546,7 @@ func describeFormats(m mask) string {
 func describeOpenError(err error, path string) error {
 	switch {
 	case errors.Is(err, syscall.EBUSY):
-		return fmt.Errorf("%w — another program is using this card (check for a stray arecord, aplay or pulseaudio)", err)
+		return fmt.Errorf("%w — another program is using this card (check for a stray arecord, aplay, pulseaudio or another sterna)", err)
 	case errors.Is(err, syscall.EACCES):
 		return fmt.Errorf("%w — %s is not readable by this user; the audio group usually grants it", err, path)
 	case errors.Is(err, syscall.ENOENT):
@@ -884,29 +884,22 @@ func resolveALSA(spec string, playback bool, probe probeFunc, log *slog.Logger) 
 	}
 	switch strings.ToLower(s) {
 	case "", "default", "sysdefault", "pulse", "pipewire":
-		// There is no "default" device here — that is an alsa-lib concept, and
-		// the plugin layer that implements it is exactly what this backend does
-		// without. Taking the first node instead would mean the on-board codec
-		// on every laptop, which on a machine with a DSP in front of it cannot
-		// even do 16-bit. So try them in order and take the first that can
-		// carry the waveform, and say which one that was: picking hardware on
-		// somebody's behalf is only acceptable out loud.
-		var reasons []string
-		for _, n := range nodes {
-			if probe != nil {
-				if perr := probe(n.card, n.dev, playback); perr != nil {
-					reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
-					continue
-				}
-			}
-			if log != nil {
-				log.Info("audio: no "+direction+" device named; using the first one that fits",
-					"device", fmt.Sprintf("hw:%d,%d", n.card, n.dev), "card", cardLabel(cards, n.card))
-			}
-			return n.card, n.dev, cardLabel(cards, n.card), nil
+		n, recognised, err := pickUnnamedALSA(nodes, cards, playback, probe)
+		if err != nil {
+			return 0, 0, "", err
 		}
-		return 0, 0, "", fmt.Errorf("no %s device can do 48 kHz 16-bit audio:\n%s",
-			direction, strings.Join(reasons, "\n"))
+		if log != nil {
+			device, card := fmt.Sprintf("hw:%d,%d", n.card, n.dev), cardLabel(cards, n.card)
+			if recognised {
+				log.Info("audio: no "+direction+" device named; chose the only card that looks like a radio interface",
+					"device", device, "card", card)
+			} else {
+				log.Warn("audio: no "+direction+" device named and no card looks like a radio interface; "+
+					"using the first one that fits — name the radio's card with "+alsaFlag(playback)+" if this is not it",
+					"device", device, "card", card)
+			}
+		}
+		return n.card, n.dev, cardLabel(cards, n.card), nil
 	}
 
 	// CARD=/DEV= in any order, or the positional "1,0" form, or just a card.
@@ -966,6 +959,112 @@ func resolveALSA(spec string, playback bool, probe probeFunc, log *slog.Logger) 
 	}
 	return 0, 0, "", fmt.Errorf("card %d has no %s device %d\navailable %s devices:\n%s",
 		index, direction, wantDev, direction, describeNodes(nodes, cards))
+}
+
+// pickUnnamedALSA chooses a device when none is named, with the machine taken
+// out of it so the choice can be tested without hardware.
+//
+// There is no "default" device here — that is an alsa-lib concept, and the
+// plugin layer that implements it is exactly what this backend does without.
+// Nor is the first node a default worth having: it is the on-board codec on
+// every laptop, which with a DSP in front of it cannot even do 16-bit, and on
+// a desktop it can be a graphics card's HDMI output. That is not
+// hypothetical: on a station with an AIOC as card 2, an unnamed -out took the
+// HDMI device at hw:0,3, which puts the waveform into a monitor while the
+// radio keys and sends silence.
+//
+// So a card that looks like a radio interface wins when it is the only one,
+// as on CoreAudio. If that card cannot be used — held by another program,
+// often another sterna, or unable to carry the waveform — the run is refused
+// rather than moved to some other card: a station transmitting out of the
+// wrong card keys the radio, carries no waveform and no identification, and
+// looks as though it works. Two such cards are refused as well, because which
+// of them is the radio is a guess. Only when nothing looks like a radio
+// interface does it fall back to the first device that can carry the
+// waveform, and the caller says so at Warn.
+//
+// recognised reports which of the two it was.
+func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe probeFunc) (n pcmNode, recognised bool, err error) {
+	direction := "capture"
+	if playback {
+		direction = "playback"
+	}
+	try := func(n pcmNode) error {
+		if probe == nil {
+			return nil
+		}
+		return probe(n.card, n.dev, playback)
+	}
+
+	var radios []int // card indices, in node order
+	seen := map[int]bool{}
+	for _, n := range nodes {
+		if !seen[n.card] && cardLooksLikeRadio(cards, n.card) {
+			radios = append(radios, n.card)
+		}
+		seen[n.card] = true
+	}
+	switch len(radios) {
+	case 0:
+		// Nothing recognisable: take the first device that can carry the
+		// waveform, below.
+	case 1:
+		var reasons []string
+		for _, n := range nodes {
+			if n.card != radios[0] {
+				continue
+			}
+			perr := try(n)
+			if perr == nil {
+				return n, true, nil
+			}
+			reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
+		}
+		return pcmNode{}, true, fmt.Errorf(
+			"no %s device named, and the only card that looks like a radio interface (card %d, %s) cannot be used:\n%s\n"+
+				"free it, or name the device to use with %s; no other card is chosen in its place",
+			direction, radios[0], cardDescription(cards, radios[0]), strings.Join(reasons, "\n"), alsaFlag(playback))
+	default:
+		var names []string
+		for _, c := range radios {
+			names = append(names, fmt.Sprintf("  %s plughw:CARD=%s  (%s)", alsaFlag(playback), cardLabel(cards, c), cardDescription(cards, c)))
+		}
+		return pcmNode{}, true, fmt.Errorf(
+			"no %s device named, and %d cards look like radio interfaces; "+
+				"name the one to use rather than leaving it to chance:\n%s",
+			direction, len(radios), strings.Join(names, "\n"))
+	}
+
+	var reasons []string
+	for _, n := range nodes {
+		perr := try(n)
+		if perr == nil {
+			return n, false, nil
+		}
+		reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
+	}
+	return pcmNode{}, false, fmt.Errorf("no %s device can do 48 kHz 16-bit audio:\n%s",
+		direction, strings.Join(reasons, "\n"))
+}
+
+// cardLooksLikeRadio matches the radio-interface hints against both of a
+// card's names: its short id, which is what a udev rule renames
+// ("digirig_m_dev"), and its description, which keeps the USB product string
+// ("USB PnP Sound Device") when the id is generic.
+func cardLooksLikeRadio(cards []soundCard, index int) bool {
+	for _, c := range cards {
+		if c.index == index {
+			return looksLikeRadioInterface(c.id) || looksLikeRadioInterface(c.desc)
+		}
+	}
+	return false
+}
+
+func alsaFlag(playback bool) string {
+	if playback {
+		return "-out"
+	}
+	return "-in"
 }
 
 // matchCard resolves a card by index, by exact id, or by any part of its name,

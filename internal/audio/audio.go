@@ -148,11 +148,15 @@ func Open(cfg Config) (Device, error) {
 // failure this codebase is least willing to ship, so the heuristic is allowed
 // to be helpful and not allowed to be quiet.
 //
-// Verified against an AIOC. The rest are the names these interfaces are
-// documented to enumerate with, and a wrong entry costs a log line rather than
-// a wrong device, because it still has to be the only match.
+// Verified against an AIOC, which CoreAudio names "AIOC Audio" and ALSA
+// enumerates as the card AllInOneCable, after its USB product string
+// "All-In-One-Cable". The rest are the names these interfaces are documented
+// to enumerate with. A wrong entry is bounded the same way as a right one: it
+// still has to be the only match, and the choice it makes is logged.
 var radioInterfaceHints = []string{
 	"aioc",
+	"allinonecable",
+	"all-in-one-cable",
 	"digirig",
 	"usb pnp sound",
 	"usb audio codec",
