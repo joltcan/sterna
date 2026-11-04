@@ -2151,8 +2151,6 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// all the measurements recovers the drift the individual measurements
 	// cannot see, and pass 2 flies the window along that line.
 	cst := constFor(md.Bits)
-	type meas struct{ sl, ic float64 }
-	ms := make([]meas, nsym)
 	var tx, ty []float64
 	// Pass 1 uses a plain FFT, not the ICI solver. The inter-carrier
 	// interference corrupts the pilot phases, but it corrupts them randomly,
@@ -2184,11 +2182,10 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 			r.awaitWindow(p, len(x))
 			return nil
 		}
-		sl, ic, _, _, ok := r.pilotFit(y, h, s)
+		sl, _, _, _, ok := r.pilotFit(y, h, s)
 		if !ok {
 			return nil
 		}
-		ms[s] = meas{sl, ic}
 		m := float64(nudge) - sl*fftN/(2*math.Pi)
 		tx = append(tx, float64(s))
 		ty = append(ty, m)

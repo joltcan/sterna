@@ -56,9 +56,8 @@ import (
 // with a cliff rather than a slope, and a channel that cannot cross the cliff
 // cannot screen a waveform against it.
 type allPass struct {
-	a          float64
-	x1, y1     float64
-	haveSample bool
+	a      float64
+	x1, y1 float64
 }
 
 func (s *allPass) run(x []float64) {
@@ -71,7 +70,6 @@ func (s *allPass) run(x []float64) {
 		x[i] = y
 	}
 	s.x1, s.y1 = x1, y1
-	s.haveSample = true
 }
 
 // maxDelayK returns the section coefficient that puts the most group delay at

@@ -71,9 +71,9 @@ func (d *wavDevice) String() string {
 	return fmt.Sprintf("wav in=%s out=%s", d.cfg.Capture, d.cfg.Playback)
 }
 
-type nullDevice struct{ cfg Config }
+type nullDevice struct{}
 
-func openNull(cfg Config) Device { return &nullDevice{cfg: cfg} }
+func openNull(Config) Device { return &nullDevice{} }
 
 func (d *nullDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	out := make(chan []int16)

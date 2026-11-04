@@ -4,7 +4,6 @@ import (
 	"math"
 	"sort"
 	"sync"
-	"time"
 )
 
 // A fixed busy threshold cannot be correct across hardware, and the evidence is
@@ -46,7 +45,6 @@ type squelch struct {
 	// overridden means the threshold was configured, not measured, and
 	// observe must leave it alone. See override.
 	overridden bool
-	learnedAt  time.Time
 	// upRun, departRun and silentRun count consecutive readings over the
 	// threshold, departed below the floor, and at the chain's own silence.
 	// See squelchRebaseline and squelchDepartureAdopt.
@@ -369,7 +367,6 @@ func (s *squelch) recomputeLocked() {
 		s.band = lowPercentile(s.bands)
 	}
 	s.ready = true
-	s.learnedAt = time.Now()
 }
 
 func lowPercentile(x []float64) float64 {
