@@ -46,8 +46,15 @@ where it earns its keep: that harness runs two complete stations concurrently,
 at real time, through the shipping code paths with no test fences around them.
 
 ```bash
-go test -race ./...
+go test -race -timeout 30m ./...
 ```
+
+`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is a
+hang detector, and under the race detector `phy/ofdm` alone is close to it: it
+took 511 s on a 12-core M4 Pro laptop with no recordings present (2026-11-05),
+and a hosted CI runner is slower per core. The default would end the run with a
+panic about a timeout that says nothing about the code. CI and the release gate
+pass the same flag.
 
 **In a hurry**, `-short` skips the tests that build the binary or push minutes
 of audio through a demodulator:
@@ -73,23 +80,100 @@ variable so a normal run never pays for them.
 | `STERNA_WHERE` | where the turnaround time is actually spent |
 | `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
 | `STERNA_MICWIDE` | the wide microphone profile |
+| `STERNA_POLLRUNG_AB`, `_SWEEP`, `_RESULTS` | the poll-one-rung-down comparison and its impairment search, in `internal/link` (the header of `pollrung_ab_test.go` has the rest) |
 
 ```bash
 STERNA_WHERE=1 go test ./internal/link/ -run Where -v
+```
+
+### Contracts that wait out real timers
+
+Three tests in `internal/link` are assertions, not sweeps, and are off by
+default only because of how long they take. `LINK_SOAK=1` runs them:
+
+| test | what it holds |
+|---|---|
+| `TestCarrierSenseGiveUpTearsTheSessionDown` | a send that fails because carrier sense gave up tears the session down, the station then goes quiet, and the pair can reconnect once the interference clears: the "zombie session" |
+| `TestTornDownSessionStopsBeaconing` | a healthy connected pair beacons identification, and after teardown neither station keeps keying it into a dead link |
+| `TestLongFramesSurviveClockWander` | a transfer long enough to sweep the whole 45 s period of the bench pair's measured clock wander (±700 ppm each, in antiphase) completes with long frames |
+
+They wait out timers built for a real channel (30 s of carrier sense, a 30 s
+identification tick) and a measured physical period, so they take about three
+and a half minutes without `-race`. They are in no default run, so **run them
+before tagging a release**, with `-v`, and read the result as a failure if any
+of the three reports SKIP. A slow machine skips a real-time test rather than
+failing it (see below), and a skip is not a pass.
+
+```bash
+LINK_SOAK=1 go test -count=1 -v -timeout 15m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
 ```
 
 ### CI
 
 `.github/workflows/ci.yml` is **manual-only** (`workflow_dispatch`) while the
 project is private, because the matrix bills macOS at ten times and Windows at
-twice the Linux rate and the free minutes are few. Dispatch it before a
-release, or when a change touches platform-specific code.
+twice the Linux rate and the free minutes are few. **Nothing runs on a push or
+a pull request**: until the triggers come back, `make check` and the pre-push
+hook are the only checks a change meets automatically, and they are the
+contributor's own. Dispatch CI before a release, or when a change touches
+platform-specific code; restoring the triggers is an item on the go-public
+checklist in [RELEASING.md](RELEASING.md).
 
-It builds, vets and runs `go test -race` on Linux, macOS and Windows against
-both Go 1.23 (the floor in `go.mod`) and current, then cross-builds the five
-release targets with `CGO_ENABLED=0` — which is a project constraint rather
-than a convenience, since a static binary is what makes deploying to a
-Raspberry Pi a single file copy.
+It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
+Windows against both Go 1.23 (the floor in `go.mod`) and current, then
+cross-builds the five release targets with `CGO_ENABLED=0` — which is a
+project constraint rather than a convenience, since a static binary is what
+makes deploying to a Raspberry Pi a single file copy. A separate job checks
+that every commit carries a `Signed-off-by`, which is the DCO check the
+pre-push hook makes locally. The release workflow gates a tag on the same race
+run; see [RELEASING.md](RELEASING.md) for the procedure.
+
+**A green CI run proves less than a local run does.** It has none of the
+recordings, so the tests that pin on-air regressions skip, and it runs under
+the race detector, which skips a few measurements and thins the repeated cases.
+The next section lists exactly what.
+
+### What a fresh clone and CI do not run
+
+A clone has no `debug/` and a runner has none either, and without `-v`
+`go test` prints only `ok` for a package, so none of the following reaches a
+log unless somebody asks. To see it, list the skips and their reasons:
+
+```bash
+go test -v ./... 2>&1 | grep -- '--- SKIP'
+```
+
+On a clone with no recordings, no `-short` and no environment variables,
+33 of the 700 top-level tests skip (measured 2026-11-05):
+
+- **The capture tests: 18** (6 in `internal/radio`, 11 in `phy/ofdm`, 1 in
+  `internal/hum`). Every test that reads a recording skips when it is absent,
+  with the reason `recording not in this checkout`. They are the on-air
+  regressions: the 2026-09-25 scan losses, carrier sense at hiss level, a
+  foreign profile's header being named, the held-peak level, the clock wander
+  measured on the bench, and the hum comb. See [Recordings](#recordings).
+  `TestHumMeterOnRecordings` skips when it finds none of its six; it used to
+  pass having read nothing.
+- **The opt-in ones: 14** (11 in `internal/link`, 3 in `phy/ofdm`): the
+  sweeps in the table above, and the `LINK_SOAK` contracts, which are
+  assertions and not measurements.
+- **One that is skipped unconditionally**: `TestDStepCalibration` in
+  `internal/path`, waiting on a maintainer decision about the provisional
+  `D_step` (see the comment on it and in `path.go`).
+
+Beyond those:
+
+- **Under `-race`**, a few measurements whose bar is a count over a whole
+  sample skip (the excision tests, the inter-frame gap and two clock-wander
+  recordings), and `sweep(n)` in `phy/ofdm` runs only the first two of a
+  sweep's cases. The detector has nothing to find in code that starts no
+  goroutines, so the repeats bought it nothing; the plain run still does every
+  case. The tests that do run concurrently run whole.
+- **On a machine too slow for real time.** `internal/link` runs two stations
+  against the wall clock. `requireRealtime` skips a test whose frames this
+  machine cannot decode inside the cable's buffer, and `voidIfStarved` skips a
+  failed transfer that lost audio to CPU contention. A skip there says the run
+  was inadmissible, never that the link works.
 
 ## The waveform ratchet
 
@@ -150,6 +234,15 @@ each end's capture — which is what splits a loss in two. A frame that decodes
 from the capture but was not delivered live indicts the capture path; one that
 does not decode indicts the waveform or the levels.
 
+**`SNRdB: 0` is not a channel at 0 dB.** `channel.Config`'s zero value is a
+perfect wire, so a test that asks for 0 dB gets no added noise and every mode
+carries outright. The rate-control tests that claim to walk down from a ceiling
+the channel cannot carry sat on exactly that, passing or skipping having walked
+nowhere. They now run where the ceiling cannot be carried (-3 dB for a
+QAM16-3/4 ceiling, 1 to 3 dB for QAM64-3/4) and **fail** if the caller never
+left it. For a channel that really is at about 0 dB, ask for a small non-zero
+value.
+
 ## The bench: two machines, two sound cards
 
 Four scripts, in the order you should reach for them.
@@ -209,8 +302,22 @@ would tell it so. Without the flag every one of these files reports **zero
 frames**, which looks exactly like a broken decoder. That cost a session on
 2026-08-27.
 
-Tests that read a capture skip when it is absent, so a fresh clone is green
-without the archive. See `debug/README.md` for what each file contains.
+The archive is not published: the files are on-air recordings, megabytes each,
+and they are carried by hand. Tests that read a capture skip when it is absent
+(`recording not in this checkout`), so a fresh clone is green without the
+archive. That green proves nothing about them: [what a fresh clone and CI do
+not run](#what-a-fresh-clone-and-ci-do-not-run) lists them, and if you change
+code they guard, say so in the pull request. The archive has its own
+`debug/README.md` indexing the files; it travels with the archive and is not in
+this repository either.
+
+The recordings, by what they pin:
+
+| tests in | what the recordings are of |
+|---|---|
+| `phy/ofdm` | the 2026-08-04 acknowledgement pair (one decodes, one never does); the August 2026 bench sessions (a long frame through clock wander, a 1000 ppm pacing, an acknowledgement session that would not decode); the 2026-09-25 and 09-26 scan, receive-step and post-keyup losses; the first keyup over hiss, 2026-09-28 |
+| `internal/radio` | carrier sense at hiss level (2026-09-28); the held peak and the keyup transients a dataport station hears; a foreign profile's short keyups, named from their header (2026-10-07) |
+| `internal/hum` | six cuts: four from the stations that had the 50 Hz comb in their keyups, two from August with none |
 
 ### Diagnosing a hardware fault from a capture
 

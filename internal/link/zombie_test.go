@@ -16,7 +16,8 @@ import (
 // carrier sense, a 30 s identification tick — and both drop to a handful of
 // seconds if those two constants ever become configuration. The clock-wander
 // test waits out a measured physical period instead, which no constant
-// promotion can touch. Until then they run on request, and before a release.
+// promotion can touch. Until then they run on request, and docs/TESTING.md
+// says to run them before tagging a release.
 func soakOnly(t *testing.T, why string) {
 	t.Helper()
 	if os.Getenv("LINK_SOAK") != "1" {
