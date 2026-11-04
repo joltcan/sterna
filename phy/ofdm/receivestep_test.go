@@ -32,7 +32,7 @@ func TestAFrameJustBehindTheReceiveStepIsFoundAtEveryAlignment(t *testing.T) {
 	const path = "../../debug/ofdm-receive-step-20260925.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 	}
 	w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
 	if err != nil {

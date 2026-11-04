@@ -146,10 +146,10 @@ from inside the signal and then decodes nothing at all — was filed as a
 property of the test rig, because that is where it was found. On
 2026-08-16 a station on the bench was seen doing exactly that on real
 hardware: audio arriving at −16 dBFS, no frame decoded for thirty to
-fifty seconds at a time, not even a header. Evidence in the private archive,
-`deaf-receiver-2026-08-16/`. Until the burst gate is instrumented well
-enough to say otherwise, treat "that was only the harness" as an
-assumption rather than a finding.
+fifty seconds at a time, not even a header. The recordings are in the
+maintainer's out-of-tree evidence archive, not in this repository. Until the
+burst gate is instrumented well enough to say otherwise, treat "that was only
+the harness" as an assumption rather than a finding.
 
 ## Rate control should not refuse to descend onto the bottom rung
 

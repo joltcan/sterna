@@ -405,8 +405,7 @@ func (r *Rx) Undecoded() int { return r.hdr - r.frames }
 //
 // Written for a station on the bench that went deaf for thirty to fifty
 // seconds at a time with a signal arriving at -16 dBFS, where the log could
-// say only that the frame counter had stopped. See the private archive,
-// deaf-receiver-2026-08-16.
+// say only that the frame counter had stopped.
 func (r *Rx) Bursts() int { return r.bursts }
 
 // HeaderFails counts frames whose header was read and failed its CRC.

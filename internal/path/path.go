@@ -729,12 +729,12 @@ func suggestion(p Profile, current *Profile) *Suggestion {
 // receiver front end cannot be excluded as the cause of a shaped verdict.
 //
 // It is the waveform's own crest factor, not a tuned number: an OFDM burst
-// measures 12 to 14.5 dB peak-to-RMS on this bench (debug/README.md's
-// evidence pair, and the level meter's own crest column). A converter with
-// less headroom than the signal's crest is being asked to hold peaks it
-// cannot, and the intermodulation that follows lands on the carriers nearest
-// the band edges — which is indistinguishable, in MER shape alone, from
-// group delay or roll-off.
+// measures 12 to 14.5 dB peak-to-RMS on this bench (the 2026-08-04
+// acknowledgement pair read 14.3 and 14.5 dB, and the level meter has its own
+// crest column). A converter with less headroom than the signal's crest is
+// being asked to hold peaks it cannot, and the intermodulation that follows
+// lands on the carriers nearest the band edges — which is indistinguishable,
+// in MER shape alone, from group delay or roll-off.
 //
 // The value is the TOP of that measured range, not the bottom. 12 dB was the
 // first choice and it was the permissive end: a burst whose crest is 14.5 dB

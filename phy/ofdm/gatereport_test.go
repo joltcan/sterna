@@ -16,7 +16,7 @@ import (
 // nothing, which from outside look identical — the frame counter stops in all
 // three. A station on the bench went deaf for thirty to fifty seconds at a
 // time with a signal arriving at -16 dBFS, and the log could not say which of
-// the three it was. See the private archive, deaf-receiver-2026-08-16.
+// the three it was.
 //
 // So: silence must not count as a burst, a real burst must, and the floor
 // must report itself as unlearned until it has measured a channel.

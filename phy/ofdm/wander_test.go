@@ -10,7 +10,7 @@ import (
 )
 
 // Real capture chains do not deliver a constant clock ratio. Measured on a
-// bench recording (evidence/ofdm-longframe-undecodable-session.wav): the
+// bench recording (debug/ofdm-longframe-undecodable-session.wav): the
 // effective TX/RX clock ratio wandered along smooth sign-reversing curves
 // spanning -670 to +766 ppm, moving symbol timing +-5 to 12 samples within a
 // single 2.3 s frame — several cyclic prefixes — while a 0.19 s control frame
@@ -135,8 +135,8 @@ func TestCFOIgnoresRampDownIntoSilence(t *testing.T) {
 }
 
 // The recording that found all of this. Not in the repository — 22.8 MB of
-// bench audio lives in debug/ (gitignored) and in the the private archive evidence
-// folder — so the test runs only where the file is present. The capture
+// bench audio lives in debug/, which is gitignored — so the test runs only
+// where the file is present. The capture
 // contains 24 data-frame transmissions of which 5 carry seamless sample
 // excisions (240-340 samples removed by the capture chain, unrecoverable by
 // any smooth timing model); the median track recovers most of the rest,
@@ -144,7 +144,7 @@ func TestCFOIgnoresRampDownIntoSilence(t *testing.T) {
 func TestBenchCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-longframe-undecodable-session.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("bench capture not present; see debug/README.md")
+		t.Skip("recording not in this checkout; see docs/TESTING.md, Recordings")
 	}
 	// The bar is a count over the whole sample, so -race skips this rather
 	// than thinning it; see sweep.
@@ -221,7 +221,7 @@ func TestStaticClockOffsetBeyondTheAlias(t *testing.T) {
 func TestMacBookCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-macbook-1000ppm-session.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("capture not present; see debug/README.md")
+		t.Skip("recording not in this checkout; see docs/TESTING.md, Recordings")
 	}
 	// The bar is a count over the whole sample, so -race skips this rather
 	// than thinning it; see sweep.
@@ -295,7 +295,7 @@ func TestShortFrameSurvivesHostPacing(t *testing.T) {
 func TestAckSessionCaptureDecodes(t *testing.T) {
 	const path = "../../debug/ofdm-ack-undecodable-session-20260807.wav"
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("capture not present; see debug/README.md")
+		t.Skip("recording not in this checkout; see docs/TESTING.md, Recordings")
 	}
 	if testing.Short() {
 		t.Skip("212 s of audio through the demodulator")

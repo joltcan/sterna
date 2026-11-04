@@ -77,7 +77,7 @@ func TestAForeignHeaderNamesTheProfile(t *testing.T) {
 	const fixture = "../../debug/ofdm-foreign-dataport-short-keyups-20261007.wav"
 	pcm, err := audio.ReadWAV(fixture)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", fixture, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", fixture, err)
 	}
 	w, err := ofdm.NewWaveformProfile("QAM16-3/4", ofdm.AnyRadio)
 	if err != nil {
@@ -115,7 +115,7 @@ func TestForeignHeadersDoNotAppearInOurOwnTraffic(t *testing.T) {
 	} {
 		pcm, err := audio.ReadWAV("../../debug/" + f)
 		if err != nil {
-			t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", f, err)
+			t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", f, err)
 		}
 		for s := 0; s < len(pcm); s += probeBufferMax / 2 {
 			if name, _, ok := r.probeForeignProfiles(context.Background(), pcm[s:min(s+probeBufferMax, len(pcm))]); ok {
@@ -209,7 +209,7 @@ func TestSilentSpellsCountTheKeyupsNotTheClicks(t *testing.T) {
 	const fixture = "../../debug/ofdm-foreign-dataport-short-keyups-20261007.wav"
 	pcm, err := audio.ReadWAV(fixture)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", fixture, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", fixture, err)
 	}
 	w, err := ofdm.NewWaveformProfile("QAM16-3/4", ofdm.AnyRadio)
 	if err != nil {

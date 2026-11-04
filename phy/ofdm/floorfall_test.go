@@ -194,7 +194,7 @@ func TestConnackAfterTheCallersFirstKeyupOnAir(t *testing.T) {
 	const path = "../../debug/ofdm-connack-after-first-keyup-20260926.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 	}
 	const split = 2 * sampleRate
 	if len(pcm) != split+16*4800 {

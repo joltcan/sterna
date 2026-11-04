@@ -385,7 +385,7 @@ func TestTheFirstKeyupOverHissOnAir(t *testing.T) {
 	} {
 		pcm, err := readWAVForTest(c.path)
 		if err != nil {
-			t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", c.path, err)
+			t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", c.path, err)
 		}
 		if len(pcm) != 46*4800 {
 			t.Fatalf("%s holds %d samples, want %d", c.path, len(pcm), 46*4800)

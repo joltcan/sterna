@@ -1485,7 +1485,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// may be time or count; ARDOP — the closest amateur analogue — has no
 		// data-phase retry count whatsoever and ends a session only on its
 		// timeout. AX.25's N2 is the one bare count in the field, and it is a
-		// design from the 1990s. See sterna-retry-budget-prior-art-2026-08-15.
+		// design from the 1990s.
 		//
 		// The budget is measured rather than modelled: the first attempt's
 		// real cost, times the configured retry count. That reproduces what

@@ -28,7 +28,7 @@ func TestAckLossWalkTheChain(t *testing.T) {
 		path := "../../debug/" + name + ".wav"
 		pcm, err := readWAVForTest(path)
 		if err != nil {
-			t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+			t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 		}
 		w, err := NewWaveform("BPSK-1/2")
 		if err != nil {

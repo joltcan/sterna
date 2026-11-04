@@ -86,7 +86,7 @@ func TestAFrameAfterAFailedFrameIsNotConsumedWithIt(t *testing.T) {
 	const path = "../../debug/ofdm-f4-after-failed-f3-20260925.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 	}
 	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestTheHumRetryRecoversFrameThreeOfTheKeyup(t *testing.T) {
 	const path = "../../debug/ofdm-f4-after-failed-f3-20260925.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 	}
 	w, err := NewWaveformProfile("QPSK-3/4", AnyRadio)
 	if err != nil {
@@ -174,7 +174,7 @@ func TestAFrameShortOfCompleteAtAPendingScanIsRetried(t *testing.T) {
 	const path = "../../debug/ofdm-disc-after-reset-20260925.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", path, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
 	}
 	w, err := NewWaveformProfile("QPSK-1/2", AnyRadio)
 	if err != nil {

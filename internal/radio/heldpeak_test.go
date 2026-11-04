@@ -234,7 +234,7 @@ func TestADataportStationHoldsTheHissNotTheKeyupTransients(t *testing.T) {
 	const fixture = "../../debug/ofdm-dataport-hears-keyup-transients-20261007.wav"
 	pcm, err := audio.ReadWAV(fixture)
 	if err != nil {
-		t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", fixture, err)
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", fixture, err)
 	}
 	held, _ := heldTicks(t, ofdm.DataPort, pcm)
 	for i, h := range held {
@@ -255,7 +255,7 @@ func TestADataportSignalStillHoldsItsSamplePeak(t *testing.T) {
 	} {
 		pcm, err := audio.ReadWAV("../../debug/" + f)
 		if err != nil {
-			t.Skipf("%s: %v (the evidence files are gitignored; copy them from the private archive evidence/)", f, err)
+			t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", f, err)
 		}
 		held, sample := heldTicks(t, ofdm.DataPort, pcm)
 		for i := range held {
