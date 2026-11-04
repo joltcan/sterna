@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -572,7 +571,7 @@ func cmdRun(args []string) error {
 	// gets typed and forgotten for six months. Refuse it unless the operator
 	// says the words, and point at the answer that actually works: every
 	// machine this has ever run on already has ssh.
-	if !isLoopbackBind(*bind) && !*exposeTNC {
+	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
 		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
 			"authentication: anything that can reach them can key your transmitter. "+
 			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d user@station), or pass "+
@@ -1744,18 +1743,4 @@ func printable(b []byte) string {
 		}
 	}
 	return sb.String()
-}
-
-// isLoopbackBind reports whether an address keeps the host interface to this
-// machine. The empty string and "0.0.0.0" are the dangerous ones and are
-// easily mistaken for defaults: both mean every interface.
-func isLoopbackBind(addr string) bool {
-	switch addr {
-	case "localhost":
-		return true
-	case "", "0.0.0.0", "::", "*":
-		return false
-	}
-	ip := net.ParseIP(addr)
-	return ip != nil && ip.IsLoopback()
 }

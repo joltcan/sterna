@@ -161,8 +161,9 @@ type Server struct {
 // startup, before Run; without it SN, BITRATE and PATH answer WRONG.
 func (s *Server) SetPathSource(p PathSource) { s.pathSrc = p }
 
-// New creates a server bound to a session.
-func New(cfg Config, sess Session, logger *slog.Logger) *Server {
+// withDefaults fills in what a Config leaves unset.
+func (cfg Config) withDefaults() Config {
+	cfg.Bind = normaliseBind(cfg.Bind)
 	if cfg.Bind == "" {
 		cfg.Bind = "127.0.0.1"
 	}
@@ -172,6 +173,62 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	if cfg.DataPort == 0 {
 		cfg.DataPort = cfg.CommandPort + 1
 	}
+	return cfg
+}
+
+// normaliseBind strips one pair of brackets from an IPv6 address. "[::1]" is
+// how an address with colons in it is usually written next to a port, and an
+// operator who types it has asked for the same thing as "::1". Normalised
+// once, here, so the loopback check and the listener read the same address:
+// checked bracketed and then bracketed again by net.JoinHostPort, it fails
+// to bind.
+func normaliseBind(addr string) string {
+	if len(addr) >= 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
+		return addr[1 : len(addr)-1]
+	}
+	return addr
+}
+
+// IsLoopbackBind reports whether a bind address keeps the host interface to
+// this machine. cmd/sterna refuses any other address unless the operator
+// says -expose-tnc. The empty string and "0.0.0.0" are the dangerous ones and
+// are easily mistaken for defaults: both mean every interface.
+//
+// It is the one definition of loopback for an address the operator typed.
+// Once a listener is bound, serve decides from the address actually bound,
+// which is the same test applied to the truth: it used to compare against a
+// list of three spellings of its own, and so warned "reachable beyond this
+// machine" about 127.0.0.2, an address the startup check had just accepted.
+func IsLoopbackBind(addr string) bool {
+	addr = normaliseBind(addr)
+	switch addr {
+	case "localhost":
+		return true
+	case "", "0.0.0.0", "::", "*":
+		return false
+	}
+	ip := net.ParseIP(addr)
+	return ip != nil && ip.IsLoopback()
+}
+
+// exposed reports whether a bound listener can be reached from beyond this
+// machine. An address that is not TCP is treated as exposed: the warning it
+// drives is the safe one to give wrongly.
+func exposed(a net.Addr) bool {
+	tcp, ok := a.(*net.TCPAddr)
+	return !ok || !tcp.IP.IsLoopback()
+}
+
+// hostPort joins a bind address and a port. net.JoinHostPort brackets an IPv6
+// address; formatting "%s:%d" did not, and "::1:8300" fails to listen with
+// "too many colons in address".
+func hostPort(bind string, port int) string {
+	return net.JoinHostPort(bind, strconv.Itoa(port))
+}
+
+// New creates a server bound to a session.
+func New(cfg Config, sess Session, logger *slog.Logger) *Server {
+	cfg = cfg.withDefaults()
 	bw := cfg.Bandwidth
 	if bw != bwNarrow && bw != bwWide {
 		// An unset or unrecognised token means narrow. DataPort is the modem's
@@ -186,11 +243,11 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 
 // Run binds the configured ports and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
-	cmdLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.CommandPort))
+	cmdLn, err := net.Listen("tcp", hostPort(s.cfg.Bind, s.cfg.CommandPort))
 	if err != nil {
 		return fmt.Errorf("tnc: command port: %w", err)
 	}
-	dataLn, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.cfg.Bind, s.cfg.DataPort))
+	dataLn, err := net.Listen("tcp", hostPort(s.cfg.Bind, s.cfg.DataPort))
 	if err != nil {
 		cmdLn.Close()
 		return fmt.Errorf("tnc: data port: %w", err)
@@ -208,9 +265,9 @@ func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 
 	s.log.Info("host interface ready",
 		"command", cmdLn.Addr().String(), "data", dataLn.Addr().String())
-	if s.cfg.Bind != "127.0.0.1" && s.cfg.Bind != "localhost" && s.cfg.Bind != "::1" {
+	if exposed(cmdLn.Addr()) {
 		s.log.Warn("command port is reachable beyond this machine; anyone who can "+
-			"reach it can transmit under your callsign", "bind", s.cfg.Bind)
+			"reach it can transmit under your callsign", "bind", cmdLn.Addr().String())
 	}
 
 	go s.acceptLoop(ctx, cmdLn, s.serveCommand)
