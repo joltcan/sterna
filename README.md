@@ -240,9 +240,9 @@ name the profile it heard.
 
 **Identification is not a setting.** The station identifies in clear text,
 with the `-mycall` callsign, before every call, when it answers one, before
-every general call, at the end of an orderly disconnect, and at least every
-nine minutes during a session — never more than ten. Nothing turns it off: a
-client's `CWID` and `CALLINT` are accepted and ignored.
+every general call, at the end of an orderly disconnect, and about every
+nine minutes during a session, never more than ten minutes apart. Nothing
+turns it off: a client's `CWID` and `CALLINT` are accepted and ignored.
 
 ## Hardware
 
