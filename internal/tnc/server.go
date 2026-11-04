@@ -1477,6 +1477,13 @@ func (s *Server) serveData(_ context.Context, conn net.Conn) {
 	buf := make([]byte, 4096)
 	held := 0
 	defer func() { s.inHand.Add(-int64(held)) }()
+	// Data the link layer refuses, most often because no session is up, is
+	// discarded. The first refusal of a run is logged and the rest counted,
+	// then reported when the run ends: one line per 4096-octet read used to
+	// be about 2% of whatever a confused or hostile writer pushed, onto an SD
+	// card when stderr goes to a file.
+	var refused refusedRun
+	defer refused.end(s.log)
 	for {
 		var n int
 		var err error
@@ -1496,7 +1503,9 @@ func (s *Server) serveData(_ context.Context, conn net.Conn) {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			if err := s.sess.Send(chunk); err != nil {
-				s.log.Info("send failed", "err", err)
+				refused.add(s.log, n, err)
+			} else {
+				refused.end(s.log)
 			}
 			held = n
 		}
@@ -1507,6 +1516,28 @@ func (s *Server) serveData(_ context.Context, conn net.Conn) {
 			return
 		}
 	}
+}
+
+// refusedRun counts consecutive writes from the data socket that the link
+// layer refused.
+type refusedRun struct {
+	writes, octets int
+}
+
+func (r *refusedRun) add(log *slog.Logger, n int, err error) {
+	if r.writes == 0 {
+		log.Info("data from the client was refused and discarded; "+
+			"further refusals are counted until one is accepted", "err", err, "bytes", n)
+	}
+	r.writes++
+	r.octets += n
+}
+
+func (r *refusedRun) end(log *slog.Logger) {
+	if r.writes > 1 {
+		log.Info("data from the client refused and discarded", "writes", r.writes, "bytes", r.octets)
+	}
+	*r = refusedRun{}
 }
 
 // drainLook is how long serveData looks for more data on the socket, after a

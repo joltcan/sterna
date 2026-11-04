@@ -2,6 +2,8 @@ package tnc
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -84,6 +86,36 @@ func TestARefusedVerbIsLoggedOncePerClient(t *testing.T) {
 	expect(t, r2, "WRONG")
 	waitFor(t, func() bool { return strings.Count(logs.String(), "verb=TUNE") == 2 },
 		"the second client's refusal to be logged")
+}
+
+// Data written with no session up is discarded, and said so once, not once
+// per read. Measured before: 16 MiB written to an idle station gave 4098 log
+// lines, 364840 octets of log, about 2% of whatever the writer pushed.
+func TestDataRefusedWithNoSessionIsLoggedOnce(t *testing.T) {
+	sess := newFakeSession()
+	sess.mu.Lock()
+	sess.sendErr = errors.New("arq: not connected")
+	sess.mu.Unlock()
+	port, logs := startLogged(t, sess)
+	d := dialData(t, port)
+
+	const total = 1 << 20
+	if _, err := d.Write(bytes.Repeat([]byte{'x'}, total)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { calls, _ := sess.sendState(); return calls >= total/4096 },
+		"every chunk to be offered to the link layer")
+	d.Close()
+	waitFor(t, func() bool { return strings.Contains(logs.String(), "writes=") },
+		"the count of refusals when the connection closed")
+
+	out := logs.String()
+	if n := strings.Count(out, "refused and discarded"); n != 2 {
+		t.Errorf("%d log lines about refused data, want the first and the total:\n%s", n, out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("bytes=%d", total)) {
+		t.Errorf("the total does not count all %d octets:\n%s", total, out)
+	}
 }
 
 // The verbs are chosen by whoever is on the socket, so how many get a line of

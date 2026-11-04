@@ -376,6 +376,11 @@ Port 8301 carries session payload as a **raw, unframed byte stream** in both
 directions. There is no length prefix and no delimiter; segmentation is entirely
 the modem's business. Do not invent framing here.
 
+**Bytes written while no session is up are discarded**, not queued for the next
+one: there is nobody to send them to. Nothing on either socket says so; the
+station logs the first refusal and, when the client next has something accepted
+or closes the data connection, how much was discarded in all.
+
 ## Client lifecycle
 
 **Outgoing session:** client sends `CONNECT` → `OK` immediately → `PTT ON`/`OFF`
