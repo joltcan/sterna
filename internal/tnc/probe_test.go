@@ -256,6 +256,31 @@ func TestProbeBudgetIsValidated(t *testing.T) {
 	}
 }
 
+// A figure too large to be a Duration is refused, not wrapped. Multiplied by
+// a second before the range check, 18446744084 became 10.29 s and 10 + 2^55
+// became exactly the 10 s floor: a client asking for "practically never" was
+// told OK and given the most permissive interval there is.
+func TestProbeBudgetDoesNotWrap(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	for _, huge := range []string{"86401", "9223372037", "18446744084", "36028797018963978"} {
+		send(t, c, "PROBEBUDGET "+huge)
+		expect(t, r, "WRONG")
+	}
+	// The ends of the range still answer OK.
+	send(t, c, "PROBEBUDGET 10")
+	expect(t, r, "OK")
+	send(t, c, "PROBEBUDGET 86400")
+	expect(t, r, "OK")
+	if _, _, budgets := sess.probeSnapshot(); len(budgets) != 2 ||
+		budgets[0] != probe.MinBudget || budgets[1] != probe.MaxBudget {
+		t.Fatalf("budgets set: %v; want exactly the two ends of the range", budgets)
+	}
+}
+
 // Probe answering lasts as long as the client that switched it on. hostGone
 // already gave back listening and the callsign; it did not give back this,
 // so a client that sent PROBERESPOND ON and PROBEBUDGET 10 and then crashed

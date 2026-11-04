@@ -1038,6 +1038,17 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		// Range-checked in seconds, before the conversion. Multiplied first,
+		// a crafted figure wraps: 18446744084 seconds is 10.29 s as a
+		// Duration, and 10 + 2^55 is exactly the 10 s floor, so a client
+		// asking for "practically never" was told OK and got the most
+		// permissive interval there is.
+		if n < int(probe.MinBudget/time.Second) || n > int(probe.MaxBudget/time.Second) {
+			s.log.Info("refused PROBEBUDGET: outside the configurable range", "seconds", args[0],
+				"min", probe.MinBudget, "max", probe.MaxBudget)
+			s.reply("WRONG")
+			return
+		}
 		if err := s.sess.SetProbeBudget(time.Duration(n) * time.Second); err != nil {
 			s.log.Info("refused PROBEBUDGET", "seconds", n, "err", err)
 			s.reply("WRONG")
