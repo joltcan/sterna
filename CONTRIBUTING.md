@@ -57,8 +57,13 @@ the process failed without them: an unsigned commit reached the remote and
 needed a history rewrite to repair. A rule the tooling enforces does not depend
 on anyone remembering it.
 
-Skip it for one push with `git push --no-verify` if you genuinely need to. The
-same checks run in CI regardless, so skipping only moves where you find out.
+Skip it for one push with `git push --no-verify` if you genuinely need to, but
+know what that skips. While the repository is private, the CI workflows run
+only when someone dispatches them by hand, so the hook is the only check that
+runs on its own: a push that skips it is checked by nothing until somebody
+runs CI. When they do run, between them they repeat the hook's checks,
+sign-off included, and add the race detector, golangci-lint and the
+cross-builds.
 
 ## Before you send a change
 
