@@ -96,8 +96,8 @@ jobs:
 
       # This job produces only the binary. The archives are assembled once, on
       # one OS, in the publish job, so that they come out byte-for-byte the
-      # same whoever builds them: the macOS runners' tar cannot be told to be
-      # reproducible, and the binaries here are the part worth comparing.
+      # same whoever builds them: the macOS runners' tar is bsdtar, which does
+      # not take the options that make GNU tar's output reproducible.
       - name: Build
         run: |
           bin=sterna
