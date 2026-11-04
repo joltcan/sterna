@@ -192,9 +192,18 @@ func (g *Guarded) Unkey() error {
 // The retries are here because the failure this exists for is a USB device
 // that re-enumerates: the handle dies, and for a second or so afterwards
 // nothing can be reopened because the device is not back yet. A single attempt
-// at that moment gives up while the situation is still recoverable. The
-// backends reopen the port themselves, so retrying reaches the device once it
-// returns.
+// at that moment gives up while the situation is still recoverable.
+//
+// Only some backends can use the retries. The Windows serial backend closes
+// and reopens its COM port on a failed release, and rigctld resets its
+// connection, so a retry there reaches a device that has come back. The Unix
+// serial and Linux CM108 backends do not reopen: every retry goes to the same
+// dead descriptor, and the station latches lost below — the safe outcome,
+// though a device that returned is then never reached. Reopening by name
+// would not reliably reach it either: while the old node is still held open, a
+// returning device normally enumerates under a new one (ttyACM1, a new
+// hidrawN). Doing it properly means re-running cm108:auto's search, or a
+// stable name such as /dev/serial/by-id for serial.
 //
 // If it never returns, the release has definitively failed and the station
 // latches: it will not key again. That is deliberately unrecoverable at
