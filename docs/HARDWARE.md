@@ -237,9 +237,10 @@ The role names differ with the script — `_A`/`_B` for `link-asymmetry.sh` and
 `linkcheck.sh`, `_TX`/`_RX` for `bench-link.sh`, `txdelay-sweep.sh` and
 `xfer-link.sh` — because that is what each one calls its two stations.
 
-On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/);
-serial PTT needs membership of the `dialout` group. Check your wiring into a
-dummy load before going on the air:
+On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/),
+which gives the HID device to the `audio` group, and serial PTT needs the
+`dialout` group (`uucp` on Arch): `sudo usermod -aG audio,dialout $USER`, then
+log in again. Check your wiring into a dummy load before going on the air:
 
 ```bash
 sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts

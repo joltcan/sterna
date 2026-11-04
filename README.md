@@ -275,8 +275,10 @@ asserted *with RTS held low*. Digirig Mobile is RTS-only — its DTR pin and its
 HID GPIO pin are physically unconnected, so nothing else will work there.
 
 On Windows the serial device is the COM port name — `-ptt serial:COM3:rts` —
-with the number from Device Manager. The `cm108` backend is Linux-only; on
-Windows use the serial path (both the AIOC and Digirig present one).
+with the number from Device Manager. On macOS it is a `/dev/cu.*` device:
+`cu.usbmodem…` for an AIOC, `cu.usbserial-…` for a Digirig. The `cm108`
+backend is Linux-only; elsewhere use the serial path (both the AIOC and
+Digirig present one).
 
 ### Sharing a radio with another modem
 
@@ -311,8 +313,9 @@ figure and warns if the machine is marginal.
 
 ### Rig control
 
-If you run hamlib's `rigctld`, sterna can read and set the radio's frequency and
-mode as well as key it:
+If you run hamlib's `rigctld`, sterna can read the radio's frequency and mode,
+switch its mode with `rig -set-mode`, and key it. It never changes the
+frequency:
 
 ```bash
 ./sterna rig
@@ -333,8 +336,13 @@ practical reason: a radio's CAT port can only be held by one process, and Pat
 and Winlink Express do their own rig control. Going through `rigctld` lets the
 modem and the client share one radio instead of fighting over the port.
 
-On Linux, HID PTT needs a udev rule; see [contrib/udev/99-sterna.rules](contrib/udev/99-sterna.rules).
-Serial PTT needs membership of the `dialout` group.
+On Linux, HID PTT needs a udev rule, [contrib/udev/99-sterna.rules](contrib/udev/99-sterna.rules),
+which gives the HID device to the `audio` group; serial PTT needs the
+`dialout` group (`uucp` on Arch). Join both and log in again:
+
+```bash
+sudo usermod -aG audio,dialout $USER
+```
 
 Check your wiring before going on the air, into a dummy load:
 
