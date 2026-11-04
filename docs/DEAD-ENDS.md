@@ -185,11 +185,6 @@ differs from the receiver's in-band figure by about 10 dB. Neither
 number transfers to the other setting without care, and this is the
 second time a conclusion has been drawn across that gap.
 
----
-
-*Add to this file rather than deleting a failed experiment's comment. The
-measurement is the value; the conclusion may not survive.*
-
 ## Per-carrier confidence weighting in the header decode (2026-09-05)
 
 **Built, measured, removed. It changed nothing.**
@@ -272,3 +267,8 @@ protocol cause; it is equally consistent with a mechanical one. And a
 precondition check that names a process is only as good as the name: the same
 `sterna` / `sterna-ab` trap caught an ad-hoc command earlier the same day, was
 diagnosed, and was not then looked for in the harnesses.
+
+---
+
+*Add to this file rather than deleting a failed experiment's comment. The
+measurement is the value; the conclusion may not survive.*
