@@ -195,10 +195,11 @@ bare test machine, wrong with a radio interface attached: point the modem at
 the interface explicitly, and leave the Windows defaults on the built-in
 speakers so notification sounds never go out over the air.
 
-Two Windows caveats, both in the classic sound control panel: disable "audio
+Three Windows caveats, all in the classic sound control panel: disable "audio
 enhancements" on the modem's devices (those DSP stages are tuned for speech
-and will quietly mangle data tones), and set levels around 20–50% rather than
-maximum.
+and will quietly mangle data tones), untick AGC on the recording device's
+**Custom** tab where the interface has one ([docs/HARDWARE.md](docs/HARDWARE.md)),
+and set levels around 20–50% rather than maximum.
 
 Check what you are running — the release binaries stamp their version, so this
 is how you confirm a build that arrived on a USB stick is the one you meant:

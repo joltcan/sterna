@@ -197,13 +197,15 @@ as miswired. The audio cards enumerate under different names, so the wrong
 **The Digirig's card name is generic, and that is a trap.** A unit measured on
 2026-09-05 enumerates as `0d8c:013c` — a stock C-Media CM108 descriptor shared
 by many cheap USB fobs — so it takes the name `Device`. Digirig's own packaged
-udev rule matches `0d8c:0012`, an older revision, and does not fire. The name
-works but is not stable: plug in a second USB audio device and the names can
-swap, and `-in plughw:CARD=Device,DEV=0` then addresses the wrong one. Run
-`sterna devices` to confirm which card is which, and see
-[`contrib/udev/`](../contrib/udev/) for an optional rule that pins the name.
+udev rule matches `0d8c:0012`, a different revision of the codec, and does not
+fire. The name works but is not stable: plug in a second USB audio device and
+the names can swap, and `-in plughw:CARD=Device,DEV=0` then addresses the
+wrong one. Run `sterna devices` to confirm which card is which, and see
+[`contrib/udev/`](../contrib/udev/) for an optional rule that pins the name to
+`digirig`, making the device `plughw:CARD=digirig,DEV=0`.
 
-Its serial side is a CP2102 (`10c4:ea60`), hence `ttyUSB` rather than `ttyACM`.
+Its serial side is a CP2102N (`10c4:ea60`), hence `ttyUSB` rather than
+`ttyACM`.
 
 **CM108 PTT does not work on it, and the HID node's presence says nothing.**
 The `013c` descriptor means a `/dev/hidraw` node appears and opens cleanly, so
@@ -224,21 +226,21 @@ amixer -c Device sset Mic 50%
 sudo alsactl store
 ```
 
+On Windows the same control is the AGC checkbox on the **Custom** tab of the
+recording device's properties in the classic sound control panel, which is
+where the Digirig setup guides send you; it is a different thing from the
+"audio enhancements" switch.
+
 That leaves the analog level to the radio's own volume, which is where it
 belongs. The Digirig measured about 15 dB more sensitive than the AIOC it
 replaced, so a setting that gave −15 dBFS through an AIOC hits the rail here.
 Aim for a received peak near −20 to −26 dBFS.
 
-Every harness in [`contrib/`](../contrib/) takes per-station overrides for
-this. They default to the shared `DEV`/`PTT`, so a matched pair needs nothing:
-
-```bash
-DEV_A=plughw:CARD=digirig_m_dev,DEV=0 PTT_A=serial:/dev/ttyUSB0:rts contrib/link-asymmetry.sh op@birch op@alder
-```
-
-The role names differ with the script — `_A`/`_B` for `link-asymmetry.sh` and
-`linkcheck.sh`, `_TX`/`_RX` for `bench-link.sh`, `txdelay-sweep.sh` and
-`xfer-link.sh` — because that is what each one calls its two stations.
+Every harness in [`contrib/`](../contrib/) reads each station's host,
+callsign, audio device and PTT setting from `~/.config/sterna/bench.env` (or
+the file `STERNA_BENCH_ENV` names), so a pair whose two ends are different
+interfaces sets each end there. [`contrib/bench.env.example`](../contrib/bench.env.example)
+lists the variables, and a harness that is missing one stops and says which.
 
 On Linux, HID PTT needs the udev rule in [`contrib/udev/`](../contrib/udev/),
 which gives the HID device to the `audio` group, and serial PTT needs the
@@ -248,6 +250,37 @@ log in again. Check your wiring into a dummy load before going on the air:
 ```bash
 sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
 ```
+
+### What the interfaces look like to the computer
+
+Gathered from the AIOC's firmware, Digirig's schematics and documentation, and
+the chips' datasheets; useful when `sterna devices` or `lsusb` shows something
+unexpected.
+
+- **AIOC**: one USB device, `1209:7388`, carrying the audio, a HID interface
+  that emulates a CM108, and a CDC serial port — hence both `cm108:auto` and
+  `serial:/dev/ttyACM0:dtr-rts`. Its serial number is unique to the unit.
+- **Digirig Mobile**: separate USB devices behind an internal hub — the
+  C-Media codec (`0d8c:013c` on the unit measured here, `0d8c:0012` on
+  others) and the CP2102N serial bridge (`10c4:ea60`). The bridge's serial
+  number is unique; the codec has none, so two Digirigs' sound cards cannot
+  be told apart by their USB descriptors.
+- **Digirig Lite**: the codec only, with no serial port at all, by Digirig's
+  own setup manual. It has not been tried with sterna.
+
+**ModemManager keys radios.** It probes a newly attached serial device by
+writing to it, which keys the transmitter and, on the AIOC, drops PTT in the
+middle of a transmission. The udev rule in [`contrib/udev/`](../contrib/udev/)
+tells it to leave the AIOC and the Digirig's serial bridge alone.
+
+**On macOS** the serial device is `/dev/cu.usbmodem…` for an AIOC, a name
+built from its serial number and so the same on every port, and
+`/dev/cu.usbserial-…` for a Digirig on Apple's own driver. An Apple silicon
+laptop asks before a newly attached USB accessory may connect (Apple support
+article 102282); until it is allowed, the interface is not there at all.
+
+**On Windows** a device name in the list `sterna devices` prints is cut to 31
+characters, so match on a short part of it, or use the index.
 
 ## Two sound cards on one bench
 

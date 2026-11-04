@@ -29,10 +29,12 @@ Documents that ship with the code and describe what it does:
 ## What deliberately does not live here
 
 The research report and the public proposal (RFC) are kept **outside this
-repository**, alongside the project's other working documents. They are the
-project's knowledge base rather than artifacts of the code, they are still being
-revised, and the research report contains material that needs a review pass
-before anything is published.
+repository**, alongside the project's other working documents, as is the
+research note on detecting Digirig and AIOC interfaces automatically; the
+hardware facts from it that a user needs are in [HARDWARE.md](HARDWARE.md).
+They are the project's knowledge base rather than artifacts of the code, they
+are still being revised, and the research report contains material that needs
+a review pass before anything is published.
 
 Copies were briefly kept here and have been removed: two copies of a document
 that is still changing is a guarantee that one of them becomes wrong, and the
