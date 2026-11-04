@@ -26,10 +26,42 @@
 # demodulation costs several times what fsk1200 does, so the receiving station
 # is the one that has to keep up. Run it both ways before concluding anything
 # about the waveform.
+#
+# RXCALL and TXCALL, the callsigns of <rx-host> and <tx-host>, are required:
+# each modem identifies as its own on the air, and the harness will not guess
+# one. They name a role, so swap them when you run the link the other way
+# round. They, and anything else that belongs to a bench, can live in an env
+# file; see contrib/bench.env.example.
 set -uo pipefail
 
-RX_HOST=${1:?rx host, e.g. pi@192.0.2.20}
-TX_HOST=${2:?tx host, e.g. root@192.0.2.10}
+# Station details belong to a bench, not to this script.
+BENCH_ENV=${STERNA_BENCH_ENV:-$HOME/.config/sterna/bench.env}
+if [ -r "$BENCH_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$BENCH_ENV"
+elif [ -n "${STERNA_BENCH_ENV:-}" ]; then
+  echo "STERNA_BENCH_ENV=$STERNA_BENCH_ENV is not a readable file" >&2; exit 1
+fi
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+# A callsign is pasted into a shell command run on the far host, so hold it to
+# the characters a callsign has, and never let it start with "-", where it
+# would read as a flag.
+check_call() { # $1 variable name, $2 value
+  case $2 in
+    ''|-*|*[!A-Za-z0-9/-]*) die "$1='$2' is not a callsign (letters, digits, / and -, not starting with -)" ;;
+  esac
+}
+
+RX_HOST=${1:?rx host, e.g. user@host-b.example}
+TX_HOST=${2:?tx host, e.g. user@host-a.example}
+# What goes on the air as each station's identification. There is no default: a
+# placeholder here is transmitted as if it were a callsign, on any radio that
+# is keyed, and a VOX radio keys with PTT left at "none".
+RXCALL=${RXCALL:?set RXCALL to the receiving station callsign: it is what goes on the air (see contrib/bench.env.example)}
+TXCALL=${TXCALL:?set TXCALL to the transmitting station callsign: it is what goes on the air (see contrib/bench.env.example)}
+check_call RXCALL "$RXCALL"
+check_call TXCALL "$TXCALL"
 BYTES=${3:-800}
 WAVE=${4:-fsk1200}
 MODE=${5:-QPSK-1/2}
@@ -76,8 +108,6 @@ DEV_TX=${DEV_TX:-$DEV}
 PTT_RX=${PTT_RX:-$PTT}
 PTT_TX=${PTT_TX:-$PTT}
 ADAPT=${ADAPT:-0}
-RXCALL=${RXCALL:-TESTRX}
-TXCALL=${TXCALL:-TESTTX}
 # Every run records under its own name. A fixed /tmp/xfer-rx.wav meant each
 # run destroyed the previous run's evidence, and the recording that would have
 # explained one failed run was overwritten by the run that came after it.
@@ -98,7 +128,7 @@ TXWAV=/tmp/xfer-tx-$STAMP.wav
 # the ssh command for each end, so a jump host can be given for one of them
 # without editing ~/.ssh/config:
 #
-#   SSH_OPTS_TX='-J pi@192.0.2.20' contrib/xfer-link.sh pi@... root@... 800 ofdm
+#   SSH_OPTS_TX='-J user@jump.example' contrib/xfer-link.sh user@host-b.example user@host-a.example 800 ofdm
 #
 # Per-end rather than global because ssh refuses a jump host that is also the
 # destination — "jumphost loop" — so one setting cannot serve both.
@@ -123,17 +153,22 @@ WORK=$(mktemp -d)
 # finding, not a success — threw away the only record of it.
 KEEP=$(mktemp -d)
 
+STARTED=0
 cleanup() {
   cp "$WORK"/*.log "$KEEP/" 2>/dev/null
-  for h in "$RX_HOST" "$TX_HOST"; do
-    rsh "$h" 'pkill -INT -x sterna 2>/dev/null;
-      for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
-  done
+  # Only once this run has started its modems. A precondition that fails
+  # because somebody else's sterna (or the sterna-ab service) holds the sound
+  # card must not go on to interrupt it. Both names, since BIN may be the
+  # service's sterna-ab.
+  if [ "$STARTED" = 1 ]; then
+    for h in "$RX_HOST" "$TX_HOST"; do
+      rsh "$h" 'pkill -INT -x sterna 2>/dev/null; pkill -INT -x sterna-ab 2>/dev/null;
+        for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
+    done
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-
-die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
 
 # --- preconditions, all fatal ------------------------------------------------
 for h in "$RX_HOST" "$TX_HOST"; do
@@ -165,8 +200,10 @@ for h in "$RX_HOST" "$TX_HOST"; do
 done
 
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
+echo "$TX_HOST identifies as $TXCALL, $RX_HOST as $RXCALL"
 
 # --- both modems up ----------------------------------------------------------
+STARTED=1
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV_RX -out $DEV_RX -ptt $PTT_RX -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
@@ -227,7 +264,9 @@ ELAPSED=$(($(date +%s) - START))
 for _ in $(seq 1 60); do kill -0 $RXC_SSH 2>/dev/null || break; sleep 1; done
 if kill -0 $RXC_SSH 2>/dev/null; then
   echo "NOTE: the receiving client did not see DISCONNECTED; stopping it." >&2
-  rsh "$RX_HOST" 'pkill -INT -f "sterna connect"' </dev/null >/dev/null 2>&1
+  # -f matches the whole command line, which includes the shell that is running
+  # this very pkill; the bracket keeps the pattern from matching its own text.
+  rsh "$RX_HOST" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
   wait $RXC_SSH 2>/dev/null
 fi
 
