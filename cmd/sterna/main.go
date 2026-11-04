@@ -172,11 +172,18 @@ type radioFlags struct {
 
 func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&r.backend, "audio", audio.DefaultBackend(),
-		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), winmm (Windows), sox, wav, null")
+		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), coreaudio (macOS), "+
+			"winmm (Windows), sox, wav, null")
 	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
 	fs.StringVar(&r.playback, "out", "", "playback device")
 	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: "+pttForms)
-	fs.StringVar(&r.rigAddr, "rig", "", "rigctld address for frequency/mode control, e.g. 127.0.0.1:4532 (also usable for PTT via -ptt rig)")
+	// Read, not controlled: run looks at the radio once at startup and never
+	// tunes it. Keying through rigctld is -ptt's business and takes its own
+	// address, so this flag does not imply it.
+	fs.StringVar(&r.rigAddr, "rig", "",
+		"rigctld address, e.g. 127.0.0.1:4532. The radio's frequency and mode are read from it "+
+			"at startup, to catch a radio that is not in FM; to key through rigctld as well, "+
+			"use -ptt rig[:host:port]")
 	fs.BoolVar(&r.monitor, "monitor", false,
 		"receive only: transmission is disabled outright and the PTT device is never opened. "+
 			"Use when another program owns this radio's PTT line")
@@ -321,11 +328,11 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"anyradio spans 1.0-2.7 kHz and is the default because it is the one that works "+
 			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
 			"spans 0.4-2.7 kHz "+
-			"and is about 39% faster AND about 2 dB more sensitive, but only on a data "+
+			"and is 21-37% faster (the more, the longer the frame) AND about 2 dB more sensitive, but only on a data "+
 			"port: on a microphone path its lowest carriers sit where the coupling network "+
 			"disperses them past the cyclic prefix, and it decoded 0 frames of 4 over the "+
 			"air where anyradio decoded 4. "+
-			"dataport-wide spans 0.4-5.3 kHz and needs the data port (the 9600 pin on the six-pin "+
+			"dataport-wide spans 0.4-5.0 kHz and needs the data port (the 9600 pin on the six-pin "+
 			"mini-DIN) — roughly twice dataport's speed and a further ~1 dB of sensitivity, "+
 			"but the transmitted signal is about "+
 			"20 kHz wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
@@ -1812,7 +1819,7 @@ func cmdBench(args []string) error {
 	profile := fs.String("profile", "",
 		"with -waveform ofdm, the carrier profile to measure: "+
 			strings.Join(ofdm.ProfileNames(), ", ")+
-			" (default: narrow, the profile a station runs unless told otherwise)")
+			" (default: "+defaultOFDMProfile.Name()+", the profile run uses unless told otherwise)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}

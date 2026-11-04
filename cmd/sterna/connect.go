@@ -39,7 +39,7 @@ func cmdConnect(args []string) error {
 	target := fs.String("target", "", "callsign to call; leave empty to wait for a call instead")
 	via := fs.String("via", "",
 		"digipeater path to the target, comma separated, at most two hops "+
-			"(-via SM2DIGI). Each named station must be running with -digipeat "+
+			"(-via N0DIGI). Each named station must be running with -digipeat "+
 			"or the call goes nowhere: nothing relays uninvited")
 	send := fs.String("send", "", "send this file once connected, then hang up")
 	recv := fs.String("recv", "", "write received data to this file instead of to the terminal")

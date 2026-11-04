@@ -153,6 +153,15 @@ func TestBinaryDispatch(t *testing.T) {
 		}
 	})
 
+	// The default bench's help names must be one -profile accepts: it named
+	// "narrow", which is refused as an unknown profile.
+	t.Run("bench names a default profile it accepts", func(t *testing.T) {
+		out, _ := exec.Command(bin, "bench", "-h").CombinedOutput()
+		if want := "(default: " + defaultOFDMProfile.Name() + ","; !strings.Contains(string(out), want) {
+			t.Errorf("bench -h does not say %q:\n%s", want, out)
+		}
+	})
+
 	t.Run("every command accepts -h", func(t *testing.T) {
 		for _, c := range commands {
 			if c.name == "version" {
