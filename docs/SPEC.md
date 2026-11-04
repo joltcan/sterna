@@ -748,9 +748,13 @@ The high bit of the TLV type octet marks it critical:
   a v1 reference station emits is ExtPath (§10.10.4), which every
   reference station implements, so between reference stations the refusal
   never arises: only another implementation's CONNECT, carrying a critical
-  extension the reference lacks, reaches it. The enforcement is otherwise
-  in place for the exchanges — authentication, a NAK-bearing revision —
-  that will use it.
+  extension the reference lacks, reaches it. Every other frame for the
+  station (§30.3) that carries one is dropped, and nothing is transmitted
+  for it: before it is acted on, and before a wait can take it for the
+  reply it is waiting for. Relaying (§10.10.4) comes first and is not
+  affected, since a relay acts on the route alone, which it implements.
+  The enforcement is otherwise in place for the exchanges —
+  authentication, a NAK-bearing revision — that will use it.
 * **Optional (0x80 clear):** a receiver that does not implement this
   extension MUST ignore it **but preserve it** through decode: unknown
   optional extensions survive parsing intact.
@@ -2399,8 +2403,10 @@ the most robust mode of the ladder, or the most robust mode when the
 ladder has only one rung — or at the station's current rung, where that
 is already below it. The previous mode is restored afterwards for data.
 The frames of an orderly teardown go at the calling rung too
-(§30.10.1). When adaptation is disabled the operator has pinned a mode,
-and calls and teardowns go out at that mode.
+(§30.10.1), and so does every identification a connected station
+makes, on its interval or as the session ends (§30.7). When adaptation
+is disabled the operator has pinned a mode, and calls and teardowns go
+out at that mode.
 
 > **Why one above the bottom, not the bottom:** the bottom rung is the
 > most robust *modulation*, not the most robust *frame* — its symbols
@@ -2851,9 +2857,13 @@ span; the randomness itself is REQUIRED]**.
 
 ### 30.5.8 Link failure
 
-Two failures end a session without an on-air teardown; both surface
-locally with reason `protocol error` and transmit nothing (the far
-end discovers via its own retries or the liveness backstop, §30.8):
+Two failures end a session without an on-air teardown. Both surface
+locally with reason `protocol error` and send no teardown frame — the
+far end discovers the loss through its own retries or the liveness
+backstop (§30.8) — and the one transmission either makes is the
+identification §30.7 owes the end of every session: once, best effort,
+and only if the station has transmitted anything since it last
+identified. The two are:
 
 1. **Retry budget exhausted:** no acknowledgement after every
    attempt.
@@ -3061,8 +3071,10 @@ loop.
 A connected peer is obliged to transmit at least once per
 identification interval (§30.7). A station that has heard nothing
 from its peer for **three** of those obligations MUST conclude the
-peer is gone and drop the session — locally, silently, reason
-`protocol error`. The interval used for this arithmetic MUST be
+peer is gone and drop the session — locally, with reason
+`protocol error` and no teardown frame, identifying once, best effort,
+if it has transmitted anything since it last identified (§30.7). The
+interval used for this arithmetic MUST be
 floored at the implementation's own timer tick, or a short configured
 identification interval would declare a healthy peer dead before it
 was ever obliged to speak (the reference floors at its 30 s tick,
@@ -3192,9 +3204,10 @@ lowered its poll (§30.9.3) the acknowledgement follows it down a rung.
 ### 30.9.5 Establishment and teardown (normative)
 
 The calling-rung rule of §30.4.1 is part of adaptation and MUST be
-followed when adapting: calls and their answers, and every frame of a
-teardown (§30.10.1), go out no higher than the calling rung. Data then
-resumes at the rung the station held before the exchange (§30.4.1), not
+followed when adapting: calls and their answers, every frame of a
+teardown (§30.10.1), and every identification a connected station makes
+(§30.7) go out no higher than the calling rung. Data then resumes at
+the rung the station held before the exchange (§30.4.1), not
 at the ceiling; on the calling side each CONNECT that drew no reply has
 counted as a silence against that rung (§30.4.2, §30.9.3).
 
@@ -3219,9 +3232,10 @@ rung, or at the current rung where that is already below it (§30.4.1),
 the previous mode restored afterwards: the DISC; every
 DISCACK, whether it answers a DISC citing the current session, a DISC
 crossing the station's own, or a repeated DISC for the previous
-session; the identification that ends the disconnect; and the
-best-effort DISC on process shutdown. When adaptation is disabled they
-go at the pinned mode.
+session; every identification that ends the exchange, sent alone or
+ahead of a DISCACK; and the best-effort DISC on process shutdown, with
+the identification ahead of it. When adaptation is disabled they go at
+the pinned mode.
 
 > **Why the calling rung:** a teardown, like a call, is an exchange
 > rate control cannot repair. Nothing in it is retried — one DISC, and
@@ -3261,8 +3275,10 @@ go at the pinned mode.
 Both ends may start a teardown at once, each DISC crossing the other. A
 DISC citing the session being closed that arrives during the wait is the
 peer closing the same session: it ends the wait as a DISCACK would, and
-it is answered with a DISCACK, as below. The session is then dropped
-once, and the reason surfaced to the host is that DISC's. A DISC citing
+it is answered with a DISCACK, as below, and the identification that
+goes with that DISCACK is the one that ends the disconnect: none
+follows it. The session is then dropped once, and the reason surfaced
+to the host is that DISC's. A DISC citing
 any other session is handled as below, and the wait goes on.
 
 > **Why:** the reference once answered a DISC only while connected, so two
@@ -3272,9 +3288,10 @@ any other session is handled as below, and the wait goes on.
 A station receiving DISC addressed to it:
 
 - **citing its current session:** reply DISCACK (reason `normal`),
-  drop the session, and surface the DISC's reason code to the host —
-  also while it is itself waiting for a DISCACK for that session
-  (above);
+  identifying ahead of it, in the same transmission where it can
+  (§30.7); drop the session, and surface the DISC's reason code to the
+  host — also while it is itself waiting for a DISCACK for that
+  session (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
   and change nothing. Implementations MUST retain the last-closed
@@ -3288,7 +3305,8 @@ A station receiving DISC addressed to it:
 
 On process shutdown while connected, a station SHOULD make one
 best-effort DISC (the reference allows it 5 s **[guidance]**) so the
-far end is not left to time out.
+far end is not left to time out, with the identification §30.7 owes
+the end of the session ahead of it in the same transmission.
 
 ### 30.10.2 Abort
 
@@ -3401,7 +3419,8 @@ note):
   `ExtPath`: it honours a route, reverses it for the answer, and refuses a
   session frame whose path origin is itself — and it enforces the
   critical/optional split, refusing a CONNECT bearing an unimplemented
-  critical extension (§10.10.2). It also sends and reads `ExtCapability`, on
+  critical extension and dropping any other frame that bears one
+  (§10.10.2). It also sends and reads `ExtCapability`, on
   PING and PONG only (above).
 - **Reason codes:** a v1 station transmits `ReasonNormal`, `ReasonBusy`,
   `ReasonNotAccepting`, `ReasonProtocolError` (a Session-0 or malformed-path
@@ -3862,36 +3881,42 @@ Data transfer, both roles:
     you send yourself (§30.5.2).
 21. Delay a random interval before every retransmission; the randomness
     is REQUIRED, its distribution is guidance (§30.5.7).
-22. Tear the session down (silently) when the retry budget is exhausted
-    or a transmission fails after sequence numbers were assigned
-    (§30.5.8).
+22. Tear the session down — no teardown frame, only the best-effort
+    identification of §30.7 — when the retry budget is exhausted or a
+    transmission fails after sequence numbers were assigned (§30.5.8).
 
 Housekeeping:
 
-23. Identify in cleartext at least every 10 minutes while active, and on
-    every other occasion §30.7 lists, among them before every CQ and at
-    the end of an orderly disconnect; the ceiling is REQUIRED and MUST
-    NOT be disableable (§30.7).
+23. Identify in cleartext at least every 10 minutes while active — in
+    the transmission that finds the interval lapsed, not after it — and
+    on every other occasion §30.7 lists, among them before every CQ and
+    at the end of every session, by both stations, whether or not it
+    ended in a teardown; the ceiling is REQUIRED and MUST NOT be
+    disableable (§30.7).
 24. Keep a peer-liveness backstop floored at your real identification
     rate; a stranger's traffic never refreshes it (§30.8).
 25. Wait for a clear channel before every transmission you originate;
-    only genuine immediate answers (an accepting CONNACK with any ID
-    sharing its transmission, ACK/SREJ to a poll) may skip carrier
+    only genuine immediate answers (an accepting CONNACK, or an ACK/SREJ
+    to a poll, with any ID sharing its transmission) may skip carrier
     sense (§30.6).
 26. To disconnect: send DISC citing the session, wait for the DISCACK as
-    for the reply to a one-frame group, identify, and drop the session
-    whether or not the DISCACK arrived. When adapting, every frame of a
-    teardown goes at the calling rung (§30.10.1, §30.7).
-27. On DISC: reply DISCACK — when adapting, at the calling rung — and
-    drop the session; retain the last-closed session identifier and
-    re-answer a repeated DISC for it (§30.10.1).
+    for the reply to a one-frame group, identify (if the peer's DISC
+    crossed yours, the identification that goes with your DISCACK is
+    that one), and drop the session whether or not the DISCACK arrived.
+    When adapting, every frame of a teardown goes at the calling rung
+    (§30.10.1, §30.7).
+27. On DISC: identify and reply DISCACK — the identification first, in
+    the same transmission where you can, and when adapting both at the
+    calling rung — and drop the session; retain the last-closed session
+    identifier and re-answer a repeated DISC for it (§30.10.1, §30.7).
 
 ## A.4 Explicitly not required
 
 * The host interface (chapter 50) — a local matter.
 * Rate adaptation (§30.9) — OPTIONAL; a pinned transmit mode
   interoperates. If you do adapt, the calling-rung rule of §30.4.1,
-  with its extension to teardown in §30.10.1, is normative.
+  with its extensions to teardown in §30.10.1 and to identification in
+  §30.7, is normative.
 * Generating NAK, MODE or any extension TLV, or sending or answering the
   PING/PONG probe (§30.13) — but you must tolerate them as chapter 10
   directs.
@@ -3961,7 +3986,8 @@ critical extension is accepted and the extension ignored, contradicting
 the wire package's own documented contract. Now closed: the session layer
 calls `UnknownCriticalExtensions` on every CONNECT it would otherwise accept
 (§30.4.3) and refuses an unimplemented critical extension with a CONNACK
-bearing `ReasonUnsupportedCritical`. Giving
+bearing `ReasonUnsupportedCritical`, and drops any other frame for it that
+carries one, as §10.10.2 directs. Giving
 OTHER refusals a vehicle — a future authentication/NAK suite — before any
 critical extension or 0x80–0xBF type is assigned remains future work.
 
