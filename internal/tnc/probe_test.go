@@ -256,6 +256,65 @@ func TestProbeBudgetIsValidated(t *testing.T) {
 	}
 }
 
+// Probe answering lasts as long as the client that switched it on. hostGone
+// already gave back listening and the callsign; it did not give back this,
+// so a client that sent PROBERESPOND ON and PROBEBUDGET 10 and then crashed
+// left the station answering anyone, unattended, at the 10 s floor, until it
+// was restarted. ON is the operator's authorisation to transmit that way, and
+// a client that has gone cannot be the one still giving it.
+func TestProbeAnsweringRevertsWhenTheClientGoes(t *testing.T) {
+	for _, operator := range []struct {
+		answer bool
+		budget time.Duration
+	}{
+		{false, 0}, // the defaults: off, and probe.DefaultBudget
+		{true, 5 * time.Minute},
+	} {
+		sess := newFakeSession()
+		port := startServer(t, sess, func(cfg *Config) {
+			cfg.AnswerProbes, cfg.ProbeBudget = operator.answer, operator.budget
+		}, nil)
+		c, r := dialCmd(t, port)
+		send(t, c, "PROBERESPOND ON")
+		expect(t, r, "OK")
+		send(t, c, "PROBEBUDGET 10")
+		expect(t, r, "OK")
+		c.Close()
+
+		wantBudget := operator.budget
+		if wantBudget == 0 {
+			wantBudget = probe.DefaultBudget
+		}
+		waitFor(t, func() bool {
+			_, answering, budgets := sess.probeSnapshot()
+			return len(answering) == 2 && len(budgets) == 2
+		}, "the probe settings to be restored")
+		_, answering, budgets := sess.probeSnapshot()
+		if answering[1] != operator.answer || budgets[1] != wantBudget {
+			t.Errorf("operator chose answering=%v budget=%s; after the client left: answering=%v budget=%s",
+				operator.answer, wantBudget, answering[1], budgets[1])
+		}
+	}
+}
+
+// A client that never touched probe answering leaves it alone when it goes:
+// there is nothing of its to give back.
+func TestProbeAnsweringIsLeftAloneByAClientThatNeverChangedIt(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+	c.Close()
+	waitFor(t, func() bool {
+		listens, _, _ := sess.snapshot()
+		return len(listens) == 2
+	}, "hostGone to run")
+	if _, answering, budgets := sess.probeSnapshot(); len(answering) != 0 || len(budgets) != 0 {
+		t.Errorf("hostGone changed probe answering it had no reason to: %v %v", answering, budgets)
+	}
+}
+
 func readLine(t *testing.T, r *bufio.Reader) string {
 	t.Helper()
 	line, err := r.ReadString('\r')

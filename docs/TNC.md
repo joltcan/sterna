@@ -46,8 +46,8 @@ advertised as one.
 | `PATH` | Query, and a **sterna extension**: the receive-path health report. Replies a series of `PATH`-prefixed lines ending in `PATH END`: see [the path report](#the-path-report-sterna-extension). Never transmits. |
 | `HEARD` | Query, and a **sterna extension** — not part of the VARA dialect, so no existing client sends it. Replies `HEARD <n>`, then one line per station heard: see [the heard list](#the-heard-list-sterna-extension). |
 | `PROBE <call>` | A **sterna extension**, and the only one that transmits: ask a named station to measure this station's transmit path and report what it heard. Answers `OK` immediately; the result arrives later as `PROBE`-prefixed notifications. `WRONG` while a call or another probe is in flight, as for `CONNECT`. See [the path probe](#the-path-probe-sterna-extension). |
-| `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given.** Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
-| `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
+| `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given**, and back to that when the client goes. Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
+| `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60, or `-probe-budget`, and back to that when the client goes. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. |
 | `CLEANTXBUFFER` | Accepted with `OK` and **not acted on**: nothing is dropped, and data already queued drains on `DISCONNECT`. A client that needs the queue discarded must use `ABORT`. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. |
@@ -406,12 +406,16 @@ nobody answers.
   carried as session payload while a session is up. Loopback, or an ssh tunnel
   to it, is the whole of the protection.
 - **When the client disappears, everything it held is released**: the radio link
-  is torn down, listening is switched off, the data socket is closed, and a
-  callsign set with `MYCALL` reverts to the one the station was started with.
-  Identity belongs to the station, not to whoever connected last — a licence
-  field the operator configured — so a new client must send its own `MYCALL`
-  again. A crashed client used to leave a session established with nobody behind
-  it, and a later one answering under the previous client's callsign.
+  is torn down, listening is switched off, the data socket is closed, a
+  callsign set with `MYCALL` reverts to the one the station was started with,
+  and probe answering and its budget, if the client changed them, revert to
+  `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
+  whoever connected last — a licence field the operator configured — so a new
+  client must send its own `MYCALL` again; and answering probes is an
+  authorisation to transmit unattended, which a client that has gone cannot go
+  on giving. A crashed client used to leave a session established with nobody
+  behind it, a later one answering under the previous client's callsign, and
+  the station answering probes at whatever budget the departed client set.
 - **TCP keepalive** on both sockets notices a peer that vanished without closing
   in about a minute. There is deliberately no application-level idle timeout: a
   gateway sitting in `LISTEN` sends nothing for hours and is perfectly healthy.

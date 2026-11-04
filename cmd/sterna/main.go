@@ -658,6 +658,7 @@ func cmdRun(args []string) error {
 	// the version number. It still names this software honestly — nothing here
 	// claims to be another mode.
 	tcfg.MyCall = strings.ToUpper(*mycall)
+	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
 	tcfg.Version = "sterna FM " + version
 	tcfg.Monitor = rf.monitor
 	// The NARROW/WIDE token has to describe what is going on the air, so it is

@@ -32,6 +32,7 @@ import (
 	"github.com/joltcan/sterna/internal/arq"
 	"github.com/joltcan/sterna/internal/hum"
 	"github.com/joltcan/sterna/internal/path"
+	"github.com/joltcan/sterna/internal/probe"
 	"github.com/joltcan/sterna/wire"
 )
 
@@ -57,6 +58,13 @@ type Config struct {
 	// is connected; this is what the station returns to when it goes.
 	MyCall  string
 	Aliases []string
+	// AnswerProbes and ProbeBudget are the operator's probe-answering
+	// settings, as -answer-probes and -probe-budget gave them. A client may
+	// change both with PROBERESPOND and PROBEBUDGET for as long as it is
+	// connected; this is what the station returns to when it goes. A zero
+	// ProbeBudget means probe.DefaultBudget, as it does in arq.Config.
+	AnswerProbes bool
+	ProbeBudget  time.Duration
 	// Bind is the address the listeners bind to. Defaults to 127.0.0.1.
 	Bind string
 	// CommandPort is the control socket; DataPort carries session data and is
@@ -122,9 +130,14 @@ type Server struct {
 	// callsign, so hostGone knows to restore it. Identity is not the client's
 	// to keep: it is a licence obligation and it belongs to the station.
 	callOverridden bool
-	cfg            Config
-	sess           Session
-	log            *slog.Logger
+	// probeOverridden is the same for probe answering and its budget, which
+	// a client switched on would otherwise leave on after it had gone: an
+	// authorisation to transmit unattended, indefinitely, to anyone, outliving
+	// whoever gave it.
+	probeOverridden bool
+	cfg             Config
+	sess            Session
+	log             *slog.Logger
 
 	mu       sync.Mutex
 	cmdConn  net.Conn
@@ -186,6 +199,9 @@ func (cfg Config) withDefaults() Config {
 	}
 	if cfg.DataPort == 0 {
 		cfg.DataPort = cfg.CommandPort + 1
+	}
+	if cfg.ProbeBudget <= 0 {
+		cfg.ProbeBudget = probe.DefaultBudget
 	}
 	return cfg
 }
@@ -1003,6 +1019,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		s.overrideProbes()
 		s.sess.SetAnswerProbes(on)
 		s.log.Info("probe answering", "on", on)
 		s.reply("OK")
@@ -1026,6 +1043,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		s.overrideProbes()
 		s.reply("OK")
 
 	case "HEARD":
@@ -1119,6 +1137,14 @@ func (s *Server) queueDisconnect() {
 			s.log.Info("disconnect failed", "err", err)
 		}
 	}()
+}
+
+// overrideProbes records that a client has changed probe answering, so
+// hostGone puts the operator's settings back.
+func (s *Server) overrideProbes() {
+	s.mu.Lock()
+	s.probeOverridden = true
+	s.mu.Unlock()
 }
 
 // freshSN returns the wideband SNR figure, or false when there is no
@@ -1285,8 +1311,24 @@ func (s *Server) hostGone() {
 	s.dataConn = nil
 	restore := s.callOverridden
 	s.callOverridden = false
+	restoreProbes := s.probeOverridden
+	s.probeOverridden = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
+
+	// Probe answering goes back to what the operator chose, for the reason
+	// listening is switched off: it was the client's to change and is not its
+	// to keep. Left behind, a client's PROBERESPOND ON and PROBEBUDGET 10
+	// kept the station answering anyone at the 10 s floor, about 9.65% duty,
+	// until the next restart.
+	if restoreProbes {
+		s.sess.SetAnswerProbes(s.cfg.AnswerProbes)
+		if err := s.sess.SetProbeBudget(s.cfg.ProbeBudget); err != nil {
+			s.log.Warn("could not restore the configured probe budget", "err", err)
+		}
+		s.log.Info("restored the station's probe answering",
+			"answer_probes", s.cfg.AnswerProbes, "budget", s.cfg.ProbeBudget)
+	}
 
 	// And give the station its own name back. A client's MYCALL lasts as
 	// long as the client: listening was already released here, and leaving
