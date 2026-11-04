@@ -30,13 +30,9 @@ import (
 	"github.com/joltcan/sterna/internal/gatediag"
 	"github.com/joltcan/sterna/phy"
 
-	"fmt"
 	"math"
 	"math/cmplx"
 )
-
-// rxDebug turns on a trace of the acquisition chain.
-var rxDebug = false
 
 // burstThreshold is how far above the measured noise floor a block must sit to
 // count as signal — 13 dB, which clears the floor comfortably without needing
@@ -1586,9 +1582,6 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 			total += f
 			attempt = derotate(region, -f)
 		}
-		if rxDebug {
-			fmt.Printf("  [dbg] cfo coarse=%.2f fine=%.2f total=%.2f Hz\n", coarse, total-coarse, total)
-		}
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = r.base + int64(lo+start)
 		p := r.demod(attempt, start, total)
@@ -1685,9 +1678,6 @@ func (r *Rx) acquireStarts(region []float64) []int {
 	// +/-96 samples around whatever this loop chose. So choose several and let
 	// the matched filter decide between them.
 	cands := syncCandidates(region, m, syncCandidateCount, fftN/2, 0.10)
-	if rxDebug {
-		fmt.Printf("  [dbg] region=%d candidates=%v\n", len(region), cands)
-	}
 	if len(cands) == 0 {
 		return nil
 	}
@@ -1719,9 +1709,6 @@ func (r *Rx) acquireStarts(region []float64) []int {
 		v, at := matchSync(region, ref, d)
 		if v <= 0 {
 			continue
-		}
-		if rxDebug {
-			fmt.Printf("  [dbg] mf cand=%.1f at %d (coarse %d)\n", v, at, d)
 		}
 		// symStart is the first sample of the sync symbol's cyclic prefix
 		symStart := at - cpLen
@@ -2037,9 +2024,6 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	}
 	r.refBuried = rn >= 1
 	mode, length, ok := r.decodeHeader(yh, h, rn)
-	if rxDebug {
-		fmt.Printf("  [dbg] refSNR=%.1f dB hdrOK=%v mode=%d len=%d\n", -10*math.Log10(rn), ok, mode, length)
-	}
 	if !ok {
 		// Counted, because until now it was not, and that invisibility caused
 		// a wrong diagnosis. Undecoded() is hdr-frames and hdr only rises
@@ -2240,11 +2224,6 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		sort.Float64s(res)
 		if res[nsym/2] > lineResidualLimit {
 			track = medianTrack(ty, medianTrackHalf)
-		}
-		if rxDebug {
-			fmt.Printf("  [dbg] timing beta=%.3f alpha=%.1f medres=%.2f track=%v ty[0]=%.1f ty[%d]=%.1f ty[%d]=%.1f\n",
-				beta, alpha, res[nsym/2], track != nil,
-				ty[0], nsym/2, ty[nsym/2], nsym-1, ty[nsym-1])
 		}
 	}
 	r.ppm = -beta / symLen * 1e6

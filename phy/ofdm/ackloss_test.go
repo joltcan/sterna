@@ -17,14 +17,13 @@ import (
 // Six mechanisms have been ruled out by measurement (burst gate, playback
 // drain, resetting the receiver after transmitting, the modelled channel,
 // clipping and level, and capture disturbance from playback opening on the same
-// card). This walks the acquisition chain itself and prints where the two
-// diverge.
+// card). This feeds both through a fresh receiver, logs what it measured (CFO,
+// SNR, clock offset, block CRCs) and requires each to decode. The per-stage
+// trace that once showed where the two diverged is gone; the divergence was
+// fixed and the requirement is what keeps it fixed.
 //
 //	go test ./phy/ofdm/ -run TestAckLossWalkTheChain -v
 func TestAckLossWalkTheChain(t *testing.T) {
-	rxDebug = true
-	t.Cleanup(func() { rxDebug = false })
-
 	for _, name := range []string{"ofdm-ack-decodes", "ofdm-ack-undecodable"} {
 		path := "../../debug/" + name + ".wav"
 		pcm, err := readWAVForTest(path)
