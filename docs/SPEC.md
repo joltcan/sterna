@@ -500,8 +500,8 @@ in the first draft of this protocol became unusable.
 An encoder MUST refuse to emit a frame whose flags include any bit it does
 not know (in v1, the unassigned advisory bits 0x02 and 0x01). FlagReserved
 is known-but-forbidden: a sender MUST NOT set it, and a receiver enforces
-the prohibition by rejecting (the reference encoder does not itself refuse
-it; the reference decoder does).
+the prohibition by rejecting (the reference encoder refuses it and the
+reference decoder rejects it).
 
 An encoder MUST set FlagExt if and only if the frame carries at least one
 extension; the reference encoder derives the bit from the presence of
@@ -3287,10 +3287,11 @@ reject critical unknowns — §10.3 note):
   channel-sounding probe feature, a caller sending PING and a station with
   probe-answering enabled replying PONG, each carrying a capability payload —
   outside any session.
-- **FlagMore and FlagAuth**: never set. FlagAuth awaits an
-  authentication suite (§10.5.2); FlagMore awaits a fragmentation
-  mechanism (§10.5; Appendix B, Q23). Received, both decode (they are
-  known bits) and are ignored by this layer.
+- **FlagAuth**: never set; it awaits an authentication suite (§10.5.2).
+  Received, it decodes, its trailer is folded into the payload (§10.5.2),
+  and this layer ignores the flag. **0x20**, formerly FlagMore, is retired:
+  no v1 station sets it, and the decoder rejects a frame carrying it as an
+  unknown critical bit (§10.5; Appendix B, Q23).
 - **ExtMaxRecvPayload, ExtARQWindow** and the other negotiation TLVs:
   no negotiation occurs in v1; window and payload are sender-local choices
   (§30.5), and these TLVs are neither sent nor read. The layer DOES inspect
@@ -3322,10 +3323,11 @@ with the rest of the specification's open questions, in Appendix B. Several
 have since been closed in the reference: the reassembly buffer is now bounded
 (§30.5.6, Q17), the piggybacked Ack is consumed (§30.5.4, Q18), the
 simultaneous cross-connect resolves by a deterministic callsign tiebreak
-(§30.4, Q16, now normative and REQUIRED), and an accepting CONNACK is matched
-by session as well as address (§30.4.2, Q15). What remains open is only whether
-to refuse the empty-source degenerate CONNECT (Q25). Independent implementers
-should still handle establishment defensively.
+(§30.4, Q16, now normative and REQUIRED), an accepting CONNACK is matched
+by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
+are refused (§30.4.3, Q25). No link-layer question remains open; Q15 leaves
+the CONNACK's source unchecked by design, for want of authentication.
+Independent implementers should still handle establishment defensively.
 
 ---
 
@@ -3810,12 +3812,12 @@ mentions this range, but `Handling()` classifies everything below 0xC0 as
 reject-and-report and the encoder refuses to emit it. Spec'd as
 reserved-reject. Confirm the intent and update the code commentary.
 
-**Q2 — Cumulative-ack wording (§10.9).** The doc comment in
-`wire/frame.go` says Ack "acknowledges everything below it";
+**Q2 — Cumulative-ack wording (§10.9). Closed** (bca7914). The doc comment
+in `wire/frame.go` said Ack "acknowledges everything below it", while
 `internal/arq/session.go` (`applyAck`) implements and documents
 *inclusive* — up to and including Ack, with the SREJ bitmap starting at
-Ack+1. This specification follows the operating implementation
-(inclusive). Fix the wire doc comment.
+Ack+1. The wire comment now reads "Ack is cumulative and inclusive", as
+this specification does.
 
 **Q3 — FlagAuth trailer is not frame-delimited (§10.5.2).** The flag is
 defined and accepted, but nothing in `wire/` delimits a trailer: `Decode`
@@ -3823,21 +3825,21 @@ folds trailer octets into the payload. Spec'd as delimited by the
 negotiated authentication suite, not by the frame layer. Confirm before
 any auth suite ships.
 
-**Q4 — MaxPDU is only enforced on encode (§10.2).** `Encode` enforces
-8192; no receive-path code checks it, though the constant's comment
+**Q4 — MaxPDU on receive (§10.2). Closed** (bca7914). `Encode` enforced
+8192 and no receive-path code checked it, though the constant's comment
 states receiver-facing intent ("a rejection rather than an allocation").
-The spec makes "MUST NOT allocate on the strength of the Length field" a
-receiver rule per that documented intent. Consider enforcing it in
-`Decode`.
+`Decode` now rejects a frame longer than MaxPDU before any field is
+copied out, so the receiver rule of §10.2 is the code's.
 
-**Q5 — Encoder will emit FlagReserved (§10.5).** `knownFlags` includes
-0x10, so `Encode` emits it while `Decode` rejects it. Spec'd exactly as
-the code behaves. Should the encoder refuse it?
+**Q5 — Encoder would emit FlagReserved (§10.5). Closed** (33c031a).
+`knownFlags` includes 0x10, so `Encode` emitted it while `Decode` rejected
+it. `Encode` now refuses it too, and §10.5 says so.
 
-**Q6 — Minor tidy-ups (§10.1, §10.10.3).** The wire package doc says
-"Four fields" for the invariant prefix but lists three fields (four
-octets); and extension 0x83's optional-form base 0x03 is absent from the
-assigned extension list.
+**Q6 — Minor tidy-ups (§10.1, §10.10.3). Partly closed** (33c031a). The
+wire package doc said "Four fields" for the invariant prefix but listed
+three fields (four octets); it now reads "Three fields, four octets".
+Extension 0x83's optional-form base 0x03 is still absent from the
+assigned extension list in `wire/`; §10.10.3 lists it as reserved.
 
 **Q22 — Refusals have no on-air vehicle, and the session layer never
 checks critical extensions (§10.3, §10.10.2, §30.13).** The wire layer's
@@ -3860,13 +3862,13 @@ scheme must claim a bit afresh and define its semantics before any sender uses
 it, or
 retire it.
 
-**Q24 — Extension value formats are unspecified (§10.10.3).** Only
-ExtNonce (≥ 8 octets) has any stated constraint, and only ExtVersions has
-an implied layout (one octet per version, from the §40.1.2 vector). The
-other assigned extensions have meanings but no widths, layouts or
-validity rules, and nothing in v1 emits or consumes them. Pin each value
-format before first use; until then any emitted extension is
-vector-copying rather than implementation from text.
+**Q24 — Extension value formats are mostly unspecified (§10.10.3).**
+ExtNonce (≥ 8 octets) has a stated constraint, ExtVersions an implied
+layout (one octet per version, from the §40.1.2 vector), and ExtPath a full
+specification (§10.10.4), because the reference emits it. The other
+assigned extensions have meanings but no widths, layouts or validity
+rules. Pin each value format before first use; until then any emitted
+extension is vector-copying rather than implementation from text.
 
 ## Physical layer
 
@@ -3876,15 +3878,16 @@ comments in `ofdm.go`/`profile.go` say 2343.75/2343.8 Hz (one extra
 spacing). The spec sidesteps by stating carrier-centre ranges and
 defining the band as centres ± half a spacing. Pick one convention.
 
-**Q8 — Stale wide-profile comment (§20.4.2).** The `pilotStride` comment
-in `ofdm.go` claims "16 pilots and 90 data" for the wide profile; with
-`wideCarHi = 106` the actual counts are 15 pilots / 84 data (the comment
-predates the move from carHi 113).
+**Q8 — Stale wide-profile comment (§20.4.2). Closed** (ee06259). The
+`pilotStride` comment in `ofdm.go` claimed "16 pilots and 90 data" for the
+wide profile, from before the move from carHi 113; it now gives the 15
+pilots and 84 data cells that `wideCarHi = 106` makes.
 
-**Q9 — Stale receive-chain comment (§20.9.2).** The order-of-operations
-header in `rx.go` lists an "envelope/AM" step and references `am.go`,
-which no longer exists in the package and has no counterpart in
-`decodeBurst`. The receive chain was specified from the code path.
+**Q9 — Stale receive-chain comment (§20.9.2). Closed** (33c031a). The
+order-of-operations header in `rx.go` listed an "envelope/AM" step and
+referenced `am.go`, which no longer exists and had no counterpart in
+`decodeBurst`; the step is gone from the list. The receive chain of
+§20.9.2 was specified from the code path throughout.
 
 **Q10 — Zero-length frames (§20.8.4).** Closed. `Modulate` now refuses a
 0-byte payload, returning an error rather than spending airtime on a burst
@@ -3896,9 +3899,10 @@ up to 4095 octets (128 blocks, the last part-used) via an octet ceiling — the
 same 4095 the header expresses and the receiver accepts — so the asymmetry is
 gone.
 
-**Q12 — txPeak = 13000 (§20.8.7).** Per its own comment a
-simulator-headroom artifact (≈ −8 dBFS). Recorded as the reference value,
-made non-normative. Confirm.
+**Q12 — txPeak = 13000 (§20.8.7). Closed** (55a8b69). Per its own comment
+a simulator-headroom artifact (≈ −8 dBFS); the comment now records it as
+confirmed to be exactly that and not a safety limit. Recorded as the
+reference value, non-normative.
 
 **Q13 — Batch gap (§20.8.8). Closed.** Fused-batch decoding (467609f)
 made the gap pure airtime: TestFramesInOneKeyUpNeedAlmostNoGap decodes
