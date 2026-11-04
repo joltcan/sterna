@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joltcan/sterna/channel"
 	"github.com/joltcan/sterna/internal/arq"
 	"github.com/joltcan/sterna/internal/radio"
 	"github.com/joltcan/sterna/phy/ofdm"
@@ -61,6 +60,15 @@ type transferResult struct {
 	// from one that merely ran out of deadline, and the difference was
 	// invisible until this was recorded.
 	gaveUp error
+	// walkedDown says the caller's transmit mode was seen below the ceiling it
+	// started at, at any poll of the run, and answererWalkedDown says the same
+	// of the answering station. They are for the tests whose claim is that a
+	// ceiling the channel cannot carry is walked down from. Judged over the
+	// run rather than from finalMode, because rate control probes back up: a
+	// session that descended, climbed to test the rung above and was found
+	// there at the instant the transfer ended has still walked down, and
+	// reading only the last mode would call that run vacuous.
+	walkedDown, answererWalkedDown bool
 }
 
 func (r transferResult) goodput() float64 {
@@ -269,7 +277,7 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 
 	b.sess.SetListen(true)
 	if err := a.sess.Connect("TESTB"); err != nil {
-		res.finalMode = a.modem.TxMode()
+		res.finalMode = a.radio.TxMode()
 		res.failure = "connect: " + err.Error()
 		return res
 	}
@@ -307,6 +315,14 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 	const pollEvery = 50 * time.Millisecond
 	var gaveUp error
 	for time.Since(started) < deadline {
+		// radio.TxMode takes the ladder lock; the waveform's own accessor
+		// would race the station that is stepping it.
+		if a.radio.TxMode() != modeA {
+			res.walkedDown = true
+		}
+		if b.radio.TxMode() != modeB {
+			res.answererWalkedDown = true
+		}
 		if len(b.events.received()) >= payload {
 			res.completed = true
 			break
@@ -332,7 +348,7 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 	}
 	res.elapsed = time.Since(started)
 	res.gaveUp = gaveUp
-	res.finalMode = a.modem.TxMode()
+	res.finalMode = a.radio.TxMode()
 	res.lateTicks = c.Stats().LateTicks
 	for _, n := range c.Stats().Overruns {
 		res.overruns += n
@@ -373,20 +389,44 @@ func TestConfiguredModeIsACeilingRateControlCannotExceed(t *testing.T) {
 // channel must not kill the session. Set QAM16-3/4 against a channel that
 // cannot carry it and the transfer still has to complete, having walked down
 // to something that works.
+//
+// The SNR is what makes it a test of that. At 0 dB the channel presents about
+// 10 dB to the demodulator and carries QAM16-3/4 outright, so a version of
+// this test run there passed every time having walked nowhere: five runs in a
+// row ended on the ceiling, and the only sign was a note in the log. At -3 dB
+// it walked down to QPSK-1/2 or QPSK-3/4 in seven runs of seven (measured
+// 2026-11-04, 400 to 640 bit/s). A run that does not walk down is therefore a
+// fault, in the channel or the controller, not a pass.
 func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
 	requireRealtime(t, "QAM16-3/4", 0)
 
-	res := transfer(t, 0, true, "QAM16-3/4", 2048, 180*time.Second)
+	res := transfer(t, -3, true, "QAM16-3/4", 2048, 180*time.Second)
 	t.Log(res)
 	voidIfStarved(t, res)
 
 	if !res.completed {
 		t.Fatalf("rate control failed to deliver 2048 bytes from a QAM16-3/4 ceiling "+
-			"on a 0 dB channel: %s — falling back is the entire point of the feature", res)
+			"on a -3 dB channel: %s — falling back is the entire point of the feature", res)
 	}
-	if res.finalMode == res.startMode {
-		t.Logf("note: the channel carried the ceiling mode outright, so nothing was " +
-			"exercised here; lower the SNR if this becomes the usual outcome")
+	requireWalkedDown(t, res)
+}
+
+// requireWalkedDown fails a run that was meant to force a walk-down and did
+// not, instead of letting it pass having exercised nothing.
+//
+// It used to be a note in the log, and then a skip, and both let the
+// assertion lapse unseen: the two tests named for falling back from a ceiling
+// ran for weeks without once falling back, reporting PASS and SKIP that a
+// reviewer learned to ignore. Everything that could void a run for a reason
+// of the machine's has been asked by voidIfStarved before this is reached, so
+// reaching it with the ceiling intact means the channel carried a ceiling
+// these tests are built to be unable to carry.
+func requireWalkedDown(t *testing.T, res transferResult) {
+	t.Helper()
+	if !res.walkedDown {
+		t.Fatalf("the caller never left its %s ceiling, so the walk-down this test "+
+			"exists to check never happened: %s. The channel must be one that ceiling "+
+			"cannot carry — lower its SNR", res.startMode, res)
 	}
 }
 
@@ -404,42 +444,33 @@ func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
 // reach the bottom. So the search was removed rather than tuned: the handshake
 // goes out at the bottom rung and data resumes at the ceiling.
 //
-// The channel here disperses rather than merely being quiet, and that is
-// deliberate. The first version ran at -3 dB, where noise alone made the
-// ceiling unreachable — and where every run is a coin toss, because that point
-// sits on a cliff whose throughput varies fivefold between runs. It failed
-// about one run in three for reasons that had nothing to do with what it was
-// testing. A band-limited cable at a comfortable signal-to-noise ratio kills
-// the high modes every time, through the same group-delay mechanism that kills
-// them on a real microphone path, and leaves the bottom rung solid.
+// The channel is chosen to be one the ceiling cannot carry by a wide margin,
+// not one that happens to defeat it on a good day. The first version ran at
+// -3 dB, which is a cliff for the bottom rungs too: throughput varied fivefold
+// between runs and it failed about one run in three for reasons that had
+// nothing to do with what it was testing. The second added a 300-3000 Hz
+// passband at 15 dB, on the belief that group delay kills the high modes the
+// way it does on a real microphone path. It does not here: these stations run
+// the dataport profile, whose carriers sit at 375-2672 Hz inside that band, and
+// QAM64-3/4 was carried outright, at about 2000 bit/s, in every run measured
+// (2026-11-04) while the test skipped as void. At 1 dB the ceiling is far
+// out of reach and the bottom rungs are not near their own cliff, so the
+// walk-down is the only way to finish.
 func TestConnectWalksDownFromATooHighCeiling(t *testing.T) {
 	requireRealtime(t, "QAM64-3/4", 0)
 
-	res := transferOver(t, func(cfg *Config) {
-		for _, w := range []*channel.Config{&cfg.AtoB, &cfg.BtoA} {
-			w.SNRdB = 15
-			w.PassbandLowHz, w.PassbandHighHz = 300, 3000
-		}
-	}, 15, true, "QAM64-3/4", "QAM64-3/4", 1024, 180*time.Second, nil)
+	res := transfer(t, 1, true, "QAM64-3/4", 1024, 180*time.Second)
 	t.Log(res)
 	voidIfStarved(t, res)
 
 	if !res.completed {
-		t.Fatalf("a QAM64-3/4 ceiling could not open a session on a channel that "+
-			"carries QPSK-3/4 at 1223 bit/s: %s", res)
+		t.Fatalf("a QAM64-3/4 ceiling could not open a session, or carry a transfer, "+
+			"on a 1 dB channel that its lower rungs carry: %s", res)
 	}
-	if res.finalMode == res.startMode {
-		// The dispersion did not bite hard enough this run and the channel
-		// carried the ceiling outright, so nothing here was exercised. That is
-		// a void run rather than a failure: the claim is that a ceiling the
-		// channel *cannot* carry still opens a session, and this run did not
-		// present one. Reported rather than asserted, because tightening the
-		// impairment until it always bites would be fitting the test to one
-		// machine's timing.
-		t.Skipf("the channel carried the %s ceiling outright (%s), so the "+
-			"walk-down was never needed and this run proves nothing",
-			res.finalMode, res)
-	}
+	// A void run is a failure, not a skip: the claim is that a ceiling the
+	// channel cannot carry still opens a session, and a run that never met such
+	// a ceiling has not tested it.
+	requireWalkedDown(t, res)
 }
 
 // The sweep. Opt-in, and it prints rather than asserts: the point is the
@@ -453,9 +484,11 @@ func TestAdaptGoodputSweep(t *testing.T) {
 	const payload = 2048
 	// Chosen low because the channel's SNR is measured full-band while the
 	// signal occupies a fraction of it: the narrow profile's in-band gap is
-	// +10.1 dB, so a nominal 0 dB channel presents about 10 dB to the
-	// demodulator and carries QAM16-3/4 outright. These four bracket the
-	// interesting region, where the ladder has to work for a living.
+	// +10.1 dB, so the demodulator sees roughly 10 dB more than the nominal
+	// figure. These four bracket the interesting region, where the ladder has
+	// to work for a living. Zero is not on the list on purpose: SNRdB 0 is
+	// channel.Config's "add no noise", so a "0 dB" run is a noiseless wire that
+	// carries every mode outright, not a channel at 0 dB.
 	snrs := []float64{-15, -9, -3, 3}
 	// The ceiling under test, and the fixed modes it is judged against. The
 	// question is whether one adaptive setting beats having to guess the
@@ -494,14 +527,19 @@ func joinLines(s []string) string {
 // That asymmetry is gone, so what this guards now is the property rather than
 // the fault: a call must open whatever ceiling the answering station happens
 // to be configured with, because the caller cannot see it and cannot influence
-// it. Run at 0 dB rather than the -3 dB the diagnosis used — that point sits on
+// it. Run at 3 dB rather than the -3 dB the diagnosis used — that point sits on
 // the cliff where a run either flies or dies, which is what you want when
 // isolating a cause and the last thing you want in a regression test.
+//
+// It ran at "0 dB" for a long time, which is not 0 dB: SNRdB zero is
+// channel.Config's "add no noise". On a noiseless wire a QAM64-3/4 ceiling is
+// carried outright, so the call never had a ceiling it could not carry to open
+// against, which was the property being claimed.
 func TestACallOpensWhateverTheAnswerersCeiling(t *testing.T) {
 	requireRealtime(t, "QAM64-3/4", 0)
 
 	for _, answerer := range []string{"QAM64-3/4", "QPSK-1/2", "BPSK-1/2"} {
-		res := transferAsym(t, 0, true, "QAM64-3/4", answerer, 512, 150*time.Second)
+		res := transferAsym(t, 3, true, "QAM64-3/4", answerer, 512, 150*time.Second)
 		t.Logf("answerer %-10s %s", answerer, res)
 		voidIfStarved(t, res)
 		if !res.completed {
@@ -535,6 +573,19 @@ func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
 	if !res.completed {
 		t.Fatalf("still losing the acknowledgements: %s", res)
 	}
+	// The claim is about a ceiling the channel cannot carry. At 3 dB the
+	// caller left QAM64-3/4 in five runs of five (2026-11-04), so a run that
+	// did not is a fault, not a pass.
+	requireWalkedDown(t, res)
+	// And the claim in the name: the answering station left its own ceiling
+	// too. Delivery alone cannot show it, because the same transfer can
+	// complete through retries with the acknowledgements still going out at
+	// the ceiling; seen in three runs of three.
+	if !res.answererWalkedDown {
+		t.Errorf("the answering station never left its QAM64-3/4 ceiling, so its "+
+			"acknowledgements were sent at a mode the channel cannot carry and "+
+			"arrived by luck: %s", res)
+	}
 }
 
 // Which ceiling should a station ship with?
@@ -558,7 +609,8 @@ func TestWhichCeilingShouldBeTheDefault(t *testing.T) {
 	requireRealtime(t, "QAM64-3/4", 0)
 
 	const payload = 2048
-	snrs := []float64{-3, 0, 3, 9, 15}
+	// No zero: SNRdB 0 means no noise at all, not a channel at 0 dB.
+	snrs := []float64{-3, 1, 3, 9, 15}
 	ceilings := []string{"QPSK-1/2", "QPSK-3/4", "QAM16-3/4", "QAM64-3/4"}
 
 	totals := map[string]float64{}
