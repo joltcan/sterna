@@ -556,6 +556,21 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), sigs...)
 }
 
+// checkProbeBudget enforces for the operator's -probe-budget the range the
+// TNC's PROBEBUDGET enforces for a client, with the same error. NewResponder
+// takes a configured budget as given, replacing only zero or less, silently,
+// with the default, so -probe-budget 1ms used to start and answer forged
+// probes from fresh callsigns as fast as they came, -probe-budget 0s logged
+// budget=0s while 60 s was in force, and 48h passed the 24 h ceiling. The
+// worst-case duty cycle quoted for an unattended responder is computed
+// against the floor.
+func checkProbeBudget(d time.Duration) error {
+	if d < probe.MinBudget || d > probe.MaxBudget {
+		return fmt.Errorf("-probe-budget: %w", &probe.BudgetError{Asked: d})
+	}
+	return nil
+}
+
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	var rf radioFlags
@@ -606,7 +621,9 @@ func cmdRun(args []string) error {
 			"measurement, unattended, to any station that names it — rate limited, but "+
 			"to anyone. Off unless you say so")
 	probeBudget := fs.Duration("probe-budget", probe.DefaultBudget,
-		"shortest interval between probe answers, across all callers. At the default "+
+		"shortest interval between probe answers, across all callers, from "+
+			probe.MinBudget.String()+" to "+probe.MaxBudget.String()+
+			" (refused outside that, as the PROBEBUDGET command is). At the default "+
 			"one answer per minute the responder's duty cycle is about 1.6%")
 	probeCall := fs.String("probe", "",
 		"probe one station at startup and print what it heard: a measurement of this "+
@@ -630,8 +647,14 @@ func cmdRun(args []string) error {
 			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d user@station), or pass "+
 			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port)
 	}
-	if strings.TrimSpace(*mycall) == "" {
-		return fmt.Errorf("-mycall is required: the station must identify itself")
+	call, err := stationCall(*mycall)
+	if err != nil {
+		return err
+	}
+	// Checked whether or not -answer-probes is set, because a client can turn
+	// answering on later.
+	if err := checkProbeBudget(*probeBudget); err != nil {
+		return err
 	}
 	// The TNC ports are bound before the radio is opened, so a port another
 	// program holds stops the start here, with nothing touched: see tnc.Listen.
@@ -644,6 +667,9 @@ func cmdRun(args []string) error {
 	defer ports.Close()
 
 	logger := rf.logger()
+	if doubt := callsignDoubt(call); doubt != "" {
+		logger.Warn(doubt, "mycall", call)
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 
@@ -669,7 +695,7 @@ func cmdRun(args []string) error {
 	}
 
 	lcfg := arq.DefaultConfig()
-	lcfg.MyCall = *mycall
+	lcfg.MyCall = call
 	// Ask the waveform how much it can carry rather than assuming.
 	//
 	// This used to be hardcoded to 128 bytes, which is a property of the
@@ -708,7 +734,7 @@ func cmdRun(args []string) error {
 	// Clients parse this reply positionally: a mode token is expected before
 	// the version number. It still names this software honestly — nothing here
 	// claims to be another mode.
-	tcfg.MyCall = strings.ToUpper(*mycall)
+	tcfg.MyCall = call
 	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
 	tcfg.Version = "sterna FM " + version
 	tcfg.Monitor = rf.monitor
@@ -749,7 +775,7 @@ func cmdRun(args []string) error {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
 
-	logger.Info("modem running", "mycall", strings.ToUpper(*mycall), "listen", *listen,
+	logger.Info("modem running", "mycall", call, "listen", *listen,
 		"answer_probes", *answerProbes, "digipeat", *digipeat)
 	if *answerProbes {
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
