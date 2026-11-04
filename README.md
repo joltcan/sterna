@@ -449,10 +449,12 @@ ID Application: ..."` for a real Apple identity.
 
 ## Licence and provenance
 
-Code is Apache-2.0. The protocol specification will be published under
-CC-BY-4.0 as the normative artifact — the specification is the contract, and
-this program is a reference implementation of it. Anyone may implement the
-protocol independently, in any language, under any licence.
+Code is Apache-2.0. The protocol specification, [docs/SPEC.md](docs/SPEC.md),
+is CC BY 4.0. While it is a draft, this reference implementation is normative
+and the specification describes it; when the specification is published for
+review it becomes the normative artifact, and this program a reference
+implementation of it. Anyone may implement the protocol independently, in any
+language, under any licence.
 
 **Provenance:** this codebase was written with substantial AI assistance
 (Claude). Every line has been reviewed, tested, and is maintained by a human who

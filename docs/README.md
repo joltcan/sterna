@@ -6,10 +6,12 @@ Documents that ship with the code and describe what it does:
 
 - [TNC.md](TNC.md) — the host interface: every command, every notification, and
   an honest account of what is accepted but not yet acted on.
-- [SPEC.md](SPEC.md) — the on-air protocol, normative: the frame layer, the
-  OFDM waveform, the ARQ layer, worked examples, byte-exact test vectors and a
-  conformance checklist. The [`wire`](../wire) and [`phy`](../phy) packages are
-  its reference implementation.
+- [SPEC.md](SPEC.md) — the on-air protocol: the frame layer, the OFDM
+  waveform, the ARQ layer, worked examples, byte-exact test vectors and a
+  conformance checklist. While it is a draft, the reference implementation is
+  normative and SPEC.md describes it (its §1); it becomes the normative
+  artifact when it is published for review. The [`wire`](../wire) and
+  [`phy`](../phy) packages are that implementation's public part.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
 - [TESTING.md](TESTING.md) — the five layers of test, which one a failure
@@ -35,6 +37,3 @@ before anything is published.
 Copies were briefly kept here and have been removed: two copies of a document
 that is still changing is a guarantee that one of them becomes wrong, and the
 one inside a repository is the copy people trust by default.
-
-When the project is published, the RFC — or the specification that supersedes
-it — moves in here and this note goes away.

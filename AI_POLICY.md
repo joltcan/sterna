@@ -5,9 +5,12 @@ was assisted, what that means for provenance and licensing, how AI-assisted
 contributions from others are handled, and how to contribute without touching
 AI-assisted code at all.
 
-Short version: **the protocol specification is the normative artifact, and this
-code is a reference implementation of it.** Anyone may implement the protocol
-independently, under any licence, without reading a line of this repository.
+Short version: **while the protocol specification ([docs/SPEC.md](docs/SPEC.md))
+is a draft, this reference implementation is normative and the specification
+describes it; when the specification is published for review, it becomes the
+normative artifact and this code a reference implementation of it.** Anyone may
+implement the protocol independently, under any licence, without reading a line
+of this repository's code.
 
 ## What was AI-assisted
 
