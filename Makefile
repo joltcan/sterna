@@ -26,6 +26,12 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # targets when, and only when, this is a Mac.
 HOSTOS := $(shell go env GOHOSTOS)
 
+# cgo is for CoreAudio and nothing else, so `all` turns it on for a Mac and off
+# for the rest. Left unset, a Linux machine with gcc would link its C library
+# in through net, and a binary copied from a newer distro to an older Pi can
+# then fail on the glibc version it finds there.
+HOSTCGO := $(if $(filter darwin,$(HOSTOS)),1,0)
+
 # The oldest macOS a cgo build is allowed to need. Without it the binary is
 # stamped with the build machine's own macOS version and refuses to start on
 # anything older. 12 is the oldest the Go toolchain itself supports, and the
@@ -72,7 +78,7 @@ TARGETS := \
 
 all:
 	@mkdir -p $(DIST)
-	go build -trimpath -ldflags "$(LDFLAGS) $(PLISTFLAGS)" -o $(DIST)/$(BIN) $(PKG)
+	CGO_ENABLED=$(HOSTCGO) go build -trimpath -ldflags "$(LDFLAGS) $(PLISTFLAGS)" -o $(DIST)/$(BIN) $(PKG)
 	@echo "$(DIST)/$(BIN)  $(VERSION)"
 
 # Sign the macOS binary so its microphone grant survives a rebuild.
