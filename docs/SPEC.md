@@ -995,7 +995,17 @@ outside one particular network are not boxed in by its conventions.
 Further rules:
 
 * **Case is preserved** exactly as transmitted. Comparison is
-  case-insensitive.
+  case-insensitive **in ASCII alone**: the letters a–z match A–Z, and
+  every other octet, each octet of a non-ASCII character included, must
+  match exactly. This is what *case-insensitively* means wherever this
+  specification uses it of an identifier — destination matching (§30.3),
+  the broadcast names below, and the crossed-call tiebreak (§30.4.3),
+  which orders the two identifiers so folded octet by octet. Unicode case
+  folding is not used: it differs between libraries and Unicode versions
+  (under one, U+212A KELVIN SIGN matches `K`), and two stations that
+  disagreed about whether two identifiers are equal, or which sorts first,
+  would disagree about where a frame was addressed or which crossed call
+  survives.
 * Comparison is otherwise **exact**, after trimming surrounding whitespace.
   The trim exists for host-supplied strings (an operator's configuration, a
   client command) and is by construction a no-op on anything that arrived

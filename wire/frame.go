@@ -649,18 +649,38 @@ func ValidCallsign(s string) error {
 // whitespace but otherwise exactly: no prefix matching and no stripping of
 // SSIDs or portable indicators, because those carry meaning only the
 // application understands.
+//
+// Case is folded in ASCII alone, a-z with A-Z, and every other octet must
+// match exactly (SPEC §10.12). Unicode case folding is not one rule: it varies
+// between libraries and Unicode versions, and under Go's the Kelvin sign
+// U+212A matches K, so two conforming stations could disagree about whether a
+// frame was addressed to one of them.
 func SameCall(a, b string) bool {
-	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		if upperASCII(a[i]) != upperASCII(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// upperASCII folds one octet as SameCall does. Folding octets rather than
+// characters is exact on UTF-8: every octet of a multi-octet character is
+// 0x80 or above, which no ASCII letter is.
+func upperASCII(c byte) byte {
+	if 'a' <= c && c <= 'z' {
+		return c - ('a' - 'A')
+	}
+	return c
 }
 
 // IsBroadcast reports whether a destination addresses more than one station.
 func IsBroadcast(dst string) bool {
-	switch strings.ToUpper(strings.TrimSpace(dst)) {
-	case "CQ", "ALL":
-		return true
-	default:
-		return false
-	}
+	return SameCall(dst, "CQ") || SameCall(dst, "ALL")
 }
 
 // CRC16 computes CRC-16/CCITT-FALSE. The physical layer uses it to verify a

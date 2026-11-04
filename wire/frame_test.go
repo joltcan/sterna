@@ -211,6 +211,30 @@ func TestCallsignCaseIsPreservedButComparedInsensitively(t *testing.T) {
 	}
 }
 
+// Case is folded in ASCII alone (SPEC §10.12): two stations must agree on
+// whether an identifier names one of them, and Unicode folding is not one
+// rule everywhere. Under Go's, the Kelvin sign matched K. Letters outside
+// ASCII compare exactly, case and all; SSIDs and suffixes still count.
+func TestCallsignCaseIsFoldedInASCIIAlone(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"N0CALL", "n0call", true},
+		{"sm0abc-10", "SM0ABC-10", true},
+		{"dl/n0call/p", "DL/N0CALL/P", true},
+		{" N0CALL ", "n0call", true},
+		{"N0CALK", "N0CAL\u212a", false}, // KELVIN SIGN is not K
+		{"SM0åA", "SM0ÅA", false},        // nor å Å
+		{"N0CALL", "N0CALL-1", false},
+		{"N0CALL", "N0CALL/P", false},
+	} {
+		if got := SameCall(c.a, c.b); got != c.same {
+			t.Errorf("SameCall(%q, %q) = %v, want %v", c.a, c.b, got, c.same)
+		}
+	}
+}
+
 // The characters a callsign may not carry beyond the ASCII ones: Unicode
 // whitespace, which a client splitting on it the way strings.Fields does reads
 // as a field boundary; the C1 controls, whose CSI and OSC start escape

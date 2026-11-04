@@ -1,9 +1,6 @@
 package arq
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // LeadStretcher is an optional Transceiver capability: the carrier a station
 // holds between keying and modulation, which the session lengthens when the
@@ -109,7 +106,7 @@ type leadEvidence struct {
 func (s *Session) beginLead(peer string) {
 	s.mu.Lock()
 	s.lead = leadEvidence{probeAfter: leadProbeAfter}
-	d := s.leadFor[strings.ToUpper(peer)]
+	d := s.leadFor[callKey(peer)]
 	s.mu.Unlock()
 	if ls, ok := s.tx.(LeadStretcher); ok {
 		ls.SetLeadTime(d) // zero restores the configured delay
@@ -221,7 +218,7 @@ func (s *Session) polled(repeat bool) {
 			s.mu.Unlock()
 			s.rememberLead(ls.LeadTime())
 			s.log.Info("the far station hears our replies at the shorter lead; keeping it",
-				"peer", strings.ToUpper(s.Peer()), "lead", ls.LeadTime())
+				"peer", callKey(s.Peer()), "lead", ls.LeadTime())
 			return
 		}
 		due := e.heard >= e.probeAfter
@@ -244,7 +241,7 @@ func (s *Session) polled(repeat bool) {
 		ls.SetLeadTime(from)
 		s.rememberLead(from)
 		s.log.Info("a reply at the shorter lead went unheard; going back",
-			"peer", strings.ToUpper(s.Peer()), "lead", from, "next_probe_after", next)
+			"peer", callKey(s.Peer()), "lead", from, "next_probe_after", next)
 		return
 	}
 	if !evidence {
@@ -273,7 +270,7 @@ func (s *Session) stretchLead(why string) {
 	if !ok {
 		return
 	}
-	peer := strings.ToUpper(s.Peer())
+	peer := callKey(s.Peer())
 	from := ls.LeadTime()
 	to := ls.SetLeadTime(from + leadStep)
 	s.mu.Lock()
@@ -304,14 +301,14 @@ func (s *Session) probeShorterLead(ls LeadStretcher) {
 	s.lead.probeFrom, s.lead.heard = from, 0
 	s.mu.Unlock()
 	s.log.Info("replies have been heard for a while; trying a shorter lead",
-		"peer", strings.ToUpper(s.Peer()), "from", from, "to", to)
+		"peer", callKey(s.Peer()), "from", from, "to", to)
 }
 
 // rememberLead records d as what this session's peer needs, for the life of
 // the process. A probe that walks back to the configured delay records that
 // too, which applies as the configured delay would.
 func (s *Session) rememberLead(d time.Duration) {
-	peer := strings.ToUpper(s.Peer())
+	peer := callKey(s.Peer())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.leadFor == nil {

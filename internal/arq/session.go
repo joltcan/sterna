@@ -2151,7 +2151,7 @@ func (s *Session) heard(f *wire.Frame) {
 	// Either it cites our session, or it comes from the station we believe
 	// we are connected to. A stranger's broadcast is neither.
 	if (f.Session != 0 && f.Session == s.sessID) ||
-		(f.Src != "" && strings.EqualFold(f.Src, s.peer)) {
+		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
 		s.lastHeard = time.Now()
 	}
 }
@@ -2241,6 +2241,21 @@ func (s *Session) forMe(f *wire.Frame) bool {
 		}
 	}
 	return false
+}
+
+// callKey is a callsign in the form two stations compare it: ASCII letters
+// upper-cased and every other octet as it is, the folding wire.SameCall uses
+// (SPEC §10.12). The crossed-call tiebreak orders these octet by octet, and
+// per-peer state is keyed by them, so a peer matches its own entry exactly
+// when SameCall says it is the same station.
+func callKey(call string) string {
+	b := []byte(strings.TrimSpace(call))
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // matchedCallsign reports which of our callsigns a frame was addressed to.
@@ -2529,7 +2544,11 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// that wins ignores the crossing call and waits for the answer it is
 		// owed — which arrives, because the loser is about to send it.
 		if state == StateConnecting {
-			mine, theirs := strings.ToUpper(s.myCall()), strings.ToUpper(f.Src)
+			// Folded as every callsign comparison is, in ASCII alone (see
+			// callKey): a tiebreak the two ends compute differently is no
+			// tiebreak, and Unicode upper-casing put "SM0åA" before "SM0ÅB"
+			// where the octets of the folded forms put it after.
+			mine, theirs := callKey(s.myCall()), callKey(f.Src)
 			if mine < theirs {
 				s.log.Info("our calls crossed; ours wins the tiebreak",
 					"peer", f.Src, "ignoring", "their call")
