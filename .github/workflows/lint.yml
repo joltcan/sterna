@@ -2,7 +2,8 @@ name: Lint
 
 # Manual-only while the project is private, to conserve Actions minutes.
 # Run the checks locally; dispatch by hand when a second opinion is wanted.
-# Restore the push/pull_request triggers when the project goes public.
+# Restore the push/pull_request triggers when the project goes public;
+# docs/RELEASING.md has the exact block.
 on:
   workflow_dispatch:
 
@@ -39,5 +40,6 @@ jobs:
         with:
           # Pinned to a minor line rather than `latest` so a linter release
           # cannot turn a green branch red without a commit here. Bump
-          # deliberately; see CI.md.
+          # deliberately, in a commit of its own, after running the new version
+          # locally against .golangci.yml.
           version: v2.1
