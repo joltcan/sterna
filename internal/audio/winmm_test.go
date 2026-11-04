@@ -58,3 +58,23 @@ func TestPickDeviceNoDevices(t *testing.T) {
 		t.Errorf("pickDevice(nil, \"\") = %d, %v, want waveMapper", id, err)
 	}
 }
+
+// winmm drops audio without saying so when the reader falls a whole ring
+// behind; the capture loop reports it by finding every buffer back from the
+// driver. One buffer still queued means the driver had somewhere to record.
+func TestRingRanDry(t *testing.T) {
+	ring := func(done ...bool) func(int) bool { return func(i int) bool { return done[i] } }
+	if !ringRanDry(3, ring(true, true, true)) {
+		t.Error("every buffer back from the driver must read as a dry ring")
+	}
+	for _, pending := range []int{0, 1, 2} {
+		done := []bool{true, true, true}
+		done[pending] = false
+		if ringRanDry(3, ring(done...)) {
+			t.Errorf("buffer %d still with the driver, yet the ring read as dry", pending)
+		}
+	}
+	if ringRanDry(0, ring()) {
+		t.Error("an empty ring has no buffers to run out of")
+	}
+}

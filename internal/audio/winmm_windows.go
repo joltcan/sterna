@@ -65,7 +65,8 @@ const (
 	// waveInBuffers is how many capture buffers circulate. Each holds
 	// ChunkSamples (100 ms by default), so this is 800 ms of slack before
 	// audio is lost to a stalled reader — far more than the frame channel
-	// needs, and still under a tenth of a megabyte.
+	// needs, and still under a tenth of a megabyte. Running out of it is
+	// logged: see ringRanDry.
 	waveInBuffers = 8
 )
 
@@ -270,6 +271,9 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		// whenever completions batch across the ring's wrap point — a splice
 		// in the middle of a frame, and a corrupted frame is a lost frame.
 		next := 0
+		overruns := 0
+		isDone := func(i int) bool { return hdrs[i].flags&whdrDone != 0 }
+		slack := time.Duration(waveInBuffers*d.cfg.ChunkSamples) * time.Second / SampleRate
 		for {
 			if ctx.Err() != nil {
 				return
@@ -278,6 +282,18 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 			// completions themselves arrive via the event.
 			syscall.WaitForSingleObject(event, 200)
 			for hdrs[next].flags&whdrDone != 0 {
+				// Checked before this buffer goes back: once it has, the ring
+				// no longer shows that the driver was left with nothing to
+				// record into. The other backends report their overruns, and
+				// an unreported one is a frame that silently never arrived.
+				if ringRanDry(waveInBuffers, isDone) {
+					overruns++
+					d.cfg.Logger.Warn("audio: the sound card dropped samples — expect a corrupted or missing frame",
+						"stream", "capture",
+						"overruns_this_run", overruns,
+						"slack", slack.Round(time.Millisecond),
+						"meaning", "this machine did not keep up with the audio; check load, or run 'sterna bench'")
+				}
 				n := int(hdrs[next].bytesRecorded)
 				// bytesToSamples copies, so the buffer can go straight back
 				// to the driver before the chunk is consumed.

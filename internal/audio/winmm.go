@@ -46,3 +46,23 @@ func deviceList(names []string) string {
 	}
 	return "have " + strings.Join(parts, ", ")
 }
+
+// ringRanDry reports whether the driver has handed back every buffer in the
+// capture ring. winmm records only into buffers it has been given, so a ring
+// with none left in the driver's hands is one where arriving audio had
+// nowhere to go: the reader fell behind by the whole ring and samples were
+// dropped. winmm never says so itself, which is why the capture loop asks.
+//
+// done reports whether buffer i is back from the driver. Kept free of build
+// tags, like pickDevice, so it is tested on every platform.
+func ringRanDry(n int, done func(i int) bool) bool {
+	if n == 0 {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if !done(i) {
+			return false
+		}
+	}
+	return true
+}
