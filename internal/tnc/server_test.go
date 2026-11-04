@@ -258,6 +258,52 @@ func startWithPath(t *testing.T, sess Session, monitor bool, bandwidth string, p
 
 func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth string, ps PathSource, mycall string) int {
 	t.Helper()
+	return startServer(t, sess, func(cfg *Config) {
+		cfg.Monitor = monitor
+		cfg.Bandwidth = bandwidth
+		cfg.MyCall = mycall
+	}, func(srv *Server) {
+		if ps != nil {
+			srv.SetPathSource(ps)
+		}
+	})
+}
+
+// startServer starts a server on a held port pair, with its configuration and
+// then the server itself adjusted by the two callbacks (either may be nil),
+// and returns the command port.
+func startServer(t *testing.T, sess Session, configure func(*Config), adjust func(*Server)) int {
+	t.Helper()
+	cmdLn, dataLn := holdPortPair(t)
+	port := cmdLn.Addr().(*net.TCPAddr).Port
+
+	cfg := DefaultConfig()
+	cfg.CommandPort, cfg.DataPort = port, port+1
+	if configure != nil {
+		configure(&cfg)
+	}
+	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if adjust != nil {
+		adjust(srv)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	// serve's error is reported, not discarded: swallowing it turned a
+	// one-word diagnosis into a timeout that named the wrong thing.
+	go func() {
+		if err := srv.serve(ctx, cmdLn, dataLn); err != nil && ctx.Err() == nil {
+			t.Errorf("tnc server stopped: %v", err)
+		}
+	}()
+
+	return port
+}
+
+// holdPortPair binds a free command port and the data port after it on
+// loopback, and returns both still bound.
+func holdPortPair(t *testing.T) (cmdLn, dataLn net.Listener) {
+	t.Helper()
 	// Find a free port PAIR and keep both bound: the server is handed the
 	// listeners themselves, so there is never a moment when the ports are
 	// free for anyone else.
@@ -278,7 +324,6 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 	// another copy's server, which this test then dialled and talked to,
 	// failing on its "EOF" or "connection reset" in milliseconds rather than
 	// on a timeout.
-	var cmdLn, dataLn net.Listener
 	for attempt := 0; ; attempt++ {
 		c, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -286,37 +331,13 @@ func startWithPathAndCall(t *testing.T, sess Session, monitor bool, bandwidth st
 		}
 		d, derr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", c.Addr().(*net.TCPAddr).Port+1))
 		if derr == nil {
-			cmdLn, dataLn = c, d
-			break
+			return c, d
 		}
 		c.Close()
 		if attempt == 20 {
 			t.Fatalf("no free port pair after %d attempts: %v", attempt, derr)
 		}
 	}
-	port := cmdLn.Addr().(*net.TCPAddr).Port
-
-	cfg := DefaultConfig()
-	cfg.CommandPort, cfg.DataPort = port, port+1
-	cfg.Monitor = monitor
-	cfg.Bandwidth = bandwidth
-	cfg.MyCall = mycall
-	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if ps != nil {
-		srv.SetPathSource(ps)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	// serve's error is reported, not discarded: swallowing it turned a
-	// one-word diagnosis into a timeout that named the wrong thing.
-	go func() {
-		if err := srv.serve(ctx, cmdLn, dataLn); err != nil && ctx.Err() == nil {
-			t.Errorf("tnc server stopped: %v", err)
-		}
-	}()
-
-	return port
 }
 
 // A test server's ports are held from the moment they are chosen: when start

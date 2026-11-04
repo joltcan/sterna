@@ -17,13 +17,16 @@ package tnc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/joltcan/sterna/internal/arq"
@@ -241,24 +244,86 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1}
 }
 
+// Listeners are the host interface's two ports, bound and not yet served.
+type Listeners struct {
+	cmd, data net.Listener
+}
+
+// Listen binds the command and data ports cfg names.
+//
+// cmd/sterna calls it before it opens the radio, and that order is the point.
+// The ports used to be bound by Run on a goroutine after the sound card and
+// the PTT device were open, so a second instance on the default port first
+// opened the serial port of the one already running (which drops RTS and DTR
+// on open), then logged an error and exited 0 with "modem running" as likely
+// as not its last line. A port somebody else holds is now the first thing the
+// operator hears about, and nothing has been touched.
+func Listen(cfg Config) (*Listeners, error) {
+	cfg = cfg.withDefaults()
+	cmd, err := listen(cfg.Bind, cfg.CommandPort, "command")
+	if err != nil {
+		return nil, err
+	}
+	data, err := listen(cfg.Bind, cfg.DataPort, "data")
+	if err != nil {
+		cmd.Close()
+		return nil, err
+	}
+	return &Listeners{cmd: cmd, data: data}, nil
+}
+
+// Close releases both ports. Serve closes them itself when it returns; this
+// is for a caller that bound them and then never got as far as serving.
+func (l *Listeners) Close() {
+	l.cmd.Close()
+	l.data.Close()
+}
+
+func listen(bind string, port int, which string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", hostPort(bind, port))
+	if err == nil {
+		return ln, nil
+	}
+	if addrInUse(err) {
+		// The commonest way to get here is a second copy of this program, or
+		// another modem already on the conventional port. Say so: the bare
+		// "address already in use" names the symptom and not the cause.
+		return nil, fmt.Errorf("tnc: %s port %d is already in use; is another sterna or "+
+			"another modem already serving it? -port picks another: %w", which, port, err)
+	}
+	return nil, fmt.Errorf("tnc: %s port: %w", which, err)
+}
+
+// addrInUse reports a bind refused because another socket holds the port.
+// Windows reports that as WSAEADDRINUSE, 10048, which the syscall package does
+// not map onto its EADDRINUSE.
+func addrInUse(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	return errno == syscall.EADDRINUSE || (runtime.GOOS == "windows" && errno == 10048)
+}
+
 // Run binds the configured ports and serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
-	cmdLn, err := net.Listen("tcp", hostPort(s.cfg.Bind, s.cfg.CommandPort))
+	l, err := Listen(s.cfg)
 	if err != nil {
-		return fmt.Errorf("tnc: command port: %w", err)
+		return err
 	}
-	dataLn, err := net.Listen("tcp", hostPort(s.cfg.Bind, s.cfg.DataPort))
-	if err != nil {
-		cmdLn.Close()
-		return fmt.Errorf("tnc: data port: %w", err)
-	}
-	return s.serve(ctx, cmdLn, dataLn)
+	return s.Serve(ctx, l)
+}
+
+// Serve serves on ports Listen bound, until ctx is cancelled, and closes them.
+func (s *Server) Serve(ctx context.Context, l *Listeners) error {
+	return s.serve(ctx, l.cmd, l.data)
 }
 
 // serve serves on listeners already bound, until ctx is cancelled, and closes
-// them. Split from Run for the tests, which have to hold their ports from the
-// moment they choose them: a port chosen, released and bound again is one any
-// other process can take in between. See startWithPathAndCall.
+// them. Serve is the public face of it; the tests call it directly because
+// they have to hold their ports from the moment they choose them: a port
+// chosen, released and bound again is one any other process can take in
+// between. See holdPortPair.
 func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 	defer cmdLn.Close()
 	defer dataLn.Close()

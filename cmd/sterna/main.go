@@ -580,6 +580,15 @@ func cmdRun(args []string) error {
 	if strings.TrimSpace(*mycall) == "" {
 		return fmt.Errorf("-mycall is required: the station must identify itself")
 	}
+	// The TNC ports are bound before the radio is opened, so a port another
+	// program holds stops the start here, with nothing touched: see tnc.Listen.
+	tcfg := tnc.DefaultConfig()
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
+	ports, err := tnc.Listen(tcfg)
+	if err != nil {
+		return err
+	}
+	defer ports.Close()
 
 	logger := rf.logger()
 	ctx, cancel := signalContext()
@@ -643,8 +652,6 @@ func cmdRun(args []string) error {
 	sess.SetLogger(logger)
 	sess.SetListen(*listen)
 
-	tcfg := tnc.DefaultConfig()
-	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
 	// Clients parse this reply positionally: a mode token is expected before
 	// the version number. It still names this software honestly — nothing here
 	// claims to be another mode.
@@ -665,9 +672,14 @@ func cmdRun(args []string) error {
 	// than taking a round trip through the session.
 	server.SetPathSource(r)
 
+	// A host interface that stops ends the run with its error, so a
+	// supervisor sees a failure and restarts the station rather than a clean
+	// exit from a modem nobody can reach.
+	hostErr := make(chan error, 1)
 	go func() {
-		if err := server.Run(ctx); err != nil {
+		if err := server.Serve(ctx, ports); err != nil {
 			logger.Error("host interface stopped", "err", err)
+			hostErr <- err
 			cancel()
 		}
 	}()
@@ -699,6 +711,13 @@ func cmdRun(args []string) error {
 	go reportPath(ctx, logger, r, nil)
 	err = sess.Run(ctx)
 	printPathChart(r, nil) // once more on the way out, per the design
+	select {
+	case herr := <-hostErr:
+		if err == nil {
+			err = herr
+		}
+	default:
+	}
 	return err
 }
 
