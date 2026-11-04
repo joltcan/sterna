@@ -25,9 +25,15 @@ anyone, and so that no single program is a single point of failure for the
 traffic that depends on it.
 
 It talks to the clients people already use. The host interface is the same
-TNC-over-TCP dialect existing soundcard modems speak, so Winlink Express, Pat,
-BPQ32 and VarAC drive it unchanged. That is a compatibility interface, not a
-disguise: this modem never claims to be another mode.
+TNC-over-TCP dialect existing soundcard modems speak. Pat has driven it
+unmodified, end to end over the air; Winlink Express, BPQ32 and VarAC speak
+the same dialect and have not been tried against it yet — reports are
+welcome. That is a compatibility interface, not a disguise: this modem never
+claims to be another mode.
+
+**On the air, sterna talks only to other sterna stations.** It cannot connect
+to a VARA FM station, or to a Winlink gateway running VARA FM. Both ends must
+run sterna, on the same profile.
 
 ## Try it without a radio
 
