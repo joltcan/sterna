@@ -32,19 +32,34 @@ jobs:
       - run: go test -race -count=1 ./...
 
   build:
-    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm }}
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
     needs: verify
-    runs-on: ubuntu-latest
+    # The two darwin targets are built on a Mac, natively, with cgo. Their audio
+    # backend is CoreAudio, which is C: sox cannot address a card whose input
+    # and output share a name (an AIOC registers exactly that), so a cgo-less
+    # macOS binary would fall back to sox and could not hear the commonest
+    # interface at all. cgo cannot be cross-compiled to darwin without Apple's
+    # SDK, hence the macOS runner. Every other target is pure Go and
+    # cross-builds on Linux, where it must stay: a static binary is what makes
+    # deploying to a Raspberry Pi one file copy.
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
       matrix:
         include:
-          - { goos: linux, goarch: amd64 }
-          - { goos: linux, goarch: arm64 }
-          - { goos: linux, goarch: arm, goarm: '7' }
-          - { goos: windows, goarch: amd64 }
-          - { goos: darwin, goarch: arm64 }
-          - { goos: darwin, goarch: amd64 }
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest, cgo: '0' }
+          - { goos: linux, goarch: arm64, runner: ubuntu-latest, cgo: '0' }
+          - { goos: linux, goarch: arm, goarm: '7', runner: ubuntu-latest, cgo: '0' }
+          - { goos: windows, goarch: amd64, runner: ubuntu-latest, cgo: '0' }
+          # macos-latest is Apple silicon; one such runner builds both darwin
+          # architectures, because clang targets either.
+          - { goos: darwin, goarch: arm64, runner: macos-latest, cgo: '1' }
+          - { goos: darwin, goarch: amd64, runner: macos-latest, cgo: '1' }
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      GOARM: ${{ matrix.goarm }}
+      CGO_ENABLED: ${{ matrix.cgo }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -55,11 +70,6 @@ jobs:
           check-latest: true
 
       - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          GOARM: ${{ matrix.goarm }}
-          CGO_ENABLED: '0'
         run: |
           # armv7, not arm7: one character should not be all that separates a
           # 32-bit download from a 64-bit one, because a 64-bit ARM machine
@@ -68,9 +78,21 @@ jobs:
           bin=sterna
           [ "$GOOS" = windows ] && bin=sterna.exe
           mkdir -p "build/$name"
-          go build -trimpath \
-            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
-            -o "build/$name/$bin" ./cmd/sterna
+          ldflags="-s -w -X main.version=${GITHUB_REF_NAME}"
+          if [ "$GOOS" = darwin ]; then
+            # Give the binary a bundle identifier and a microphone usage string
+            # (see packaging/darwin/Info.plist). -sectcreate reaches only the
+            # external linker, which darwin+cgo always uses.
+            ldflags="$ldflags -extldflags -Wl,-sectcreate,__TEXT,__info_plist,$PWD/packaging/darwin/Info.plist"
+            # Without a floor the binary is stamped with the runner's own macOS
+            # version and refuses to start on anything older. 12 is the oldest
+            # macOS the Go toolchain itself supports. The Makefile's dist target
+            # uses the same flags, so a local build and a released one differ
+            # only in where they were produced.
+            export CGO_CFLAGS="-O2 -g -mmacosx-version-min=12.0"
+            export CGO_LDFLAGS="-mmacosx-version-min=12.0"
+          fi
+          go build -trimpath -ldflags "$ldflags" -o "build/$name/$bin" ./cmd/sterna
           # Ship the things an operator needs alongside the binary: what it is,
           # how it is licensed, how to wire an interface, and the udev rule
           # without which HID PTT fails with a bare permission error.
@@ -84,6 +106,33 @@ jobs:
             tar -C build -czf "dist/$name.tar.gz" "$name"
           fi
           ls -l dist/
+
+      # A binary that built is not a binary that works. The one that matters
+      # here is the macOS one: if the cgo build quietly turned into a cgo-less
+      # one it would still link, still start, and fall back to sox on a Mac
+      # where that cannot hear an AIOC.
+      - name: Check the binary
+        run: |
+          bin="build/sterna-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}${GOARM:+v$GOARM}/sterna"
+          [ "$GOOS" = windows ] && bin="$bin.exe"
+          file "$bin"
+          if [ "$GOOS" = darwin ]; then
+            libs=$(otool -L "$bin")
+            echo "$libs"
+            if ! grep -q 'CoreAudio.framework' <<<"$libs"; then
+              echo "::error::the macOS binary does not link CoreAudio, so it was built without cgo"
+              exit 1
+            fi
+            sections=$(otool -l "$bin")
+            if ! grep -q '__info_plist' <<<"$sections"; then
+              echo "::error::the macOS binary carries no Info.plist"
+              exit 1
+            fi
+          fi
+          # Run it where this runner can: the native target only.
+          if [ "$GOOS/$GOARCH" = "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" ]; then
+            "$bin" version
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -121,6 +170,7 @@ jobs:
 
                 sha256sum -c SHA256SUMS --ignore-missing
 
-            The binaries are static and dependency-free. On Linux, HID PTT needs
+            The Linux and Windows binaries are static and dependency-free; the
+            macOS ones link only Apple's own frameworks. On Linux, HID PTT needs
             the udev rule in `contrib/udev/`; serial PTT needs membership of the
             `dialout` group. `sterna version` prints what you are running.

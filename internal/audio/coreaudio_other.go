@@ -5,8 +5,10 @@ package audio
 import "fmt"
 
 // coreAudioAvailable tells DefaultBackend whether the native macOS path
-// compiled in. On a Mac this is false only for a CGO_ENABLED=0 build, which is
-// how the cross-built release binaries are produced — see the Makefile.
+// compiled in. On a Mac this is false only for a CGO_ENABLED=0 build: a
+// cross-build from another OS, or a source build with cgo switched off. The
+// macOS release binaries are built natively on a Mac with cgo (see
+// release.yml) and never take this path.
 const coreAudioAvailable = false
 
 func openCoreAudio(_ Config) (Device, error) {

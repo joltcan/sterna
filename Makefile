@@ -6,8 +6,10 @@
 # cgo, because sox cannot address a sound card whose input and output share a
 # name — an AIOC, for one. cgo cannot be cross-compiled to darwin without the
 # macOS SDK, so the darwin targets are built with cgo only when this machine is
-# already the right kind of Mac. Built anywhere else they still produce a
-# working binary; it falls back to sox and says so.
+# a Mac; there, either architecture builds, because clang targets both. Built
+# anywhere else they still produce a working binary, but it falls back to sox
+# and says so. That is why the release workflow builds them on a macOS runner
+# and not on Linux with the rest.
 #
 #   make            build for this machine into dist/
 #   make dist       cross-build every target into dist/, with checksums
@@ -20,10 +22,15 @@ DIST    := dist
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-# Which machine is doing the building, so `dist` can tell a native darwin build
-# from a cross-build and enable cgo for exactly the former.
-HOSTOS   := $(shell go env GOHOSTOS)
-HOSTARCH := $(shell go env GOHOSTARCH)
+# Which machine is doing the building, so `dist` can enable cgo for the darwin
+# targets when, and only when, this is a Mac.
+HOSTOS := $(shell go env GOHOSTOS)
+
+# The oldest macOS a cgo build is allowed to need. Without it the binary is
+# stamped with the build machine's own macOS version and refuses to start on
+# anything older. 12 is the oldest the Go toolchain itself supports, and the
+# release workflow passes the same flags.
+MACOS_MIN := 12.0
 
 # macOS: give the binary a bundle identifier and a microphone usage string.
 #
@@ -33,7 +40,7 @@ HOSTARCH := $(shell go env GOHOSTARCH)
 # -extldflags entirely and the build succeeds with no section, and
 # CGO_ENABLED=0 with -linkmode external fails outright. darwin+cgo already
 # links externally, so the flag is enough on its own — and it is applied to
-# exactly the native cgo darwin build, never to a cross-built one.
+# exactly the cgo darwin builds, never to a cross-built one.
 PLIST := $(CURDIR)/packaging/darwin/Info.plist
 ifeq ($(HOSTOS),darwin)
 PLISTFLAGS := -extldflags -Wl,-sectcreate,__TEXT,__info_plist,$(PLIST)
@@ -45,7 +52,8 @@ endif
 SIGN_ID ?= sterna-dev
 
 # goos/goarch/goarm, matching the release workflow so a local build and a
-# released one differ only in where they were produced.
+# released one differ only in where they were produced. (On a Mac that includes
+# the darwin pair; on any other machine those two come out sox-only, as above.)
 #
 # The ARM pair is named `arm64` and `armv7`, not `arm64` and `arm7`. One
 # character used to separate a 64-bit build from a 32-bit one, and a Raspberry
@@ -97,11 +105,12 @@ dist:
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=$${rest#*/}; \
 		out="$(DIST)/$(BIN)-$$os-$$arch$${arm:+v$$arm}"; \
 		[ "$$os" = windows ] && out="$$out.exe"; \
-		cgo=0; note=""; plist=""; \
-		if [ "$$os" = darwin ] && [ "$(HOSTOS)" = darwin ] && [ "$$arch" = "$(HOSTARCH)" ]; then \
-			cgo=1; note="  (native CoreAudio, com.mekk.sterna)"; plist='$(PLISTFLAGS)'; \
+		cgo=0; note=""; plist=""; cc="-O2 -g"; ld=""; \
+		if [ "$$os" = darwin ] && [ "$(HOSTOS)" = darwin ]; then \
+			cgo=1; note="  (CoreAudio, com.mekk.sterna)"; plist='$(PLISTFLAGS)'; \
+			cc="$$cc -mmacosx-version-min=$(MACOS_MIN)"; ld="-mmacosx-version-min=$(MACOS_MIN)"; \
 		fi; \
-		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=$$cgo \
+		GOOS=$$os GOARCH=$$arch GOARM=$$arm CGO_ENABLED=$$cgo CGO_CFLAGS="$$cc" CGO_LDFLAGS="$$ld" \
 			go build -trimpath -ldflags "$(LDFLAGS) $$plist" -o "$$out" $(PKG) || exit 1; \
 		echo "  $$out$$note"; \
 	done
