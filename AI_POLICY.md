@@ -83,8 +83,12 @@ Accordingly:
   aicodix's permissively licensed modem for receiver techniques. The RFC is
   kept with the project's working documents outside this repository; a copy
   as it stood on 2026-07-28 is in this repository's history
-  (`git show 43cf82a:docs/rfc.md`). The specification was written afterwards,
-  from the implementation, and reconciled with it.
+  (`git show 43cf82a:docs/rfc.md`). The research behind the design also
+  included a source-level review of Mercury v2, which is GPL-3.0 (the RFC's
+  closing note records the review), and the host interface follows Mercury's
+  wording for two replies, `SN` and `BITRATE` (see the comments in
+  internal/tnc/server.go). The specification was written afterwards, from the
+  implementation, and reconciled with it.
 - Any report of resemblance to existing licensed code will be investigated and,
   if substantiated, the affected code will be removed and rewritten.
 
