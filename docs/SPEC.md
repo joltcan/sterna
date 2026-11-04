@@ -1985,15 +1985,24 @@ The reference chain, in order, with the reason each stage exists:
 
 1. **Burst gating with a tracked noise floor.** Audio is scanned in
    256-sample blocks; a block is "signal" when its mean-square power exceeds
-   the tracked floor by 13 dB (×20). The floor is a property of the
-   *channel*, learned only from below-threshold blocks, falling fast
-   (capped at ×4 per scan) and rising slowly (2 % per scan), where a scan
-   with less than 100 ms of new audio behind it moves the floor in
-   proportion — so a burst still arriving in 256-sample periods, scanned on
-   every period, moves it per 100 ms of audio rather than per scan, as
-   §20.9.1 requires — never learning from blocks below (half an LSB)² —
-   which are dropouts, not channel — and deliberately surviving the
-   receiver's own Reset. Gaps up to one symbol inside a burst are bridged,
+   the tracked floor by 13 dB (×20), or when it sits 6 dB (×4) or more
+   *below* the floor the channel idled at while staying above the capture
+   chain's own silence (−76 dBFS) — the quieting gate, below. The floor is
+   a property of the *channel*, learned only from below-threshold blocks,
+   falling fast (capped at ×4 per scan) and rising slowly (2 % per scan),
+   where a scan with less than 100 ms of new audio behind it moves the
+   floor in proportion — so a burst still arriving in 256-sample periods,
+   scanned on every period, moves it per 100 ms of audio rather than per
+   scan, as §20.9.1 requires — never learning from blocks below (half an
+   LSB)² —
+   which are dropouts, not channel — and surviving the receiver's own
+   Reset, except that the first look after a Reset may fall straight to
+   what it observes, however far. Reset is where the record breaks: the
+   capture loop drops what arrived while the station was keyed, which on a
+   radio is its receive mute, and on the air (2026-09-26) a floor still
+   walking down from open-squelch hiss held its threshold 13 dB over a reply
+   that arrived FM-quieted 0.68 s after the receiver resumed. Only the fall
+   is freed, and only once. Gaps up to one symbol inside a burst are bridged,
    and so is a quiet run that short still open at the end of the audio
    received so far: until more arrives it cannot be told from a dip, and a
    burst ended on one is ended by where the buffer happens to end, which
@@ -2020,6 +2029,22 @@ The reference chain, in order, with the reason each stage exists:
    opening onto hiss became an eternal pending burst, and a burst ended on
    its newest block lost frames in 256-sample periods that 100 ms chunks
    delivered.
+
+   **The quieting gate.** With the radio's squelch open an idle receiver
+   learns its floor from hiss, and an FM carrier arriving does not add to
+   the hiss: it quiets it. On the air (2026-09-28) hiss at −30 dBFS was
+   quieted to −61 dBFS by the caller's carrier, with its ID and CONNECT at
+   −52, some twenty decibels under the floor; a gate that knew only
+   "louder" missed both, live and in the decode of the whole recording, and
+   the floor's capped fall reached the carrier only after the keyup had
+   ended. So the gate is symmetric. Once a departure below the idle floor
+   has lasted a shortest frame's worth of blocks, everything above the
+   chain's silence is signal until no departure is left in the window,
+   because the modulation over a quieted carrier can sit anywhere from the
+   carrier up to the hiss. The idle floor a departure is measured from is
+   held while a departure, or the chain's own silence, is in the window;
+   the floor itself learns as before. A floor learned from a closed squelch
+   sits below the silence line, so there the gate is the plain threshold.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
@@ -2078,6 +2103,29 @@ The reference chain, in order, with the reason each stage exists:
     measured: 96 % of received power below 100 Hz). Profiles starting lower
     get none — a corner tight enough to help would smear their own bottom
     carriers, whose group delay must stay inside the 20-sample prefix.
+11. **Hum retry.** A frame whose header decoded and whose payload did not
+    is demodulated again with mains hum taken out. The receiver rebuilds
+    what was sent from what decoded — the preamble and pilots outright,
+    passing blocks exactly, failed blocks as the Viterbi decoder's best
+    guess — through the modulator's own interleaver and clip-and-refilter,
+    fits a comb of 50 or 60 Hz harmonics to what the rebuild leaves of the
+    audio, subtracts it and demodulates again: only when the comb scores
+    8 dB or more (frames killed by white noise alone scored −0.4 to
+    5.8 dB), and for at most three passes, a further pass only when the one
+    before it turned another failed block into a passing one. A retried
+    frame is delivered only on its block CRCs, and only if its header and
+    every block that passed the first look read the same. Hum under the far
+    carrier cost QAM64-3/4 five of twelve data frames on the air
+    (2026-10-07); over the stations' recordings at the `anyradio` profile
+    the retry took undecodable frames from 26 to 7.
+
+A frame whose payload fails may be looked at more than once. A streaming
+scan that finds no frame starts its next look eight symbols short of where
+it stopped, for a preamble straddling the boundary, so once more audio
+arrives it reaches again a frame short enough to lie in that overlap; a
+settled pass often tries the frame once more when its region ends; and the
+hum retry adds up to three passes. Delivery is decided by the CRCs at every
+look, and §20.9.3 counts what the extra looks cost.
 
 None of the constants in this subsection are interoperation requirements;
 all of them are answers to failures an independent implementation will
@@ -2110,10 +2158,15 @@ classes.
 For an implementer sizing the risk: at the block error rate a rate
 controller parks on (about 1 %), that is on the order of **one undetected
 block per 1.9 GB delivered**; at a 10 % block error rate, per ~170 MB; at
-the deep operating point of a marginal path, per ~35 MB. No layer below
-the application currently catches it — this waveform transmits no
-whole-PDU CRC (§20.8.9), the frame layer carries no checksum (§10.14),
-and the link layer has no transfer digest.
+the deep operating point of a marginal path, per ~35 MB. These figures count
+one decode per block. Each further look at a block that does not decode
+correctly — a scan re-reading a failed frame, a pass of the hum retry
+(§20.9.2) — is another trial against its CRC, so a receiver that looks at a
+failed block k times owes up to k times the residual, and the delivered
+volumes above shrink in proportion. No layer below the application
+currently catches it — this waveform transmits no whole-PDU CRC (§20.8.9),
+the frame layer carries no checksum (§10.14), and the link layer has no
+transfer digest.
 
 The prime directive is therefore stated exactly: **a bad decode is silent,
 never wrong, down to a documented residual of 2⁻¹⁶ per wrong block
