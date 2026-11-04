@@ -265,10 +265,11 @@ none is done by a session.
   `CONTRIBUTING.md`'s account of what CI checks.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by`. It checks every non-merge commit, as the
-  hook does, so a Dependabot pull request fails it until the change is
-  re-committed with `-s`. Either accept that, exempt Dependabot, or use the DCO
-  GitHub App in its place. Then mark the `CI`, `Lint` and DCO checks as required
-  for `main` in the branch protection rules.
+  hook does. Dependabot signs off its own commits (`Signed-off-by:
+  dependabot[bot] <support@github.com>`, as on commit `a1351ba`), so its pull
+  requests pass. The DCO GitHub App is the alternative if the sign-off should
+  also be matched to the commit author. Then mark the `CI`, `Lint` and DCO
+  checks as required for `main` in the branch protection rules.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

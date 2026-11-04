@@ -148,7 +148,13 @@ jobs:
           fi
           echo "checking $range"
           bad=0
-          for c in $(git rev-list --no-merges "$range"); do
+          # Taken in an assignment, which bash -e checks, and not inside the
+          # for's word list, which it does not: a range that does not resolve
+          # (a base that a force-push made unreachable, a missing origin/main)
+          # must fail the job here, not pass it on an empty list. Do not copy
+          # the hook's `2>/dev/null` pattern into this step.
+          commits=$(git rev-list --no-merges "$range")
+          for c in $commits; do
             if ! git show -s --format='%(trailers:key=Signed-off-by)' "$c" | grep -q .; then
               echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by trailer"
               bad=1
