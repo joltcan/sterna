@@ -1,20 +1,32 @@
 # The sterna radio protocol, version 1
 
+**Status:** draft. Protocol version 1 (`wire.Version`). This revision
+describes the sterna reference implementation at the release — or the
+commit — whose source tree carries it.
+
 ## 1 Status of this document
 
-This document is a **draft**. It has not yet been published for general
-review, and its text may be reorganised freely. The protocol it describes,
-however, is not equally fluid: the **wire format is frozen** — the frame
-layer of chapter 10 and the frozen invariants of §20.2 change only by
-decision of the maintainer, never by editorial revision of this document.
+This document is a **draft**. It ships in the reference implementation's
+source tree but has not yet been published for general review as a
+specification in its own right, and its text may be reorganised freely.
+The protocol it describes, however, is not equally fluid: the **wire
+format is frozen** — the frame layer of chapter 10 and the frozen
+invariants of §20.2 change only by decision of the maintainer, never by
+editorial revision of this document.
 
-**The code is normative.** This document describes the sterna reference
-implementation (the Go source tree `sterna`); where the two disagree, the
-implementation is correct and this document has a bug. Report such
-disagreements as specification bugs. Where the reference implementation
-itself is ambiguous, this document does not guess: every such point is
-flagged where it occurs and collected in Appendix B, "Open questions for
-the maintainer".
+**While this document is a draft, the reference implementation is
+normative.** This document describes the sterna reference implementation
+(the Go source tree `sterna`) at the revision named under the title; where
+the two disagree, the implementation is correct and this document has a
+bug. Report such disagreements as specification bugs. Where the reference
+implementation itself is ambiguous, this document does not guess: every
+such point is flagged where it occurs and collected in Appendix B, "Open
+questions for the maintainer".
+
+When the specification is published for review it becomes the normative
+artifact, and the reference implementation one implementation of it. From
+then on, where the code and the published text disagree, the code has the
+bug, and this section will say so.
 
 The document is written so that an independent implementer, with no access
 to the reference source, can build a station that interoperates with a
@@ -113,7 +125,7 @@ order; the value carried in Ack fields (§30.5.4).
 (chapter 50); Winlink Express, Pat, BPQ32 and VarAC are hosts.
 
 **reference implementation** — the Go source tree `sterna`. Normative
-over this document (§1).
+over this document while it is a draft (§1).
 
 ## 5 Architecture
 
@@ -279,9 +291,9 @@ written so that an implementer with no access to the reference code can build
 a station that interoperates on the air.
 
 The reference implementation is the Go package `wire/` in the sterna source
-tree; its test suite is the conformance suite for this chapter. Where this
-document and that implementation disagree, the implementation is correct and
-this document has a bug.
+tree; its test suite is the conformance suite for this chapter. While this
+document is a draft (§1), where it and that implementation disagree, the
+implementation is correct and this document has a bug.
 
 All multi-octet integers in this chapter are unsigned and big-endian
 (network order). The frame layer is octet-oriented; the order in which bits
@@ -3740,8 +3752,9 @@ Housekeeping:
 
 Every place where the reference implementation was ambiguous,
 self-contradictory, or looser than its own comments claim. In each case
-this specification records what the code *does* (the code is normative,
-§1) and flags the question rather than guessing. Independent implementers
+this specification records what the code *does* (while this document is a
+draft the code is normative, §1) and flags the question rather than
+guessing. Independent implementers
 should handle these points defensively; future revisions should close
 them. Items are also flagged inline at the cited sections.
 
