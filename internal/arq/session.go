@@ -2416,9 +2416,10 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.notePeerAck(f.Ack)
 		heard := time.Now()
 		repeat := s.alreadyHeld(f.Seq)
-		deliver := s.accept(f)
-		for _, p := range deliver {
-			s.emit(Event{Kind: EventData, Peer: s.Peer(), Data: p})
+		for _, p := range s.accept(f) {
+			if !s.deliver(ctx, p) {
+				return // stopping: nothing to acknowledge to, and no host to give it to
+			}
 		}
 		// Before replying, not after: the point is that this acknowledgement
 		// goes out at the lower rung, since the previous one at the higher
@@ -2920,18 +2921,35 @@ func (s *Session) maybeIdentify(ctx context.Context) {
 	}
 }
 
+// emit reports an advisory event to the host. It may be dropped if the host is
+// slow: a stale status is worse than none. Received payload does not come
+// here; see deliver.
 func (s *Session) emit(e Event) {
-	// Status events may be dropped if the host is slow — they are advisory and
-	// a stale one is worse than none. Received payload may never be dropped: it
-	// has been decoded, integrity-checked and acknowledged to the far end, so
-	// discarding it here would lose data the sender believes was delivered.
-	if e.Kind == EventData {
-		s.events <- e
-		return
-	}
 	select {
 	case s.events <- e:
 	default:
+	}
+}
+
+// deliver hands received payload to the host, waiting for room however long
+// the host takes, and reports false only when ctx ends first.
+//
+// Payload may never be dropped while the station runs: it has been decoded and
+// integrity-checked, and the far end is about to be told it arrived, so
+// discarding it would lose data the sender believes was delivered. Shutdown is
+// the exception. A host that has stopped reading — a data client that went
+// quiet, or one whose reader has already returned on the same cancellation —
+// would otherwise hold the run loop on a full buffer forever: no
+// acknowledgements, no identification, no teardown, and a process that a stop
+// can only end with SIGKILL. At shutdown the payload is lost either way, and a
+// hung process loses it too.
+func (s *Session) deliver(ctx context.Context, p []byte) bool {
+	select {
+	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p}:
+		return true
+	case <-ctx.Done():
+		s.log.Info("stopping with received data the host never took", "bytes", len(p))
+		return false
 	}
 }
 
