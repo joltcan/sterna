@@ -1827,11 +1827,12 @@ drives reference receivers to lock hundreds of samples early.
 
 **Amplitude.** The reference implementation scales each burst so its peak is
 13000/32768 ≈ −8.0 dBFS; this figure exists to leave headroom in the test
-harness and is NOT normative. A transmitter MUST NOT clip in the digital
-path and SHOULD set its level to the radio's deviation limit by an audio
-calibration procedure (an operations matter this document does not yet
-specify; Appendix B, Q21). Receivers MUST NOT assume
-any particular absolute level (§20.9.1).
+harness and is NOT normative. A transmitter MUST NOT saturate its PCM
+output (clip at digital full scale) — the deliberate in-band
+clip-and-refilter of §20.8.6 is not saturation — and SHOULD set its level
+to the radio's deviation limit by an audio calibration procedure (an
+operations matter this document does not yet specify; Appendix B, Q21).
+Receivers MUST NOT assume any particular absolute level (§20.9.1).
 
 > **Why ramps at all, and why spent on cyclic material.** Keying an FM
 > transmitter with a step is a broadband click; but fading in the sync
