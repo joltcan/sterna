@@ -1434,13 +1434,14 @@ Pilot cell values are BPSK, ±1, and change per data symbol; see §20.8.5.
 > Refusing the range at configuration beats shipping it.
 >
 > **Why the header must fit.** The header symbol wraps its 76 coded bits
-> over `2 * nCar` cells, and on a profile too narrow for them the bits that
-> fall off the end are the last of the CRC. Such a profile modulates and
-> transmits correctly and is undecodable by every receiver, including one
-> running the same profile and its own loopback, with nothing reporting an
-> error. Measured on a clean simulated channel at 30 dB: 36 carriers decode
-> 5 of 5, 29 carriers 0 of 5. The tail bits may be lost because they are
-> known zeros; nothing before them may.
+> onto the `2 * nCar` bits its QPSK cells carry, and on a profile with
+> fewer than 64 of them what falls off the end, after the tail, is the last
+> of the CRC. Such a profile modulates and transmits correctly and is
+> undecodable by every receiver, including one running the same profile
+> and its own loopback, with nothing reporting an error. Measured on a
+> clean simulated channel at 30 dB: 36 carriers decode 5 of 5, 29 carriers
+> 0 of 5. The tail bits may be lost because they are known zeros; nothing
+> before them may.
 
 ### 20.4.3 No negotiation, by construction
 
