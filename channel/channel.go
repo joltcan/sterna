@@ -1042,6 +1042,24 @@ var (
 	// reporting false positives, which is worse than reporting nothing.
 	Hopeless = Config{SNRdB: -12, ClockPPM: 200, EVMFloorDB: 20, Seed: 5}
 
+	// NarrowFM is two ordinary handhelds on a 12.5 kHz channel: a microphone
+	// path at each end, and the tighter audio response narrow-channel FM
+	// brings with it.
+	//
+	// It is the configuration most of Region 1 will actually run, because
+	// 12.5 kHz channels are what the 2 m band plan is built on, and it is the
+	// harshest of these presets for a reason that only shows up when both ends
+	// are modelled: a carrier near 2.7 kHz meets the roll-off on transmit and
+	// again on receive. Single-ended simulation said carriers out to 3000 Hz
+	// were free here and an on-air trial disagreed.
+	NarrowFM = Config{
+		SNRdB: 22, ClockPPM: 150, EVMFloorDB: 26, FreqOffsetHz: 5,
+		ClipLevel:     0.9,
+		PassbandLowHz: 300, PassbandHighHz: 2800,
+		RxPassbandLowHz: 300, RxPassbandHighHz: 2800,
+		Seed: 7,
+	}
+
 	// HandheldMic is a strong FM signal arriving through a handheld's speaker
 	// and microphone jacks — an AIOC or a Digirig on an HT, which is what most
 	// operators will actually have.
@@ -1061,24 +1079,6 @@ var (
 	// measured over the air in August 2026: two handhelds, two AIOCs, BPSK-1/2,
 	// narrow decoded 0 frames of 4 and the mic profile decoded 4, with the
 	// bottom carriers arriving 10 dB *hotter* than mid-band.
-	// NarrowFM is two ordinary handhelds on a 12.5 kHz channel: a microphone
-	// path at each end, and the tighter audio response narrow-channel FM
-	// brings with it.
-	//
-	// It is the configuration most of Region 1 will actually run, because
-	// 12.5 kHz channels are what the 2 m band plan is built on, and it is the
-	// harshest of these presets for a reason that only shows up when both ends
-	// are modelled: a carrier near 2.7 kHz meets the roll-off on transmit and
-	// again on receive. Single-ended simulation said carriers out to 3000 Hz
-	// were free here and an on-air trial disagreed.
-	NarrowFM = Config{
-		SNRdB: 22, ClockPPM: 150, EVMFloorDB: 26, FreqOffsetHz: 5,
-		ClipLevel:     0.9,
-		PassbandLowHz: 300, PassbandHighHz: 2800,
-		RxPassbandLowHz: 300, RxPassbandHighHz: 2800,
-		Seed: 7,
-	}
-
 	HandheldMic = Config{
 		SNRdB: 25, ClockPPM: 150, EVMFloorDB: 28, FreqOffsetHz: 3,
 		ClipLevel: 0.95, PassbandLowHz: 300, PassbandHighHz: 3000, Seed: 6,

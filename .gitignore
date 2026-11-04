@@ -1,11 +1,9 @@
 /sterna
 /sterna.exe
 *.wav
-*.dat
 .DS_Store
 /dist/
 /debug/
-dist/
 
 # Timestamped eval runs. eval/baselines.json IS committed — it is the
 # ratchet — but each run's own output is an artefact, not a record.

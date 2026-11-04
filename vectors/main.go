@@ -6,7 +6,7 @@
 // Deterministic by construction: fixed inputs, no time, no randomness.
 // Run from the sterna module root:
 //
-//	go run ./vectors > docs/40-vectors.md   # then splice into docs/SPEC.md
+//	go run ./vectors   # then splice the output into docs/SPEC.md, section 40
 //
 // Every vector is self-checked before printing: each frame is decoded again
 // and re-encoded, and the bytes must match exactly; the decomposition table is
