@@ -242,16 +242,20 @@ func (r Reason) String() string {
 // correct response differs: a version mismatch deserves a reply naming the
 // versions we speak, an unknown critical type deserves a refusal, and an
 // unknown optional type deserves silence.
+//
+// There is no error for an unknown critical extension, deliberately. Whether
+// an extension is implemented is the receiving application's knowledge, not
+// this package's, so Decode preserves every extension and the caller asks
+// Frame.UnknownCriticalExtensions with its own set (SPEC §10.10.2).
 var (
-	ErrShort             = errors.New("wire: frame shorter than the header")
-	ErrLength            = errors.New("wire: length field disagrees with the frame")
-	ErrVersion           = errors.New("wire: unsupported protocol version")
-	ErrUnknownCritical   = errors.New("wire: unknown critical frame type")
-	ErrUnknownOptional   = errors.New("wire: unknown optional frame type")
-	ErrCriticalFlag      = errors.New("wire: unknown critical flag")
-	ErrMalformed         = errors.New("wire: malformed frame")
-	ErrCallsign          = errors.New("wire: invalid callsign")
-	ErrCriticalExtension = errors.New("wire: unknown critical extension")
+	ErrShort           = errors.New("wire: frame shorter than the header")
+	ErrLength          = errors.New("wire: length field disagrees with the frame")
+	ErrVersion         = errors.New("wire: unsupported protocol version")
+	ErrUnknownCritical = errors.New("wire: unknown critical frame type")
+	ErrUnknownOptional = errors.New("wire: unknown optional frame type")
+	ErrCriticalFlag    = errors.New("wire: unknown critical flag")
+	ErrMalformed       = errors.New("wire: malformed frame")
+	ErrCallsign        = errors.New("wire: invalid callsign")
 )
 
 // MaxCallsign is the largest station identifier the format can carry.
