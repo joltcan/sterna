@@ -57,7 +57,7 @@ var commands = []command{
 	{"tx", "transmit test frames (bring-up: pair with 'rx' at the other end)", cmdTX},
 	{"rx", "receive and print frames (bring-up: pair with 'tx')", cmdRX},
 	{"connect", "chat or send a file through a running modem, over the TNC interface", cmdConnect},
-	{"ptt-test", "key the transmitter briefly to verify PTT wiring", cmdPTTTest},
+	{"ptt-test", "key the transmitter briefly into a dummy load to verify PTT wiring", cmdPTTTest},
 	{"rig", "read frequency, mode and signal level from rigctld", cmdRig},
 	{"eval", "measure the modem against the simulated channel and ratchet against a baseline", cmdEval},
 	{"bench", "measure decode performance on this machine, no hardware needed", cmdBench},
@@ -130,6 +130,10 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// defaultMaxTransmit is -max-transmit's default, named because ptt-test holds
+// its carrier to the same bound.
+const defaultMaxTransmit = 60 * time.Second
 
 // radioFlags collects the hardware options every on-air subcommand needs.
 type radioFlags struct {
@@ -217,7 +221,7 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"200 ms steps up to 2 s. It remembers the delay for the next call "+
 			"until sterna restarts, and tries shorter again once replies have "+
 			"been heard for a while. The extra delay counts against -max-transmit")
-	fs.DurationVar(&r.maxTransmit, "max-transmit", 60*time.Second,
+	fs.DurationVar(&r.maxTransmit, "max-transmit", defaultMaxTransmit,
 		"longest single transmission; frame groups are trimmed to fit it. "+
 			"0 disables the software cap and trusts the radio's own time-out timer. "+
 			"Lower it on a handheld: an HT's PA is rated for conversation duty, "+
@@ -494,15 +498,29 @@ func (r *radioFlags) logger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 }
 
+// signalContext is cancelled by anything that asks the process to stop, so
+// that stopping always runs the orderly shutdown that unkeys. Go's default for
+// these signals is to exit on the spot, deferred calls and all skipped, and a
+// CM108 GPIO or a rigctld PTT stays exactly where it was last set once nothing
+// is left to release it.
+//
+// A lost ssh session is the case that matters, because a station run in the
+// foreground over ssh is what a newcomer does: it arrives as SIGHUP on a pty,
+// or, without one, as SIGPIPE on the next write to a stderr whose reader has
+// gone. SIGHUP is caught only when it is not already ignored, so `nohup
+// sterna run` still survives a logout as it always has — Notify would
+// otherwise un-ignore it. SIGPIPE is ignored rather than caught: the write
+// then fails with EPIPE, which the log handler already discards, and the
+// station carries on as it would under nohup. Catching it would be wrong:
+// once SIGPIPE is notified it arrives for every descriptor, not only stderr,
+// so a TNC client vanishing mid-write would stop the modem.
 func signalContext() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-ch
-		cancel()
-	}()
-	return ctx, cancel
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	signal.Ignore(syscall.SIGPIPE)
+	return signal.NotifyContext(context.Background(), sigs...)
 }
 
 func cmdRun(args []string) error {
@@ -1391,7 +1409,9 @@ func cmdRX(args []string) error {
 func cmdPTTTest(args []string) error {
 	fs := flag.NewFlagSet("ptt-test", flag.ExitOnError)
 	spec := fs.String("ptt", "", "PTT spec, e.g. serial:/dev/ttyACM0:rts or cm108:auto")
-	hold := fs.Duration("hold", 2*time.Second, "how long to keep the transmitter keyed")
+	hold := fs.Duration("hold", 2*time.Second,
+		"how long to keep the transmitter keyed, into a dummy load; at most "+defaultMaxTransmit.String()+
+			", the -max-transmit default")
 	cycles := fs.Int("cycles", 1, "repeat this many times; the way to reproduce an interface that wedges after a while")
 	gap := fs.Duration("gap", 2*time.Second, "idle time between cycles when -cycles is more than one")
 	if err := fs.Parse(args); err != nil {
@@ -1403,14 +1423,41 @@ func cmdPTTTest(args []string) error {
 	if *cycles < 1 {
 		return fmt.Errorf("-cycles must be at least 1")
 	}
+	// This tests wiring; it is not a way to hold a carrier. The bound is the
+	// one a transmission gets from `run` by default, so ptt-test cannot key
+	// for longer than the modem itself would.
+	if *hold <= 0 || *hold > defaultMaxTransmit {
+		return fmt.Errorf("-hold %s must be more than zero and at most %s: ptt-test checks the wiring, "+
+			"it is not for holding a carrier", *hold, defaultMaxTransmit)
+	}
+	// Signals are caught before the keyer is opened, so there is no moment at
+	// which the radio is keyed and an interrupt still kills the process
+	// outright. Every wait below ends on one, falls through to Unkey and
+	// returns, so the deferred Close runs too: a CM108 GPIO stays wherever it
+	// was last written, and once the process is gone nothing releases it.
+	ctx, stop := signalContext()
+	defer stop()
 	key, err := ptt.Open(*spec)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
+	wait := func(d time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(d):
+			return true
+		}
+	}
 
 	fmt.Printf("Using %s\n", key)
-	fmt.Println("Make sure the radio is on a dummy load or a clear simplex frequency.")
+	// Into a dummy load and nothing else. This keys a bare carrier: there is
+	// no audio device here to send an identification with, and no receiver
+	// to listen before keying, so on an antenna it is an unidentified
+	// emission keyed blind.
+	fmt.Println("Make sure the radio is on a dummy load: this keys a bare carrier, " +
+		"which carries no identification and does not listen before keying.")
 	if *cycles > 1 {
 		// Repeated cycling is the discriminator for an interface that hangs
 		// after working for a while. Run it with the radio off or on a dummy
@@ -1423,16 +1470,25 @@ func cmdPTTTest(args []string) error {
 
 	started := time.Now()
 	for i := 1; i <= *cycles; i++ {
+		if ctx.Err() != nil {
+			fmt.Printf("Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			return nil
+		}
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
 				i, *cycles, time.Since(started).Round(time.Second), err)
 		}
-		time.Sleep(*hold)
+		held := wait(*hold)
 		if err := key.Unkey(); err != nil {
 			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
 				"(CHECK YOUR RADIO — it may still be transmitting): %w",
 				i, *cycles, time.Since(started).Round(time.Second), err)
+		}
+		if !held {
+			fmt.Printf("Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
+				i, *cycles, time.Since(keyedAt).Round(time.Millisecond))
+			return nil
 		}
 		if *cycles > 1 {
 			// Printed every cycle rather than at the end, because the failure
@@ -1441,8 +1497,9 @@ func cmdPTTTest(args []string) error {
 			fmt.Printf("  cycle %d/%d ok  (keyed %s, %s into the run)\n",
 				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
 				time.Since(started).Round(time.Second))
-			if i < *cycles {
-				time.Sleep(*gap)
+			if i < *cycles && !wait(*gap) {
+				fmt.Printf("Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+				return nil
 			}
 		}
 	}
