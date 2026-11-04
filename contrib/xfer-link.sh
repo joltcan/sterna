@@ -30,8 +30,10 @@
 # RXCALL and TXCALL, the callsigns of <rx-host> and <tx-host>, are required:
 # each modem identifies as its own on the air, and the harness will not guess
 # one. They name a role, so swap them when you run the link the other way
-# round. They, and anything else that belongs to a bench, can live in an env
-# file; see contrib/bench.env.example.
+# round, and give them on the command line for each run rather than keeping
+# them in an env file, where they would stay put when the hosts are swapped.
+# Anything else that belongs to a bench can live in an env file; see
+# contrib/bench.env.example.
 set -uo pipefail
 
 # Station details belong to a bench, not to this script.

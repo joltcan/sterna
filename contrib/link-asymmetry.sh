@@ -38,6 +38,9 @@
 # Both stations transmit, each as its own callsign: A_CALL is <host-A>'s and
 # B_CALL is <host-B>'s, and both are required. They, and anything else that
 # belongs to a bench, can live in an env file; see contrib/bench.env.example.
+# The calls go by the position of the host on the command line, so with A_SSH
+# and B_SSH also set the hosts must come in that order: the opposite order is
+# refused, because each station would identify with the other's call.
 set -uo pipefail
 
 # Station details belong to a bench, not to this script.
@@ -65,6 +68,14 @@ A_CALL=${A_CALL:?set A_CALL to station A callsign: it is what goes on the air (s
 B_CALL=${B_CALL:?set B_CALL to station B callsign: it is what goes on the air (see contrib/bench.env.example)}
 check_call A_CALL "$A_CALL"
 check_call B_CALL "$B_CALL"
+# A_CALL and B_CALL are paired with A_SSH and B_SSH wherever those are set
+# (linkcheck.sh reads them that way), but here the hosts are arguments and the
+# calls follow their position. Swapping the arguments to run the link the other
+# way round would put each station on the air as the other, and nothing in the
+# run would show it but the line printed before keying.
+if [ "$A" = "${B_SSH:-}" ] || [ "$B" = "${A_SSH:-}" ]; then
+  die "the hosts are in the opposite order to A_SSH (${A_SSH:-unset}) and B_SSH (${B_SSH:-unset}), so each station would identify with the other's call; give A_SSH first, or change A_CALL and B_CALL to match"
+fi
 N=${3:-20}
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}

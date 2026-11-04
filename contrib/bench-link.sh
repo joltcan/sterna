@@ -25,8 +25,10 @@
 #
 # TXCALL, the transmitting station's callsign, is required: `sterna tx` puts it
 # on the air as a station identification, and the harness will not guess one.
-# It, and anything else that belongs to a bench, can live in an env file; see
-# contrib/bench.env.example.
+# It names the role of <tx-host>, so give it on the command line for each run
+# rather than keeping it in an env file, where it would stay put when the hosts
+# are swapped. Anything else that belongs to a bench can live in an env file;
+# see contrib/bench.env.example.
 set -uo pipefail
 
 # Station details belong to a bench, not to this script.
