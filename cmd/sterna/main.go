@@ -624,8 +624,15 @@ func cmdRun(args []string) error {
 	// itself looks perfectly healthy. A client that wants the other behaviour
 	// says LISTEN OFF, which is the dialect's own way of saying it, and the
 	// station still identifies and still obeys carrier sense either way.
-	listen := fs.Bool("listen", true, "answer incoming connections at startup; "+
-		"-listen=false stays quiet until a client sends LISTEN ON")
+	//
+	// Not listening is not silence, and the help must not say it is: every
+	// CONNECT addressed to this station is answered with a refusal, which is a
+	// keyup, so that the caller stops retrying. An operator choosing this to
+	// keep an unattended station off the air would otherwise find it keying.
+	listen := fs.Bool("listen", true, "answer incoming connections at startup. "+
+		"-listen=false refuses them until a client sends LISTEN ON, and the refusal "+
+		"is a short transmission, so that the caller stops retrying; only -monitor "+
+		"keeps the transmitter silent")
 	// A window is only free if the far end can demodulate the whole group as
 	// fast as it arrives. A station with little decode headroom overruns its
 	// capture buffer partway through a long group and loses all of it, so this
@@ -780,7 +787,13 @@ func cmdRun(args []string) error {
 		return err
 	}
 	sess.SetLogger(logger)
-	sess.SetListen(*listen)
+	// A monitor-only station answers nothing, so it does not listen either.
+	// Listening, it announced every call addressed to it to the client as
+	// PENDING and withdrew it with CANCELPENDING once the interlock refused the
+	// answer, for calls the TNC tells that client it cannot take, and its
+	// startup line said listen=true.
+	answering := *listen && !rf.monitor
+	sess.SetListen(answering)
 
 	// Clients parse this reply positionally: a mode token is expected before
 	// the version number. It still names this software honestly — nothing here
@@ -826,9 +839,16 @@ func cmdRun(args []string) error {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
 
-	logger.Info("modem running", "mycall", call, "listen", *listen,
+	logger.Info("modem running", "mycall", call, "listen", answering,
 		"answer_probes", *answerProbes, "digipeat", *digipeat)
-	if *answerProbes {
+	// The warning is about what this station will transmit, and under the
+	// monitor interlock it transmits nothing; saying otherwise is a startup
+	// log claiming a capability the interlock has removed.
+	switch {
+	case rf.monitor && (*answerProbes || *digipeat):
+		logger.Info("monitor only: -answer-probes and -digipeat have no effect here, " +
+			"because the monitor interlock refuses every answer and every relay")
+	case *answerProbes:
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
 			"station that names it, at most one answer per interval",
 			"budget", *probeBudget)
