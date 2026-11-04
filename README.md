@@ -6,10 +6,10 @@ An open, permissively licensed soundcard modem for amateur radio data over FM.
 > ([docs/SPEC.md](docs/SPEC.md) chapter 20) on the `anyradio` profile, with an
 > adaptive mode ladder from BPSK-1/2 to QAM256-3/4 that is capped at QAM16-3/4
 > unless you raise it. `fsk1200` stays in the tree as a slow bring-up and
-> diagnostic waveform. The wire format is frozen; the rest of
-> the protocol is not, and the Go API is not stable. It has carried Winlink
-> messages between two stations over the air, and nothing here has been on the
-> air at scale yet.
+> diagnostic waveform. The wire format is frozen; the rest of the protocol is
+> not, and the Go API is not stable. It has carried Winlink messages between
+> two stations over the air, and nothing here has been on the air at scale
+> yet.
 > The name is a working title.
 
 ## Why
@@ -52,10 +52,10 @@ From a download to a first contact. Each step has more detail further down.
    Release binaries stamp their version, so this is also how to confirm that a
    build which arrived on a USB stick is the one you meant. It names the
    architecture too, because a 64-bit Pi runs the 32-bit build without
-   complaint, only a third slower. To build from
-   source instead you need Go 1.23 or later: `go build ./cmd/sterna`. (On
-   macOS the native CoreAudio backend needs cgo, and so a C compiler; a build
-   without cgo falls back to `sox`.)
+   complaint, only a third slower. To build from source instead you need Go
+   1.23 or later: `go build ./cmd/sterna`. (On macOS the native CoreAudio
+   backend needs cgo, and so a C compiler; a build without cgo falls back to
+   `sox`.)
 
 2. **Find the interface.** `sterna devices` lists the names `-in` and `-out`
    accept.
@@ -212,7 +212,7 @@ interface on its speaker and microphone jacks.
 | Flag | Default | Why |
 |---|---|---|
 | `-waveform` | `ofdm` | The real waveform. `fsk1200` is a bring-up tool at roughly a tenth the throughput, and defaulting to it meant everyone who did not read the flags got the slow one. |
-| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: a data port has no squelch, and on them a far station arriving no louder than the hiss reads as a clear channel, so this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
+| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: with the squelch open — and a data port has none to close — a far station arriving no louder than the hiss reads as a clear channel, and this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
 | `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Chosen by measurement: mean goodput 592 bit/s at the old `QPSK-1/2` ceiling against 1350 here. |
 | `-adapt` | on | Walks the mode ladder on retry statistics. |
 | `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. |
@@ -313,7 +313,7 @@ which gives the HID device to the `audio` group; serial PTT needs the
 `dialout` group (`uucp` on Arch). Join both and log in again:
 
 ```bash
-sudo usermod -aG audio,dialout $USER
+sudo usermod -aG audio,dialout $USER     # audio,uucp on Arch
 ```
 
 Check your wiring before going on the air, into a dummy load:
@@ -367,10 +367,10 @@ about −13 to −26 dBFS. Anywhere inside the 62 dB window, stop adjusting and 
 on air.
 
 **Check the crest column before you trust the level** — it is one of the
-columns `sterna levels -detail` adds. It is the peak-to-RMS
-ratio, and it says whether you are measuring the right thing at all: hiss is
-random, so its peak lands **10–13 dB** above its RMS, while a pure tone sits
-at **3.0 dB** and a DC offset at 0. A reading of −50 dBFS at 3 dB crest is
+columns `sterna levels -detail` adds. It is the peak-to-RMS ratio, and it says
+whether you are measuring the right thing at all: hiss is random, so its peak
+lands **10–13 dB** above its RMS, while a pure tone sits at **3.0 dB** and a
+DC offset at 0. A reading of −50 dBFS at 3 dB crest is
 not a well-set noise floor, it is a tone — usually a closed squelch, which
 mutes the very hiss you were trying to measure. It earns a column because the
 level alone looks exactly right, so there is nothing to notice; `sterna
