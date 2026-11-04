@@ -31,10 +31,15 @@ It sends five frames each way on the `fsk1200` bring-up waveform and reports
 whether they arrived, at what signal quality, and whether that is better or
 worse than the last run. The point is what it *excludes*: fsk1200 has no mode
 ladder, no rate control and no ARQ, so a failure there is the audio path, the
-PTT wiring or the radios, and cannot be the protocol. It restores both
-stations' services on the way out, and appends each run to
-`~/.sterna-linkcheck.tsv`, so "worse than yesterday" is a fact rather than an
-impression.
+PTT wiring or the radios, and cannot be the protocol. It restores any service
+it stopped on the way out, and appends each run to `~/.sterna-linkcheck.tsv`,
+so "worse than yesterday" is a fact rather than an impression.
+
+It keys both radios, so tell it about both stations first: their ssh hosts,
+their callsigns and their hardware go in `~/.config/sterna/bench.env`, which
+[`contrib/bench.env.example`](../contrib/bench.env.example) documents, and it
+refuses to start without them. Each station's test transmissions identify it
+with its own callsign, as every transmission must.
 
 Run it:
 
@@ -92,15 +97,16 @@ minutes.
 8. **Same profile and mode ceiling at both ends.** A profile is not negotiated:
    a receiver cannot decode a foreign profile at all, so a mismatch is a dead
    link rather than a slow one.
-9. **`-txdelay` long enough for the radio.** 500 ms is the default and clears a
-   Baofeng; a data-port radio keyed by CAT or a proper PTT line may be far
-   quicker. Worth finding the shortest value that still works, because it is
-   dead airtime on every transmission — see step 5 of the measurements. The
-   bench pair measured its cliffs at 100 ms one way and 150 ms the other and
-   now runs 200 ms, so the conservative 500 ms default has roughly 300 ms of
-   fat in it on handhelds keyed through a mic jack; a data port should do
-   better still. Note that what this test finds is radio turn-on **plus**
-   far-end squelch attack, not turn-on alone.
+9. **`-txdelay` long enough for both radios.** 500 ms is the default and clears
+   a Baofeng. It has to cover this radio's turn-on, the far end's squelch
+   attack, and the far radio's recovery from its own transmission — a
+   property of the *far* radio, and radios differ. A session lengthens the
+   delay on its own for a station whose replies keep going unheard, in 200 ms
+   steps up to 2 s, and tries shorter again once they are heard. A data-port
+   radio keyed by CAT or a proper PTT line may be quicker, and since the delay
+   is dead airtime on every transmission a shorter one is worth finding — but
+   only with a real transfer, as measurement 5 describes. Leave the default
+   until then.
 10. **Prove each direction carries *modulation*, not just carrier — and
     re-prove it whenever results change character.** Transmit from each end
     while watching the far end's level line: a healthy transmission arrives
@@ -148,9 +154,9 @@ minutes.
     path and have been removed.
 
     The cost is bounded and already paid for: squelch attack time hides
-    inside the transmit delay, which is why the measured cliffs (100 ms
-    one way, 150 ms the other on the bench pair) are radio turn-on **plus**
-    far-end squelch attack, and why 200 ms clears both.
+    inside the transmit delay, which is why the preamble-clipping cliff
+    a one-way sweep finds (100 ms one way, 150 ms the other on the bench
+    pair) is radio turn-on **plus** far-end squelch attack.
 
     A data port has no squelch to close — it taps the discriminator and
     idles on constant hiss — so the modem must work either way, and it
@@ -190,8 +196,8 @@ of wrong conclusions. This is the discipline that matters most.
 
 The core question. Same radios, same everything, only the cable moves.
 
-    sterna run -profile dataport      # data port
-    sterna run -profile anyradio      # microphone path
+    sterna run -mycall N0CALL -profile dataport      # data port
+    sterna run -mycall N0CALL -profile anyradio      # microphone path
 
 Expected from the bench: `dataport` about 39% faster than `anyradio`, because
 it uses 50 carriers against 36. **Expected is not measured** — the reason
@@ -218,7 +224,7 @@ needs about 6 kHz of flat audio response and emits roughly 20 kHz of RF, so it
 does not fit a 12.5 kHz channel plan — **check your band plan and your licence
 before transmitting it**, and prefer 70 cm where there is room.
 
-    sterna run -profile dataport-wide -mode QAM64-3/4
+    sterna run -mycall N0CALL -profile dataport-wide -mode QAM64-3/4
 
 Record: whether it decodes at all, the mode reached, and the goodput. The bench
 says 13.3 kbit/s at QAM64-3/4.
@@ -234,18 +240,38 @@ Record: goodput and settled mode at three or four levels of degradation, plus a
 
 ### 5. The shortest `-txdelay` that works
 
-Start at 500 ms and come down in 100 ms steps until frames stop decoding. Dead
-airtime on every key-up, so on a fast-keying radio this is free throughput.
+Dead airtime on every key-up, so on a fast-keying radio a shorter delay is free
+throughput — but only a real transfer can measure it. A one-way frame count
+cannot see a turnaround: its receiver never transmits, so it never has to
+recover from its own transmission, and that recovery is one of the two things
+the delay buys. A sweep of one-way frames once pointed firmly the wrong way;
+the comment on `radio.DefaultTXDelay` tells the story.
 
-Record: the value at which it breaks, per radio.
+1. **Prove both directions first**, with `contrib/link-asymmetry.sh`. A
+   comparison across a link that is weak one way measures the weak direction,
+   not the setting.
+2. **Find the preamble-clipping cliff** with `contrib/txdelay-sweep.sh`. It
+   counts one-way frames, so what it finds is the value below which nothing
+   decodes — not the value to run.
+3. **Choose the value** with `contrib/xfer-link.sh`, interleaved — 500 ms,
+   then the shorter value, then 500 ms again — and throw away and re-run any
+   arm whose receiver logged undecodable frames: that arm was decided by
+   activity on the channel, not by the setting.
+
+Record: the cliff per radio, and the transfer time and retries at each value
+tried.
 
 ### 6. Longer transmissions
 
-`-window` sets frames per key-up. More frames amortise the PTT delay and
-turnaround — measured at about +18% on a clean cable — at the cost of a longer
-retransmission when one is lost, and PTT held down longer.
+Two flags make a transmission longer. `-blocks` sets the size of each frame:
+long frames measured about +18% goodput on a clean cable, at the cost of a
+longer resend when one is lost on a bad channel — a lost 2.4 s frame is 2.4 s
+to send again. `-window` sets frames per key-up, which spreads the PTT delay
+and the turnaround over more data in the same way, but has no measured figure
+of its own yet. Either holds PTT down longer.
 
-Record: goodput at the default and at a larger window, three runs each.
+Record: goodput at the default and at a larger `-blocks`, then at a larger
+`-window`, three runs each.
 
 ## Open questions this night could settle
 
@@ -277,6 +303,6 @@ the recording was made.
 
 ---
 
-*Last updated 2026-08-14. Figures quoted as "the bench says" are simulated or
+*Last updated 2026-11-05. Figures quoted as "the bench says" are simulated or
 measured over a cable, not on the air; treat them as expectations to be
 falsified rather than results.*
