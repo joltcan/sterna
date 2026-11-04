@@ -745,8 +745,12 @@ func (w *Waveform) Modulate(payload []byte) ([]int16, error) {
 	return pcm, nil
 }
 
-func (w *Waveform) headerSymbol(length int) []complex128 {
-	mi, _, _ := modeByName(w.mode.Name)
+// headerCodeword is the header's 76 coded bits: the mode index and payload
+// length packed into 16 bits, the CRC-16 of those two octets, and the tail,
+// convolved at rate 1/2. Split out of headerSymbol so the specification's
+// known-answer vector for it (SPEC 20.10) can be checked on the bits
+// themselves rather than on the audio they become.
+func headerCodeword(mi, length int) []uint8 {
 	hdr := uint32(mi&0xF)<<12 | uint32(length&0xFFF)
 	hb := []byte{byte(hdr >> 8), byte(hdr)}
 	c := phy.CRC16(hb)
@@ -757,7 +761,12 @@ func (w *Waveform) headerSymbol(length int) []complex128 {
 	for i := 0; i < 16; i++ {
 		info[16+i] = uint8(c>>(15-uint(i))) & 1
 	}
-	coded := convEncode(info) // 76 bits
+	return convEncode(info)
+}
+
+func (w *Waveform) headerSymbol(length int) []complex128 {
+	mi, _, _ := modeByName(w.mode.Name)
+	coded := headerCodeword(mi, length) // 76 bits
 	// QPSK on every carrier of this profile, so the redundancy the header gets
 	// is a property of the width — 2*nCar cells for a 76-bit codeword:
 	//
