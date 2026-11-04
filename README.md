@@ -216,17 +216,23 @@ interface on its speaker and microphone jacks.
 | Flag | Default | Why |
 |---|---|---|
 | `-waveform` | `ofdm` | The real waveform. `fsk1200` is a bring-up tool at roughly a tenth the throughput, and defaulting to it meant everyone who did not read the flags got the slow one. |
-| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. |
+| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: a data port has no squelch, and on them a far station arriving no louder than the hiss reads as a clear channel, so this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
 | `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Chosen by measurement: mean goodput 592 bit/s at the old `QPSK-1/2` ceiling against 1350 here. |
 | `-adapt` | on | Walks the mode ladder on retry statistics. |
 | `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. |
-| `-txdelay` | `500ms` | Cheap handhelds are slow to key. Too little takes the front off every burst and *nothing* decodes — not even the header. Trim it if you know your radio. |
+| `-txdelay` | `500ms` | Cheap handhelds are slow to key, and the far radio needs time to come back to receive after its own transmission. Too little takes the front off every burst and *nothing* decodes — not even the header. A session lengthens it on its own for a station that keeps missing our replies. Shorten it only on the strength of a real transfer, never a count of one-way frames ([FIELD-TEST](docs/FIELD-TEST.md) measurement 5). |
 
 **Both ends must run the same profile.** It is not negotiated and cannot be: a
 receiver matched-filters a sync symbol built from its own carriers, so it
 cannot reach a foreign profile's header at all. A mismatch is a dead link
 rather than a slow one — though a station that hears one will now say so, and
 name the profile it heard.
+
+**Identification is not a setting.** The station identifies in clear text,
+with the `-mycall` callsign, before every call, when it answers one, before
+every general call, at the end of an orderly disconnect, and at least every
+nine minutes during a session — never more than ten. Nothing turns it off: a
+client's `CWID` and `CALLINT` are accepted and ignored.
 
 ### Measuring a change
 
@@ -336,6 +342,14 @@ Check your wiring before going on the air, into a dummy load:
 ./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
 ```
 
+**Set the radio's time-out timer** too: two minutes is plenty, and longer than
+sterna's longest transmission (`-max-transmit`, 60 s by default). sterna has a
+guard of its own that releases PTT a few seconds past that limit if the modem
+stops making progress, but the guard lives inside the process. If sterna
+crashes or is killed while it is transmitting, nothing of it is left to unkey
+the radio, and depending on the interface the transmitter can stay keyed. The
+radio's own timer is the backstop for that, and the only one.
+
 ### Setting the receive audio level
 
 Get this wrong and nothing else matters: no amount of transmit power recovers
@@ -373,6 +387,11 @@ not a well-set noise floor, it is a tone — usually a closed squelch, which
 mutes the very hiss you were trying to measure. It earns a column because the
 level alone looks exactly right, so there is nothing to notice; `sterna
 levels` refuses to call such a reading idle.
+
+**Then close the squelch** to operate, on a radio that has one. Carrier sense
+is far more certain on silence than on hiss: with the squelch open it has
+about 3 dB to tell a signal from noise, and closed about 50
+([FIELD-TEST](docs/FIELD-TEST.md) step 11).
 
 ### Signing the macOS build
 
