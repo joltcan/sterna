@@ -354,11 +354,17 @@ radio's own timer is the backstop for that, and the only one.
 
 Get this wrong and nothing else matters: no amount of transmit power recovers
 signal-to-noise that the receive gain has already thrown away. `sterna levels`
-is a meter that updates once a second, so you can turn a knob and watch it.
+is a meter that updates four times a second, so you can turn a knob and watch
+it.
 
 ```bash
-./sterna levels
+./sterna levels -in plughw:CARD=AllInOneCable,DEV=0
 ```
+
+Give it the same `-in` that `run` will use. Left off, `-in` means the
+interface that looks like a radio only on macOS; on Linux it is the first card
+that can do the job, and on Windows the system default, which with a radio
+attached is usually not the radio.
 
 Set it by **peak**, with the squelch open, and aim for about **−15 dBFS** —
 but do not work at it, because the usable range is enormous. Replaying a real
@@ -376,10 +382,12 @@ SNR. Nothing in the demodulator depends on absolute level either: the Schmidl
 channel's gain, and a constant scale factor cancels in the LLR weighting. The
 knob has exactly two ways to hurt you, and they are both at the ends.
 
-Every on-air recording that has decoded here, up to QAM16-3/4, peaked between
-−13 and −15 dBFS. If you are in that region, stop adjusting and go on air.
+On the air, links here have decoded cleanly at received peaks anywhere from
+about −13 to −26 dBFS. Anywhere inside the 62 dB window, stop adjusting and go
+on air.
 
-**Check the crest column before you trust the level.** It is the peak-to-RMS
+**Check the crest column before you trust the level** — it is one of the
+columns `sterna levels -detail` adds. It is the peak-to-RMS
 ratio, and it says whether you are measuring the right thing at all: hiss is
 random, so its peak lands **10–13 dB** above its RMS, while a pure tone sits
 at **3.0 dB** and a DC offset at 0. A reading of −50 dBFS at 3 dB crest is
