@@ -152,7 +152,7 @@ func TestDeviceSpecParsing(t *testing.T) {
 func TestUnknownDeviceOptionIsRejected(t *testing.T) {
 	// Real hardware is needed to resolve a device, but a malformed spec must
 	// be refused before any of that, with the mistake named.
-	_, _, _, err := resolveALSA("hw:CARD=Device,DEVICE=0", false, nil, nil)
+	_, _, _, err := resolveALSA("hw:CARD=Device,DEVICE=0", false, noPartner, nil, nil)
 	if err == nil {
 		t.Skip("no sound devices on this machine to fail against")
 	}
@@ -185,13 +185,13 @@ func TestUnnamedALSAPrefersTheOnlyRadioInterface(t *testing.T) {
 	for _, radio := range []soundCard{aiocCard, fobCard, digirigCard} {
 		cards := []soundCard{hdmiCard, codecCard, radio}
 		nodes := []pcmNode{{0, 3}, {0, 7}, {1, 0}, {radio.index, 0}}
-		n, recognised, err := pickUnnamedALSA(nodes, cards, true, nil)
+		n, how, err := pickUnnamedALSA(nodes, cards, true, noPartner, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", radio.id, err)
 		}
-		if n.card != radio.index || !recognised {
-			t.Errorf("%s: chose hw:%d,%d (recognised %v), want the radio interface hw:%d,0",
-				radio.id, n.card, n.dev, recognised, radio.index)
+		if n.card != radio.index || how != choseRadio {
+			t.Errorf("%s: chose hw:%d,%d (how %d), want the radio interface hw:%d,0",
+				radio.id, n.card, n.dev, how, radio.index)
 		}
 	}
 }
@@ -207,9 +207,9 @@ func TestUnnamedALSATriesEachDeviceOfTheRadioCard(t *testing.T) {
 		}
 		return nil
 	}
-	n, recognised, err := pickUnnamedALSA(nodes, cards, false, probe)
-	if err != nil || n != (pcmNode{2, 1}) || !recognised {
-		t.Errorf("chose hw:%d,%d (recognised %v, err %v), want hw:2,1", n.card, n.dev, recognised, err)
+	n, how, err := pickUnnamedALSA(nodes, cards, false, noPartner, probe)
+	if err != nil || n != (pcmNode{2, 1}) || how != choseRadio {
+		t.Errorf("chose hw:%d,%d (how %d, err %v), want hw:2,1", n.card, n.dev, how, err)
 	}
 }
 
@@ -221,7 +221,7 @@ func TestUnnamedALSARefusesARadioInterfaceItCannotOpen(t *testing.T) {
 	nodes := []pcmNode{{0, 3}, {1, 0}, {2, 0}}
 	busy := fmt.Errorf("opening /dev/snd/pcmC2D0p: %w",
 		describeOpenError(syscall.EBUSY, "/dev/snd/pcmC2D0p"))
-	_, _, err := pickUnnamedALSA(nodes, cards, true, probeRefusing(map[int]error{2: busy}))
+	_, _, err := pickUnnamedALSA(nodes, cards, true, noPartner, probeRefusing(map[int]error{2: busy}))
 	if err == nil {
 		t.Fatal("a busy radio interface was passed over for another card")
 	}
@@ -237,7 +237,7 @@ func TestUnnamedALSARefusesARadioInterfaceItCannotOpen(t *testing.T) {
 func TestUnnamedALSARefusesTwoRadioInterfaces(t *testing.T) {
 	cards := []soundCard{codecCard, aiocCard, fobCard}
 	nodes := []pcmNode{{1, 0}, {2, 0}, {3, 0}}
-	_, _, err := pickUnnamedALSA(nodes, cards, false, nil)
+	_, _, err := pickUnnamedALSA(nodes, cards, false, noPartner, nil)
 	if err == nil {
 		t.Fatal("two radio interfaces, and one was picked")
 	}
@@ -255,13 +255,78 @@ func TestUnnamedALSAFallsBackWhenNothingLooksLikeARadio(t *testing.T) {
 	cards := []soundCard{hdmiCard, codecCard}
 	nodes := []pcmNode{{0, 3}, {1, 0}}
 	shallow := errors.New("only 5ms of buffering, too little to run a modem on")
-	n, recognised, err := pickUnnamedALSA(nodes, cards, true, probeRefusing(map[int]error{0: shallow}))
-	if err != nil || n != (pcmNode{1, 0}) || recognised {
-		t.Errorf("chose hw:%d,%d (recognised %v, err %v), want hw:1,0 unrecognised", n.card, n.dev, recognised, err)
+	n, how, err := pickUnnamedALSA(nodes, cards, true, noPartner, probeRefusing(map[int]error{0: shallow}))
+	if err != nil || n != (pcmNode{1, 0}) || how != choseFirstFit {
+		t.Errorf("chose hw:%d,%d (how %d, err %v), want hw:1,0 unrecognised", n.card, n.dev, how, err)
 	}
 
-	_, _, err = pickUnnamedALSA(nodes, cards, true, probeRefusing(map[int]error{0: shallow, 1: shallow}))
+	_, _, err = pickUnnamedALSA(nodes, cards, true, noPartner, probeRefusing(map[int]error{0: shallow, 1: shallow}))
 	if err == nil || !strings.Contains(err.Error(), "hw:0,3") || !strings.Contains(err.Error(), "hw:1,0") {
 		t.Errorf("with nothing usable the error must list every device and why: %v", err)
+	}
+}
+
+// Naming one direction names the radio interface, and the other direction
+// follows it. The README's bench — two USB fobs cabled together on one host,
+// rx naming only -in — would otherwise refuse to start, because its playback
+// side sees two radio interfaces to choose between.
+func TestUnnamedALSAFollowsTheCardTheOtherDirectionNamed(t *testing.T) {
+	first := soundCard{index: 1, id: "Device", desc: "USB-Audio - USB PnP Sound Device"}
+	second := soundCard{index: 2, id: "Device_1", desc: "USB-Audio - USB PnP Sound Device"}
+	cards := []soundCard{hdmiCard, first, second}
+	nodes := []pcmNode{{0, 3}, {1, 0}, {2, 0}}
+	for _, partner := range []int{1, 2} {
+		n, how, err := pickUnnamedALSA(nodes, cards, true, partner, nil)
+		if err != nil || n != (pcmNode{partner, 0}) || how != choseNamedCard {
+			t.Errorf("-in on card %d: chose hw:%d,%d (how %d, err %v), want the same card", partner, n.card, n.dev, how, err)
+		}
+	}
+	if _, _, err := pickUnnamedALSA(nodes, cards, true, noPartner, nil); err == nil {
+		t.Error("with neither direction named, two radio interfaces must still be refused")
+	}
+}
+
+// The named card's other direction being unusable is a refusal too, naming
+// both flags: the operator chose that card, and another one would be a guess.
+func TestUnnamedALSARefusesWhenTheNamedCardCannotServe(t *testing.T) {
+	cards := []soundCard{hdmiCard, aiocCard}
+	nodes := []pcmNode{{0, 3}, {2, 0}}
+	busy := fmt.Errorf("opening /dev/snd/pcmC2D0c: %w",
+		describeOpenError(syscall.EBUSY, "/dev/snd/pcmC2D0c"))
+	_, _, err := pickUnnamedALSA(nodes, cards, false, 2, probeRefusing(map[int]error{2: busy}))
+	if err == nil {
+		t.Fatal("the named card's capture side was busy, and another card was chosen")
+	}
+	for _, want := range []string{"-out", "-in", "AllInOneCable", "another sterna"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal does not mention %q: %v", want, err)
+		}
+	}
+}
+
+// A named card with nothing in this direction — a microphone named as -in —
+// says nothing about playback, which is then chosen as though unnamed.
+func TestUnnamedALSAChoosesAfreshWhenTheNamedCardHasNoSuchDevice(t *testing.T) {
+	mic := soundCard{index: 1, id: "Mic", desc: "USB-Audio - USB Microphone"}
+	cards := []soundCard{hdmiCard, mic, aiocCard}
+	nodes := []pcmNode{{0, 3}, {2, 0}} // playback: the mic has none
+	n, how, err := pickUnnamedALSA(nodes, cards, true, 1, nil)
+	if err != nil || n != (pcmNode{2, 0}) || how != choseRadio {
+		t.Errorf("chose hw:%d,%d (how %d, err %v), want the radio interface hw:2,0", n.card, n.dev, how, err)
+	}
+}
+
+// What leaves the choice to the backend: nothing, or alsa-lib's names for the
+// system default, under any plugin prefix. A named card is anything else.
+func TestALSAUnnamedSpecs(t *testing.T) {
+	for _, spec := range []string{"", " ", "default", "plughw:default", "sysdefault", "pulse", "PipeWire"} {
+		if !alsaUnnamed(spec) {
+			t.Errorf("%q should leave the device unnamed", spec)
+		}
+	}
+	for _, spec := range []string{"hw:0,0", "plughw:CARD=AllInOneCable,DEV=0", "Device", "1"} {
+		if alsaUnnamed(spec) {
+			t.Errorf("%q names a device", spec)
+		}
 	}
 }

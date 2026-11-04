@@ -594,13 +594,45 @@ func openALSA(cfg Config) (Device, error) {
 		}
 		return nil
 	}
-	inCard, inDev, inName, err := resolveALSA(cfg.Capture, false, probe, cfg.Logger)
-	if err != nil {
-		return nil, fmt.Errorf("audio: capture device: %w", err)
+	// A radio interface is one card carrying both directions, so naming one
+	// direction names the card, and an unnamed other direction follows it.
+	// The named side is resolved first so the other knows which card it is.
+	// Without this, naming only -in on a bench host with two USB fobs would
+	// leave the playback side to choose between two radio interfaces.
+	var inCard, inDev, outCard, outDev int
+	var inName, outName string
+	resolveIn := func(partner int) (err error) {
+		inCard, inDev, inName, err = resolveALSA(cfg.Capture, false, partner, probe, cfg.Logger)
+		if err != nil {
+			return fmt.Errorf("audio: capture device: %w", err)
+		}
+		return nil
 	}
-	outCard, outDev, outName, err := resolveALSA(cfg.Playback, true, probe, cfg.Logger)
-	if err != nil {
-		return nil, fmt.Errorf("audio: playback device: %w", err)
+	resolveOut := func(partner int) (err error) {
+		outCard, outDev, outName, err = resolveALSA(cfg.Playback, true, partner, probe, cfg.Logger)
+		if err != nil {
+			return fmt.Errorf("audio: playback device: %w", err)
+		}
+		return nil
+	}
+	if alsaUnnamed(cfg.Capture) && !alsaUnnamed(cfg.Playback) {
+		if err := resolveOut(noPartner); err != nil {
+			return nil, err
+		}
+		if err := resolveIn(outCard); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := resolveIn(noPartner); err != nil {
+			return nil, err
+		}
+		partner := noPartner
+		if !alsaUnnamed(cfg.Capture) {
+			partner = inCard
+		}
+		if err := resolveOut(partner); err != nil {
+			return nil, err
+		}
 	}
 	return &alsaDevice{
 		cfg: cfg, log: cfg.Logger,
@@ -866,7 +898,9 @@ func pcmNodes(playback bool) []pcmNode {
 // modem needs. Nil skips the check, which is what the unit tests do.
 type probeFunc func(card, dev int, playback bool) error
 
-func resolveALSA(spec string, playback bool, probe probeFunc, log *slog.Logger) (card, dev int, label string, err error) {
+// partner is the card the other direction was named on, or noPartner; an
+// unnamed spec follows it. See pickUnnamedALSA.
+func resolveALSA(spec string, playback bool, partner int, probe probeFunc, log *slog.Logger) (card, dev int, label string, err error) {
 	nodes := pcmNodes(playback)
 	cards := readSoundCards()
 	direction := "capture"
@@ -877,25 +911,22 @@ func resolveALSA(spec string, playback bool, probe probeFunc, log *slog.Logger) 
 		return 0, 0, "", fmt.Errorf("no %s device found under /dev/snd", direction)
 	}
 
-	s := strings.TrimSpace(spec)
-	for _, prefix := range []string{"plughw:", "hw:", "plug:", "default:", "sysdefault:", "dmix:", "dsnoop:"} {
-		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
-			s = strings.TrimSpace(s[len(prefix):])
-			break
-		}
-	}
-	switch strings.ToLower(s) {
-	case "", "default", "sysdefault", "pulse", "pipewire":
-		n, recognised, err := pickUnnamedALSA(nodes, cards, playback, probe)
+	s := alsaSpecBody(spec)
+	if alsaUnnamed(spec) {
+		n, how, err := pickUnnamedALSA(nodes, cards, playback, partner, probe)
 		if err != nil {
 			return 0, 0, "", err
 		}
 		if log != nil {
 			device, card := fmt.Sprintf("hw:%d,%d", n.card, n.dev), cardLabel(cards, n.card)
-			if recognised {
+			switch how {
+			case choseNamedCard:
+				log.Info("audio: no "+direction+" device named; using the card named with "+alsaFlag(!playback),
+					"device", device, "card", card)
+			case choseRadio:
 				log.Info("audio: no "+direction+" device named; chose the only card that looks like a radio interface",
 					"device", device, "card", card)
-			} else {
+			default:
 				log.Warn("audio: no "+direction+" device named and no card looks like a radio interface; "+
 					"using the first one that fits — name the radio's card with "+alsaFlag(playback)+" if this is not it",
 					"device", device, "card", card)
@@ -975,18 +1006,20 @@ func resolveALSA(spec string, playback bool, probe probeFunc, log *slog.Logger) 
 // HDMI device at hw:0,3, which puts the waveform into a monitor while the
 // radio keys and sends silence.
 //
-// So a card that looks like a radio interface wins when it is the only one,
-// as on CoreAudio. If that card cannot be used — held by another program,
-// often another sterna, or unable to carry the waveform — the run is refused
-// rather than moved to some other card: a station transmitting out of the
-// wrong card keys the radio, carries no waveform and no identification, and
-// looks as though it works. Two such cards are refused as well, because which
-// of them is the radio is a guess. Only when nothing looks like a radio
-// interface does it fall back to the first device that can carry the
-// waveform, and the caller says so at Warn.
+// So when the other direction was named, this one uses the same card: a radio
+// interface carries both. Otherwise a card that looks like a radio interface
+// wins when it is the only one, as on CoreAudio. If the card chosen either way
+// cannot be used — held by another program, often another sterna, or unable
+// to carry the waveform — the run is refused rather than moved to some other
+// card: a station transmitting out of the wrong card keys the radio, carries
+// no waveform and no identification, and looks as though it works. Two
+// radio-looking cards are refused as well, because which of them is the radio
+// is a guess. Only when nothing looks like a radio interface does it fall back
+// to the first device that can carry the waveform, and the caller says so at
+// Warn.
 //
-// recognised reports which of the two it was.
-func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe probeFunc) (n pcmNode, recognised bool, err error) {
+// how reports which of the three it was.
+func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, partner int, probe probeFunc) (n pcmNode, how alsaChoice, err error) {
 	direction := "capture"
 	if playback {
 		direction = "playback"
@@ -996,6 +1029,29 @@ func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe pr
 			return nil
 		}
 		return probe(n.card, n.dev, playback)
+	}
+
+	if partner != noPartner {
+		var reasons []string
+		for _, n := range nodes {
+			if n.card != partner {
+				continue
+			}
+			perr := try(n)
+			if perr == nil {
+				return n, choseNamedCard, nil
+			}
+			reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
+		}
+		if len(reasons) > 0 {
+			return pcmNode{}, choseNamedCard, fmt.Errorf(
+				"no %s device named, and the card named with %s (card %d, %s) cannot be used for %s:\n%s\n"+
+					"free it, or name the %s device with %s",
+				direction, alsaFlag(!playback), partner, cardDescription(cards, partner), direction,
+				strings.Join(reasons, "\n"), direction, alsaFlag(playback))
+		}
+		// The named card has no device this way round — a capture-only
+		// microphone, say — so choose as though nothing had been named.
 	}
 
 	var radios []int // card indices, in node order
@@ -1018,11 +1074,11 @@ func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe pr
 			}
 			perr := try(n)
 			if perr == nil {
-				return n, true, nil
+				return n, choseRadio, nil
 			}
 			reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
 		}
-		return pcmNode{}, true, fmt.Errorf(
+		return pcmNode{}, choseRadio, fmt.Errorf(
 			"no %s device named, and the only card that looks like a radio interface (card %d, %s) cannot be used:\n%s\n"+
 				"free it, or name the device to use with %s; no other card is chosen in its place",
 			direction, radios[0], cardDescription(cards, radios[0]), strings.Join(reasons, "\n"), alsaFlag(playback))
@@ -1031,7 +1087,7 @@ func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe pr
 		for _, c := range radios {
 			names = append(names, fmt.Sprintf("  %s plughw:CARD=%s  (%s)", alsaFlag(playback), cardLabel(cards, c), cardDescription(cards, c)))
 		}
-		return pcmNode{}, true, fmt.Errorf(
+		return pcmNode{}, choseRadio, fmt.Errorf(
 			"no %s device named, and %d cards look like radio interfaces; "+
 				"name the one to use rather than leaving it to chance:\n%s",
 			direction, len(radios), strings.Join(names, "\n"))
@@ -1041,11 +1097,11 @@ func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, probe pr
 	for _, n := range nodes {
 		perr := try(n)
 		if perr == nil {
-			return n, false, nil
+			return n, choseFirstFit, nil
 		}
 		reasons = append(reasons, fmt.Sprintf("  hw:%d,%d  %v", n.card, n.dev, perr))
 	}
-	return pcmNode{}, false, fmt.Errorf("no %s device can do 48 kHz 16-bit audio:\n%s",
+	return pcmNode{}, choseFirstFit, fmt.Errorf("no %s device can do 48 kHz 16-bit audio:\n%s",
 		direction, strings.Join(reasons, "\n"))
 }
 
@@ -1067,6 +1123,43 @@ func alsaFlag(playback bool) string {
 		return "-out"
 	}
 	return "-in"
+}
+
+// alsaChoice says how pickUnnamedALSA chose, for the log line that has to
+// say so.
+type alsaChoice int
+
+const (
+	choseFirstFit  alsaChoice = iota // nothing recognisable; the first that fits
+	choseRadio                       // the only card that looks like a radio interface
+	choseNamedCard                   // the card the other direction was named on
+)
+
+// noPartner is the partner card when the other direction was not named.
+const noPartner = -1
+
+// alsaSpecBody strips the alsa-lib plugin prefix from a device spec. The
+// prefix names a conversion layer this backend does not have, so it is
+// accepted and then ignored; see resolveALSA.
+func alsaSpecBody(spec string) string {
+	s := strings.TrimSpace(spec)
+	for _, prefix := range []string{"plughw:", "hw:", "plug:", "default:", "sysdefault:", "dmix:", "dsnoop:"} {
+		if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			return strings.TrimSpace(s[len(prefix):])
+		}
+	}
+	return s
+}
+
+// alsaUnnamed reports whether spec leaves the choice of device to us: empty,
+// or one of alsa-lib's names for "whatever the system default is", which
+// without the plugin layer that implements them name nothing at all.
+func alsaUnnamed(spec string) bool {
+	switch strings.ToLower(alsaSpecBody(spec)) {
+	case "", "default", "sysdefault", "pulse", "pipewire":
+		return true
+	}
+	return false
 }
 
 // matchCard resolves a card by index, by exact id, or by any part of its name,
