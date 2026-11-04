@@ -22,10 +22,36 @@
 #
 # Usage:
 #   contrib/bench-link.sh <rx-host> <tx-host> <count> [waveform] [mode]
+#
+# TXCALL, the transmitting station's callsign, is required: `sterna tx` puts it
+# on the air as a station identification, and the harness will not guess one.
+# It, and anything else that belongs to a bench, can live in an env file; see
+# contrib/bench.env.example.
 set -uo pipefail
 
-RX_HOST=${1:?rx host, e.g. pi@192.0.2.20}
-TX_HOST=${2:?tx host, e.g. root@192.0.2.10}
+# Station details belong to a bench, not to this script.
+BENCH_ENV=${STERNA_BENCH_ENV:-$HOME/.config/sterna/bench.env}
+if [ -r "$BENCH_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$BENCH_ENV"
+elif [ -n "${STERNA_BENCH_ENV:-}" ]; then
+  echo "STERNA_BENCH_ENV=$STERNA_BENCH_ENV is not a readable file" >&2; exit 1
+fi
+
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+# A callsign is pasted into a shell command run on the far host, so hold it to
+# the characters a callsign has, and never let it start with "-", where it
+# would read as a flag.
+check_call() { # $1 variable name, $2 value
+  case $2 in
+    ''|-*|*[!A-Za-z0-9/-]*) die "$1='$2' is not a callsign (letters, digits, / and -, not starting with -)" ;;
+  esac
+}
+
+RX_HOST=${1:?rx host, e.g. user@host-b.example}
+TX_HOST=${2:?tx host, e.g. user@host-a.example}
+TXCALL=${TXCALL:?set TXCALL to the transmitting station callsign: it is what goes on the air (see contrib/bench.env.example)}
+check_call TXCALL "$TXCALL"
 COUNT=${3:-10}
 WAVE=${4:-fsk1200}
 MODE=${5:-QPSK-1/2}
@@ -49,8 +75,6 @@ BIN=${BIN:-'$HOME/src/sterna/sterna'}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
-
 # --- preconditions, all fatal ------------------------------------------------
 for h in "$RX_HOST" "$TX_HOST"; do
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
@@ -69,6 +93,7 @@ for h in "$RX_HOST" "$TX_HOST"; do
 done
 
 echo "build: $a   waveform: $WAVE   mode: $MODE   frames: $COUNT"
+echo "$TX_HOST transmits as $TXCALL"
 
 # Stop the remote receiver: SIGINT it and wait for it to exit before the ssh
 # connection goes, or its shutdown never runs and the -record WAV is never
@@ -97,9 +122,16 @@ done
 [ "${READY:-}" = 1 ] || { stop_rx; die "squelch never settled; check audio levels"; }
 
 # --- transmit, and wait for the SENDER to finish -----------------------------
-ssh "$TX_HOST" "$BIN tx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_TX -out $DEV_TX \
+ssh "$TX_HOST" "$BIN tx -mycall '$TXCALL' -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_TX -out $DEV_TX \
   -count $COUNT -interval 2s -text B" > "$WORK/tx.log" 2>&1
 SENT=$(grep -c 'msg=sent' "$WORK/tx.log")
+# A transmitter that put nothing on the air (a refused flag, a busy card) reads
+# as a channel that heard nothing, which is the same number for the opposite
+# reason. Say what it said.
+if [ "$SENT" -eq 0 ]; then
+  echo "the transmitter sent nothing; the end of its output:" >&2
+  tail -5 "$WORK/tx.log" >&2
+fi
 
 # --- stop the receiver only after the air is quiet ---------------------------
 # One frame's airtime plus a margin, so a transmission still in flight is not
@@ -108,6 +140,9 @@ SENT=$(grep -c 'msg=sent' "$WORK/tx.log")
 sleep 8
 stop_rx
 
+# Test frames only. tx sends its station identification in the same keyup, and
+# rx logs that as msg="station identified", which this pattern does not match,
+# so the count stays the number of test frames that arrived.
 GOT=$(grep -c 'msg=frame ' "$WORK/rx.log")
 echo
 echo "sent $SENT/$COUNT, received $GOT/$COUNT, overruns $(grep -c 'capture overrun' "$WORK/rx.log")"
