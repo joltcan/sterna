@@ -439,8 +439,8 @@ type is **ignore** if the type is ≥ 0xC0, and **reject** otherwise.
 | 0x0A  | CQ      | callsigns | no  | Calling; the discovery half of chat applications. |
 | 0x0B  | SREJ    | session   | no  | Selective reject: a bitmap of what is missing (§10.9.2). |
 | 0x0C  | MODE    | session   | no  | Rate and mode negotiation.                        |
-| 0x0D  | PING    | callsigns | no  | Liveness probe.                                   |
-| 0x0E  | PONG    | callsigns | no  | Liveness answer.                                  |
+| 0x0D  | PING    | callsigns | no  | Channel-sounding probe request (§30.13).          |
+| 0x0E  | PONG    | callsigns | no  | Channel-sounding probe answer (§30.13).           |
 
 Values 0x0F–0x3F are unassigned core types: a v1 receiver MUST reject them.
 An encoder MUST refuse to emit any type it does not implement.
@@ -742,9 +742,12 @@ The high bit of the TLV type octet marks it critical:
   The v1 reference session layer performs this check: it calls
   `UnknownCriticalExtensions` on every CONNECT and refuses one carrying an
   unimplemented critical extension with a CONNACK bearing
-  `ReasonUnsupportedCritical`. No v1 sender emits any extension (§30.13), so the
-  case cannot arise between v1 stations, but the enforcement is in place for the
-  exchanges — authentication, a NAK-bearing revision — that will use it.
+  `ReasonUnsupportedCritical`. The only critical extension a v1 reference
+  station emits is ExtPath (§10.10.4), which every reference station
+  implements, so between reference stations the refusal is reached only
+  through a station that does not implement routing; the enforcement is
+  otherwise in place for the exchanges — authentication, a NAK-bearing
+  revision — that will use it.
 * **Optional (0x80 clear):** a receiver that does not implement this
   extension MUST ignore it **but preserve it** through decode: unknown
   optional extensions survive parsing intact.
@@ -926,7 +929,11 @@ ExtNonce (≥ 8 octets), ExtVersions (one octet per version offered, as the
 vector of §40.1.2 shows), and **ExtPath (§10.10.4)**, the value encodings
 above are deliberately unspecified. An extension's value format MUST be
 specified before any sender emits it (Appendix B, Q24) — which is why ExtPath
-is specified here: the reference implementation emits it.
+is specified here: the reference implementation emits it. The reference also
+emits **ExtCapability** (0x0B), on the PING and PONG of its channel-sounding
+probe, with a layout this document does not yet specify. That departs from
+the rule just stated, and is flagged rather than hidden (§30.13; Appendix B,
+Q26).
 
 An encoder MUST refuse a value longer than 255 octets, and an extension
 block longer than 65535 octets.
@@ -3298,15 +3305,25 @@ Receiving — a CQ is information and nothing else:
 ## 30.13 Wire machinery defined but unused in version 1
 
 Chapter 10 defines several elements this layer does not yet
-exercise. A v1 station never transmits them; a conforming receiver
-MUST tolerate them as chapter 10 directs (ignore optional unknowns,
-reject critical unknowns — §10.3 note):
+exercise, or exercises only outside the interoperability contract.
+Except where a bullet below says otherwise, a v1 station never
+transmits them; a conforming receiver MUST tolerate them as chapter 10
+directs (ignore optional unknowns, reject critical unknowns — §10.3
+note):
 
 - **NAK and MODE** frame types: not generated. Received within a session
-  they are ignored without effect. PING and PONG *are* generated — by the
-  channel-sounding probe feature, a caller sending PING and a station with
-  probe-answering enabled replying PONG, each carrying a capability payload —
-  outside any session.
+  they are ignored without effect.
+- **PING and PONG** *are* generated, outside any session (Session 0), by
+  the reference's channel-sounding probe: a station sends PING to ask
+  another how its transmissions arrive, and a station with probe-answering
+  enabled replies PONG with its measurement. Both carry their content in an
+  `ExtCapability` (0x0B, optional) extension, not in the payload. Its value
+  layout — a payload version, 1, in its first octet, then fixed-width fields
+  — is defined only by the reference implementation (`internal/probe`), not
+  by this document (Appendix B, Q26). The exchange is outside the v1
+  interoperability contract: a station need neither send nor answer a probe
+  (Appendix A.4), and one that does not implement it ignores both types,
+  and the optional extension with them (§10.10.2).
 - **FlagAuth**: never set; it awaits an authentication suite (§10.5.2).
   Received, it decodes, its trailer is folded into the payload (§10.5.2),
   and this layer ignores the flag. **0x20**, formerly FlagMore, is retired:
@@ -3318,7 +3335,8 @@ reject critical unknowns — §10.3 note):
   `ExtPath`: it honours a route, reverses it for the answer, and refuses a
   session frame whose path origin is itself — and it enforces the
   critical/optional split, refusing a CONNECT bearing an unimplemented
-  critical extension (§10.10.2).
+  critical extension (§10.10.2). It also sends and reads `ExtCapability`, on
+  PING and PONG only (above).
 - **Reason codes:** a v1 station transmits `ReasonNormal`, `ReasonBusy`,
   `ReasonNotAccepting`, `ReasonProtocolError` (a Session-0 or malformed-path
   CONNECT) and `ReasonUnsupportedCritical` (a CONNECT bearing an unimplemented
@@ -3327,7 +3345,8 @@ reject critical unknowns — §10.3 note):
   future revision.
 - **Received payload octets** on types this layer assigns none — every
   type except DATA, SREJ and CQ (an ID's payload is at most displayed)
-  — are tolerated and ignored (§10.8).
+  — are tolerated and ignored (§10.8). That includes PING and PONG, whose
+  probe content rides in their extension block.
 - (The piggybacked Ack on DATA, formerly listed here as unused, is now
   consumed — §30.5.4.)
 
@@ -3804,8 +3823,9 @@ Housekeeping:
 * Rate adaptation (§30.9) — OPTIONAL; a pinned transmit mode
   interoperates. If you do adapt, the calling-rung rule of §30.4.1,
   with its extension to teardown in §30.10.1, is normative.
-* Generating NAK, MODE, PING, PONG, or any extension TLV (§30.13) — but
-  you must tolerate them as chapter 10 directs.
+* Generating NAK, MODE or any extension TLV, or sending or answering the
+  PING/PONG probe (§30.13) — but you must tolerate them as chapter 10
+  directs.
 * Routing (ExtPath, §10.10.4, §30.5.9) — neither relaying nor answering
   by a route. A station that does not implement ExtPath MUST NOT act on a
   routed frame as though it understood it, and refuses a routed CONNECT,
@@ -3887,8 +3907,20 @@ ExtNonce (≥ 8 octets) has a stated constraint, ExtVersions an implied
 layout (one octet per version, from the §40.1.2 vector), and ExtPath a full
 specification (§10.10.4), because the reference emits it. The other
 assigned extensions have meanings but no widths, layouts or validity
-rules. Pin each value format before first use; until then any emitted
-extension is vector-copying rather than implementation from text.
+rules, and one of them, ExtCapability, is emitted all the same (Q26). Pin
+each value format before first use; until then any emitted extension is
+vector-copying rather than implementation from text.
+
+**Q26 — The probe exchange's layout is unspecified (§10.3.1, §10.10.3,
+§30.13).** The reference emits PING and PONG, each carrying an
+ExtCapability (0x0B) extension whose value — a payload version, 1, in
+octet 0, then flag and measurement fields — is defined only in
+`internal/probe`. That breaks §10.10.3's rule that a value format is
+specified before any sender emits it. The extension is optional and
+answering is opt-in, so an independent station loses nothing on the air by
+ignoring both frames, but it cannot send or answer a probe from this
+document. Specify the layout here before the probe exchange is offered as
+something a second implementation can take part in.
 
 ## Physical layer
 
