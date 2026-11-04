@@ -1561,11 +1561,14 @@ func (s *Server) serveData(ctx context.Context, conn net.Conn) {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			if err := s.sess.Send(chunk); err != nil {
+				// Discarded, so no longer waiting for anything: counting it
+				// on would report data queued that is gone.
 				refused.add(s.log, n, err)
+				s.inHand.Add(-int64(n))
 			} else {
 				refused.end(s.log)
+				held = n
 			}
-			held = n
 		}
 		if err != nil {
 			if err != io.EOF {
