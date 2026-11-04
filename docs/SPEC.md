@@ -741,15 +741,16 @@ The high bit of the TLV type octet marks it critical:
   alternative is a peer that carries on and produces a subtly broken
   session.
 
-  The v1 reference session layer performs this check: it calls
-  `UnknownCriticalExtensions` on every CONNECT and refuses one carrying an
-  unimplemented critical extension with a CONNACK bearing
-  `ReasonUnsupportedCritical`. The only critical extension a v1 reference
-  station emits is ExtPath (§10.10.4), which every reference station
-  implements, so between reference stations the refusal is reached only
-  through a station that does not implement routing; the enforcement is
-  otherwise in place for the exchanges — authentication, a NAK-bearing
-  revision — that will use it.
+  The v1 reference session layer performs this check: on a CONNECT it
+  would otherwise accept (§30.4.3) it calls `UnknownCriticalExtensions`,
+  and refuses one carrying an unimplemented critical extension with a
+  CONNACK bearing `ReasonUnsupportedCritical`. The only critical extension
+  a v1 reference station emits is ExtPath (§10.10.4), which every
+  reference station implements, so between reference stations the refusal
+  never arises: only another implementation's CONNECT, carrying a critical
+  extension the reference lacks, reaches it. The enforcement is otherwise
+  in place for the exchanges — authentication, a NAK-bearing revision —
+  that will use it.
 * **Optional (0x80 clear):** a receiver that does not implement this
   extension MUST ignore it **but preserve it** through decode: unknown
   optional extensions survive parsing intact.
@@ -3953,8 +3954,9 @@ such a refusal outside CONNECT → CONNACK, and `internal/arq` never calls
 `UnknownCriticalExtensions` at all: a CONNECT carrying an unknown
 critical extension is accepted and the extension ignored, contradicting
 the wire package's own documented contract. Now closed: the session layer
-calls `UnknownCriticalExtensions` on every CONNECT and refuses an unimplemented
-critical extension with a CONNACK bearing `ReasonUnsupportedCritical`. Giving
+calls `UnknownCriticalExtensions` on every CONNECT it would otherwise accept
+(§30.4.3) and refuses an unimplemented critical extension with a CONNACK
+bearing `ReasonUnsupportedCritical`. Giving
 OTHER refusals a vehicle — a future authentication/NAK suite — before any
 critical extension or 0x80–0xBF type is assigned remains future work.
 
