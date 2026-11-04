@@ -366,7 +366,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
-| `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. |
+| `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. The one exception is a client 64 or more edges behind on reading, which is sent the current state when it catches up rather than every edge it missed: see [Robustness](#robustness). |
 | `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client connects, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. |
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
 
@@ -422,6 +422,15 @@ nobody answers.
 - **TCP keepalive** on both sockets notices a peer that vanished without closing
   in about a minute. There is deliberately no application-level idle timeout: a
   gateway sitting in `LISTEN` sends nothing for hours and is perfectly healthy.
+- **A client that stops reading the command socket does not stall the radio.**
+  `BUSY` and `PTT` edges queue for it; if it falls 64 edges behind, later ones
+  are dropped, and when it reads again it is sent the current state of each.
+  What it does still hold up is everything else written to that socket, for up
+  to 5 seconds a line, and while a session is receiving data, eventually the
+  link itself, since received data waits behind those lines. Such a client is
+  **not** disconnected for it: dropping it would close the data socket too, and
+  data the link layer has already acknowledged to the far end would be thrown
+  away. A client that freezes for long enough is the operator's to restart.
 
 ## Monitor mode
 

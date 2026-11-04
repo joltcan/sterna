@@ -177,6 +177,15 @@ type Server struct {
 	// had logged at Info. See logRefusedVerb.
 	refusedVerbs map[string]bool
 
+	// edges carries the radio's BUSY and PTT transitions to pumpEvents, so
+	// the radio's goroutines never write to a socket. edgeNow and edgeKnown
+	// are the latest of each kind, and edgesLost says the queue was full
+	// for at least one. See radioEdge.
+	edges     chan radioEdge
+	edgeNow   [edgeKinds]radioEdge
+	edgeKnown [edgeKinds]bool
+	edgesLost bool
+
 	pathSrc PathSource
 	// Unsolicited SN state: the last wideband value observed and when one was
 	// last sent, for the ~1 dB hysteresis plus minimum interval that keeps a
@@ -272,7 +281,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 		bw = bwNarrow
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
-		refusedVerbs: map[string]bool{}}
+		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue)}
 }
 
 // Listeners are the host interface's two ports, bound and not yet served.
@@ -1483,6 +1492,8 @@ func (s *Server) pumpEvents(ctx context.Context) {
 	// Clients expect a periodic sign of life on an otherwise idle socket.
 	aliveTicker := time.NewTicker(60 * time.Second)
 	defer aliveTicker.Stop()
+	// The last BUSY and PTT lines actually written, for catchUpEdges.
+	var written [edgeKinds]string
 	for {
 		select {
 		case <-ctx.Done():
@@ -1490,6 +1501,14 @@ func (s *Server) pumpEvents(ctx context.Context) {
 
 		case <-aliveTicker.C:
 			s.reply("IAMALIVE")
+
+		case e := <-s.edges:
+			line := e.line()
+			s.reply(line)
+			written[e.kind] = line
+			if len(s.edges) == 0 {
+				s.catchUpEdges(&written)
+			}
 
 		case <-bufTicker.C:
 			s.maybeNotifySN()
@@ -1597,21 +1616,88 @@ func (s *Server) pumpEvents(ctx context.Context) {
 // SetBusy reports a channel-occupancy transition to the host. Clients block
 // before transmitting while the channel is busy and resume on the clear edge,
 // so both edges must be reported.
-func (s *Server) SetBusy(busy bool) {
-	if busy {
-		s.reply("BUSY ON")
-	} else {
-		s.reply("BUSY OFF")
-	}
-}
+func (s *Server) SetBusy(busy bool) { s.radioEdge(edgeBusy, busy) }
 
 // SetPTT reports transmitter state to the host, which some clients forward to
 // their own rig control.
-func (s *Server) SetPTT(on bool) {
-	if on {
-		s.reply("PTT ON")
-	} else {
-		s.reply("PTT OFF")
+func (s *Server) SetPTT(on bool) { s.radioEdge(edgePTT, on) }
+
+// The two kinds of radio edge, as indices into the latest-state arrays.
+const (
+	edgeBusy = iota
+	edgePTT
+	edgeKinds
+)
+
+// radioEdgeQueue is how many BUSY and PTT transitions may wait for a client
+// that is not reading before later ones are dropped in favour of the state.
+const radioEdgeQueue = 64
+
+// radioEdge is a BUSY or PTT transition on its way to pumpEvents.
+type radioEdge struct {
+	kind int
+	on   bool
+}
+
+func (e radioEdge) line() string {
+	word := "BUSY"
+	if e.kind == edgePTT {
+		word = "PTT"
+	}
+	if e.on {
+		return word + " ON"
+	}
+	return word + " OFF"
+}
+
+// radioEdge hands a transition to pumpEvents and returns at once.
+//
+// SetBusy and SetPTT are called on the radio's own goroutines: busy edges
+// from the capture loop, PTT ON after carrier sense and before the key goes
+// down. They used to write the notification themselves, with a 5 s deadline,
+// so a client that stopped reading - a hung GUI on an unattended gateway -
+// froze audio capture for up to 5 s per busy edge, past the capture buffer,
+// and put up to 5 s between carrier sense saying clear and the transmitter
+// keying. Measured: one SetBusy blocked 5.2 s once the unread socket filled.
+// The radio's goroutines now never wait on a socket.
+//
+// Edges queue in order, so a client that reads sees every one. If it falls
+// radioEdgeQueue behind, later edges are dropped and pumpEvents sends the
+// current state of each once it catches up: a BUSY ON/OFF pair collapsed
+// loses only an advisory notice, since the modem does its own carrier sense,
+// and the latest PTT state is always the true one.
+func (s *Server) radioEdge(kind int, on bool) {
+	e := radioEdge{kind: kind, on: on}
+	// The send is attempted under the lock that guards edgesLost, so a
+	// failed one is recorded before pumpEvents can find the queue empty and
+	// decide there is nothing to catch up on.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.edgeNow[kind], s.edgeKnown[kind] = e, true
+	select {
+	case s.edges <- e:
+	default:
+		s.edgesLost = true
+	}
+}
+
+// catchUpEdges, called by pumpEvents once the edge queue is empty, sends the
+// current state of each kind whose edges were dropped and whose last line
+// written says otherwise.
+func (s *Server) catchUpEdges(written *[edgeKinds]string) {
+	s.mu.Lock()
+	lost := s.edgesLost
+	s.edgesLost = false
+	now, known := s.edgeNow, s.edgeKnown
+	s.mu.Unlock()
+	if !lost {
+		return
+	}
+	for k := range now {
+		if line := now[k].line(); known[k] && line != written[k] {
+			s.reply(line)
+			written[k] = line
+		}
 	}
 }
 
