@@ -1409,16 +1409,6 @@ type modeIndexer interface {
 	ModeIndex(name string) (int, bool)
 }
 
-// RxMode reports the rung the most recently decoded frame arrived on, or ""
-// before any frame has decoded. It is the forward path's demonstrated
-// capability — what the far station's signal actually reaches this receiver
-// at — read from the same guarded snapshot the soundings publish.
-func (r *Radio) RxMode() (string, bool) {
-	r.pathMu.Lock()
-	defer r.pathMu.Unlock()
-	return r.rxMode, r.rxMode != ""
-}
-
 // AtRxCappedRung runs fn with the transmit rung held no higher than the rung
 // the far station's data most recently decoded at, restoring the rung
 // afterwards.
