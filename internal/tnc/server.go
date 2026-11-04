@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -185,6 +186,10 @@ type Server struct {
 	edgeNow   [edgeKinds]radioEdge
 	edgeKnown [edgeKinds]bool
 	edgesLost bool
+
+	// inHand counts octets serveData has read from the data socket and not
+	// yet stopped counting. See buffered.
+	inHand atomic.Int64
 
 	pathSrc PathSource
 	// Unsolicited SN state: the last wideband value observed and when one was
@@ -921,7 +926,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.reply("OK")
 
 	case "BUFFER":
-		s.reply(fmt.Sprintf("BUFFER %d", s.sess.Outbound()))
+		s.reply(fmt.Sprintf("BUFFER %d", s.buffered()))
 
 	case "SN":
 		// Mercury's wording: SN\r answers SN <value>\r. The value is the
@@ -1466,15 +1471,34 @@ func (s *Server) serveData(_ context.Context, conn net.Conn) {
 		conn.Close()
 	}()
 
+	// held is the size of the chunk last handed to Send, which stays counted
+	// in inHand until the next chunk is, or the socket has been found empty.
+	// See buffered.
 	buf := make([]byte, 4096)
+	held := 0
+	defer func() { s.inHand.Add(-int64(held)) }()
 	for {
-		n, err := conn.Read(buf)
+		var n int
+		var err error
+		if held > 0 {
+			n, err = readMore(conn, buf)
+			if n == 0 && isTimeout(err) {
+				s.inHand.Add(-int64(held))
+				held = 0
+				continue
+			}
+		} else {
+			n, err = conn.Read(buf)
+		}
 		if n > 0 {
+			s.inHand.Add(int64(n) - int64(held))
+			held = 0
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			if err := s.sess.Send(chunk); err != nil {
 				s.log.Info("send failed", "err", err)
 			}
+			held = n
 		}
 		if err != nil {
 			if err != io.EOF {
@@ -1483,6 +1507,54 @@ func (s *Server) serveData(_ context.Context, conn net.Conn) {
 			return
 		}
 	}
+}
+
+// drainLook is how long serveData looks for more data on the socket, after a
+// chunk has gone, before it stops counting that chunk as in hand. Long enough
+// for the far side of a loopback connection to move what its client has
+// already written; short beside the seconds a chunk takes on the air.
+const drainLook = 20 * time.Millisecond
+
+// readMore reads whatever is already waiting, or times out after drainLook.
+// The deadline has to lie in the future: one already past fails the read
+// without trying it, and would report a socket full of data as empty.
+func readMore(conn net.Conn, buf []byte) (int, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(drainLook))
+	n, err := conn.Read(buf)
+	_ = conn.SetReadDeadline(time.Time{})
+	return n, err
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// buffered is the BUFFER figure: octets accepted from the client and not yet
+// acknowledged by the far end, which is what the dialect promises and what
+// clients block on before they hang up.
+//
+// The link layer's Outbound alone is not that. It counts only the chunk
+// inside the request being served, and serveData hands the link layer one
+// 4096-octet read at a time, so between two of them it read 0 while the rest
+// of a host write was still waiting. The run loop is free to serve other work
+// in that gap; its identification timer did, and an identification keyup
+// outlasts the 500 ms BUFFER tick: sterna connect -send saw BUFFER 0,
+// reported the file sent and hung up, and the rest of it was discarded by the
+// DISCONNECT.
+//
+// So the chunk serveData holds counts too. While the link layer is carrying
+// it, Outbound is the exact figure, falling as frames are acknowledged; at
+// any other moment it is 0 and the chunk in hand stands in, overstating by
+// at most one chunk for the instant between its last acknowledgement and
+// Send returning, which is the safe direction. inHand reaches 0 only once
+// the data socket has been found empty. Octets still in the client's own
+// socket buffer cannot be counted by anything on this side.
+func (s *Server) buffered() int {
+	if n := s.sess.Outbound(); n > 0 {
+		return n
+	}
+	return int(max(0, s.inHand.Load()))
 }
 
 // pumpEvents turns link events into the dialect's asynchronous notifications.
@@ -1513,7 +1585,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 		case <-bufTicker.C:
 			s.maybeNotifySN()
 			// Clients poll progress through BUFFER; report it when it changes.
-			n := s.sess.Outbound()
+			n := s.buffered()
 			s.mu.Lock()
 			changed := n != s.lastBuf
 			s.lastBuf = n

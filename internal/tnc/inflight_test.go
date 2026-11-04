@@ -30,7 +30,8 @@ func (f *fakeSession) counts() (disconnects, aborts int) {
 // nextReply reads the next line that is not one of the periodic
 // notifications. A test that waits for anything can find the first BUFFER
 // report, sent within half a second of connecting, between a command and its
-// reply.
+// reply. It skips the reply to a BUFFER query as well, which looks the same;
+// awaitLine is for those.
 func nextReply(t *testing.T, r *bufio.Reader) string {
 	t.Helper()
 	for {

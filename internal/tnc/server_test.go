@@ -50,6 +50,15 @@ type fakeSession struct {
 	probeBudgets []time.Duration
 	probeErr     error
 	probeHold    chan struct{}
+
+	// sendHold parks Send, sendDelay slows it, and sendErr fails it, as the
+	// link layer does with no session up. sendCalls counts the calls begun
+	// and sentBytes the octets accepted.
+	sendHold  chan struct{}
+	sendDelay time.Duration
+	sendErr   error
+	sendCalls int
+	sentBytes int
 }
 
 func newFakeSession() *fakeSession {
@@ -117,8 +126,22 @@ func (f *fakeSession) Disconnect() error {
 }
 func (f *fakeSession) Send(b []byte) error {
 	f.mu.Lock()
+	f.sendCalls++
+	hold, delay, err := f.sendHold, f.sendDelay, f.sendErr
+	f.mu.Unlock()
+	// A link layer busy carrying the chunk: a test can park it, or make
+	// each one take a while, as airtime does.
+	if hold != nil {
+		<-hold
+	}
+	time.Sleep(delay)
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	f.sent = append(f.sent, append([]byte(nil), b...))
+	f.sentBytes += len(b)
 	return nil
 }
 
