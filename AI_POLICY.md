@@ -17,7 +17,10 @@ of this repository's code.
 The initial scaffold of this codebase — package layout, the bring-up FSK
 waveform, the PTT and audio backends, the link layer and the host-protocol
 server — was written with substantial assistance from a large language model
-(Claude), directed, reviewed, corrected and tested by a human maintainer.
+(Claude), directed, reviewed, corrected and tested by a human maintainer. The
+same is true of most later work, including the OFDM waveform, the ARQ layer and
+the specification; see [History of commit attribution](#history-of-commit-attribution)
+for what the commit history does and does not record.
 
 The research behind the design was likewise AI-assisted: surveying the
 proprietary modem this project replaces, reviewing comparable open
@@ -43,11 +46,25 @@ would invite an argument about the number rather than about the code.
   trailer. The responsibility stays with that author; the trailer records the
   tool.
 
+Both of the last two hold from commit `a911167` on; the history before it is
+described [below](#history-of-commit-attribution).
+
 There is one limitation we state rather than paper over: a model's output is
 derived from training data the maintainer cannot inspect, so no one can
 certify by inspection alone that generated code is free of material under an
 incompatible licence. We mitigate this rather than ignore it — see below — but
 we do not claim certainty we do not have.
+
+## History of commit attribution
+
+The rules above were not always the practice, and the history shows it.
+
+Before the `Sterna Bot` identity existed, commits an agent made were authored
+under the maintainer's name. Many of them carry an `Assisted-by:` trailer, but
+on a commit from that period its absence does not mean no agent was involved.
+From commit `a911167` (author-dated 2026-09-28) onwards, every commit an agent
+makes is authored as `Sterna Bot`; none before it is. Every published commit
+carries the maintainer's `Signed-off-by`, and none carries a tool's.
 
 ## Licence hygiene
 
@@ -58,11 +75,16 @@ GPL-licensed code would be a serious problem, not a cosmetic one.
 
 Accordingly:
 
-- Similarity scanning against the major open amateur-radio DSP projects is part
-  of the release process, and its results are recorded here.
-- The waveform is designed from published literature and documented in the
-  specification before it is implemented, so the implementation follows a
-  written design rather than reproducing someone else's code.
+- Similarity scanning against the major open amateur-radio DSP projects is
+  required before the first public release, and its results will be recorded
+  here. **It has not been run yet.**
+- The waveform was designed before it was implemented, in a written RFC that
+  drew on published literature and on study of open implementations, chiefly
+  aicodix's permissively licensed modem for receiver techniques. The RFC is
+  kept with the project's working documents outside this repository; a copy
+  as it stood on 2026-07-28 is in this repository's history
+  (`git show 43cf82a:docs/rfc.md`). The specification was written afterwards,
+  from the implementation, and reconciled with it.
 - Any report of resemblance to existing licensed code will be investigated and,
   if substantiated, the affected code will be removed and rewritten.
 
@@ -95,14 +117,18 @@ not address. That position is respected here, and it is not a reason to be shut
 out. These contributions are first-class and need no contact with the codebase:
 
 - **Specification review.** The protocol is the contract; errors there matter
-  more than errors in any implementation.
+  more than errors in any implementation. Be aware that SPEC.md's text was
+  itself drafted with AI assistance and reviewed by a human, so reviewing it
+  means reading AI-assisted prose, though not code.
 - **Test vectors and conformance tests.** Byte-exact vectors define correct
   behaviour independently of any implementation.
 - **An independent implementation.** Build one from the specification, in any
   language, under any licence. Interoperability between independent
   implementations is the strongest possible evidence that the specification is
   correct and complete — and it is the project's best insurance against its own
-  code.
+  code. Until the specification is published for review, a disagreement
+  between it and this code is settled by the code (SPEC.md §1), and reported
+  as a bug in the specification.
 - **On-air testing and measurement.** Reports of what actually happens on real
   radios, over real paths.
 - **Documentation, hardware notes, and packaging.**
