@@ -2800,7 +2800,9 @@ Identification MUST be transmitted:
   at the calling rung, for the same reason;
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
-- during a session, at least every identification interval;
+- during a session, at least every identification interval — when
+  adapting, at the calling rung, for the same reason: a station that has
+  only received may still be at its configured ceiling (§30.10.1);
 - at the end of an orderly disconnect (§30.10.1) — when adapting, at
   the calling rung, for the same reason.
 

@@ -2992,6 +2992,13 @@ func (s *Session) dropIfPeerHasGone() {
 }
 
 // maybeIdentify enforces the identification interval during a long exchange.
+//
+// At the calling rung, as the identifications at either end of a session go
+// (see atTheCallingRung). A station that has only received may still be at
+// the ceiling it was configured with, and its timer's identification went
+// there: on a path that carries that rung one way only, the far end heard the
+// header and lost the callsign, and an identification the far end cannot
+// demodulate identifies nobody.
 func (s *Session) maybeIdentify(ctx context.Context) {
 	s.mu.Lock()
 	state, last := s.state, s.lastIDAt
@@ -3000,7 +3007,7 @@ func (s *Session) maybeIdentify(ctx context.Context) {
 		return
 	}
 	if time.Since(last) >= s.cfg.IDInterval {
-		_ = s.identify(ctx)
+		_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
 	}
 }
 

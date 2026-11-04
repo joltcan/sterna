@@ -132,6 +132,40 @@ func TestEveryTeardownFrameGoesOutAtTheCallingRung(t *testing.T) {
 	}
 }
 
+// The identification a connected station makes on its timer goes at the
+// calling rung too, and for the reason the teardown's does: a station that has
+// only received may still be at its configured ceiling, which the far end of a
+// path that carries that rung one way only hears as a header and nothing else.
+// An identification it cannot demodulate identifies nobody.
+func TestThePeriodicIdentificationGoesOutAtTheCallingRung(t *testing.T) {
+	const callingRung, ceiling = "QPSK-1/2", "QAM16-3/4"
+	tx := &ackRecorder{fakeStepper: &fakeStepper{ladder: teardownLadder, idx: len(teardownLadder) - 1, ceil: len(teardownLadder) - 1}}
+	cfg := DefaultConfig()
+	cfg.MyCall = "W1AW"
+	cfg.Adapt = true
+	s, err := New(cfg, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.rate == nil {
+		t.Fatal("rate control did not initialise, so the calling-rung logic is inert and this test proves nothing")
+	}
+	putIn(s, StateConnected, "N0CALL", 0x11)
+
+	s.maybeIdentify(context.Background()) // never identified, so the interval has lapsed
+
+	sends := tx.recorded()
+	if len(sends) != 1 || sends[0].typ != wire.TypeID {
+		t.Fatalf("the timer transmitted %+v, want one identification", sends)
+	}
+	if sends[0].mode != callingRung {
+		t.Errorf("the periodic identification went out at %s, not the calling rung %s", sends[0].mode, callingRung)
+	}
+	if got := tx.TxMode(); got != ceiling {
+		t.Errorf("the transmit rung was left at %s, not restored to %s", got, ceiling)
+	}
+}
+
 // A repeated DISC for the session just closed can arrive while the station is
 // already in its next session, at the rung that session has reached. The
 // answer borrows the calling rung and gives it back: the session under way
@@ -226,6 +260,11 @@ func TestATeardownKeepsAPinnedMode(t *testing.T) {
 		tx.inbox <- encoded(t, &wire.Frame{Type: wire.TypeDiscAck, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
 		_ = s.disconnect(context.Background())
 		check(t, tx, []wire.Type{wire.TypeDisc, wire.TypeID})
+	})
+	t.Run("identifying on the timer", func(t *testing.T) {
+		s, tx := newPinned(t)
+		s.maybeIdentify(context.Background())
+		check(t, tx, []wire.Type{wire.TypeID})
 	})
 }
 
