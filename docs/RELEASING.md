@@ -199,14 +199,20 @@ why each bare binary has a line of its own. To check a binary, build the tag
 from a clean git checkout and compare:
 
 ```bash
-TAG=v0.1.0-alpha.1 ; git worktree add "../sterna-$TAG" "$TAG" && make -C "../sterna-$TAG" dist VERSION="$TAG" && shasum -a 256 "../sterna-$TAG/dist/sterna-linux-amd64"
+TAG=v0.1.0-alpha.1 ; git clone --quiet --branch "$TAG" . "../sterna-$TAG" && make -C "../sterna-$TAG" dist VERSION="$TAG" && shasum -a 256 "../sterna-$TAG/dist/sterna-linux-amd64"
 ```
 
-Two things decide whether the bytes match. The Go: `go version -m sterna` on a
-released binary prints which one built it, and the workflow uses the newest at
-the time. And the checkout: the toolchain stamps the commit and whether the
-tree is clean into the binary, so a source archive or a modified tree gives a
-different file. Given those, the Linux and Windows binaries come out identical
+Run it from the top of a checkout, and compare the result with the
+`sterna-$TAG-linux-amd64/sterna` line of `SHA256SUMS`.
+
+Three things decide whether the bytes match. The Go: `go version -m sterna` on
+a released binary prints which one built it, and the workflow uses the newest
+at the time. The checkout: the toolchain stamps the commit and whether the tree
+is clean into the binary, so a source archive or a modified tree gives a
+different file. And that it is a clone, not `git worktree add`: Go takes the
+commit stamp only from a `.git` directory, and a worktree has a `.git` file, so
+its build carries no stamp, or the stamp of a checkout it sits inside, and
+never matches. Given those, the Linux and Windows binaries come out identical
 at any path. The macOS ones also depend on the path they were built at, which
 the runner's is not yours, so expect those two lines not to match.
 

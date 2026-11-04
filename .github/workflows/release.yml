@@ -191,6 +191,11 @@ jobs:
       # apart from the macOS binaries, which also depend on the path they were
       # built at.
       - name: Archives and checksums
+        # Spelled out because the default shell, bash -e, has no pipefail: a
+        # tar that fails ahead of gzip would leave a valid, empty .tar.gz, and
+        # the checksum below would then vouch for it. `shell: bash` runs
+        # `bash -eo pipefail`.
+        shell: bash
         run: |
           umask 022
           export TZ=UTC LC_ALL=C
