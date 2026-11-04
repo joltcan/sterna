@@ -30,16 +30,20 @@ type fakeSession struct {
 	disconnects  int
 	aborts       int
 	abandonCalls int
-	// callCancel, if set, simulates a CONNECT in flight: AbandonCall closes it
-	// so a test can prove hostGone stops a call the client walked away from.
+	// callCancel, if set, simulates a CONNECT in flight: Connect blocks on it
+	// and AbandonCall closes it, so a test can prove a call the client walked
+	// away from, or ABORTed, is stopped.
 	callCancel chan struct{}
-	callsigns  []string
-	sent       [][]byte
-	cqs        []string
-	state      arq.State
-	events     chan arq.Event
-	cqHold     chan struct{}
-	heard      []arq.HeardStation
+	// discHold, if set, parks Disconnect until it is closed: a link layer
+	// busy with something else.
+	discHold  chan struct{}
+	callsigns []string
+	sent      [][]byte
+	cqs       []string
+	state     arq.State
+	events    chan arq.Event
+	cqHold    chan struct{}
+	heard     []arq.HeardStation
 
 	probes       []string
 	answerProbes []bool
@@ -80,9 +84,14 @@ func (f *fakeSession) SetListen(on bool) {
 }
 func (f *fakeSession) Connect(dst string, via ...string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.connects = append(f.connects, dst)
 	f.paths = append(f.paths, append([]string(nil), via...))
+	hold := f.callCancel
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+		return context.Canceled
+	}
 	return nil
 }
 func (f *fakeSession) AbandonCall() {
@@ -98,8 +107,12 @@ func (f *fakeSession) AbandonCall() {
 
 func (f *fakeSession) Disconnect() error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.disconnects++
+	hold := f.discHold
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	return nil
 }
 func (f *fakeSession) Send(b []byte) error {

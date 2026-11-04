@@ -148,6 +148,18 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
+	// callInFlight is true while a CONNECT or a PROBE is with the link
+	// layer, which serves requests one at a time. A second one used to queue
+	// behind the first, and a queue of calls is transmissions nobody can
+	// stop: measured, three CONNECTs sent eighteen frames where one sent six,
+	// and a CONNECT queued behind one that hostGone abandoned ran a whole
+	// call after its client had gone. One latch for both, because a CONNECT
+	// queued behind a probe has the same problem.
+	callInFlight bool
+	// discQueued and abortQueued hold at most one DISCONNECT and one ABORT
+	// waiting for the link layer. A second of either asks for nothing the
+	// first does not already do, and each one queued is a goroutine.
+	discQueued, abortQueued bool
 
 	pathSrc PathSource
 	// Unsolicited SN state: the last wideband value observed and when one was
@@ -706,8 +718,14 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			}
 		}
 		target := strings.ToUpper(args[1])
+		if !s.claimCall() {
+			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
+			s.reply("WRONG")
+			return
+		}
 		s.reply("OK")
 		go func() {
+			defer s.releaseCall()
 			if err := s.sess.Connect(target, via...); err != nil {
 				s.log.Info("connect failed", "target", target, "via", via, "err", err)
 				s.reply("DISCONNECTED")
@@ -716,13 +734,33 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 
 	case "DISCONNECT":
 		s.reply("OK")
-		go func() { _ = s.sess.Disconnect() }()
+		s.queueDisconnect()
 
 	case "ABORT":
 		// A dirty disconnect: drop the queue, transmit nothing, let the far end
 		// time out. That is the documented difference from DISCONNECT.
+		//
+		// A call in flight is abandoned first. The link layer serves requests
+		// one at a time, so a queued Abort waited behind the whole retry
+		// budget of the call it was meant to stop: measured, the call went on
+		// from two frames to six and returned 1.5 s later on its own terms.
+		// The operator's stop has to stop the transmitter now.
+		s.sess.AbandonCall()
 		s.reply("OK")
-		go func() { _ = s.sess.Abort() }()
+		s.mu.Lock()
+		queued := s.abortQueued
+		s.abortQueued = true
+		s.mu.Unlock()
+		if !queued {
+			go func() {
+				defer func() {
+					s.mu.Lock()
+					s.abortQueued = false
+					s.mu.Unlock()
+				}()
+				_ = s.sess.Abort()
+			}()
+		}
 
 	case "VERSION":
 		// The reply must begin with the word VERSION, because clients strip
@@ -927,8 +965,14 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		if !s.claimCall() {
+			s.log.Info("refused PROBE: a call or a probe is already in flight", "call", call)
+			s.reply("WRONG")
+			return
+		}
 		s.reply("OK")
 		go func() {
+			defer s.releaseCall()
 			s.reply("PROBE PENDING " + call)
 			// The result is delivered from the event stream, not from here:
 			// EventProbeResult is typed, and rendering it in one place is what
@@ -1031,6 +1075,50 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.log.Debug("unsupported command", "verb", verb)
 		s.reply("WRONG")
 	}
+}
+
+// claimCall takes the one slot for a CONNECT or a PROBE, and reports false
+// when one is already in flight. See callInFlight.
+func (s *Server) claimCall() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.callInFlight {
+		return false
+	}
+	s.callInFlight = true
+	return true
+}
+
+func (s *Server) releaseCall() {
+	s.mu.Lock()
+	s.callInFlight = false
+	s.mu.Unlock()
+}
+
+// queueDisconnect asks the link layer to end the session, unless a request to
+// do so is already waiting. It runs on its own goroutine, because the link
+// layer may be busy for a long time (a data block, a call attempt) and nothing
+// that calls this may wait for it: the command socket must stay responsive,
+// and pumpEvents must keep draining events while the run loop that would
+// serve the request is itself waiting to hand it one.
+func (s *Server) queueDisconnect() {
+	s.mu.Lock()
+	queued := s.discQueued
+	s.discQueued = true
+	s.mu.Unlock()
+	if queued {
+		return
+	}
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.discQueued = false
+			s.mu.Unlock()
+		}()
+		if err := s.sess.Disconnect(); err != nil {
+			s.log.Info("disconnect failed", "err", err)
+		}
+	}()
 }
 
 // freshSN returns the wideband SNR figure, or false when there is no
@@ -1230,11 +1318,7 @@ func (s *Server) hostGone() {
 
 	if s.sess.State() == arq.StateConnected {
 		s.log.Warn("host disconnected mid-session; tearing down the radio link")
-		go func() {
-			if err := s.sess.Disconnect(); err != nil {
-				s.log.Info("teardown after host loss failed", "err", err)
-			}
-		}()
+		s.queueDisconnect()
 	}
 }
 

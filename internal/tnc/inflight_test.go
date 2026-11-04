@@ -1,0 +1,173 @@
+package tnc
+
+import (
+	"bufio"
+	"strings"
+	"testing"
+	"time"
+)
+
+// holdCalls makes every CONNECT the fake link layer is given stay in flight
+// until AbandonCall, as a call does for its whole retry budget.
+func (f *fakeSession) holdCalls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callCancel = make(chan struct{})
+}
+
+func (f *fakeSession) connectCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.connects)
+}
+
+func (f *fakeSession) counts() (disconnects, aborts int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.disconnects, f.aborts
+}
+
+// nextReply reads the next line that is not one of the periodic
+// notifications. A test that waits for anything can find the first BUFFER
+// report, sent within half a second of connecting, between a command and its
+// reply.
+func nextReply(t *testing.T, r *bufio.Reader) string {
+	t.Helper()
+	for {
+		line := readLine(t, r)
+		if strings.HasPrefix(line, "BUFFER ") || line == "IAMALIVE" {
+			continue
+		}
+		return line
+	}
+}
+
+func expectReply(t *testing.T, r *bufio.Reader, want string) {
+	t.Helper()
+	if got := nextReply(t, r); got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+}
+
+// One call at a time. The link layer serves requests one at a time, so a
+// second CONNECT used to wait behind the first and then run in full: three
+// CONNECTs sent eighteen frames where one sent six. The case that matters
+// most is the client that sends two and leaves. hostGone abandons the call in
+// flight, and the queued one then ran a whole new call for nobody, keying the
+// transmitter after the client had gone.
+func TestASecondCallWhileOneIsInFlightIsRefused(t *testing.T) {
+	sess := newFakeSession()
+	sess.holdCalls()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+
+	send(t, c, "CONNECT N0CALL W1AW")
+	expectReply(t, r, "OK")
+	waitFor(t, func() bool { return sess.connectCount() == 1 }, "the call to reach the link layer")
+
+	send(t, c, "CONNECT N0CALL W1AW")
+	expectReply(t, r, "WRONG")
+	// A probe would queue behind the call the same way.
+	send(t, c, "PROBE W1AW")
+	expectReply(t, r, "WRONG")
+
+	// The client leaves with its call in flight.
+	c.Close()
+	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "hostGone to abandon the call")
+	time.Sleep(100 * time.Millisecond)
+	if n := sess.connectCount(); n != 1 {
+		t.Fatalf("%d calls reached the link layer; after the client left, only the abandoned one may have", n)
+	}
+	if probes, _, _ := sess.probeSnapshot(); len(probes) != 0 {
+		t.Fatalf("a refused probe reached the link layer: %v", probes)
+	}
+}
+
+// The slot is released when the call ends, or every later CONNECT would be
+// refused for the life of the process.
+func TestTheCallSlotIsReleasedWhenTheCallEnds(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for accepted := 0; accepted < 3; {
+		// The slot is released on the call's own goroutine after Connect
+		// returns, so the next CONNECT may still find it taken: retry,
+		// rather than race it.
+		send(t, c, "CONNECT N0CALL W1AW")
+		if nextReply(t, r) == "OK" {
+			accepted++
+			continue
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the call slot was never released: %d calls accepted", accepted)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ABORT stops a call in flight. It used to be queued behind it like any other
+// request, so the operator's stop waited out the call's whole retry budget:
+// measured, the call went on from two frames to six.
+func TestAbortStopsACallInFlight(t *testing.T) {
+	sess := newFakeSession()
+	sess.holdCalls()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "CONNECT N0CALL W1AW")
+	expectReply(t, r, "OK")
+	waitFor(t, func() bool { return sess.connectCount() == 1 }, "the call to reach the link layer")
+
+	send(t, c, "ABORT")
+	expectReply(t, r, "OK")
+	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "ABORT to abandon the call in flight")
+	waitFor(t, func() bool { _, a := sess.counts(); return a == 1 }, "the abort to reach the link layer")
+	// The abandoned call reports its end.
+	expectReply(t, r, "DISCONNECTED")
+}
+
+// At most one DISCONNECT waits for the link layer. Each used to start a
+// goroutine that waited up to two minutes for a busy run loop, so a burst of
+// command lines was a burst of goroutines.
+func TestRepeatedDisconnectsQueueOne(t *testing.T) {
+	sess := newFakeSession()
+	hold := make(chan struct{})
+	sess.mu.Lock()
+	sess.discHold = hold
+	sess.mu.Unlock()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	for range 5 {
+		send(t, c, "DISCONNECT")
+		expectReply(t, r, "OK")
+	}
+	waitFor(t, func() bool { d, _ := sess.counts(); return d == 1 }, "the disconnect to reach the link layer")
+	time.Sleep(50 * time.Millisecond)
+	if d, _ := sess.counts(); d != 1 {
+		t.Fatalf("%d disconnects reached the link layer while one was waiting", d)
+	}
+
+	// Once it has been served, the next one is queued as normal.
+	sess.mu.Lock()
+	sess.discHold = nil
+	sess.mu.Unlock()
+	close(hold)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		send(t, c, "DISCONNECT")
+		expectReply(t, r, "OK")
+		if d, _ := sess.counts(); d >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a DISCONNECT after the first was served never reached the link layer")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
