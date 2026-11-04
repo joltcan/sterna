@@ -21,24 +21,64 @@
 # changed underneath it. There was no quick way to rule the path in or out.
 # This is that way.
 #
+# It follows the rules the other harnesses here were written to enforce (see
+# docs/TESTING.md): it waits for a condition rather than sleeping for a guess,
+# puts no fixed timeout on the receiver, stops remote processes with SIGINT and
+# waits for them to exit, and refuses to start unless both ends are reachable,
+# run the same build and have no sterna holding the sound card.
+#
 # Results append to a history file so each run can be compared with the last.
 #
 # Usage:  linkcheck.sh [-n frames] [-w waveform] [-q]
-# Config: edit the block below, or set the same names in the environment.
+#
+# Config: A_SSH, B_SSH, A_CALL and B_CALL are required, in the environment or
+# in an env file (see contrib/bench.env.example). They are the two stations'
+# ssh targets and callsigns; each station transmits as its own, because this
+# keys a real transmitter at both ends. Everything else below has a default
+# that can be overridden the same way.
 
 set -u
 
-A_SSH=${A_SSH:-op@192.0.2.10}        # station A
-A_CALL=${A_CALL:-TESTBF}
-A_STOP=${A_STOP:-'export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user stop sterna'}
-A_START=${A_START:-'export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user start sterna'}
+# Station details belong to a bench, not to this script.
+BENCH_ENV=${STERNA_BENCH_ENV:-$HOME/.config/sterna/bench.env}
+if [ -r "$BENCH_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$BENCH_ENV"
+elif [ -n "${STERNA_BENCH_ENV:-}" ]; then
+  echo "STERNA_BENCH_ENV=$STERNA_BENCH_ENV is not a readable file" >&2; exit 1
+fi
 
-B_SSH=${B_SSH:-op@192.0.2.30}         # station B
-B_CALL=${B_CALL:-TESTQS}
-B_STOP=${B_STOP:-'sudo systemctl stop sterna'}
-B_START=${B_START:-'sudo systemctl start sterna'}
+die() { echo "PRECONDITION FAILED: $*" >&2; exit 1; }
+# A callsign is pasted into a shell command run on the far host, so hold it to
+# the characters a callsign has, and never let it start with "-", where it
+# would read as a flag.
+check_call() { # $1 variable name, $2 value
+  case $2 in
+    ''|-*|*[!A-Za-z0-9/-]*) die "$1='$2' is not a callsign (letters, digits, / and -, not starting with -)" ;;
+  esac
+}
 
-BIN=${BIN:-'~/sterna-ab'}
+A_SSH=${A_SSH:?set A_SSH to station A, e.g. user@host-a.example (see contrib/bench.env.example)}
+A_CALL=${A_CALL:?set A_CALL to station A callsign: it is what goes on the air (see contrib/bench.env.example)}
+B_SSH=${B_SSH:?set B_SSH to station B, e.g. user@host-b.example (see contrib/bench.env.example)}
+B_CALL=${B_CALL:?set B_CALL to station B callsign: it is what goes on the air (see contrib/bench.env.example)}
+check_call A_CALL "$A_CALL"
+check_call B_CALL "$B_CALL"
+[ "$A_SSH" != "$B_SSH" ] || die "station A and station B are the same host ($A_SSH)"
+
+# A station that normally runs sterna as a service has to give up the sound
+# card for the run and get it back after, however the run ends. Give the
+# commands as they should run over ssh; leave them empty where no service runs,
+# and the run refuses to start if it finds a sterna holding the card anyway.
+A_STOP=${A_STOP:-}
+A_START=${A_START:-}
+B_STOP=${B_STOP:-}
+B_START=${B_START:-}
+
+# Single-quoted so $HOME is expanded on the far host, not here: the two hosts
+# may have different users, and a non-interactive ssh shell often has no PATH
+# entry for a build in a checkout.
+BIN=${BIN:-'$HOME/src/sterna/sterna'}
 IN=${IN:-'plughw:CARD=AllInOneCable,DEV=0'}
 OUT=${OUT:-'plughw:CARD=AllInOneCable,DEV=0'}
 PTT=${PTT:-'serial:/dev/ttyACM0:dtr-rts'}
@@ -62,9 +102,12 @@ PTT_B=${PTT_B:-$PTT}
 infor()  { [ "$1" = "$A_SSH" ] && echo "$IN_A"  || echo "$IN_B"; }
 outfor() { [ "$1" = "$A_SSH" ] && echo "$OUT_A" || echo "$OUT_B"; }
 pttfor() { [ "$1" = "$A_SSH" ] && echo "$PTT_A" || echo "$PTT_B"; }
-TXGAIN_A=${TXGAIN_A:-6}
+# Transmit gain in dB. The binary's own default is 0; a station that needs
+# more says so in the env file.
+TXGAIN_A=${TXGAIN_A:-0}
 TXGAIN_B=${TXGAIN_B:-0}
 HISTORY=${HISTORY:-$HOME/.sterna-linkcheck.tsv}
+RXLOG=${RXLOG:-/tmp/linkcheck-rx.log}   # on the receiving station
 
 FRAMES=5
 WAVEFORM=fsk1200
@@ -77,28 +120,83 @@ while getopts "n:w:q" o; do
     *) echo "usage: $0 [-n frames] [-w waveform] [-q]"; exit 2 ;;
   esac
 done
+case $FRAMES in
+  ''|*[!0-9]*|0) die "-n wants a positive number of frames, not '$FRAMES'" ;;
+esac
+
+# macOS has no timeout(1) unless coreutils is installed, where it is gtimeout.
+if ! command -v timeout >/dev/null 2>&1; then
+  if command -v gtimeout >/dev/null 2>&1; then
+    timeout() { gtimeout "$@"; }
+  else
+    die "timeout(1) not found; install coreutils"
+  fi
+fi
 
 SSH="ssh -o ConnectTimeout=10 -o BatchMode=yes"
 say() { [ "$QUIET" = 1 ] || echo "$@"; }
 
+# Remote snippets. A sterna process holds the sound card whatever it is called,
+# and the systemd service runs the binary as "sterna-ab", so a check for
+# "sterna" alone misses the process most likely to be holding it. These are
+# bounded by the condition they wait for -- the processes exiting -- and the
+# count is only the ceiling for a process that never does.
+RUNNING='pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null'
+WAIT_GONE='for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done'
+STOP_SELF='pkill -INT -x sterna; pkill -INT -x sterna-ab'
+
 # Always put the stations back, however this exits. A verification tool that
 # leaves the bench down is worse than no verification tool.
+#
+# But only what this run did. STOPPED means a stop command was sent, so the
+# service gets its start command back whether or not the stop took. OWNS means
+# the card was verified free, so any sterna there now is a receiver this run
+# started and may be interrupted. A run refused because somebody else's sterna
+# holds the card owns nothing, and must not stop what it was refused for.
+A_STOPPED=0; B_STOPPED=0
+A_OWNS=0; B_OWNS=0
+put_back() { # $1 ssh target  $2 start command  $3 owns  $4 stopped
+  # SIGINT and wait, so a receiver shuts down properly rather than dying with
+  # the ssh connection.
+  [ "$3" != 1 ] || timeout 60 $SSH "$1" "$STOP_SELF; $WAIT_GONE" >/dev/null 2>&1
+  [ "$4" != 1 ] || [ -z "$2" ] || timeout 30 $SSH "$1" "$2" >/dev/null 2>&1
+}
 restore() {
-  say "-- restoring both stations"
-  timeout 30 $SSH "$A_SSH" "$A_STOP; sleep 1; $A_START" >/dev/null 2>&1
-  timeout 30 $SSH "$B_SSH" "$B_STOP; sleep 1; $B_START" >/dev/null 2>&1
+  if [ "$A_OWNS$A_STOPPED$B_OWNS$B_STOPPED" != 0000 ]; then say "-- restoring the stations"; fi
+  put_back "$A_SSH" "$A_START" "$A_OWNS" "$A_STOPPED"
+  put_back "$B_SSH" "$B_START" "$B_OWNS" "$B_STOPPED"
 }
 trap restore EXIT
 
+# --- preconditions, all fatal --------------------------------------------------
 reachable() { timeout 12 $SSH "$1" 'echo up' 2>/dev/null | grep -q up; }
 for s in "$A_SSH" "$B_SSH"; do
   reachable "$s" || { echo "FAIL: $s is not reachable"; exit 1; }
+  timeout 20 $SSH "$s" "$BIN version" >/dev/null 2>&1 || die "$s has no working $BIN"
 done
+# Same build at both ends, or a difference between directions means nothing.
+# By checksum, not by the version string: that string embeds the binary's mtime
+# in local time, so two hosts in different timezones disagree about identical
+# files. An empty checksum (no sha256sum there) is a failure, not a match.
+sa=$(timeout 20 $SSH "$A_SSH" "sha256sum \$(eval echo $BIN) | cut -c1-16" 2>/dev/null)
+sb=$(timeout 20 $SSH "$B_SSH" "sha256sum \$(eval echo $BIN) | cut -c1-16" 2>/dev/null)
+[ -n "$sa" ] && [ -n "$sb" ] || die "could not checksum $BIN on both stations (A: '$sa', B: '$sb')"
+[ "$sa" = "$sb" ] || die "different builds: A $sa, B $sb"
 
 say "== linkcheck  $(date '+%Y-%m-%d %H:%M:%S')  waveform=$WAVEFORM frames=$FRAMES"
-timeout 30 $SSH "$A_SSH" "$A_STOP" >/dev/null 2>&1
-timeout 30 $SSH "$B_SSH" "$B_STOP" >/dev/null 2>&1
-sleep 3
+say "-- $A_SSH transmits as $A_CALL, $B_SSH as $B_CALL"
+
+# Take the sound card at each station: stop its service if it has one, wait for
+# the process to be gone, and refuse to go on if something still holds it.
+take_card() { # $1 ssh target  $2 stop command
+  [ -z "$2" ] || timeout 30 $SSH "$1" "$2" >/dev/null 2>&1
+  timeout 60 $SSH "$1" "$WAIT_GONE; if $RUNNING; then exit 1; fi" >/dev/null 2>&1 ||
+    die "$1 has a sterna process holding the sound card (the sterna-ab service?); set its stop command in the env file, or stop it by hand"
+}
+[ -z "$A_STOP" ] || A_STOPPED=1
+take_card "$A_SSH" "$A_STOP"; A_OWNS=1
+[ -z "$B_STOP" ] || B_STOPPED=1
+take_card "$B_SSH" "$B_STOP"; B_OWNS=1
 
 # Idle levels first. A path whose noise floor has moved is a different path,
 # and every number below has to be read against it.
@@ -111,24 +209,73 @@ say "-- idle A: ${A_IDLE:-unknown}"
 say "-- idle B: ${B_IDLE:-unknown}"
 
 # One direction: listener up first, then the sender, then count what arrived.
-direction() { # $1 tx-ssh  $2 rx-ssh  $3 txgain  $4 label
-  local txs=$1 rxs=$2 gain=$3 label=$4 out got snr
-  timeout 20 $SSH "$rxs" "rm -f /tmp/linkcheck-rx.log; setsid nohup $BIN rx -waveform $WAVEFORM \
-      -in '$(infor "$rxs")' -out '$(outfor "$rxs")' -ptt none > /tmp/linkcheck-rx.log 2>&1 & echo started" >/dev/null 2>&1
-  sleep 4
-  timeout 120 $SSH "$txs" "$BIN tx -waveform $WAVEFORM -count $FRAMES -interval 2s \
-      -in '$(infor "$txs")' -out '$(outfor "$txs")' -ptt '$(pttfor "$txs")' -txgain $gain 2>&1 | tail -2" >/dev/null 2>&1
-  sleep 3
-  out=$(timeout 20 $SSH "$rxs" "pkill -INT -f 'rx -waveform'; sleep 2; cat /tmp/linkcheck-rx.log" 2>/dev/null)
-  got=$(printf '%s' "$out" | grep -c 'msg=frame ')
-  snr=$(printf '%s' "$out" | grep -oE 'snr="[^"]*"' | tail -1)
-  echo "$got|${snr:-snr=unknown}"
+# The result is left in D_GOT, D_SNR and D_SENT rather than printed, so that a
+# failed precondition in here can die for the whole script; run in a command
+# substitution it could only end a subshell, and the script would go on to
+# score a direction that was never measured.
+direction() { # $1 tx-ssh  $2 rx-ssh  $3 txgain  $4 tx-call
+  local txs=$1 rxs=$2 gain=$3 call=$4 out txout
+  timeout 20 $SSH "$rxs" "rm -f $RXLOG; setsid nohup $BIN rx -waveform $WAVEFORM \
+      -in '$(infor "$rxs")' -out '$(outfor "$rxs")' -ptt none > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null 2>&1
+
+  # The squelch reports "still learning the noise floor" until it has measured
+  # one and treats unmeasured as busy, so a sender that goes first has its
+  # opening frames delayed by carrier sense. Wait for the latest level line to
+  # be one that is not learning, not for a guess at how long that takes.
+  timeout 90 $SSH "$rxs" "for i in \$(seq 1 60); do
+      L=\$(grep 'msg=\"receive level\"' $RXLOG 2>/dev/null | tail -1)
+      case \"\$L\" in ''|*'still learning'*) ;; *) exit 0 ;; esac
+      sleep 1
+    done
+    exit 1" >/dev/null 2>&1 ||
+    die "the receiver at $rxs never learned a noise floor; it would treat the channel as busy. Check its audio levels"
+
+  # No timeout on the sender: it ends when its frames are out, and cutting it
+  # short would read as frames lost. The keepalive only notices a dead
+  # connection.
+  txout=$($SSH -o ServerAliveInterval=15 "$txs" "$BIN tx -mycall '$call' -waveform $WAVEFORM -count $FRAMES -interval 2s \
+      -in '$(infor "$txs")' -out '$(outfor "$txs")' -ptt '$(pttfor "$txs")' -txgain $gain 2>&1" 2>&1)
+  # What the transmitter says it put on the air, checked rather than assumed: a
+  # keyer that will not open or a busy card sends nothing, and a direction that
+  # transmitted nothing reads as a channel that heard nothing -- the same count
+  # for the opposite reason.
+  D_SENT=$(printf '%s\n' "$txout" | grep -c 'msg=sent')
+  if [ "$D_SENT" -ne "$FRAMES" ]; then
+    echo "-- $txs put $D_SENT of $FRAMES frames on the air; the end of its output:" >&2
+    printf '%s\n' "$txout" | tail -3 | sed 's/^/     /' >&2
+  fi
+
+  # The sender has finished, so everything it sent is already on the air; the
+  # receiver may still be decoding the last of it. Wait until the count reaches
+  # what was sent, or has stopped moving for long enough that nothing more is
+  # coming (a frame lost for good). Either way the sender is done, so nothing
+  # is cut short.
+  if [ "$D_SENT" -gt 0 ]; then
+    $SSH "$rxs" sh -s -- "$RXLOG" "$D_SENT" >/dev/null 2>&1 <<'EOF'
+log=$1 want=$2 last=-1 idle=0
+for i in $(seq 1 120); do
+  n=$(grep -c 'msg=frame ' "$log" 2>/dev/null)
+  [ "${n:-0}" -ge "$want" ] && exit 0
+  if [ "${n:-0}" = "$last" ]; then idle=$((idle + 1)); else idle=0; fi
+  [ "$idle" -ge 8 ] && exit 0
+  last=${n:-0}; sleep 1
+done
+EOF
+  fi
+
+  # SIGINT the receiver and wait for it to exit before reading its log.
+  out=$(timeout 60 $SSH "$rxs" "$STOP_SELF; $WAIT_GONE; cat $RXLOG" 2>/dev/null)
+  # Test frames only. A decoded station identification is logged as
+  # msg="station identified", which this pattern does not match.
+  D_GOT=$(printf '%s\n' "$out" | grep -c 'msg=frame ')
+  D_SNR=$(printf '%s' "$out" | grep -oE 'snr="[^"]*"' | tail -1)
+  D_SNR=${D_SNR:-snr=unknown}
 }
 
-AB=$(direction "$A_SSH" "$B_SSH" "$TXGAIN_A" "A->B")
-BA=$(direction "$B_SSH" "$A_SSH" "$TXGAIN_B" "B->A")
-AB_N=${AB%%|*}; AB_S=${AB#*|}
-BA_N=${BA%%|*}; BA_S=${BA#*|}
+direction "$A_SSH" "$B_SSH" "$TXGAIN_A" "$A_CALL"
+AB_N=$D_GOT; AB_S=$D_SNR; AB_T=$D_SENT
+direction "$B_SSH" "$A_SSH" "$TXGAIN_B" "$B_CALL"
+BA_N=$D_GOT; BA_S=$D_SNR; BA_T=$D_SENT
 
 say "-- $A_CALL -> $B_CALL : $AB_N/$FRAMES frames   $AB_S"
 say "-- $B_CALL -> $A_CALL : $BA_N/$FRAMES frames   $BA_S"
@@ -136,6 +283,9 @@ say "-- $B_CALL -> $A_CALL : $BA_N/$FRAMES frames   $BA_S"
 # Compare against the previous run before recording this one.
 verdict=PASS
 [ "$AB_N" -eq "$FRAMES" ] && [ "$BA_N" -eq "$FRAMES" ] || verdict=FAIL
+# A direction whose transmitter put fewer frames on the air than asked is not
+# a result about the path, whatever the receiver counted.
+[ "$AB_T" -eq "$FRAMES" ] && [ "$BA_T" -eq "$FRAMES" ] || verdict=FAIL
 if [ -f "$HISTORY" ]; then
   prev=$(tail -1 "$HISTORY")
   p_ab=$(printf '%s' "$prev" | cut -f4); p_ba=$(printf '%s' "$prev" | cut -f6)
