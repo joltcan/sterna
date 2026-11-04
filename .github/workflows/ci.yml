@@ -113,3 +113,51 @@ jobs:
           name: sterna-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
           path: dist/
           retention-days: 14
+
+  # The pre-push hook refuses a commit with no Signed-off-by, but only on a
+  # machine that has set core.hooksPath, and a contributor's fork never has.
+  # This is the same check where a pull request cannot skip it. The sign-off is
+  # the Developer Certificate of Origin (see CONTRIBUTING.md): only the person
+  # submitting the work can add it, so this job can fail a commit but never fix
+  # one. Merge commits are skipped: the flow here is rebase, and GitHub's own
+  # "Update branch" button makes a merge commit nobody could sign.
+  dco:
+    name: DCO sign-off
+    # A push to main is the maintainer's, behind the hook; this is for pull
+    # requests, and for running by hand on a branch.
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the range below needs the history at both ends
+          persist-credentials: false
+
+      - name: Every commit carries a Signed-off-by
+        env:
+          # Through env, never interpolated into the script, as with any value
+          # a pull request controls.
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$PR_BASE" ]; then
+            range="$PR_BASE..$PR_HEAD"
+          else
+            # Run by hand: whatever this ref has that main does not.
+            range="origin/main..HEAD"
+          fi
+          echo "checking $range"
+          bad=0
+          for c in $(git rev-list --no-merges "$range"); do
+            if ! git show -s --format='%(trailers:key=Signed-off-by)' "$c" | grep -q .; then
+              echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by trailer"
+              bad=1
+            fi
+          done
+          if [ "$bad" = 1 ]; then
+            echo "Every commit needs the contributor's own Signed-off-by (CONTRIBUTING.md)."
+            echo "To add it to the commits of a branch:"
+            echo "  git rebase BASE --exec 'git commit --amend --no-edit -s'"
+            exit 1
+          fi
+          echo "every commit in the range is signed off"
