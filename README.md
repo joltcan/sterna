@@ -89,16 +89,26 @@ From a download to a first contact. Each step has more detail further down.
    ```
 
    On Windows the serial device is the COM port Device Manager shows, and
-   `-in`/`-out` take any part of a name `sterna devices` lists — `pnp` for a
-   Digirig. An AIOC needs `dtr-rts` here too:
+   `-in`/`-out` take any part of a name `sterna devices` lists. A Digirig,
+   whose sound card lists as `USB PnP Sound Device`:
 
    ```
    sterna.exe run -mycall N0CALL -in pnp -out pnp -ptt serial:COM3:rts
    ```
 
+   An AIOC needs `dtr-rts` here too: `-ptt serial:COM4:dtr-rts` with its own
+   COM number, and the `-in`/`-out` name `sterna devices` shows for it.
+
    On macOS leave off `-in` and `-out` when exactly one radio interface is
    attached, and take the serial device from `ls /dev/cu.*`: `cu.usbmodem…`
    with `:dtr-rts` for an AIOC, `cu.usbserial-…` with `:rts` for a Digirig.
+   An AIOC, as the only interface attached:
+
+   ```bash
+   AIOC_TTY=$(ls /dev/cu.usbmodem*)
+   ./sterna run -mycall N0CALL -ptt serial:$AIOC_TTY:dtr-rts
+   ```
+
    `cm108:auto` is Linux-only.
 
 6. **Point Pat at it.** Pat's `varafm` transport speaks this dialect. In
