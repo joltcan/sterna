@@ -372,9 +372,19 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 // they have to hold their ports from the moment they choose them: a port
 // chosen, released and bound again is one any other process can take in
 // between. See holdPortPair.
+//
+// Everything it started stops with it, client connections included: each
+// one closes itself when the context ends (see serveCommand and serveData).
+// They used to outlive it, readers parked on their sockets, so a Server could
+// not be stopped cleanly by anything that embedded it. Closing the command
+// connection runs hostGone, which at shutdown may queue a DISC: harmless if
+// the link layer has stopped (the request times out unserved) and right if it
+// has not, since the client's going is what ended the session.
 func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 	defer cmdLn.Close()
 	defer dataLn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	s.log.Info("host interface ready",
 		"command", cmdLn.Addr().String(), "data", dataLn.Addr().String())
@@ -383,12 +393,17 @@ func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 			"reach it can transmit under your callsign", "bind", cmdLn.Addr().String())
 	}
 
-	go s.acceptLoop(ctx, cmdLn, s.serveCommand)
-	go s.acceptLoop(ctx, dataLn, s.serveData)
+	failed := make(chan error, 2)
+	go func() { failed <- s.acceptLoop(ctx, cmdLn, "command", s.serveCommand) }()
+	go func() { failed <- s.acceptLoop(ctx, dataLn, "data", s.serveData) }()
 	go s.pumpEvents(ctx)
 
-	<-ctx.Done()
-	return nil
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-failed:
+		return err
+	}
 }
 
 // The two bandwidth tokens an FM station may report. VARA FM uses these words
@@ -481,12 +496,45 @@ func tuneKeepAlive(conn net.Conn, log *slog.Logger) {
 	}
 }
 
-func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, handle func(context.Context, net.Conn)) {
-	go func() { <-ctx.Done(); ln.Close() }()
+// acceptLoop accepts connections until ctx ends, and then returns nil.
+//
+// It used to return on any Accept error, silently, leaving a station that
+// went on identifying on the air with no host interface and nothing in the
+// log: serve kept waiting on its context, so nothing upstream ever heard. A
+// transient error, such as running out of file descriptors, is now logged
+// and retried with a backoff capped at a second, as net/http does. A
+// listener closed underneath it is the one error retrying cannot mend, and
+// is returned, so the station stops with it rather than running on deaf.
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener, which string,
+	handle func(context.Context, net.Conn)) error {
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+	var backoff time.Duration
+	failures := 0
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			return
+			if ctx.Err() != nil {
+				return nil
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("tnc: %s port stopped accepting: %w", which, err)
+			}
+			if failures == 0 {
+				s.log.Warn("could not accept a connection; retrying", "port", which, "err", err)
+			}
+			failures++
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(backoff):
+			}
+			continue
+		}
+		if failures > 0 {
+			s.log.Info("accepting connections again", "port", which, "failed_accepts", failures)
+			failures, backoff = 0, 0
 		}
 		go handle(ctx, conn)
 	}
@@ -534,6 +582,9 @@ var (
 // never does that, since its request goes out with the connection.
 func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	tuneKeepAlive(conn, s.log)
+	// Closed when the server stops, so this reader returns and its cleanup
+	// runs. See serve.
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	// Commands are carriage-return terminated. Tolerate LF too: some clients
 	// and every human with a telnet session send it.
 	r := bufio.NewReader(conn)
@@ -1440,8 +1491,9 @@ func (s *Server) hostGone() {
 }
 
 // serveData carries session payload in both directions as a raw byte stream.
-func (s *Server) serveData(_ context.Context, conn net.Conn) {
+func (s *Server) serveData(ctx context.Context, conn net.Conn) {
 	tuneKeepAlive(conn, s.log)
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	s.mu.Lock()
 	prev := s.dataConn
 	s.dataConn = conn
