@@ -79,8 +79,12 @@ B_START=${B_START:-}
 # may have different users, and a non-interactive ssh shell often has no PATH
 # entry for a build in a checkout.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
-IN=${IN:-'plughw:CARD=AllInOneCable,DEV=0'}
-OUT=${OUT:-'plughw:CARD=AllInOneCable,DEV=0'}
+# DEV names the sound card; IN and OUT split it for a card whose capture and
+# playback names differ. The same DEV is what the other harnesses read, so one
+# env file describes the whole bench.
+DEV=${DEV:-'plughw:CARD=AllInOneCable,DEV=0'}
+IN=${IN:-$DEV}
+OUT=${OUT:-$DEV}
 PTT=${PTT:-'serial:/dev/ttyACM0:dtr-rts'}
 
 # Per-station hardware, for a rig whose two ends are not the same interface.
@@ -91,11 +95,11 @@ PTT=${PTT:-'serial:/dev/ttyACM0:dtr-rts'}
 #
 #   AIOC     plughw:CARD=AllInOneCable,DEV=0   serial:/dev/ttyACM0:dtr-rts
 #   Digirig  plughw:CARD=digirig_m_dev,DEV=0   serial:/dev/ttyUSB0:rts
-IN_A=${IN_A:-$IN}
-OUT_A=${OUT_A:-$OUT}
+IN_A=${IN_A:-${DEV_A:-$IN}}
+OUT_A=${OUT_A:-${DEV_A:-$OUT}}
 PTT_A=${PTT_A:-$PTT}
-IN_B=${IN_B:-$IN}
-OUT_B=${OUT_B:-$OUT}
+IN_B=${IN_B:-${DEV_B:-$IN}}
+OUT_B=${OUT_B:-${DEV_B:-$OUT}}
 PTT_B=${PTT_B:-$PTT}
 
 # Map a station's ssh target to its own hardware, so a mixed rig works.
