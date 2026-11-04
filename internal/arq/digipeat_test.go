@@ -291,11 +291,6 @@ func (r *recordingTx) Send(_ context.Context, frame []byte) error {
 }
 func (r *recordingTx) Frames() <-chan []byte { return make(chan []byte) }
 func (r *recordingTx) Busy() bool            { return false }
-func (r *recordingTx) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.sent)
-}
 
 // countType ignores the relay's own identification frames, which ride along on
 // the first repeat when ID is due, and counts only repeats of the given type.

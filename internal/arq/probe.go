@@ -153,14 +153,8 @@ func (s *Session) Probe(dst string) (ProbeOutcome, error) {
 // SetAnswerProbes turns probe answering on or off at runtime.
 func (s *Session) SetAnswerProbes(on bool) { s.responder.SetAnswering(on) }
 
-// AnswerProbes reports whether this station answers probes.
-func (s *Session) AnswerProbes() bool { return s.responder.Answering() }
-
 // SetProbeBudget changes the global answer rate.
 func (s *Session) SetProbeBudget(d time.Duration) error { return s.responder.SetBudget(d) }
-
-// ProbeBudget reports the global answer rate in force.
-func (s *Session) ProbeBudget() time.Duration { return s.responder.Budget() }
 
 // probe runs one operator request on the session goroutine.
 func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome) error {

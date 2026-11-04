@@ -161,7 +161,6 @@ type Event struct {
 	Kind EventKind
 	Peer string
 	Data []byte
-	Busy bool
 	Text string
 	// Reason explains a disconnection or a refusal.
 	Reason wire.Reason
