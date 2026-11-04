@@ -49,8 +49,10 @@ From a download to a first contact. Each step has more detail further down.
    ./sterna version
    ```
 
-   It names the architecture as well as the version, because a 64-bit Pi runs
-   the 32-bit build without complaint, only a third slower. To build from
+   Release binaries stamp their version, so this is also how to confirm that a
+   build which arrived on a USB stick is the one you meant. It names the
+   architecture too, because a 64-bit Pi runs the 32-bit build without
+   complaint, only a third slower. To build from
    source instead you need Go 1.23 or later: `go build ./cmd/sterna`. (On
    macOS the native CoreAudio backend needs cgo, and so a C compiler; a build
    without cgo falls back to `sox`.)
@@ -201,13 +203,6 @@ and will quietly mangle data tones), untick AGC on the recording device's
 **Custom** tab where the interface has one ([docs/HARDWARE.md](docs/HARDWARE.md)),
 and set levels around 20–50% rather than maximum.
 
-Check what you are running — the release binaries stamp their version, so this
-is how you confirm a build that arrived on a USB stick is the one you meant:
-
-```bash
-./sterna version
-```
-
 ## What a default station runs
 
 `sterna run` needs a callsign and a PTT setting. Everything else defaults to
@@ -234,30 +229,6 @@ with the `-mycall` callsign, before every call, when it answers one, before
 every general call, at the end of an orderly disconnect, and at least every
 nine minutes during a session — never more than ten. Nothing turns it off: a
 client's `CWID` and `CALLINT` are accepted and ignored.
-
-### Measuring a change
-
-The waveform is expected to change and there is no fixed performance target, so
-the rule is a ratchet rather than a threshold: **nothing may get worse without
-somebody saying so.**
-
-```bash
-sterna eval -check
-```
-
-runs the modem against the simulated channel — no sound card, no radio,
-deterministic given a seed — sweeps signal-to-noise across the mode ladder, and
-compares the result against `eval/baselines.json`, exiting non-zero on a
-regression. `-accept` records a new baseline once a change has been shown to
-improve things; `-note` says what was being tried, and lands in the saved
-results next to the numbers.
-
-Every point is run across several seeds and the **median** is compared, because
-a single sample cannot tell a change from noise. That lesson was learned the
-expensive way on the air, where the same configuration measured anywhere from
-18 to 67 bytes per second with nothing altered between runs.
-
-`docs/DEAD-ENDS.md` records what has already been tried and did not work.
 
 ## Hardware
 
@@ -466,3 +437,27 @@ contribute without touching AI-assisted code, is in [AI_POLICY.md](AI_POLICY.md)
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Design and specification review, hardware
 reports, and on-air measurements are worth more right now than code.
+
+### Measuring a change
+
+The waveform is expected to change and there is no fixed performance target, so
+the rule is a ratchet rather than a threshold: **nothing may get worse without
+somebody saying so.** From a checkout:
+
+```bash
+sterna eval -check
+```
+
+runs the modem against the simulated channel — no sound card, no radio,
+deterministic given a seed — sweeps signal-to-noise across the mode ladder, and
+compares the result against `eval/baselines.json`, exiting non-zero on a
+regression. `-accept` records a new baseline once a change has been shown to
+improve things; `-note` says what was being tried, and lands in the saved
+results next to the numbers.
+
+Every point is run across several seeds and the **median** is compared, because
+a single sample cannot tell a change from noise. That lesson was learned the
+expensive way on the air, where the same configuration measured anywhere from
+18 to 67 bytes per second with nothing altered between runs.
+
+`docs/DEAD-ENDS.md` records what has already been tried and did not work.
