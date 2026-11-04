@@ -35,6 +35,82 @@ claims to be another mode.
 to a VARA FM station, or to a Winlink gateway running VARA FM. Both ends must
 run sterna, on the same profile.
 
+## Quick start
+
+From a download to a first contact. Each step has more detail further down.
+
+1. **Get a binary.** A release carries one archive per platform: `linux-amd64`
+   for a PC, `linux-arm64` for a Raspberry Pi 3, 4 or 5 on a 64-bit image,
+   `linux-armv7` for a 32-bit Pi image, `windows-amd64`, and `darwin-arm64`
+   (Apple silicon) or `darwin-amd64` (Intel). Unpack it and check what you
+   have:
+
+   ```bash
+   ./sterna version
+   ```
+
+   It names the architecture as well as the version, because a 64-bit Pi runs
+   the 32-bit build without complaint, only a third slower. To build from
+   source instead you need Go 1.23 or later: `go build ./cmd/sterna`. (On
+   macOS the native CoreAudio backend needs cgo, and so a C compiler; a build
+   without cgo falls back to `sox`.)
+
+2. **Find the interface.** `sterna devices` lists the names `-in` and `-out`
+   accept.
+
+3. **Set the receive level** with `sterna levels`; see
+   [Setting the receive audio level](#setting-the-receive-audio-level).
+
+4. **Check PTT into a dummy load**, with your interface's setting from the
+   table under [Hardware](#hardware):
+
+   ```bash
+   ./sterna ptt-test -ptt serial:/dev/ttyACM0:dtr-rts
+   ```
+
+5. **Run the modem**, with your own callsign in place of `N0CALL`. An AIOC on
+   Linux:
+
+   ```bash
+   ./sterna run -mycall N0CALL -in plughw:CARD=AllInOneCable,DEV=0 -out plughw:CARD=AllInOneCable,DEV=0 -ptt serial:/dev/ttyACM0:dtr-rts
+   ```
+
+   A Digirig Mobile on Linux, whose transmit audio must reach the left
+   channel — sterna's Linux backend sends it on both:
+
+   ```bash
+   ./sterna run -mycall N0CALL -in plughw:CARD=Device,DEV=0 -out plughw:CARD=Device,DEV=0 -ptt serial:/dev/ttyUSB0:rts
+   ```
+
+   On Windows the serial device is the COM port Device Manager shows, and
+   `-in`/`-out` take any part of a name `sterna devices` lists — `pnp` for a
+   Digirig. An AIOC needs `dtr-rts` here too:
+
+   ```
+   sterna.exe run -mycall N0CALL -in pnp -out pnp -ptt serial:COM3:rts
+   ```
+
+   On macOS leave off `-in` and `-out` when exactly one radio interface is
+   attached, and take the serial device from `ls /dev/cu.*`: `cu.usbmodem…`
+   with `:dtr-rts` for an AIOC, `cu.usbserial-…` with `:rts` for a Digirig.
+   `cm108:auto` is Linux-only.
+
+6. **Point Pat at it.** Pat's `varafm` transport speaks this dialect. In
+   Pat's config, give it the modem's command port — 8300 unless you changed
+   `-port`:
+
+   ```json
+   "varafm": { "addr": "localhost:8300" }
+   ```
+
+   `pat connect varafm:///N0AAA` then calls the station N0AAA, and with
+   `"varafm"` in Pat's `"listen"` list a running Pat (`pat http`, say)
+   answers calls. Pat needs no rig or PTT setting for this: sterna keys the
+   radio itself.
+
+The far end has to be a sterna station on the same profile. To prove the link
+before setting up Pat, see [Actually sending something](#actually-sending-something).
+
 ## Try it without a radio
 
 ```bash
