@@ -691,7 +691,15 @@ func cmdRun(args []string) error {
 			server.SetBusy(busy)
 		}
 	})
-	if err := r.Start(ctx); err != nil {
+	// The radio listens on a context the stop signal does not cancel. The
+	// session still transmits after that signal, a DISC to a connected peer
+	// on its way out, and carrier sense reads the squelch the capture loop
+	// keeps: stopped with the signal, it would judge that frame on whatever
+	// the channel was doing at the moment of the interrupt. It stops when
+	// run returns.
+	listening, stopListening := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopListening()
+	if err := r.Start(listening); err != nil {
 		return err
 	}
 

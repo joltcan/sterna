@@ -4,9 +4,11 @@ package main
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -36,6 +38,18 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 		}
 		if !strings.Contains(p.output(), "msg=stopped") {
 			t.Errorf("no msg=stopped line, so the shutdown did not run:\n%s", p.output())
+		}
+	})
+
+	t.Run("a hangup stops run in order", func(t *testing.T) {
+		port := freePortPair(t)
+		cmd := exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
+			"-port", strconv.Itoa(port))
+		p := startStopping(t, cmd, "modem running")
+		p.signal(t, syscall.SIGHUP)
+		if err := p.wait(t); err != nil {
+			t.Fatalf("run exited with %v on SIGHUP; a lost ssh session must end in the orderly shutdown:\n%s",
+				err, p.output())
 		}
 	})
 
@@ -175,3 +189,25 @@ func (p *stopping) wait(t *testing.T) error {
 }
 
 func (p *stopping) output() string { return p.all.String() }
+
+// freePortPair finds a loopback port whose successor is free too, for run's
+// command and data ports. Free when checked, which is as much as any test
+// that hands a port to another process can say.
+func freePortPair(t *testing.T) int {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		l2, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port+1))
+		_ = l.Close()
+		if err == nil {
+			_ = l2.Close()
+			return port
+		}
+	}
+	t.Fatal("no free pair of loopback ports")
+	return 0
+}
