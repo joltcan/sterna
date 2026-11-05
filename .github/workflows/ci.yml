@@ -47,8 +47,9 @@ jobs:
       # -race needs a C toolchain; all three GitHub runner images ship one.
       #
       # -timeout 30m: go test's default of 10 minutes is a hang detector, not a
-      # speed gate for the race build. phy/ofdm alone took 494-514 s under -race
-      # on a 12-core workstation, and a hosted runner is slower per core.
+      # speed gate for the race build. phy/ofdm alone took 494-522 s under -race
+      # on a 12-core Apple M4 Pro laptop (522 s on 2026-11-05, the latest
+      # measurement), and a hosted runner is slower per core.
       - name: go test -race
         run: go test -race -timeout 30m ./...
 

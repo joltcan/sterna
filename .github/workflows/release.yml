@@ -51,9 +51,10 @@ jobs:
       # A tag that fails its own tests should never become a release.
       #
       # -timeout 30m: go test's default of 10 minutes is a hang detector, and
-      # phy/ofdm alone took 494-514 s under -race on a 12-core workstation. A
-      # hosted runner has fewer and slower cores, so the default would turn a
-      # slow runner into a failed release.
+      # phy/ofdm alone took 494-522 s under -race on a 12-core Apple M4 Pro
+      # laptop (522 s on 2026-11-05, the latest measurement). A hosted runner
+      # has fewer and slower cores, so the default would turn a slow runner
+      # into a failed release.
       - run: go test -race -count=1 -timeout 30m ./...
 
   build:

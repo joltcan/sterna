@@ -52,7 +52,8 @@ go test -race -timeout 30m ./...
 `-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is a
 hang detector, and under the race detector `phy/ofdm` alone is close to it: it
 took 511 s on a 12-core M4 Pro laptop with no recordings present (2026-11-05),
-and a hosted CI runner is slower per core. The default would end the run with a
+522 s at the alpha release candidate the same day, and a hosted CI runner is
+slower per core. The default would end the run with a
 panic about a timeout that says nothing about the code. CI and the release gate
 pass the same flag.
 

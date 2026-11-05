@@ -29,9 +29,11 @@ const raceEnabled = true
 //
 // Thinning brought the no-recordings figure to 274 s, and the package has
 // grown back: 511 s on the same 12-core M4 Pro on 2026-11-05, with the two
-// hum-retry tests alone 93 s of it. Neither calls sweep(), and the first
+// hum-retry tests alone 93 s of it, and 522 s at the alpha release candidate
+// the same day (a full `go test -race ./...`, so the other packages were
+// running alongside). Neither hum-retry test calls sweep(), and the first
 // asserts a count over its whole sample, so neither can be thinned. That is
-// 85 % of the default timeout on a fast laptop, and a hosted runner is slower
+// 87 % of the default timeout on a fast laptop, and a hosted runner is slower
 // per core. So the timeout is raised rather than more tests trimmed: the
 // default 10 m is a hang detector, not a speed gate for the race build, and
 // CI and the release gate pass -timeout 30m, as docs/TESTING.md gives it for
