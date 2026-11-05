@@ -774,12 +774,18 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.callOverridden = true
 		}
 		s.mu.Unlock()
-		if err := s.sess.SetCallsigns(args[0], args[1:]...); err != nil {
+		// Upper-cased as -mycall is, so the identity on the air, in the log
+		// and in what this station answers to are one spelling.
+		calls := make([]string, len(args))
+		for i, a := range args {
+			calls[i] = upperCall(a)
+		}
+		if err := s.sess.SetCallsigns(calls[0], calls[1:]...); err != nil {
 			s.log.Warn("refused MYCALL", "err", err)
 			s.reply("WRONG")
 			return
 		}
-		s.log.Info("station callsigns set", "mycall", args[0], "aliases", args[1:])
+		s.log.Info("station callsigns set", "mycall", calls[0], "aliases", calls[1:])
 		s.reply("OK")
 
 	case "LISTEN":
@@ -839,10 +845,10 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 				return
 			}
 			for i := range via {
-				via[i] = strings.ToUpper(via[i])
+				via[i] = upperCall(via[i])
 			}
 		}
-		target := strings.ToUpper(args[1])
+		target := upperCall(args[1])
 		gen, ok := s.claimCall(false)
 		if !ok {
 			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
@@ -1090,7 +1096,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
-		call := strings.ToUpper(args[0])
+		call := upperCall(args[0])
 		// Checked here as well as in the link layer: the callsign came off a
 		// socket, and answering OK to a probe that cannot be sent would leave
 		// the client waiting for a result that was never going to come.
@@ -1516,6 +1522,21 @@ func (s *Server) replyProbe(ev arq.Event) {
 	// and DONE cannot cross: a client reading DONE as the terminator would
 	// otherwise be able to see it first.
 	s.reply("PROBE DONE " + ev.Peer)
+}
+
+// upperCall upper-cases the ASCII letters of a callsign a client sent and
+// leaves every other octet alone. Callsigns compare by ASCII folding alone
+// (SPEC §10.12, wire.SameCall), and strings.ToUpper applies Unicode's case
+// rules and turns an invalid UTF-8 octet into U+FFFD, so it could put an
+// identifier on the air that differs from the one sent by more than case.
+func upperCall(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // token renders an optional closed-set name, or the dialect's placeholder. A

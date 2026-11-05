@@ -1,0 +1,55 @@
+package tnc
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+// A callsign a client sends is upper-cased in ASCII alone, as -mycall is and
+// as callsigns are compared (SPEC §10.12). strings.ToUpper, which these sites
+// used, also changed the non-ASCII letters, so the identifier on the air
+// differed from the one sent by more than case: "sm0åbc" went out as SM0ÅBC,
+// which the far end's ASCII folding does not match against SM0åBC. MYCALL kept
+// the client's case outright, so the log and the air disagreed with -mycall.
+func TestCallsignsFromAClientFoldInASCIIAlone(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+
+	send(t, c, "MYCALL sm0åbc n0call-7")
+	expect(t, r, "OK")
+	sess.mu.Lock()
+	calls := append([]string(nil), sess.callsigns...)
+	sess.mu.Unlock()
+	if want := []string{"SM0åBC", "N0CALL-7"}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("MYCALL registered %q, want %q", calls, want)
+	}
+
+	send(t, c, "CONNECT SM0åBC n0dst VIA n0digi")
+	expect(t, r, "OK")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		sess.mu.Lock()
+		connects := append([]string(nil), sess.connects...)
+		var path []string
+		if len(sess.paths) > 0 {
+			path = append(path, sess.paths[0]...)
+		}
+		sess.mu.Unlock()
+		if len(connects) == 1 {
+			if connects[0] != "N0DST" || !reflect.DeepEqual(path, []string{"N0DIGI"}) {
+				t.Errorf("CONNECT asked for %q via %q, want N0DST via N0DIGI", connects[0], path)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the CONNECT never reached the link layer")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if got, want := upperCall("ö-ä\xffz"), "ö-ä\xffZ"; got != want {
+		t.Errorf("upperCall changed an octet outside a-z: %q, want %q", got, want)
+	}
+}
