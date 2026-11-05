@@ -2859,7 +2859,9 @@ Identification MUST be transmitted:
   not make, a peer it has stopped hearing (§30.8) — identifies once if
   it has transmitted anything since it last identified; like the
   shutdown DISC this is attempted, not waited on, since nothing will
-  answer it.
+  answer it. An abort (§30.10.2) is the one exception: it transmits
+  nothing, by definition, so an aborted session ends on whatever was
+  last sent.
 
 An identification owed with a frame — the first CONNECT of a call
 attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4), the
