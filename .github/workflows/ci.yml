@@ -50,8 +50,16 @@ jobs:
       # speed gate for the race build. phy/ofdm alone took 494-522 s under -race
       # on a 12-core Apple M4 Pro laptop (522 s on 2026-11-05, the latest
       # measurement), and a hosted runner is slower per core.
+      #
+      # The script runs go test with -v and lists the skipped tests, with their
+      # reasons, at the end of the log and in the run's summary. A runner has
+      # none of debug/'s recordings, so the tests that pin on-air regressions
+      # skip, and without -v the log says only "ok" (docs/TESTING.md). The exit
+      # status is go test's; nothing is filtered out of the log. bash, because
+      # the Windows default is PowerShell.
       - name: go test -race
-        run: go test -race -timeout 30m ./...
+        shell: bash
+        run: bash .github/scripts/go-test.sh -race -timeout 30m ./...
 
   crossbuild:
     name: Cross-build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}

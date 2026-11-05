@@ -55,7 +55,13 @@ jobs:
       # laptop (522 s on 2026-11-05, the latest measurement). A hosted runner
       # has fewer and slower cores, so the default would turn a slow runner
       # into a failed release.
-      - run: go test -race -count=1 -timeout 30m ./...
+      #
+      # Through the script that runs go test with -v and lists the skipped
+      # tests and their reasons at the end of the log, so a tag's log says what
+      # the gate did not run (a runner has no recordings). Its exit status is
+      # go test's; nothing is filtered out. See ci.yml.
+      - name: go test -race
+        run: bash .github/scripts/go-test.sh -race -count=1 -timeout 30m ./...
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}

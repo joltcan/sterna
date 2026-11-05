@@ -132,7 +132,9 @@ release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a person's `Signed-off-by` (a bot's, Dependabot's or Sterna Bot's, does
 not count), which is the DCO check the pre-push hook makes locally; it runs
 when CI is dispatched and, once the triggers are restored, on every pull
-request, but never on a push. The release workflow gates a tag
+request, but never on a push. The race run goes through
+`.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
+and why (next section). The release workflow gates a tag
 on the same race run; see
 [RELEASING.md](RELEASING.md) for the procedure, and for the block that restores
 the push and pull_request triggers when the repository goes public.
@@ -146,11 +148,18 @@ The next section lists exactly what.
 
 A clone has no `debug/` and a runner has none either, and without `-v`
 `go test` prints only `ok` for a package, so none of the following reaches a
-log unless somebody asks. To see it, list the skips and their reasons:
+log unless somebody asks. CI and the release gate ask: they run `go test`
+through `.github/scripts/go-test.sh`, which adds `-v`, leaves everything
+`go test` prints in the log, and ends it (and the run's summary page) with
+every skipped test and its reason. The exit status is `go test`'s whatever
+the list finds. To see the same list locally:
 
 ```bash
-go test -v ./... 2>&1 | grep -- '--- SKIP'
+bash .github/scripts/go-test.sh ./...
 ```
+
+or, for the bare lines without their reasons,
+`go test -v ./... 2>&1 | grep -- '--- SKIP'`.
 
 On a clone with no recordings, no `-short` and no environment variables,
 33 of the 700 top-level tests skip (measured 2026-11-05):
