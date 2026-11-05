@@ -16,12 +16,13 @@ editorial revision of this document.
 
 **While this document is a draft, the reference implementation is
 normative.** This document describes the sterna reference implementation
-(the Go source tree `sterna`) at the revision named under the title; where
-the two disagree, the implementation is correct and this document has a
-bug. Report such disagreements as specification bugs. Where the reference
-implementation itself is ambiguous, this document does not guess: every
-such point is flagged where it occurs and collected in Appendix B, "Open
-questions for the maintainer".
+(the Go source tree `sterna`) at the release or commit whose tree carries
+this copy, as the status line under the title says: the text names no
+revision of its own. Where the two disagree, the implementation is correct
+and this document has a bug. Report such disagreements as specification
+bugs. Where the reference implementation itself is ambiguous, this
+document does not guess: every such point is flagged where it occurs and
+collected in Appendix B, "Open questions for the maintainer".
 
 When the specification is published for review it becomes the normative
 artifact, and the reference implementation one implementation of it. From
@@ -122,7 +123,9 @@ order; the value carried in Ack fields (§30.5.4).
 §10.9 under which all sequence-number ordering is decided.
 
 **host** — the program driving the modem over its TCP interface
-(chapter 50); Winlink Express, Pat, BPQ32 and VarAC are hosts.
+(chapter 50). Winlink Express, Pat, BPQ32 and VarAC speak the dialect the
+reference exposes; Pat has driven it end to end over the air, and the
+others have not yet been tested against it (`docs/TNC.md`).
 
 **reference implementation** — the Go source tree `sterna`. Normative
 over this document while it is a draft (§1).
@@ -130,7 +133,7 @@ over this document while it is a draft (§1).
 ## 5 Architecture
 
 ```
-   host application (Winlink, Pat, VarAC, ...)
+   host application (Winlink Express, Pat, BPQ32, VarAC, ...)
         │   TCP, plain-text TNC dialect          chapter 50 (local matter)
    ARQ / session layer — sessions, selective
    repeat, identification, rate adaptation       chapter 30
