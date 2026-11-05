@@ -50,7 +50,7 @@ path high-passes around 300 Hz, and near that corner the group delay runs past
 the waveform's cyclic prefix, so the lowest carriers arrive smeared beyond what
 any equaliser can undo — they come in *louder* than mid-band and measure −2 to
 −4 dB MER against +15 at the top. Lifting the bottom carrier clear of the
-corner costs a quarter of the carriers and buys a working link: over the air it
+corner costs 14 of the 50 carriers and buys a working link: over the air it
 ran clean to QAM16-3/4.
 ### What the default costs, and why it is still the default
 
@@ -65,9 +65,9 @@ worth knowing before you accept them:
 
 The speed figure is a range because the four-symbol preamble is fixed: at
 QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
-39% ratio of their per-symbol payloads as frames get longer. In airtime that is
-18% to 27% less for the same data. So the gain is larger for file transfer than
-for chat.
+40% ratio of their per-symbol payloads (42 data carriers against 30) as frames
+get longer. In airtime that is 18% to 27% less for the same data. So the gain
+is larger for file transfer than for chat.
 
 The sensitivity figure was not documented at all for a long time, and its
 absence changed advice: an operator with a data port was told they were
@@ -83,8 +83,12 @@ spend sensitivity you never had. But if you have a data port, name it: you are
 leaving both speed and range on the table.
 
 `dataport-wide` occupies 4.6 kHz of audio, from 375 Hz to 4.97 kHz, and needs
-the data port. At the same mode it carries exactly twice the payload rate —
-18.6 kbps at the top of the ladder against 9.5.
+the data port. At the same mode a symbol carries exactly twice the payload —
+84 data carriers against 42 — and up to QAM64-1/2 the nominal payload rate
+over a frame's airtime, the figure `BITRATE` reports, is about twice
+`dataport`'s. Above that the 40-block frame cap holds a wide frame under a
+second, so the fixed preamble is a larger share of it: at the top of the
+ladder, QAM256-3/4, the nominal rate is 17.2 kbps against 9.5.
 
 **But that is not free, and on a marginal link it is not a gain at all.**
 Spreading the same transmit power across twice the bandwidth leaves every
