@@ -57,7 +57,7 @@ upstream is not yet known: see
 | `PROBE <call>` | A **sterna extension**, and the only one that transmits: ask a named station to measure this station's transmit path and report what it heard. Answers `OK` immediately; the result arrives later as `PROBE`-prefixed notifications. `WRONG` while a call or another probe is in flight, as for `CONNECT`; a `PROBE` sent on reading `PROBE DONE` or `PROBE FAILED` is taken. See [the path probe](#the-path-probe-sterna-extension). |
 | `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given**, and back to that when the client goes. Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
 | `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60, or `-probe-budget`, and back to that when the client goes. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
-| `VERSION` | Query: replies `VERSION sterna FM <version>`. |
+| `VERSION` | Query: replies `VERSION sterna FM <version>`. A release build reports its tag; a source build that was not stamped reports the commit it was built from, as Go recorded it, for example `0.1.0-dev+d222cd04eb94`, with `-dirty` appended when the tree had changes. The version is one token, since clients split the reply on spaces. |
 | `CLEANTXBUFFER` | Accepted with `OK` and **not acted on**: nothing is dropped, and data already queued drains on `DISCONNECT`. A client that needs the queue discarded must use `ABORT`. |
 | `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. The number is read as `CQFRAME` reads one, digits only and more than zero, so a zero, a sign or a unit after the digits answers `WRONG`. |
 
@@ -292,6 +292,13 @@ rather than quietly pretended:
 
 `PUBLIC`, `CWID`, `COMPRESSION`, `P2P`, `WINLINK`, `RETRIES`, `CALLINT`,
 `IGNOREKISSDCD`, `CLEANTXBUFFER`.
+
+`CWID` and `CALLINT` are ignored because identification is not the client's to
+schedule, or to turn off: the station identifies in clear text under `MYCALL`
+before every call, when it answers one, before every general call, in its last
+transmission of every session however it ends (an abort, which transmits
+nothing, excepted), and about every nine minutes during a session, never more
+than ten minutes apart.
 
 Arguments accepted and not read:
 
