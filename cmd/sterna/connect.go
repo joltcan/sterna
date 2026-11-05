@@ -130,6 +130,22 @@ func cmdConnect(args []string) error {
 			// runtime called it: "all goroutines are asleep".
 			return errModemLost
 		case <-sess.done():
+			// A session can end as it opens, its CONNECTED and DISCONNECTED
+			// read together, and select picks among ready cases at random.
+			// Taken here as a call that never opened, the session went
+			// unreported and its CONNECTED stayed in the channel, for the
+			// re-armed listener to take as a new session that was already
+			// over. Against a stub modem that answers and hangs up at once,
+			// the session went unreported in 12 runs of 40.
+			opened := false
+			select {
+			case who = <-sess.connected:
+				opened = true
+			default:
+			}
+			if opened {
+				break // to the session, which finds itself already over
+			}
 			// A call that ends before it opens. For a caller that is the
 			// answer; for a listener it is just an unanswered ring, and the
 			// station carries on monitoring.
