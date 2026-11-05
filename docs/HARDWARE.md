@@ -93,9 +93,10 @@ leaving both speed and range on the table.
 the data port. At the same mode a symbol carries exactly twice the payload —
 84 data carriers against 42 — and up to QAM64-1/2 the nominal payload rate
 over a frame's airtime, the figure `BITRATE` reports, is about twice
-`dataport`'s. Above that the 40-block frame cap holds a wide frame under a
-second, so the fixed preamble is a larger share of it: at the top of the
-ladder, QAM256-3/4, the nominal rate is 17.2 kbps against 9.5.
+`dataport`'s. Above that the 40-block cap on the default frame size, which
+`-blocks` overrides, holds a wide frame under a second, so the fixed preamble
+is a larger share of it: at the top of the ladder, QAM256-3/4, the nominal
+rate at the default frame size is 17.2 kbps against 9.5.
 
 **But that is not free, and on a marginal link it is not a gain at all.**
 Spreading the same transmit power across twice the bandwidth leaves every
