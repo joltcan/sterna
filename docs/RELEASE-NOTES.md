@@ -2,10 +2,10 @@
 
 Each release gets a section here, newest first. A section says what the
 release is, what was measured on it and under which conditions, what changed
-since the release before, and what is known not to work. It is what the
-release's page carries as its notes; what every release shares (which file to
-take, how to verify it, the macOS and Linux setup) is written on that page by
-the release workflow.
+since the release before (for the first, in the run-up to it), and what is
+known not to work. It is what the release's page carries as its notes; what
+every release shares (which file to take, how to verify it, the macOS and
+Linux setup) is written on that page by the release workflow.
 
 ## v0.1.0-alpha.1 — not yet tagged
 
@@ -13,9 +13,9 @@ The first alpha of sterna, an open, permissively licensed soundcard modem for
 amateur radio data over FM. Its host interface is the TNC-over-TCP dialect
 existing soundcard modems speak, so that the clients people already use can
 drive it without modification; that is a compatibility interface, and sterna
-never claims to be another mode. On the air it talks only to other sterna stations on the same
-profile: it cannot connect to a VARA FM station, or to a Winlink gateway
-running VARA FM. Run the same release at both ends of a link.
+never claims to be another mode. On the air it talks only to other sterna
+stations on the same profile: it cannot connect to a VARA FM station, or to a
+Winlink gateway running VARA FM. Run the same release at both ends of a link.
 
 ### What has been measured
 
@@ -27,9 +27,10 @@ one day.
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
 (PTT `serial:/dev/ttyUSB0:rts`) on an AMD Ryzen 9 5950X, both interfaces behind
 USB isolators. Each of 26 transfers moved a 2000-byte file through ARQ with
-`contrib/xfer-link.sh`: the OFDM waveform, the `anyradio` profile, a 500 ms TX
-delay, and a recording at both ends. A transfer passed only when the received
-file's SHA-256 matched the sent one.
+`contrib/xfer-link.sh`, whose client at both ends is `sterna connect`, not
+Pat: the OFDM waveform, the `anyradio` profile, a 500 ms TX delay, and a
+recording at both ends. A transfer passed only when the received file's
+SHA-256 matched the sent one.
 
 | mode | rate control | AIOC → Digirig | Digirig → AIOC |
 |---|---|---|---|
@@ -91,16 +92,18 @@ No Raspberry Pi was measured for this release.
 | Linux, arm64, in a container | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
 
 `go vet` for Linux and for Windows is clean, and `gofmt -l .` prints nothing.
-The skips are opt-in sweeps and slow contracts, one test waiting on a
-maintainer decision, a few measurements that skip under `-race`, and, without
-the recordings, the 18 tests that replay recordings made on the air;
-[TESTING.md](TESTING.md) lists every one. The Windows tests have never been
-run.
+None of these runs was on Windows. The skips are opt-in sweeps and slow
+contracts, one test waiting on a maintainer decision, a few measurements that
+skip under `-race`, and, without the recordings, the 18 tests that replay
+recordings made on the air; "What a fresh clone and CI do not run" in
+`docs/TESTING.md` says what each group is.
 
-**Clients.** Pat has driven sterna unmodified, end to end over the air: a
-Winlink message with an attachment, Pat to Pat over two radios, delivered
-byte-exact. The 26 transfers above used `sterna connect`, through
-`contrib/xfer-link.sh`, not Pat.
+A separate run of `internal/link` with `LINK_SOAK=1`, on macOS with the
+recordings, ran the three slow contracts that otherwise skip, and they passed:
+`TestLongFramesSurviveClockWander` in 59.15 s,
+`TestCarrierSenseGiveUpTearsTheSessionDown` in 49.54 s and
+`TestTornDownSessionStopsBeaconing` in 102.21 s. The package passed in
+636.189 s, and no test reported that the variable had not reached it.
 
 **Simulator.** `sterna eval -check` on the `anyradio` profile, 5 seeds and 4
 frames per point: no regression against the stored baseline, and 5 points
@@ -110,17 +113,24 @@ To retake them, from a checkout:
 
 ```bash
 go test -race -count=1 -timeout 30m ./...
+LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
 sterna bench -save=false
 sterna eval -check
-ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
 ```
 
-`xfer-link.sh` needs the two stations' callsigns in RXCALL and TXCALL, and
-takes the rest of a bench from `~/.config/sterna/bench.env` or the
-environment, whose variables
-[`contrib/bench.env.example`](../contrib/bench.env.example) documents; ADAPT=0
-with a fixed mode gives the pinned rows. The on-air recordings the fixture
-tests replay are not published ([TESTING.md](TESTING.md#recordings)).
+and the transfers, between two stations, the receiving one named first:
+
+```bash
+RX_HOST=user@host-b.example TX_HOST=user@host-a.example
+RXCALL=N0CALL TXCALL=N0CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
+```
+
+RXCALL and TXCALL are the receiving and the sending station's own callsigns,
+which go on the air; swap them with the hosts for the other direction. ADAPT=0
+with a fixed mode gives the pinned rows. `xfer-link.sh` takes the rest of a
+bench from `~/.config/sterna/bench.env` or the environment, whose variables
+`contrib/bench.env.example` documents. The on-air recordings the fixture tests
+replay are not published ("Recordings" in `docs/TESTING.md`).
 
 ### What changed
 
@@ -132,9 +142,11 @@ what bears on transmitting safely:
 
 - `sterna tx` requires `-mycall` and identifies: its identification frame goes
   out in the same transmission as the first test frame and the last, always
-  behind the test frame, and again at least every nine minutes on a long run,
-  and a run stopped part way identifies once more on its way out. `rx` reports
-  an identification on a line of its own and does not count it as a frame.
+  behind the test frame, and again at least every nine minutes on a long run.
+  A run stopped part way, or one whose last keyup failed, identifies once more
+  on its way out when anything has gone out since its last identification.
+  `rx` reports an identification on a line of its own and does not count it as
+  a frame.
 - `ptt-test` unkeys on Ctrl-C, SIGTERM or a hangup, refuses a `-hold` longer
   than 60 s and `-ptt none`, and says it is for a dummy load only: it keys a
   bare carrier, with no identification and no carrier sense.
@@ -153,8 +165,9 @@ what bears on transmitting safely:
   identifies, in the same transmission as its CONNACK where the two fit. The
   identification on the timer goes out at the rung a call uses, not at the
   session's current mode.
-- A broadcast name (CQ or ALL) is refused as the station's callsign or an
-  alias, from `-mycall` and from a client's `MYCALL` alike.
+- A broadcast name (CQ or ALL) is refused as the station's callsign, from
+  `-mycall` and from a client's `MYCALL` alike, and as any of `MYCALL`'s
+  aliases.
 - A callsign that is not valid UTF-8, or holds Unicode whitespace, control or
   format characters, is refused, and callsign case is folded in ASCII alone.
 - `-mycall` is checked before any hardware opens. A value that is really the
@@ -182,11 +195,12 @@ what bears on transmitting safely:
   file.
 - Received data that cannot be delivered to a client ends the session, so the
   client sees its stream end rather than a stream with a hole in it.
-- When a client goes, probe answering and the probe budget go back to the
-  station's own settings, as listening and the callsign already did. A
-  departed client's callsign stays until the teardown of a session it left up,
-  or of a call it made that was answered as it left, has gone out, so the
-  session ends under the callsign it ran under.
+- When a client goes, probe answering and its budget go back to
+  `-answer-probes` and `-probe-budget`, as the callsign already went back to
+  `-mycall`, and listening is switched off, as it already was. A departed
+  client's callsign stays until the teardown of a session it left up, or of a
+  call it made that was answered as it left, has gone out, so the session ends
+  under the callsign it ran under.
 - `BUSY` and `PTT` notifications no longer wait behind a client that has
   stopped reading, so a stalled client cannot hold up capture or keying.
 - The TNC ports are bound before the radio opens, so a port already in use
@@ -229,9 +243,9 @@ what bears on transmitting safely:
 #### Tooling and release
 
 - The macOS release binaries are built on a macOS runner with the native
-  CoreAudio backend, for macOS 13 and later, and the release fails if one does not link
-  CoreAudio. They used to be the `sox` fallback, which cannot capture from an
-  AIOC.
+  CoreAudio backend, for macOS 13 and later, and the release fails if one does
+  not link CoreAudio. They used to be the `sox` fallback, which cannot capture
+  from an AIOC.
 - Releases are built and tested with the newest Go, the race suite has 30
   minutes, and a tag with a suffix such as `-alpha.1` publishes a pre-release.
 - The archives carry AI_POLICY.md, CONTRIBUTING.md, SECURITY.md and the Go
@@ -247,11 +261,12 @@ what bears on transmitting safely:
 - A stray word on a command line is refused, naming it. It used to end flag
   parsing in silence, dropping every flag after it.
 - `sterna version` from a plain `go build` names the commit it was built
-  from, as Go records it.
+  from, as Go guesses it; inside a worktree nested in another checkout the
+  guess is the outer checkout's commit, so build with `make` to be sure.
 - The `contrib/` harnesses carry no hosts or callsigns of their own: they read
   `~/.config/sterna/bench.env` or the environment, and every station they start
   identifies.
-- [RELEASING.md](RELEASING.md) says how a release is made and checked.
+- `docs/RELEASING.md` says how a release is made and checked.
 
 #### Removed
 
@@ -260,36 +275,39 @@ what bears on transmitting safely:
   `ofdm.Rx.ClockPPMCoarse`, which nothing called.
 - `rig`'s frequency setter, `ModeLSB`, `ModePKT` and `Controller.Addr`, which
   nothing used: sterna reads a radio's frequency and never changes it.
-- Members nothing set or read inside the internal packages (`arq.Event.Busy`,
-  two probe getters on the session, `radio.Radio.RxMode`, and state written
-  and never read in `radio`, `channel`, `audio`, `ofdm` and `tnc`), and the
-  demodulator's `rxDebug` trace.
+- Members of internal packages that nothing set or read (`arq.Event.Busy`,
+  two probe getters on the session and `radio.Radio.RxMode`), unexported state
+  written and never read in `radio`, `channel`, `audio`, `ofdm` and `tnc`, and
+  the demodulator's `rxDebug` trace.
 - Three throwaway test files, and from `docs/` a working research note on
   detecting Digirig and AIOC interfaces, whose hardware facts are in
-  [HARDWARE.md](HARDWARE.md).
+  `docs/HARDWARE.md`.
 
 ### Known issues and limitations
 
-- Only Pat has been tried: Winlink Express, BPQ32 and VarAC speak the same
-  dialect and have not been tried against sterna, and reports are welcome.
+- Of the clients, only Pat has been tried. It has driven sterna unmodified,
+  end to end over the air: a Winlink message with an attachment, Pat to Pat
+  over two radios, delivered byte-exact. That run is not among this release's
+  measurements above. Winlink Express, BPQ32 and VarAC speak the same dialect
+  and have not been tried against sterna; reports are welcome.
 - Which mode BPQ32 and the Winlink CMS record a sterna session under has not
   been verified, so no gateway should rely on sterna for Winlink traffic, and
-  none may be listed in a Winlink channel list under a VARA mode
-  ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
+  none may be listed in a Winlink channel list under a VARA mode (`docs/TNC.md`,
+  "What a gateway reports upstream").
 - No panic is recovered, and if sterna dies while it is transmitting (a panic
   in any goroutine but the one transmitting, `kill -9`, the out-of-memory
   killer), nothing in it is left to unkey the radio and, depending on the
   interface, the transmitter can stay keyed: set the radio's own time-out
   timer, to about two minutes.
-- Two kinds of transmission carry no identification of their own: a DISCACK
-  answered again for a session that has already ended, and the last attempt of
-  a call nobody answers, a bare CONNECT whose identification went with the
-  first attempt.
+- Two exchanges end without an identification of their own: a DISCACK
+  answered again for a session that has already ended, and a call nobody
+  answers, whose last keyup is a bare CONNECT because only its first attempt
+  carries the identification.
 - `wire.ValidCallsign` accepts the Hangul fillers U+115F, U+3164 and U+FFA0
   and unassigned default-ignorable code points in a callsign.
 - Version 1 authenticates nothing, so a station that can hear a session can
-  inject data into it or tear it down with a forged disconnect
-  ([SECURITY.md](../SECURITY.md#known-limitations)).
+  inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
+  "Known limitations").
 - With serial PTT on Linux or macOS, or CM108 PTT on Linux, an interface that
   drops off USB and comes back while keyed leaves a release that fails and is
   not retried on a fresh device, and the station refuses to key until it is
@@ -297,24 +315,28 @@ what bears on transmitting safely:
   transmitting.
 - On the data-port profiles, with no squelch to close, a far station arriving
   no louder than the hiss reads as a clear channel and this station can key
-  over it ([FIELD-TEST.md](FIELD-TEST.md) step 11); on a radio that has a
-  squelch, close it to operate.
+  over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
+  close it to operate.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
 - Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
   have not been tried on the air; a relay needs a third station.
-- The test suite has never been run on Windows: the Windows build is vetted
-  and compiled, nothing more.
-- When these notes were written, neither the release workflow nor CI in its
-  present form had run on a hosted runner; [RELEASING.md](RELEASING.md) has the
-  dry run and the CI dispatch that come before a tag.
+- The `PATH` report's usable-carrier threshold is provisional: a carrier whose
+  median MER sits more than 6 dB below its frame's mid-band is called unusable,
+  a figure derived from two fault cases that has yet to be re-derived over a
+  wider channel grid. The test that would calibrate it is skipped
+  (`internal/path/path.go`).
+- No Windows machine took part in these measurements: the Windows build was
+  vetted and compiled for them, nothing more. CI runs the suite on a hosted
+  Windows runner as well, and `docs/RELEASING.md` dispatches CI before a tag.
+- CI's `dco` job has not yet checked a real Dependabot pull request.
 - SHA256SUMS is not signed, and signing it is a decision to take before the
   first stable release; the macOS binaries are not signed by Apple or
   notarised; and the release page says what each means for a download.
 - The similarity scan against the major open amateur-radio DSP projects, which
-  [AI_POLICY.md](../AI_POLICY.md) requires before the first public release,
-  has not been run yet.
+  `AI_POLICY.md` requires before the first public release, has not been run
+  yet.
 - `sterna eval`'s low-SNR columns measure the receiver's energy gate rather
   than how robust each mode is, because the simulator adds white noise across
   0-24 kHz while the signal sits in 1.0-2.7 kHz, so it cannot yet show the
@@ -323,4 +345,8 @@ what bears on transmitting safely:
 - A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
   startup with what it does offer and the `-audio alsa-exec` route to it, but
   that has been tested only without a sound card, never on such a card.
+- No copyright holder is named yet: `LICENSE`, the README and the
+  specification's licence section name none, so neither the Apache licence's
+  licensor nor the CC BY attribution has anyone to name. That is the
+  maintainer's to decide.
 - The name is a working title.
