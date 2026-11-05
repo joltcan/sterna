@@ -352,14 +352,9 @@ what bears on transmitting safely:
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
   close it to operate.
-- With the squelch open, `sterna levels` did not register the far station on
-  either bench station: through eight test frames it went on reading hiss,
-  about −15.5 dBFS in-band at the Digirig station and −19.8 at the AIOC
-  station, while the same frames decoded eight of eight in `sterna rx`. The
-  meter counts a reading as a signal only when its peak sits above −45 dBFS
-  and 16 dB over the noise floor it tracks, and on these stations the far
-  station's frames land below the open squelch's hiss. Where that happens,
-  `sterna rx` shows whether the far station's frames decode.
+- At the Digirig bench station, with the squelch open, each keyup of the far
+  station read once in `sterna levels` as "CLIPPING — turn down", at about
+  0 dBFS in-band, before the readings that report its signal.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
