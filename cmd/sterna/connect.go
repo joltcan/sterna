@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/joltcan/sterna/wire"
 )
@@ -347,7 +349,7 @@ func (c *tncClient) readCommands() {
 			continue
 		}
 		if c.verbose {
-			fmt.Fprintf(os.Stderr, "  < %s\n", line)
+			fmt.Fprintf(os.Stderr, "  < %s\n", terminalSafe(line))
 		}
 	}
 }
@@ -614,7 +616,34 @@ func newChatLog(who, mycall, target string) *chatLog {
 // operator is mid-sentence cannot interleave with their own echoed line.
 func (c *chatLog) line(who, text string) {
 	c.n++
-	fmt.Fprintf(c.w, "%4d  %s  %-12s %s\n", c.n, c.now().Format("15:04:05"), "<"+who+">", text)
+	fmt.Fprintf(c.w, "%4d  %s  %-12s %s\n", c.n, c.now().Format("15:04:05"),
+		"<"+terminalSafe(who)+">", terminalSafe(text))
+}
+
+// terminalSafe renders text that came off the air for the operator's
+// terminal. It comes from a station nothing authenticates, and a terminal
+// obeys what it is sent: a carriage return, an erase or an escape sequence in
+// the middle of a line can overprint the transcript so that the far
+// station's words read as the operator's own, retitle the window, or clear
+// the screen. Controls (C0, DEL and C1), bidirectional formatting, which
+// reorders what follows it on screen, and bytes that are not UTF-8 each
+// become a dot, as rx's printable does; a tab becomes a space. Everything
+// else is kept as sent, because the first QSO over this link was in Swedish.
+func terminalSafe(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case r == utf8.RuneError && size == 1, unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r):
+			b.WriteByte('.')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // Sent redraws the line the terminal has just echoed, so the operator's own

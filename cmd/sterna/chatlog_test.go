@@ -77,6 +77,26 @@ func TestChatLogFlushesAnUnterminatedLine(t *testing.T) {
 	}
 }
 
+// A far station cannot drive the operator's terminal. This line, as sent,
+// retitled the window, erased itself with a carriage return and overprinted
+// a forged entry in the operator's own name; it arrives as one line of
+// visible text, attributed to the station that sent it.
+func TestChatLogDefusesTerminalControls(t *testing.T) {
+	c, b := testChatLog()
+	c.Received([]byte("\x1b]0;title\a\x1b[2Kok\rforged   1  23:14:02  <SM0AAA-1>      I agree‮\xff\x9b\n"))
+	out := b.String()
+	if strings.ContainsAny(out, "\x1b\a\r‮") || strings.Contains(out, "\xff") || strings.Contains(out, "\u009b") {
+		t.Errorf("control or formatting characters reached the terminal: %q", out)
+	}
+	if n := strings.Count(out, "\n"); n != 1 || !strings.HasPrefix(strings.TrimSpace(out), "1") ||
+		!strings.Contains(out, "<SM0BBB-2>") {
+		t.Errorf("want one entry attributed to the far station, got %q", out)
+	}
+	if got := terminalSafe("åäö\tok"); got != "åäö ok" {
+		t.Errorf("terminalSafe changed ordinary text: %q", got)
+	}
+}
+
 // Blank keepalive lines are not conversation.
 func TestChatLogSkipsBlankLines(t *testing.T) {
 	c, b := testChatLog()
