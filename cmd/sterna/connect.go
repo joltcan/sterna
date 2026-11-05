@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -73,7 +74,14 @@ func cmdConnect(args []string) error {
 	sess.buffered.Store(-1)
 	go sess.readCommands()
 
-	sess.send("MYCALL " + strings.ToUpper(*mycall))
+	// Each command's answer is read before going on. The client ignored
+	// them, so a modem that refused LISTEN ON (a -monitor station does)
+	// left it printing "Listening" and waiting for ever, and a refused
+	// CONNECT waited out the whole of -wait; and as the dialect's one worked
+	// example it taught every reader to ignore a refusal.
+	if err := sess.ask("MYCALL " + strings.ToUpper(*mycall)); err != nil {
+		return err
+	}
 	listening := *target == ""
 
 	// A listening station goes back to listening when a session ends, and
@@ -83,7 +91,9 @@ func cmdConnect(args []string) error {
 	// not. Leaving it running overnight is the normal way to be reachable.
 	for {
 		if listening {
-			sess.send("LISTEN ON")
+			if err := sess.ask("LISTEN ON"); err != nil {
+				return err
+			}
 			fmt.Printf("Listening as %s. Waiting for a call — Ctrl-C to stop.\n",
 				strings.ToUpper(*mycall))
 		} else {
@@ -91,7 +101,9 @@ func cmdConnect(args []string) error {
 			if hops := splitPath(*via); len(hops) > 0 {
 				cmd += " VIA " + strings.Join(hops, " ")
 			}
-			sess.send(cmd)
+			if err := sess.ask(cmd); err != nil {
+				return err
+			}
 			fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
 		}
 
@@ -110,13 +122,24 @@ func cmdConnect(args []string) error {
 			// restarted under it, the reader goroutine exited, and the
 			// select below line 95 slept on channels nobody held until the
 			// runtime called it: "all goroutines are asleep".
-			return fmt.Errorf("lost the connection to the modem; is 'sterna run' still up?")
+			return errModemLost
 		case <-sess.done():
 			// A call that ends before it opens. For a caller that is the
 			// answer; for a listener it is just an unanswered ring, and the
 			// station carries on monitoring.
+			//
+			// The caller is the station that gets no other hint. A profile
+			// mismatch, the commonest dead link two newcomers build, is
+			// explained only at the station that hears a carrier it cannot
+			// decode, and the station that called hears nothing back at all.
+			// DISCONNECTED does not say whether the call went unanswered or
+			// was refused, so both are allowed for.
 			if !listening {
-				return fmt.Errorf("the call was not answered")
+				t := strings.ToUpper(*target)
+				return fmt.Errorf("the call to %s did not open, and the modem's log says why. "+
+					"If it went unanswered while %s is on the air, check that both stations "+
+					"run the same -profile: a station on another profile cannot hear the call "+
+					"at all, which from here looks exactly like nobody being there", t, t)
 			}
 			sess.rearm()
 			continue
@@ -138,9 +161,26 @@ func cmdConnect(args []string) error {
 	}
 }
 
+// errModemLost ends the client when the command socket dies.
+var errModemLost = errors.New("lost the connection to the modem; is 'sterna run' still up?")
+
+// replyWait bounds the wait for the modem's answer to a command. The modem
+// answers at once; the bound is only so that one that never does is reported
+// rather than waited on for ever.
+const replyWait = 30 * time.Second
+
 type tncClient struct {
 	cmd     net.Conn
 	verbose bool
+
+	// replies holds a waiter for each command sent and not yet answered,
+	// oldest first, or nil for a command nobody waits on. The modem answers
+	// every command with OK or WRONG, in order, so the next answer to arrive
+	// belongs to the oldest entry. replyMu also orders the writes, so that
+	// the order of the entries is the order the modem saw the commands in,
+	// whichever goroutine sent them.
+	replyMu sync.Mutex
+	replies []chan string
 
 	connected    chan string
 	disconnected chan struct{}
@@ -185,10 +225,47 @@ type tncClient struct {
 	bufSeq atomic.Int64
 }
 
-func (c *tncClient) send(line string) {
+// send writes a command whose answer nobody waits for.
+func (c *tncClient) send(line string) { c.sendFor(line, nil) }
+
+func (c *tncClient) sendFor(line string, reply chan string) {
+	c.replyMu.Lock()
+	defer c.replyMu.Unlock()
+	c.replies = append(c.replies, reply)
 	// Carriage return only. Clients split their read buffer on \r, so a stray
 	// newline becomes the first byte of the next token — see docs/TNC.md.
 	fmt.Fprintf(c.cmd, "%s\r", line)
+}
+
+// ask sends a command and waits for the modem's answer. WRONG is the modem
+// refusing it, and the modem logs the reason, which this side never sees.
+func (c *tncClient) ask(line string) error {
+	reply := make(chan string, 1)
+	c.sendFor(line, reply)
+	select {
+	case r := <-reply:
+		if r == "WRONG" {
+			return fmt.Errorf("the modem refused %s; its log says why", line)
+		}
+		return nil
+	case <-c.lost:
+		return errModemLost
+	case <-time.After(replyWait):
+		return fmt.Errorf("the modem did not answer %s within %s", line, replyWait)
+	}
+}
+
+// answered hands an OK or WRONG to whoever waits on the oldest command.
+func (c *tncClient) answered(verb string) {
+	c.replyMu.Lock()
+	var w chan string
+	if len(c.replies) > 0 {
+		w, c.replies = c.replies[0], c.replies[1:]
+	}
+	c.replyMu.Unlock()
+	if w != nil {
+		w <- verb
+	}
 }
 
 // readCommands consumes the command socket forever, turning notifications into
@@ -209,7 +286,9 @@ func (c *tncClient) readCommands() {
 			continue
 		}
 		verb, rest, _ := strings.Cut(line, " ")
-		switch strings.ToUpper(verb) {
+		switch v := strings.ToUpper(verb); v {
+		case "OK", "WRONG":
+			c.answered(v)
 		case "CONNECTED":
 			select {
 			case c.connected <- rest:

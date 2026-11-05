@@ -76,6 +76,7 @@ func TestSecondSessionReceivesItsFirstBytes(t *testing.T) {
 			if err != nil {
 				return
 			}
+			fmt.Fprintf(cmd, "OK\r") // a modem answers every command
 			if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "LISTEN") {
 				continue
 			}
@@ -150,6 +151,7 @@ func TestListenerExitsWhenTheModemConnectionDies(t *testing.T) {
 			if err != nil {
 				break
 			}
+			fmt.Fprintf(cmd, "OK\r") // a modem answers every command
 			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "LISTEN") {
 				fmt.Fprintf(cmd, "CONNECTED TESTA TESTB\r")
 				break
