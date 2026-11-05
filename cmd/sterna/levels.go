@@ -587,10 +587,11 @@ const (
 	gaugeWorksFrom = -55.0
 	gaugeWorksTo   = -6.0
 	// gaugeBandCells is how wide the "this is right" zone is drawn, either
-	// side of centre. Four cells is roughly 5 dB below the ideal and 2 above,
-	// both well inside the measured 49 dB window — wide enough that an
-	// operator stops chasing a single cell, narrow enough to still mean
-	// something.
+	// side of centre: four of the twelve cells, a third of the room each way.
+	// On a signal's scale that draws -30 to -11.625 dBFS, on hiss's -36.25 to
+	// -17.875, both well inside the -1 to -63 the replay decoded cleanly —
+	// wide enough that an operator stops chasing a single cell, narrow enough
+	// to still mean something.
 	gaugeBandCells = 4
 	// gaugeIdeal is where a received *signal* should land: comfortably clear
 	// of the converter and far above where resolution starts to matter.
