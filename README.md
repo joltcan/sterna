@@ -395,8 +395,9 @@ but do not work at it, because the usable range is enormous. Replaying a real
 on-air QAM16-3/4 recording at gains from +12 to −50 dB decoded every frame at
 every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
 all. It first lost a frame at 0 dBFS, where the samples clip, lost three at
-−72, and decoded nothing by −78. Those are the only two numbers here that
-were measured rather than chosen, and they are 62 dB apart.
+−72, and decoded nothing by −78. The clean range's two ends, −1 and −63 dBFS,
+are the guard rails, and the replay measured them; the −15 dBFS to aim for
+was chosen, to sit well inside them.
 
 That window is wide on purpose, because **the audio gain cannot change your
 signal-to-noise ratio.** Hiss and signal leave the receiver through the same
