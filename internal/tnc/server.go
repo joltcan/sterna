@@ -86,6 +86,12 @@ type Config struct {
 	// it is not. Empty means NARROW, which is the modem's own default and the
 	// right answer for any waveform that has no wide profile at all.
 	Bandwidth string
+	// Profile names the carrier profile this station transmits and receives
+	// on, for the hint a failed call logs. A station on another profile never
+	// hears the call at all, so from here that looks exactly like nobody being
+	// there, and the mismatch is otherwise explained only at a station that
+	// hears a carrier it cannot decode. Empty for a waveform with no profiles.
+	Profile string
 }
 
 // DefaultConfig returns the conventional ports, bound to loopback.
@@ -865,7 +871,17 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.txMu.Unlock()
 			s.releaseCall(gen)
 			if err != nil {
-				s.log.Info("connect failed", "target", target, "via", via, "err", err)
+				attrs := []any{"target", target, "via", via, "err", err}
+				// The link layer's error does not say whether the call went
+				// unanswered or was refused, so the hint allows for both, as
+				// connect's own does. Not for a call this station withdrew.
+				if s.cfg.Profile != "" && !errors.Is(err, errAbandoned) && !errors.Is(err, context.Canceled) {
+					attrs = append(attrs, "profile", s.cfg.Profile,
+						"hint", "if the call went unanswered while "+target+" is on the air, "+
+							"check that both stations run the same -profile: a station on "+
+							"another profile cannot hear the call at all")
+				}
+				s.log.Info("connect failed", attrs...)
 				s.reply("DISCONNECTED")
 			}
 		}()

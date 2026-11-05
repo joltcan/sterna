@@ -837,6 +837,11 @@ func cmdRun(args []string) error {
 	if bw, ok := r.Modem().(interface{ Bandwidth() string }); ok {
 		tcfg.Bandwidth = bw.Bandwidth()
 	}
+	// Read off the modem for the same reason, for the hint a failed call
+	// logs: -profile names a profile even when -waveform fsk1200 has none.
+	if w, ok := r.Modem().(*ofdm.Waveform); ok {
+		tcfg.Profile = w.Profile().Name()
+	}
 	server = tnc.New(tcfg, sess, logger)
 	// SN, BITRATE and PATH read the radio's own measurements directly rather
 	// than taking a round trip through the session.
