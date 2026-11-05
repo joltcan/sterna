@@ -397,7 +397,9 @@ marker is the instruction either way. Hiss is only a starting point, though:
 where a signal lands against it depends on how hard the far station drives
 its transmitter, and on the two stations here signals have landed below their
 hiss. Once the hiss is centred, have the far station key up and centre its
-signal. Do not work at it, though: the usable range is enormous. Replaying a real
+signal. On the two stations here, with the squelch open, the meter did not
+register the far station's frames at all, because they land below the hiss;
+`sterna rx` then shows whether they decode. Do not work at it, though: the usable range is enormous. Replaying a real
 on-air QAM16-3/4 recording at gains from +12 to −50 dB decoded every frame at
 every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
 all. It first lost a frame at 0 dBFS, where the samples clip, lost three at

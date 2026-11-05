@@ -101,6 +101,9 @@ minutes.
    near −15 dBFS. The meter will tell you when it has heard one; until then it
    is showing you hiss, and a signal can land above or below the hiss (on the
    two stations here it landed below), so centre the signal, not the hiss.
+   If the meter never registers the far station (on the two bench stations,
+   with the squelch open, it did not), `sterna rx` shows whether its frames
+   decode.
 8. **Same profile and mode ceiling at both ends.** A profile is not negotiated:
    a receiver cannot decode a foreign profile at all, so a mismatch is a dead
    link rather than a slow one.

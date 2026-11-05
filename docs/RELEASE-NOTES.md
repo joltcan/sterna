@@ -352,6 +352,14 @@ what bears on transmitting safely:
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
   close it to operate.
+- With the squelch open, `sterna levels` did not register the far station on
+  either bench station: through eight test frames it went on reading hiss,
+  about −15.5 dBFS in-band at the Digirig station and −19.8 at the AIOC
+  station, while the same frames decoded eight of eight in `sterna rx`. The
+  meter counts a reading as a signal only when its peak sits above −45 dBFS
+  and 16 dB over the noise floor it tracks, and on these stations the far
+  station's frames land below the open squelch's hiss. Where that happens,
+  `sterna rx` shows whether the far station's frames decode.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
@@ -362,6 +370,8 @@ what bears on transmitting safely:
   a figure derived from two fault cases that has yet to be re-derived over a
   wider channel grid. The test that would calibrate it is skipped
   (`internal/path/path.go`).
+- The `linux-armv7` binary was built but not run for these measurements, and
+  no Raspberry Pi took part.
 - No Windows machine took part in these measurements: the Windows build was
   vetted and compiled for them, nothing more. CI runs the suite on a hosted
   Windows runner as well, and `docs/RELEASING.md` dispatches CI before a tag.
