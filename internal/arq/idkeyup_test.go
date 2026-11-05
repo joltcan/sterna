@@ -46,14 +46,27 @@ func (k *keyupRecorder) transmissions() [][]wire.Type {
 type keyupEndpoint struct {
 	*keyupRecorder
 	t *testing.T
+
+	// refuseDone makes a send on a context already done fail with nothing
+	// keyed, as the radio's may: its carrier sense gives up on a cancelled
+	// context whenever its first slot is not clear. Without it this fake
+	// transmits on any context, and a transmission handed a cancelled one
+	// passes here and is lost on the air by chance.
+	refuseDone bool
 }
 
 func (k *keyupEndpoint) Send(ctx context.Context, frame []byte) error {
+	if k.refuseDone && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	k.record(k.t, [][]byte{frame})
 	return k.endpoint.Send(ctx, frame)
 }
 
 func (k *keyupEndpoint) SendBatch(ctx context.Context, frames [][]byte) error {
+	if k.refuseDone && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	k.record(k.t, frames)
 	for _, f := range frames {
 		if err := k.endpoint.Send(ctx, f); err != nil {

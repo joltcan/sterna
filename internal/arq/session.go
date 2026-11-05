@@ -1233,8 +1233,21 @@ func (s *Session) disconnect(ctx context.Context) error {
 	}
 	// Identify at the end of the exchange, where the far end can decode it
 	// (§30.7): an identification it cannot demodulate identifies nobody.
+	//
+	// A shutdown that lands inside the wait above has cancelled ctx, and the
+	// identification then needs a deadline of its own, as the shutdown DISC
+	// and identifyIfOwed have: on a cancelled context the radio sends only if
+	// its first carrier-sense slot happens to be clear, so the end of the
+	// communication would be identified or not by chance. A live context is
+	// kept, so a busy channel can hold the identification as long as it holds
+	// any other transmission.
 	if !identified {
-		_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+		idCtx, cancel := ctx, context.CancelFunc(func() {})
+		if ctx.Err() != nil {
+			idCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
+		}
+		_ = s.atTheCallingRung(func() error { return s.identify(idCtx) })
+		cancel()
 	}
 	s.finishSession(peer, reason)
 	return nil

@@ -52,6 +52,24 @@ func TestTheFramesThatEndASessionCarryTheIdentification(t *testing.T) {
 				_ = s.Run(done)
 			},
 			keyups{{id, disc}}, keyups{{id}, {disc}}},
+		// A shutdown that lands while the DISCACK is awaited cancels the
+		// context the closing identification used to be sent on, and a radio
+		// whose carrier sense gives up on a cancelled context then sent it or
+		// not by chance.
+		{"disconnecting, and shut down during the wait", nil,
+			func(ctx context.Context, s *Session) {
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				sent := s.tx.(interface{ transmissions() [][]wire.Type })
+				go func() {
+					for len(sent.transmissions()) == 0 && ctx.Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+					cancel() // the DISC is out: the wait has begun
+				}()
+				_ = s.disconnect(ctx)
+			},
+			keyups{{disc}, {id}}, keyups{{disc}, {id}}},
 	} {
 		for _, limited := range []bool{false, true} {
 			name := c.name
@@ -62,6 +80,10 @@ func TestTheFramesThatEndASessionCarryTheIdentification(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				ea, _, _ := newPair()
 				k := newKeyupEndpoint(t, ea)
+				// Every frame of an ending must go out on a context that
+				// is live, or on one detached for the purpose: the radio
+				// may refuse one already cancelled.
+				k.refuseDone = true
 				var tx Transceiver = k
 				if limited {
 					tx = &budgetKeyupEndpoint{k}
