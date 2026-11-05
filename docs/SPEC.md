@@ -1294,14 +1294,15 @@ The whole modem runs real-valued at 48 kHz: the IFFT is filled with Hermitian
 symmetry so the time-domain signal is real by construction. There is no
 complex baseband, no interpolation, and no mixer.
 
-> **Why real-valued audio-rate OFDM.** The channel is a radio's audio path:
-> a few kilohertz wide, no multipath to speak of, but with unknown gain,
-> unknown frequency response, several hertz of carrier error from the radios'
-> reference oscillators, and sample clocks at each end that disagree by
-> anything from about 200 ppm to about 1800, the worst measured, set as much
-> by a host's USB stack as by its converters. OFDM with dense pilots turns
-> all of that into per-carrier complex gains that a receiver can estimate
-> and divide out.
+> **Why real-valued audio-rate OFDM.** The channel is a radio's audio
+> path: a few kilohertz wide, no multipath to speak of, but with unknown
+> gain, unknown frequency response, several hertz of carrier error from
+> the radios' reference oscillators, and sample clocks at each end that
+> disagree by up to about 1800 ppm, the worst measured (one fob read about
+> 200 on one host and about 1000 on another), set as much by a host's USB
+> stack as by its converters. OFDM with dense pilots turns all of that
+> into per-carrier complex gains that a receiver can estimate and divide
+> out.
 
 ## 20.2 Frozen invariants
 
@@ -2178,10 +2179,11 @@ classes.
 For an implementer sizing the risk: at the block error rate a rate
 controller parks on (about 1 %), that is on the order of **one undetected
 block per 1.9 GB delivered**; at a 10 % block error rate, per ~170 MB; at
-the deep operating point of a marginal path, per ~35 MB. *Delivered* counts
-the blocks that decode correctly, 32 octets each: at a block error rate p
-each wrong decode comes with (1 − p)/p of them, so the volume per undetected
-block is 32 × (1 − p)/p × 2¹⁶/0.11 octets. These figures count one decode
+the deep operating point of a marginal path (a 34 % block error rate in
+that campaign), per ~37 MB. *Delivered* counts the blocks that decode
+correctly, 32 octets each: at a block error rate p each wrong decode comes
+with (1 − p)/p of them, so the volume per undetected block is
+32 × (1 − p)/p × 2¹⁶/0.11 octets. These figures count one decode
 per block. Each further look at a block that does not decode
 correctly — a scan re-reading a failed frame, a pass of the hum retry
 (§20.9.2) — is another trial against its CRC, so a receiver that looks at a
