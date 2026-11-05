@@ -117,9 +117,11 @@ type Profile struct {
 	nData   int
 
 	// bandwidth is how the FM host protocols name this profile. VARA FM uses
-	// the words NARROW and WIDE where VARA HF uses hertz, and BPQ32 maps the
-	// token onto Winlink CMS mode numbers, so it has to describe what is
-	// actually going on the air rather than what a client asked for.
+	// the words NARROW and WIDE where VARA HF uses hertz, and BPQ32 reads the
+	// token; it is believed, but not verified for sterna, to map it onto
+	// Winlink CMS mode numbers (docs/TNC.md, "What a gateway reports
+	// upstream"). Either way it has to describe what is actually going on the
+	// air rather than what a client asked for.
 	bandwidth string
 
 	// syncFD and refFD are the two preamble symbols in the frequency domain,
