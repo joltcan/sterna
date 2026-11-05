@@ -193,6 +193,15 @@ type Server struct {
 	// CONNECT queued behind a CQ by a client that then left went on to send
 	// four CONNECT keyups for nobody.
 	txMu sync.Mutex
+	// abortMu puts ABORT's OK ahead of the outcome of the call or probe it
+	// withdraws, the order TNC.md gives a teardown. ABORT holds it from the
+	// withdrawal until the OK has been written, and a claim's goroutine
+	// holds it to write its outcome, so DISCONNECTED or PROBE FAILED cannot
+	// overtake the OK: once the withdrawal took effect at once, the outcome
+	// came first in about one run in thirty under the race detector on
+	// Linux. The withdrawal still precedes the OK, so a client slow to read
+	// its replies cannot keep the transmitter going.
+	abortMu sync.Mutex
 	// discQueued and abortQueued hold at most one DISCONNECT and one ABORT
 	// waiting for the link layer. A second of either asks for nothing the
 	// first does not already do, and each one queued is a goroutine.
@@ -905,7 +914,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 							"another profile cannot hear the call at all")
 				}
 				s.log.Info("connect failed", attrs...)
-				s.reply("DISCONNECTED")
+				s.outcome("DISCONNECTED")
 			}
 		}()
 
@@ -924,8 +933,12 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		// whole retry budget of the call it was meant to stop: measured, the
 		// call went on from two frames to six and returned 1.5 s later on its
 		// own terms. The operator's stop has to stop the transmitter now.
+		// Under abortMu, so what the withdrawn request reports follows this
+		// OK rather than racing it.
+		s.abortMu.Lock()
 		s.abandonCall(false)
 		s.reply("OK")
+		s.abortMu.Unlock()
 		s.mu.Lock()
 		queued := s.abortQueued
 		s.abortQueued = true
@@ -1157,8 +1170,15 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			defer claim.cancel()
 			s.txMu.Lock()
 			err := errAbandoned
-			if claim.ctx.Err() == nil {
+			// Checked and announced under abortMu, so a PROBE PENDING is
+			// never written after the OK of an ABORT that withdrew it.
+			s.abortMu.Lock()
+			live := claim.ctx.Err() == nil
+			if live {
 				s.reply("PROBE PENDING " + call)
+			}
+			s.abortMu.Unlock()
+			if live {
 				// The result is delivered from the event stream, not from
 				// here: EventProbeResult is typed, and rendering it in one
 				// place is what keeps a measurement that came off the air
@@ -1170,7 +1190,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.releaseCall(claim)
 			if err != nil {
 				s.log.Info("probe did not complete", "call", call, "err", err)
-				s.reply("PROBE FAILED " + call + " NOANSWER")
+				s.outcome("PROBE FAILED " + call + " NOANSWER")
 			}
 		}()
 
@@ -1367,6 +1387,14 @@ func (s *Server) abandonCall(hostLeft bool) {
 	c := s.call
 	c.hostLeft = c.hostLeft || hostLeft
 	c.cancel()
+}
+
+// outcome writes the line that ends a CONNECT or PROBE, after the OK of any
+// ABORT that withdrew it (see abortMu).
+func (s *Server) outcome(line string) {
+	s.abortMu.Lock()
+	defer s.abortMu.Unlock()
+	s.reply(line)
 }
 
 // orphaned tears down the session an abandoned call became regardless, for a
