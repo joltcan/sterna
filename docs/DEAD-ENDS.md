@@ -27,7 +27,7 @@ energy that is not there. QPSK-1/2 gets 12/12 at every prefix length, which is
 consistent with lost margin rather than destroyed structure.
 
 **Still open:** how VARA uses the bottom of the band is unexplained, and it is
-worth 39% of our throughput.
+worth 40% more payload per symbol: 42 data carriers against 30.
 
 ## Software pre-emphasis does not fix a microphone path
 
