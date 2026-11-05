@@ -257,12 +257,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
             **This is an alpha.** It is for trying the modem and reporting what
-            you find, not yet for traffic anyone depends on. Nothing is frozen:
-            the on-air protocol (version 1; `docs/SPEC.md` is a draft, and until
-            it is published for review the code is what defines the protocol),
-            the host interface, the command-line flags and the Go API of `wire`
-            and `phy` can all change incompatibly between alpha releases, so run
-            the same release at both ends of a link.
+            you find, not yet for traffic anyone depends on. The wire format is
+            frozen: the frame layer (chapter 10 of `docs/SPEC.md`) and the
+            frozen invariants of its section 20.2 change only by the
+            maintainer's decision. The rest is not: the remainder of the
+            protocol (`docs/SPEC.md` is a draft, and until it is published for
+            review the code is what defines it), the host interface, the
+            command-line flags and the Go API of `wire` and `phy` may all change
+            incompatibly before 1.0. Run the same release at both ends of a
+            link.
 
             **Transmitting needs your own callsign.** Keying a transmitter is a
             licensed activity. `sterna run` needs `-mycall`, and `-ptt` unless
@@ -305,8 +308,10 @@ jobs:
             each new release is asked about again; "Signing the macOS build" in
             `README.md` says how to avoid that.
 
-            **Linux.** HID PTT needs the udev rule in `contrib/udev/`; serial
-            PTT needs membership of the `dialout` group. The Linux and Windows
+            **Linux.** HID PTT needs the udev rule in `contrib/udev/`, which
+            gives the HID device to the `audio` group, and serial PTT needs the
+            `dialout` group (`uucp` on Arch). Join both and log in again:
+            `sudo usermod -aG audio,dialout $USER`. The Linux and Windows
             binaries are static and dependency-free; the macOS ones link only
             Apple's own frameworks.
 
