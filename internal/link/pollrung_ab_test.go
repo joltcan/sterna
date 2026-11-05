@@ -712,7 +712,7 @@ func abTransfer(t *testing.T, imp abImpairment, seed int64, size int, hide bool)
 	airSend, airData := a.log.airtime(100)
 	airRecv, _ := b.log.airtime(100)
 	res.AirSend, res.AirData, res.AirRecv = airSend.Seconds(), airData.Seconds(), airRecv.Seconds()
-	res.Final = a.modem.TxMode()
+	res.Final = a.radio.TxMode()
 	st := c.Stats()
 	res.Overruns = st.Overruns[EndA] + st.Overruns[EndB]
 	res.LateTicks = st.LateTicks

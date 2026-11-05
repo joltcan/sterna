@@ -62,8 +62,9 @@ type Config struct {
 	// SNRdB is the signal-to-noise ratio in decibels. Zero means no noise is
 	// added; use a large value such as 60 for "clean but not perfect".
 	SNRdB float64
-	// NoNoise forces a noiseless channel even when SNRdB is zero-valued,
-	// distinguishing "0 dB SNR" from "unset".
+	// NoNoise forces a noiseless channel whatever SNRdB says. SNRdB 0 adds no
+	// noise either, so there is no way to ask for exactly 0 dB: use a small
+	// non-zero value such as 0.1 (see docs/TESTING.md, The simulated cable).
 	NoNoise bool
 
 	// ClockPPM is the receiver's sample-clock error relative to the

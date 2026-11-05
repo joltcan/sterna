@@ -390,13 +390,13 @@ func TestConfiguredModeIsACeilingRateControlCannotExceed(t *testing.T) {
 // cannot carry it and the transfer still has to complete, having walked down
 // to something that works.
 //
-// The SNR is what makes it a test of that. At 0 dB the channel presents about
-// 10 dB to the demodulator and carries QAM16-3/4 outright, so a version of
-// this test run there passed every time having walked nowhere: five runs in a
-// row ended on the ceiling, and the only sign was a note in the log. At -3 dB
-// it walked down to QPSK-1/2 or QPSK-3/4 in seven runs of seven (measured
-// 2026-11-04, 400 to 640 bit/s). A run that does not walk down is therefore a
-// fault, in the channel or the controller, not a pass.
+// The SNR is what makes it a test of that. It ran at SNRdB 0, which
+// channel.Config reads as "add no noise": a noiseless wire that carries
+// QAM16-3/4 outright, so it passed every time having walked nowhere: five runs
+// in a row ended on the ceiling, and the only sign was a note in the log. At
+// -3 dB it walked down to QPSK-1/2 or QPSK-3/4 in seven runs of seven
+// (measured 2026-11-04, 400 to 640 bit/s). A run that does not walk down is
+// therefore a fault, in the channel or the controller, not a pass.
 func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
 	requireRealtime(t, "QAM16-3/4", 0)
 
@@ -417,10 +417,10 @@ func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
 // It used to be a note in the log, and then a skip, and both let the
 // assertion lapse unseen: the two tests named for falling back from a ceiling
 // ran for weeks without once falling back, reporting PASS and SKIP that a
-// reviewer learned to ignore. Everything that could void a run for a reason
-// of the machine's has been asked by voidIfStarved before this is reached, so
-// reaching it with the ceiling intact means the channel carried a ceiling
-// these tests are built to be unable to carry.
+// reviewer learned to ignore. Only a completed run reaches it, and a completed
+// run cannot have been voided by the machine: starvation costs frames, it does
+// not carry a ceiling. So reaching it with the ceiling intact means the
+// channel carried a ceiling these tests are built to be unable to carry.
 func requireWalkedDown(t *testing.T, res transferResult) {
 	t.Helper()
 	if !res.walkedDown {
@@ -580,7 +580,8 @@ func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
 	// And the claim in the name: the answering station left its own ceiling
 	// too. Delivery alone cannot show it, because the same transfer can
 	// complete through retries with the acknowledgements still going out at
-	// the ceiling; seen in three runs of three.
+	// the ceiling. Measured 2026-11-04, the answering station left QAM64-3/4
+	// in three runs of three.
 	if !res.answererWalkedDown {
 		t.Errorf("the answering station never left its QAM64-3/4 ceiling, so its "+
 			"acknowledgements were sent at a mode the channel cannot carry and "+
