@@ -302,11 +302,12 @@ rather than quietly pretended:
 `CWID` and `CALLINT` are ignored because identification is not the client's to
 schedule, or to turn off. The station identifies in clear text under its
 callsign: `-mycall`, or one a client has set with `MYCALL`, which holds until
-no client is left on the command port, and to the end if the station is
-stopped with a client still connected. It identifies before every call; when it
-answers one, refusals included; before every general call; at the end of every
-session; and during a session whenever nine minutes have passed since it last
-did, never more than ten minutes apart while the channel lets it transmit. A
+no client is left on the command port and the teardown of a session the last
+one left up has ended, and to the end if the station is stopped with a client
+still connected. It identifies before every call; when it answers one,
+refusals included; before every general call; at the end of every session;
+and during a session whenever nine minutes have passed since it last did,
+never more than ten minutes apart while the channel lets it transmit. A
 probe, an answer to one and a frame repeated for others carry an
 identification too when nine minutes have passed. A session that ends without
 a teardown — the link lost, the far station no longer heard, an `ABORT` — is
@@ -490,19 +491,23 @@ nobody answers.
 - **When the client disappears, everything it held is released**: the radio link
   is torn down, a call or a probe it asked for is abandoned as `ABORT` abandons
   one, listening is switched off, the data socket is closed, a callsign set
-  with `MYCALL` reverts to the one the station was started with, and probe
-  answering and its budget, if the client changed them, revert to
-  `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
+  with `MYCALL` reverts to the one the station was started with — once the
+  session it left up has been torn down, unless a new client has set its own
+  by then — and probe answering and its budget, if the client changed them,
+  revert to `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
   whoever connected last — a licence field the operator configured — so a new
   client must send its own `MYCALL` again; and answering probes is an
   authorisation to transmit unattended, which a client that has gone cannot go
   on giving. A crashed client used to leave a session established with nobody
   behind it, a later one answering under the previous client's callsign, and
   the station answering probes at whatever budget the departed client set.
-  The callsign and the probe settings are left as they are when the client is
-  closed because the station itself is stopping: a session still up then ends
-  with an identification and a DISC frame under the client's callsign, rather
-  than under one swapped beneath them as they go out.
+  The callsign waits for the teardown because the teardown is the session's
+  DISC frame and closing identification, which go out under the callsign the
+  session ran under rather than under one swapped beneath them. For the same
+  reason the callsign and the probe settings are left as they are when the
+  client is closed because the station itself is stopping: a session still up
+  then ends with an identification and a DISC frame under the client's
+  callsign.
 - **TCP keepalive** on both sockets notices a peer that vanished without closing
   in about a minute. There is deliberately no application-level idle timeout: a
   gateway sitting in `LISTEN` sends nothing for hours and is perfectly healthy.

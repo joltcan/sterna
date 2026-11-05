@@ -257,7 +257,8 @@ name the profile it heard.
 
 **Identification is not a setting.** The station identifies in clear text,
 with the `-mycall` callsign, or with one a client has set with `MYCALL`, which
-lasts as long as the command port has a client and through a shutdown
+lasts as long as the command port has a client, through the teardown of a
+session the last client left up, and through a shutdown
 ([TNC.md](docs/TNC.md#accepted-but-not-acted-on) has the details). It
 identifies before every call, when it answers one, refusals included, before
 every general call, at the start and at the end of every session, and during a

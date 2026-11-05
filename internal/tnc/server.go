@@ -139,6 +139,17 @@ type Server struct {
 	// callsign, so hostGone knows to restore it. Identity is not the client's
 	// to keep: it is a licence obligation and it belongs to the station.
 	callOverridden bool
+	// restoreOwed says a departed client's callsign has been left in place
+	// for the teardown of the session it left up, and is to be replaced by
+	// the configured one once that teardown returns. A later client's MYCALL
+	// clears it. Guarded by mu; see hostGone.
+	restoreOwed bool
+	// callMu orders every change of the station's callsign: a client's
+	// MYCALL, and the restore of the configured one, which hostGone may
+	// leave to the goroutine that ends a session. Without it, a restore
+	// decided just before a new client's MYCALL could land just after it and
+	// put the station back on the configured callsign under that client.
+	callMu sync.Mutex
 	// probeOverridden is the same for probe answering and its budget, which
 	// a client switched on would otherwise leave on after it had gone: an
 	// authorisation to transmit unattended, indefinitely, to anyone, outliving
@@ -802,10 +813,9 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		}
 		// The first client to override the identity is also the moment to
 		// remember what the operator configured, so hostGone can put it back.
+		s.callMu.Lock()
 		s.mu.Lock()
-		if !s.callOverridden {
-			s.callOverridden = true
-		}
+		s.callOverridden = true
 		s.mu.Unlock()
 		// Upper-cased as -mycall is, so the identity on the air, in the log
 		// and in what this station answers to are one spelling.
@@ -813,7 +823,16 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		for i, a := range args {
 			calls[i] = upperCall(a)
 		}
-		if err := s.sess.SetCallsigns(calls[0], calls[1:]...); err != nil {
+		err := s.sess.SetCallsigns(calls[0], calls[1:]...)
+		if err == nil {
+			// This client's callsign is not to be replaced by the restore
+			// a departed client's session teardown still owes.
+			s.mu.Lock()
+			s.restoreOwed = false
+			s.mu.Unlock()
+		}
+		s.callMu.Unlock()
+		if err != nil {
 			s.log.Warn("refused MYCALL", "err", err)
 			s.reply("WRONG")
 			return
@@ -1446,6 +1465,11 @@ func (s *Server) endCall(probe bool) {
 // that calls this may wait for it: the command socket must stay responsive,
 // and pumpEvents must keep draining events while the run loop that would
 // serve the request is itself waiting to hand it one.
+//
+// Once the link layer has answered, the configured callsign goes back if
+// hostGone left a departed client's in place for this teardown (see
+// restoreOwed): the DISC and the closing identification have gone out by
+// then, under the callsign the session ran under.
 func (s *Server) queueDisconnect() {
 	s.mu.Lock()
 	queued := s.discQueued
@@ -1455,14 +1479,10 @@ func (s *Server) queueDisconnect() {
 		return
 	}
 	go func() {
-		defer func() {
-			s.mu.Lock()
-			s.discQueued = false
-			s.mu.Unlock()
-		}()
 		err := s.sess.Disconnect()
+		stopped := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		switch {
-		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		case stopped:
 			// The link layer is stopping. It ends a session still up
 			// itself, with an identification and a DISC (arq's Run), so
 			// this is the expected answer at every shutdown with a session
@@ -1471,7 +1491,32 @@ func (s *Server) queueDisconnect() {
 		case err != nil:
 			s.log.Info("disconnect failed", "err", err)
 		}
+		// Cleared, and the restore claimed, in the one step that also
+		// frees the slot, so a hostGone that finds the slot taken can
+		// leave its restore to this goroutine and know it will be seen.
+		// Not for a link layer that is stopping: its shutdown may be
+		// sending the session's last identification at this moment.
+		s.callMu.Lock()
+		s.mu.Lock()
+		s.discQueued = false
+		restore := s.restoreOwed && !stopped
+		s.restoreOwed = false
+		s.mu.Unlock()
+		if restore {
+			s.restoreCallsign()
+		}
+		s.callMu.Unlock()
 	}()
+}
+
+// restoreCallsign puts the configured callsign back, for a client that has
+// gone. Called with callMu held.
+func (s *Server) restoreCallsign() {
+	if err := s.sess.SetCallsigns(s.cfg.MyCall, s.cfg.Aliases...); err != nil {
+		s.log.Warn("could not restore the configured callsign", "err", err)
+		return
+	}
+	s.log.Info("restored the station's configured callsign", "mycall", s.cfg.MyCall)
 }
 
 // overrideProbes records that a client has changed probe answering, so
@@ -1693,7 +1738,7 @@ func (s *Server) hostGone(stopping bool) {
 	s.mu.Lock()
 	dataConn := s.dataConn
 	s.dataConn = nil
-	restore := s.callOverridden && !stopping
+	restore := s.callOverridden && !stopping && s.cfg.MyCall != ""
 	s.callOverridden = false
 	restoreProbes := s.probeOverridden && !stopping
 	s.probeOverridden = false
@@ -1714,22 +1759,6 @@ func (s *Server) hostGone(stopping bool) {
 			"answer_probes", s.cfg.AnswerProbes, "budget", s.cfg.ProbeBudget)
 	}
 
-	// And give the station its own name back. A client's MYCALL lasts as
-	// long as the client: listening was already released here, and leaving
-	// the identity behind was the asymmetry — the next client to say LISTEN
-	// ON without setting a callsign would have answered under a previous
-	// client's identity, which the operator never configured and which is a
-	// licence-obligated field. Cost a debugging hour on the bench, where a
-	// station kept answering to a Winlink client's callsign long after that
-	// client was gone and calls to its configured one went unheard.
-	if restore && s.cfg.MyCall != "" {
-		if err := s.sess.SetCallsigns(s.cfg.MyCall, s.cfg.Aliases...); err != nil {
-			s.log.Warn("could not restore the configured callsign", "err", err)
-		} else {
-			s.log.Info("restored the station's configured callsign", "mycall", s.cfg.MyCall)
-		}
-	}
-
 	if dataConn != nil {
 		dataConn.Close()
 	}
@@ -1744,15 +1773,48 @@ func (s *Server) hostGone(stopping bool) {
 	// that reaches it after the check by the call's own goroutine (orphaned).
 	s.abandonCall(true)
 
-	if s.sess.State() == arq.StateConnected {
-		if stopping {
-			// Queued all the same, for a link layer that goes on running;
-			// one stopping with this server ends the session itself (see
-			// serve).
-			s.log.Info("stopping mid-session; the radio link ends with the station's shutdown")
-		} else {
-			s.log.Warn("host disconnected mid-session; tearing down the radio link")
+	connected := s.sess.State() == arq.StateConnected
+	switch {
+	case connected && stopping:
+		// Queued all the same, for a link layer that goes on running; one
+		// stopping with this server ends the session itself (see serve).
+		s.log.Info("stopping mid-session; the radio link ends with the station's shutdown")
+	case connected:
+		s.log.Warn("host disconnected mid-session; tearing down the radio link")
+	}
+
+	// And give the station its own name back. A client's MYCALL lasts as
+	// long as the client: listening was already released here, and leaving
+	// the identity behind was the asymmetry — the next client to say LISTEN
+	// ON without setting a callsign would have answered under a previous
+	// client's identity, which the operator never configured and which is a
+	// licence-obligated field. Cost a debugging hour on the bench, where a
+	// station kept answering to a Winlink client's callsign long after that
+	// client was gone and calls to its configured one went unheard.
+	//
+	// Not until the session the client leaves behind has been torn down,
+	// though: that teardown is the session's DISC and closing
+	// identification, and put back here, ahead of it, the callsign changed
+	// under them and the session ended in the name of a station other than
+	// the one it ran under. Then it is the teardown's goroutine that puts it
+	// back (queueDisconnect), whether it is queued below or already under
+	// way, for a client that sent DISCONNECT and left. A new client's MYCALL
+	// in the meantime cancels it, and so does one that came in before this
+	// point: callOverridden set again is a client that has taken the port.
+	if restore {
+		s.callMu.Lock()
+		s.mu.Lock()
+		taken := s.callOverridden
+		later := !taken && (connected || s.discQueued)
+		s.restoreOwed = s.restoreOwed || later
+		s.mu.Unlock()
+		if !taken && !later {
+			s.restoreCallsign()
 		}
+		s.callMu.Unlock()
+	}
+
+	if connected {
 		s.queueDisconnect()
 	}
 }
