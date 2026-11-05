@@ -2156,7 +2156,9 @@ the header CRC and every block CRC verified — is an arithmetic guarantee,
 not an absolute one, and an implementation that states the guarantee owes
 its reader the residual.
 
-Each block carries CRC-16/CCITT-FALSE over 278 bits. That polynomial is
+Each block carries CRC-16/CCITT-FALSE over its 32 payload octets, 256 bits
+(the block's 278 information bits are those, the CRC and the 6 tail bits,
+§20.6.3). That polynomial is
 `(x+1)·p15`, so it detects with certainty every odd-weight error pattern,
 every pattern of weight ≤ 3, and **every single burst of 16 bits or
 fewer**. The only patterns it can miss are even-weight, of weight ≥ 4, and
@@ -2176,8 +2178,11 @@ classes.
 For an implementer sizing the risk: at the block error rate a rate
 controller parks on (about 1 %), that is on the order of **one undetected
 block per 1.9 GB delivered**; at a 10 % block error rate, per ~170 MB; at
-the deep operating point of a marginal path, per ~35 MB. These figures count
-one decode per block. Each further look at a block that does not decode
+the deep operating point of a marginal path, per ~35 MB. *Delivered* counts
+the blocks that decode correctly, 32 octets each: at a block error rate p
+each wrong decode comes with (1 − p)/p of them, so the volume per undetected
+block is 32 × (1 − p)/p × 2¹⁶/0.11 octets. These figures count one decode
+per block. Each further look at a block that does not decode
 correctly — a scan re-reading a failed frame, a pass of the hum retry
 (§20.9.2) — is another trial against its CRC, so a receiver that looks at a
 failed block k times owes up to k times the residual, and the delivered
@@ -3790,6 +3795,9 @@ values are not.
 
 From the exported `Profile` accessors. Carrier spacing is 48000/1024 =
 46.875 Hz; the occupied and top frequencies below are exact multiples of it.
+The occupied width is `OccupiedHz`'s, from the lowest carrier centre to the
+highest: one spacing narrower than the band of §20.4.1, which extends half
+a spacing beyond each outer centre (Appendix B, Q7).
 
 | Profile | Bins (lo..hi) | Carriers | Occupied width | Top frequency | Bandwidth class |
 |---------|---------------|---------:|---------------:|--------------:|-----------------|
