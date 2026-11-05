@@ -296,12 +296,12 @@ none is done by a session.
 
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
-  to, so merge it promptly. The pre-push hook counts any `Signed-off-by`, a
-  bot's too, so a push to `main` is not checked for this by the hook; the
-  `dco` job is, on a pull request. The DCO GitHub App is the alternative if
-  the sign-off should also be matched to the commit author, though it too would
-  have to be told not to accept a bot. Then mark the `CI`, `Lint` and DCO
-  checks as required for `main` in the branch protection rules.
+  to, so merge it promptly. The pre-push hook makes the same check on a push
+  to `main`, and the `dco` job on a pull request. The DCO GitHub App is the
+  alternative if the sign-off should also be matched to the commit author,
+  though it too would have to be told not to accept a bot. Then mark the
+  `CI`, `Lint` and DCO checks as required for `main` in the branch protection
+  rules.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

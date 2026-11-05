@@ -28,9 +28,18 @@ go test ./...
 # just been established. A rule an agent has to remember is a rule that gets
 # forgotten; a rule the tooling enforces does not.
 #
+# A bot's sign-off does not count, because only a person can make the DCO's
+# certification (AI_POLICY.md): not Dependabot's, which it puts on its own
+# commits, and not Sterna Bot's. One left beside a person's fails the push as
+# well, because no published commit carries a tool's. The rule and the pattern
+# are the dco job's in .github/workflows/ci.yml: [bot] in the name or the
+# address, or Sterna Bot by address or by name.
+bots='\[bot\]|sterna-bot@|sterna bot'
+
 # git supplies "<local-ref> <local-sha> <remote-ref> <remote-sha>" on stdin.
 echo "pre-push: sign-offs"
 unsigned=""
+botsigned=""
 while read -r _ local_sha _ remote_sha; do
     # A deletion has an all-zero local sha; nothing to check.
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
@@ -43,19 +52,35 @@ while read -r _ local_sha _ remote_sha; do
     esac
 
     for c in $(git rev-list $range 2>/dev/null); do
-        if ! git show -s --format='%(trailers:key=Signed-off-by)' "$c" | grep -q .; then
+        # unfold: a trailer folded over two lines would otherwise leave its
+        # second line looking like a signer of its own.
+        trailers=$(git show -s --format='%(trailers:key=Signed-off-by,unfold)' "$c")
+        if ! printf '%s\n' "$trailers" | grep -viE "$bots" | grep -q '[^[:space:]]'; then
             unsigned="$unsigned  $(git show -s --format='%h %s' "$c")
+"
+        elif printf '%s\n' "$trailers" | grep -qiE "$bots"; then
+            botsigned="$botsigned  $(git show -s --format='%h %s' "$c")
 "
         fi
     done
 done
 
-if [ -n "$unsigned" ]; then
-    echo "  these commits carry no Signed-off-by trailer:" >&2
-    printf '%s' "$unsigned" >&2
+if [ -n "$unsigned$botsigned" ]; then
+    if [ -n "$unsigned" ]; then
+        echo "  these commits carry no person's Signed-off-by (a bot's does not count):" >&2
+        printf '%s' "$unsigned" >&2
+    fi
+    if [ -n "$botsigned" ]; then
+        echo "  these commits carry a bot's Signed-off-by next to a person's:" >&2
+        printf '%s' "$botsigned" >&2
+    fi
     echo "  the sign-off is the Developer Certificate of Origin — only a human can" >&2
-    echo "  add it. Fix with:" >&2
+    echo "  add it, and no commit may keep a bot's. Fix with:" >&2
     echo "    git rebase BASE --exec 'git commit --amend --no-edit -s'" >&2
+    echo "  or, to take a bot's line off as well (Dependabot's, Sterna Bot's):" >&2
+    cat >&2 <<'EOF'
+    git rebase BASE --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
+EOF
     echo "  where BASE is the last commit that is already signed off. Not --root:" >&2
     echo "  it rewrites every commit and re-stamps every author date." >&2
     exit 1

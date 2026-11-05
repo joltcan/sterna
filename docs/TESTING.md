@@ -29,9 +29,10 @@ make check
 ```
 
 gofmt, `go vet`, `go test ./...` — the same three checks `.githooks/pre-push`
-runs. The hook additionally refuses a commit with no `Signed-off-by`, so a
-clean `make check` is necessary for a push to succeed but not sufficient; see
-the DCO rules in `AI_POLICY.md`. Install the hook once per clone:
+runs. The hook additionally refuses a commit with no person's `Signed-off-by`
+(a bot's does not count), so a clean `make check` is necessary for a push to
+succeed but not sufficient; see the DCO rules in `AI_POLICY.md`. Install the
+hook once per clone:
 
 ```bash
 git config core.hooksPath .githooks
@@ -130,10 +131,10 @@ proves that the cgo-less macOS fallback still compiles, and keeps nothing,
 because the macOS release binaries are native CoreAudio (cgo) builds that the
 release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a person's `Signed-off-by` (a bot's, Dependabot's or Sterna Bot's, does
-not count, nor may one stay on a commit beside a person's). That is the DCO
-check the pre-push hook makes locally, but stricter: the hook takes any
-`Signed-off-by`. The job runs when CI is dispatched and, once the triggers are
-restored, on every pull request, but never on a push. The race run goes through
+not count, nor may one stay on a commit beside a person's). That is the same
+DCO check the pre-push hook makes locally. The job runs when CI is dispatched
+and, once the triggers are restored, on every pull request, but never on a
+push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
 and why (next section). The release workflow gates a tag on the same race run;
 see [RELEASING.md](RELEASING.md) for the procedure, and for the block that

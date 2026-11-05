@@ -125,10 +125,9 @@ jobs:
           path: dist/
           retention-days: 14
 
-  # The pre-push hook refuses a commit with no Signed-off-by, but only on a
-  # machine that has set core.hooksPath, and a contributor's fork never has.
-  # This is the hook's check where a pull request cannot skip it, and a
-  # stricter one: the hook takes any Signed-off-by, this job only a person's.
+  # The pre-push hook refuses a commit with no person's Signed-off-by, but only
+  # on a machine that has set core.hooksPath, and a contributor's fork never
+  # has. This is the same check where a pull request cannot skip it.
   # The sign-off is the Developer Certificate of Origin (see CONTRIBUTING.md):
   # only the person submitting the work can add it, so this job can fail a
   # commit but never fix one. Merge commits are skipped: the flow here is

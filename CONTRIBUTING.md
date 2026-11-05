@@ -53,10 +53,12 @@ could run scripts on clone would be a security problem — so this line is neede
 once in every fresh clone.
 
 It installs a pre-push hook that runs `gofmt`, `go vet` and the tests, and
-refuses any commit lacking a `Signed-off-by` trailer. Both checks exist because
-the process failed without them: an unsigned commit reached the remote and
-needed a history rewrite to repair. A rule the tooling enforces does not depend
-on anyone remembering it.
+refuses any commit lacking a person's `Signed-off-by` trailer. Both checks
+exist because the process failed without them: an unsigned commit reached the
+remote and needed a history rewrite to repair. A rule the tooling enforces does
+not depend on anyone remembering it. A bot's sign-off, Dependabot's or Sterna
+Bot's, does not count, in the hook or in CI, and a commit that keeps one beside
+a person's is refused as well.
 
 Skip it for one push with `git push --no-verify` if you genuinely need to, but
 know what that skips. While the repository is private, the CI workflows run
