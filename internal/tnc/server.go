@@ -779,6 +779,18 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
+		// A broadcast name is refused as the callsign or any alias, as
+		// -mycall refuses it, and said why here as well as by the link
+		// layer, which refuses it too: CQ or ALL names every station, so an
+		// identification under it identifies nobody.
+		for _, a := range args {
+			if wire.IsBroadcast(a) {
+				s.log.Warn("refused MYCALL: a broadcast name is not a station and cannot be this "+
+					"station's callsign or alias", "call", upperCall(a))
+				s.reply("WRONG")
+				return
+			}
+		}
 		// The first client to override the identity is also the moment to
 		// remember what the operator configured, so hostGone can put it back.
 		s.mu.Lock()

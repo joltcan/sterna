@@ -85,3 +85,23 @@ func TestADoubtfulClientCallsignIsWarnedOfNotRefused(t *testing.T) {
 		c.Close()
 	}
 }
+
+// A broadcast name is refused outright, as the callsign or as any alias, as
+// -mycall refuses it (D34), and the log says why. It used to be taken: a
+// client's MYCALL CQ put the station on the air identifying as everybody.
+func TestABroadcastNameIsRefusedAsMYCALL(t *testing.T) {
+	for _, line := range []string{"MYCALL CQ", "MYCALL cq", "MYCALL ALL", "MYCALL W1AW W1AW-1 all"} {
+		sess := newFakeSession()
+		port, logs := startLogged(t, sess)
+		c, r := dialCmd(t, port)
+		send(t, c, line)
+		expect(t, r, "WRONG")
+		if got := sess.callsign(); got != "" {
+			t.Errorf("%s registered %q", line, got)
+		}
+		if !strings.Contains(logs.String(), "refused MYCALL: a broadcast name") {
+			t.Errorf("%s was refused without a reason in the log:\n%s", line, logs.String())
+		}
+		c.Close()
+	}
+}

@@ -384,10 +384,16 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 	if err := wire.ValidCallsign(cfg.MyCall); err != nil {
 		return nil, fmt.Errorf("arq: MYCALL must be set before the station may transmit: %w", err)
 	}
+	if err := notBroadcast(cfg.MyCall); err != nil {
+		return nil, err
+	}
 	for i, a := range cfg.Aliases {
 		cfg.Aliases[i] = strings.TrimSpace(a)
 		if err := wire.ValidCallsign(cfg.Aliases[i]); err != nil {
 			return nil, fmt.Errorf("arq: alias %q: %w", a, err)
+		}
+		if err := notBroadcast(cfg.Aliases[i]); err != nil {
+			return nil, err
 		}
 	}
 	if cfg.IDInterval <= 0 || cfg.IDInterval > 10*time.Minute {
@@ -514,10 +520,14 @@ func (s *Session) CalledAs() string {
 }
 
 // SetCallsigns replaces the station's identifiers. Clients set these at runtime
-// over the host interface, so they cannot be fixed at construction.
+// over the host interface, so they cannot be fixed at construction. A refused
+// set changes nothing.
 func (s *Session) SetCallsigns(mycall string, aliases ...string) error {
 	mycall = strings.TrimSpace(mycall)
 	if err := wire.ValidCallsign(mycall); err != nil {
+		return err
+	}
+	if err := notBroadcast(mycall); err != nil {
 		return err
 	}
 	clean := make([]string, 0, len(aliases))
@@ -529,11 +539,32 @@ func (s *Session) SetCallsigns(mycall string, aliases ...string) error {
 		if err := wire.ValidCallsign(a); err != nil {
 			return err
 		}
+		if err := notBroadcast(a); err != nil {
+			return err
+		}
 		clean = append(clean, a)
 	}
 	s.mu.Lock()
 	s.cfg.MyCall, s.cfg.Aliases = mycall, clean
 	s.mu.Unlock()
+	return nil
+}
+
+// notBroadcast refuses a broadcast name (wire.IsBroadcast) as one of this
+// station's own identifiers, in New and SetCallsigns, which every way of
+// setting them passes, so no caller of the library can miss it. Only -mycall
+// used to refuse one: a client's MYCALL CQ was taken, and so was an alias.
+//
+// Identification is the station's callsign in clear text, and CQ or ALL
+// names every station and so identifies none. Answering to one does not work
+// either: forMe takes a frame addressed to CQ or ALL as a broadcast, and lets
+// only identification, beacons and general calls in that way, so a station
+// called CQ could never be called, and the CONNACK answering its own call
+// would be refused unheard.
+func notBroadcast(call string) error {
+	if wire.IsBroadcast(call) {
+		return fmt.Errorf("arq: %s is a broadcast name, not a station: it cannot be this station's callsign or alias", call)
+	}
 	return nil
 }
 
