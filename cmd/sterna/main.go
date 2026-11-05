@@ -283,19 +283,33 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// A ceiling, not a promise: -adapt walks down from here and back up, and
 	// this is the highest rung a station will ever transmit at.
 	//
-	// It was QPSK-1/2, which capped a narrow link at 1.5 kbit/s however good
-	// the channel — five of the ladder's eight rungs unreachable out of the
-	// box. Raising it used to lose, because a step down kept the frame's size
-	// in bytes and multiplied its airtime, so the walk-down cost more than the
-	// higher rung earned. Now that frames follow the ladder it wins: measured
-	// over -3 to 15 dB on the simulated channel, four transfers per point,
-	// mean goodput was 592 bit/s at a QPSK-1/2 ceiling, 819 at QPSK-3/4 and
-	// 1350 at both QAM16-3/4 and QAM64-3/4, with nothing failing at any point.
+	// It was QPSK-1/2, which capped a link at 1592 bit/s on dataport and 1111
+	// on anyradio however good the channel (SPEC.md's capacity tables) — six
+	// of the ladder's eight rungs unreachable out of the box. Raising it used
+	// to lose, because a step down kept the frame's size in bytes and
+	// multiplied its airtime, so the walk-down cost more than the higher rung
+	// earned. Now that frames follow the ladder it wins.
 	//
-	// QAM16-3/4 rather than QAM64-3/4 on a tie: it took three of the five
-	// points outright, it is the rung the radios here actually reached over
-	// the air, and it leaves a shorter way down when a path turns bad. A
-	// station that wants the top of the ladder can still ask for it.
+	// Measured 2026-11-05 by internal/link's TestWhichCeilingShouldBeTheDefault
+	// (STERNA_CEILING_SWEEP=1): one 2048-byte transfer per ceiling at each of
+	// -3, 1, 3, 9 and 15 dB on the simulated channel, -adapt on, on the
+	// dataport profile its stations are built with rather than the anyradio
+	// default. Mean goodput over the five was 835 bit/s at a QPSK-1/2 ceiling,
+	// 1094 at QPSK-3/4, 1355 at QAM16-3/4 and 945 at QAM64-3/4, and no
+	// transfer failed. QAM16-3/4 took three of the five points, the one at
+	// -3 dB by 4 bit/s; QPSK-3/4 took 1 dB and QAM64-3/4 took 15. One transfer
+	// a point is noisy at the bottom of the range: an earlier run the same
+	// morning gave QAM16-3/4 530 bit/s at -3 dB where this one gave 790,
+	// though its means fell in the same order.
+	//
+	// The figures this replaced, 592 bit/s at QPSK-1/2 against 1350 at
+	// QAM16-3/4, came from the same test on 2026-08-09 over -3, 0, 3, 9 and
+	// 15 dB, where 0 dB added no noise at all.
+	//
+	// QAM16-3/4 rather than QAM64-3/4: it had the higher mean, it is the rung
+	// the radios here actually reached over the air, and it leaves a shorter
+	// way down when a path turns bad. A station that wants the top of the
+	// ladder can still ask for it.
 	fs.StringVar(&r.ofdmMode, "mode", "QAM16-3/4",
 		"OFDM mode when -waveform ofdm, as a ceiling that -adapt walks down from: "+
 			strings.Join(ofdmModeNames(), ", "))
