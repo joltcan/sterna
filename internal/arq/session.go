@@ -2835,6 +2835,15 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // heard us has no session to adapt with, and a refusal it cannot demodulate is
 // indistinguishable from the silence the protocol forbids -- it burns its whole
 // retry budget on a station that did answer.
+//
+// A refusal identifies, as the acceptance does and in the same shape: in one
+// transmission, the CONNACK last, or the CONNACK first and the identification
+// after it where the two cannot share (see sendIdentified). It is a
+// transmission by this station like any other, often the only one an idle
+// station makes, and it went out naming nobody. The identification goes the
+// way the CONNACK goes, stamped as it is, so a relay that carries the one
+// carries the other. A re-answer to a repeated call does not identify again:
+// the acceptance it repeats did.
 func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
 	s.mu.Lock()
 	sess := s.sessID
@@ -2843,7 +2852,14 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 	if err != nil {
 		return err
 	}
-	return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+	if reason == wire.ReasonNormal {
+		return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+	}
+	id, err := s.frameBytesOn(sess, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+	if err != nil {
+		return err
+	}
+	return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {

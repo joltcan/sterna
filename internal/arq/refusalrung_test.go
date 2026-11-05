@@ -131,11 +131,16 @@ func TestABusyRefusalGoesOutAtTheCallingRung(t *testing.T) {
 			tx.mu.Lock()
 			sends := append([]recordedSend(nil), tx.sends...)
 			tx.mu.Unlock()
-			if len(sends) != 1 || sends[0].typ != wire.TypeConnAck || sends[0].reason != wire.ReasonBusy {
-				t.Fatalf("the station %s answered K9XYZ with %+v, want one busy CONNACK", c.name, sends)
+			// The identification follows, since this transceiver cannot put
+			// the two in one transmission, and goes at the same rung.
+			if len(sends) != 2 || sends[0].typ != wire.TypeConnAck || sends[0].reason != wire.ReasonBusy ||
+				sends[1].typ != wire.TypeID {
+				t.Fatalf("the station %s answered K9XYZ with %+v, want one busy CONNACK and then its ID", c.name, sends)
 			}
-			if sends[0].mode != callingRung {
-				t.Errorf("the busy CONNACK went out at %s, not the calling rung %s", sends[0].mode, callingRung)
+			for _, sent := range sends {
+				if sent.mode != callingRung {
+					t.Errorf("the busy refusal's %s went out at %s, not the calling rung %s", sent.typ, sent.mode, callingRung)
+				}
 			}
 			if got := tx.TxMode(); got != "QAM16-3/4" {
 				t.Errorf("the transmit rung was left at %s, not restored to the ceiling QAM16-3/4", got)
