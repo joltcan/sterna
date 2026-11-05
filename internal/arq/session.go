@@ -582,49 +582,78 @@ func (s *Session) callsigns() []string {
 }
 
 // Run drives the link until ctx is cancelled.
+//
+// Once ctx is cancelled nothing else is acted on: the shutdown below is the
+// last thing this station does. A select with several cases ready picks one
+// at random, so a frame or a host request ready in the same moment as the
+// cancellation was often handled first, and the radio refuses every
+// transmission on a cancelled context. A peer's DISC was then answered with
+// an identification and DISCACK that never went out, and the session closed
+// in silence. A Disconnect the TNC queued as shutdown closed its client sent
+// a DISC that never went out either, and closed the session behind an
+// identification alone, so the far end was never told and the shutdown found
+// no session left to end.
 func (s *Session) Run(ctx context.Context) error {
 	idTicker := time.NewTicker(idCheckInterval)
 	defer idTicker.Stop()
 	defer close(s.events)
 
 	for {
-		if ctx.Err() == nil {
-			if raw, ok := s.takeHeld(); ok {
-				s.handleIncoming(ctx, raw)
-				continue
-			}
+		if ctx.Err() != nil {
+			s.shutdown(ctx)
+			return nil
+		}
+		if raw, ok := s.takeHeld(); ok {
+			s.handleIncoming(ctx, raw)
+			continue
 		}
 		select {
 		case <-ctx.Done():
-			if s.State() == StateConnected {
-				// Shutdown needs its own deadline: the cancelled context would
-				// refuse the transmission, leaving the far end waiting on a
-				// station that has actually gone. At the calling rung, as every
-				// frame of a teardown goes (see disconnect): nothing will
-				// repeat this one. With the identification ahead of it in the
-				// same transmission, because this is the end of the
-				// communication and nothing else will be sent to identify it.
-				bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
-				_ = s.atTheCallingRung(func() error {
-					return s.sendIdentified(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil, false)
-				})
-				cancel()
-			}
-			return nil
+			// The top of the loop ends it.
 
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
 				return fmt.Errorf("arq: receiver stopped")
 			}
-			s.handleIncoming(ctx, raw)
+			if ctx.Err() == nil {
+				s.handleIncoming(ctx, raw)
+			}
 
 		case req := <-s.requests:
+			if err := ctx.Err(); err != nil {
+				req.reply <- err
+				continue
+			}
 			req.reply <- s.handleRequest(ctx, req)
 
 		case <-idTicker.C:
-			s.dropIfPeerHasGone(ctx)
-			s.maybeIdentify(ctx)
+			if ctx.Err() == nil {
+				s.dropIfPeerHasGone(ctx)
+				s.maybeIdentify(ctx)
+			}
 		}
+	}
+}
+
+// shutdown ends a session still up as the station stops: one transmission,
+// the identification and the DISC, under the callsign the station has now.
+//
+// It needs its own deadline: the cancelled context would refuse the
+// transmission, leaving the far end waiting on a station that has actually
+// gone. At the calling rung, as every frame of a teardown goes (see
+// disconnect): nothing will repeat this one. With the identification ahead of
+// the DISC in the same transmission, because this is the end of the
+// communication and nothing else will be sent to identify it.
+func (s *Session) shutdown(ctx context.Context) {
+	if s.State() != StateConnected {
+		return
+	}
+	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
+	defer cancel()
+	if err := s.atTheCallingRung(func() error {
+		return s.sendIdentified(bye, wire.TypeDisc, s.Peer(), wire.ReasonNormal, nil, false)
+	}); err != nil {
+		s.log.Info("could not send the DISC as the station stopped", "peer", s.Peer(), "err", err)
 	}
 }
 
@@ -1404,6 +1433,14 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 		// buffered sixteen frames it could never deliver, and both stations
 		// beaconed identification into a dead link for two hours. The only
 		// honest state after a failed send is down.
+		//
+		// Except at shutdown, which ends the session itself and better: it
+		// sends the DISC as well as the identification (see Run). Closed
+		// here, a send cut short by a stop ended with an identification and
+		// no DISC, and the far end waited out its own timers.
+		if ctx.Err() != nil {
+			return err
+		}
 		if s.State() == StateConnected {
 			s.identifyIfOwed(ctx)
 			s.finishSession(peer, wire.ReasonProtocolError)
@@ -1617,6 +1654,11 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// peer. sendData leaves a session that is no longer connected alone.
 			if s.State() != StateConnected {
 				return ErrNotConnected
+			}
+			// A stop is not silence to step the ladder down over, and the
+			// shutdown ends the session (see sendData).
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			if err != nil || f == nil {
 				// No acknowledgement of its own arrived — but on a link
@@ -2066,6 +2108,12 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
 				return nil, fmt.Errorf("arq: receiver stopped")
+			}
+			// Ready in the same moment as the cancellation, and picked: not
+			// acted on, for the reason Run gives. A DISC dispatched from here
+			// closed the session behind a DISCACK the radio refused to send.
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			f, err := wire.Decode(raw)
 			if err != nil {
