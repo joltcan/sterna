@@ -345,28 +345,31 @@ operator is responsible for what it repeats.
 A frame the relay is named to carry is repeated every time it is heard —
 there is no duplicate suppression. The relay is the two ends' only path and
 never learns whether its earlier repeat arrived, so a frame heard again is a
-retransmission to carry, not a copy already delivered. Measured: a
-suppression window let a single lost onward copy of a call swallow every
-retry and kill the routed session. The far end already tolerates a repeat —
-a call it has answered is answered again, and a data frame it already holds
-is dropped by sequence reassembly — so repeating a true duplicate costs only
-airtime, where suppressing a retransmission costs the session. A route this
+retransmission to carry, not a copy already delivered. Measured in the test
+harness, with a lossy second hop: a 30-second suppression window let a single
+lost onward copy of a call swallow every retry and kill the routed session.
+The far end already tolerates a repeat — a call it has answered is answered
+again, and a data frame it already holds is dropped by sequence reassembly —
+so repeating a true duplicate costs only airtime, where suppressing a
+retransmission costs the session. A route this
 station cannot read is not repeated at all, because a relay that guesses at a
 route delivers a frame somewhere nobody chose.
 
 What the relay heard in one transmission it repeats in one, with its own
 identification at the front when due: it waits for carrier sense to clear and
 then repeats every frame it has decoded by then. Repeated a keyup per frame,
-the relayed CONNACK followed a carrier drop by 0.5–0.6 s, inside the
-0.86–0.93 s for which one bench radio stays deaf after any incoming carrier
-drop. **That grouping is only as good as carrier sense, and with the relay's
-squelch open it is not good:** an FM carrier arriving through an open squelch
+as the relay once did, the relayed CONNACK followed a carrier drop by
+0.5–0.6 s, inside the 0.86–0.93 s for which one bench radio stays deaf after
+any incoming carrier drop — a figure measured between two stations on
+2026-09-25, not through a relay. **That grouping is only as good as carrier
+sense, and with the relay's squelch open it is not good:** an FM carrier
+arriving through an open squelch
 makes the audio quieter, not louder, so the relay finds the channel clear
 after the first frame it decodes and keys over the rest of the sender's
 transmission. Close the relay radio's squelch, as `docs/FIELD-TEST.md` step 11
 advises for every radio; a relay on a data port, which has no squelch to
-close, has this limit today. None of this has been tried on the air — it needs
-a third station.
+close, has this limit today. The relay itself has not been tried on the air —
+it needs a third station.
 
 Every routed frame names the station that first sent it, so a station hearing
 its own traffic come back off a relay recognises it and does not act on it —
