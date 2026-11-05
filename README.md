@@ -8,8 +8,8 @@ An open, permissively licensed soundcard modem for amateur radio data over FM.
 > unless you raise it. `fsk1200` stays in the tree as a slow bring-up and
 > diagnostic waveform. The wire format is frozen; the rest of the protocol is
 > not, and the Go API is not stable. It has carried Winlink messages between
-> two stations over the air, and nothing here has been on the air at scale
-> yet.
+> two stations over the air, Pat to Pat, and nothing here has been on the air
+> at scale yet.
 > The name is a working title.
 
 ## Why
@@ -114,9 +114,9 @@ From a download to a first contact. Each step has more detail further down.
 
    `cm108:auto` is Linux-only.
 
-6. **Point Pat at it.** Pat's `varafm` transport speaks this dialect. In
-   Pat's config, give it the modem's command port — 8300 unless you changed
-   `-port`:
+6. **Point Pat at it.** Pat's `varafm` transport speaks this dialect; the
+   name is Pat's, not a claim sterna makes. In Pat's config, give it the
+   modem's command port — 8300 unless you changed `-port`:
 
    ```json
    "varafm": { "addr": "localhost:8300" }
