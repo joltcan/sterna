@@ -406,6 +406,14 @@ func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
 		t.Errorf("hiss at -25 dBFS sits at %d, not the centre %d: %s",
 			got, centreOf(hiss), hiss)
 	}
+	// The gauge resolves only to a cell, so by itself it cannot hold the
+	// number: with hissTarget mutated to -25.8, -24.0 or -23.7, hiss at -25
+	// still drew on the centre cell. Drift that small is still advice gone
+	// wrong, so the constant is held to the figure exactly.
+	if hissTarget != -25 {
+		t.Errorf("hissTarget is %.1f dBFS; the designed hiss centre is -25 (a40d0e6)",
+			hissTarget)
+	}
 	if old := gauge(gaugeIdeal-signalOverHiss, hissTarget); strings.Index(old, "#") == centreOf(old) {
 		t.Errorf("hiss at %.0f dBFS, the old centre, is centred: %s — signalOverHiss is "+
 			"a detection threshold, not where a signal lands against the hiss",
