@@ -209,8 +209,10 @@ type Config struct {
 	// Retries is how many times a CONNECT is repeated before the call fails,
 	// Retries+1 attempts in all. A data group is bounded by time rather than
 	// by count: its first attempt's cost times Retries, then one final attempt
-	// at the calling rung (sendChunks), so the repeats it gets are only near
-	// this number and depend on what each attempt costs.
+	// (sendChunks). That attempt drops to the calling rung when Adapt has a
+	// ladder above it to drop from, and otherwise goes out at the mode the
+	// group already holds. So the repeats a group gets are only near this
+	// number and depend on what each attempt costs.
 	Retries int
 	// MaxPayload is the largest chunk of host data carried in one frame.
 	MaxPayload int
@@ -1096,10 +1098,12 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // demodulate is fatal rather than merely slow: there is no session yet, so
 // there is nothing for rate control to converge on and no later rung to find.
 // Walking down one rung per retry cannot cross a large gap inside the retry
-// budget — measured, from a QAM64-3/4 ceiling at index 6 five attempts reach
-// only index 2, and the answering station is descending from its own ceiling
-// at the same time, so both ends must arrive somewhere workable inside one
-// shared budget of five. From the top of the ladder they cannot.
+// budget. Measured in the link tests, which run at Retries 4 and so give a
+// call five attempts where the default gives six: from a QAM64-3/4 ceiling at
+// index 6, five attempts reach only index 2, and the answering station is
+// descending from its own ceiling at the same time, so both ends must arrive
+// somewhere workable inside that one shared budget. From the top of the
+// ladder they did not.
 //
 // Starting the handshake at the bottom removes the search rather than tuning
 // it. A call is a few dozen bytes, so the extra airtime at BPSK-1/2 is a
@@ -1660,7 +1664,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 
 		// A group is given a span of time, not a number of tries, and then one
-		// last attempt at the rung a call is made on.
+		// last attempt no higher than the rung a call is made on.
 		//
 		// Counting attempts is the obvious thing and it is what this used to
 		// do. It is also the wrong currency, because an attempt is not a fixed
@@ -1686,9 +1690,10 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// attempt at a slower rung genuinely costs more of it.
 		//
 		// And then, whatever the budget did, one final attempt at the calling
-		// rung — which is Minstrel's fourth stage, whose rationale is the one
-		// that applies here too: that rate carries the frames the link is set
-		// up with, so if it is not working the link is going away regardless.
+		// rung, or at the bottom if the walk has already gone there. That is
+		// Minstrel's fourth stage, whose rationale is the one that applies here
+		// too: that rate carries the frames the link is set up with, so if it
+		// is not working the link is going away regardless.
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {

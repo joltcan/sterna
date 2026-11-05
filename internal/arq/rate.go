@@ -390,9 +390,11 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // nothing else; the clean run brings the mode back.
 //
 // The walk is bounded by the group's retry budget rather than by a count of
-// steps, and a group whose budget runs out before it reaches the bottom gets
-// one final attempt at the calling rung — see sendChunks, which is where the
-// two halves meet.
+// steps, and a group whose budget runs out gets one final attempt whether or
+// not the walk has reached the bottom: at the calling rung, or at the bottom
+// if the walk is already there, because dropToCallingRung never leaves the
+// ladder higher than it found it. See sendChunks, which is where the two
+// halves meet.
 //
 // It walks all the way to the bottom rung, and an attempt to stop it one above
 // was tried and refuted — see docs/DEAD-ENDS.md. The reasoning was good: the
