@@ -2005,7 +2005,17 @@ func (r *Radio) BatchFitsAt(sizes []int, modes []string) bool {
 // log: a probe answer states its own channel wait so that a caller can tell a
 // congested channel from a slow station, and that field would otherwise be
 // unmeasurable from outside this loop.
+//
+// A context already done refuses the transmission outright, before the first
+// draw. The loop below looks at ctx only after a draw it lost, so without this
+// a send on a cancelled context still keyed whenever the first slot was clear,
+// and whether a caller that had been told to stop transmitted anyway was
+// chance. A transmission that must outlive its caller's context (a shutdown's
+// DISC and identification) is given a detached one of its own.
 func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	started := time.Now()
 	defer func() {

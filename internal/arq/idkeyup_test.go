@@ -48,10 +48,10 @@ type keyupEndpoint struct {
 	t *testing.T
 
 	// refuseDone makes a send on a context already done fail with nothing
-	// keyed, as the radio's may: its carrier sense gives up on a cancelled
-	// context whenever its first slot is not clear. Without it this fake
-	// transmits on any context, and a transmission handed a cancelled one
-	// passes here and is lost on the air by chance.
+	// keyed, as the radio's does: its carrier sense refuses a cancelled
+	// context before the first draw. Without it this fake transmits on any
+	// context, and a transmission handed a cancelled one passes here and is
+	// never sent on the air.
 	refuseDone bool
 }
 

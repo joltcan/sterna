@@ -1238,11 +1238,11 @@ func (s *Session) disconnect(ctx context.Context) error {
 	//
 	// A shutdown that lands inside the wait above has cancelled ctx, and the
 	// identification then needs a deadline of its own, as the shutdown DISC
-	// and identifyIfOwed have: on a cancelled context the radio sends only if
-	// its first carrier-sense slot happens to be clear, so the end of the
-	// communication would be identified or not by chance. A live context is
-	// kept, so a busy channel can hold the identification as long as it holds
-	// any other transmission.
+	// and identifyIfOwed have: the radio refuses a send on a cancelled
+	// context, so the end of the communication would go unidentified. (It
+	// used to send anyway whenever its first carrier-sense slot was clear,
+	// which made it chance.) A live context is kept, so a busy channel can
+	// hold the identification as long as it holds any other transmission.
 	if !identified {
 		idCtx, cancel := ctx, context.CancelFunc(func() {})
 		if ctx.Err() != nil {
