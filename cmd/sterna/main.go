@@ -331,17 +331,26 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// same data at the same mode dataport is 21-37% faster, the more the
 	// longer the frame, because the four-symbol preamble is fixed.
 	//
-	// It does not cost sensitivity, although from 2026-09-05 this said it cost
-	// about 2 dB and that dataport-wide gained a further 1. Those figures came
-	// from a harness that scaled its noise against a stream padded with half a
-	// second of silence either side of the burst, so the shorter the burst the
-	// less noise it met — and the data-port profiles' bursts are the shorter.
-	// Measured in the simulator with the noise at the stated SNR against each
-	// burst's own power, all three profiles deliver every 60-byte QPSK-1/2
-	// frame from 12.0 dB, over 25 seeds in 0.5 dB steps, and agree to within
-	// half a decibel at 128 bytes and at QAM16-3/4. phy/ofdm/sensitivity_test.go
-	// has the table and the sweep that measures it; no profile's floor has
-	// been measured on a radio.
+	// In the simulator it costs no sensitivity, although from 2026-09-05 this
+	// said it cost about 2 dB and that dataport-wide gained a further 1. Those
+	// figures came from a harness that scaled its noise against a stream
+	// padded with half a second of silence either side of the burst, so the
+	// shorter the burst the less noise it met — and the data-port profiles'
+	// bursts are the shorter.
+	//
+	// Measured with the noise at the stated SNR against each burst's own
+	// power, over 25 seeds in 0.5 dB steps, what the noise does between frames
+	// decides the order. With it continuing between them, as through an open
+	// squelch or a data port, the three tie: all deliver every 60-byte
+	// QPSK-1/2 frame from 12.0 dB and agree to within half a decibel at 128
+	// bytes and at QAM16-3/4, because the receiver's burst gate, which must see
+	// a frame 13 dB over the noise it has learned, sets the floor for all of
+	// them. With it only around the frame, as through a closed squelch, the
+	// gate is not the limit, and anyradio needs no more than either: the same
+	// as dataport at QPSK-1/2 and 1.5 to 2.0 dB less at QAM16-3/4, and 1.0 to
+	// 3.5 dB less than dataport-wide. phy/ofdm/sensitivity_test.go has both
+	// tables and the sweeps that measure them; no profile's floor has been
+	// measured on a radio.
 	//
 	// None of that makes anyradio the wrong default. On the hardware it exists
 	// for, dataport is not faster, it is unusable. A station with a data port
@@ -359,8 +368,11 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"mini-DIN) — roughly twice dataport's speed at the same mode, "+
 			"but the transmitted signal is about "+
 			"20 kHz wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
-			"None of the three is more sensitive than another: in the simulator all three "+
-			"need the same SNR, to within half a decibel. "+
+			"In the simulator, with the noise continuing between frames as through an open "+
+			"squelch or a data port, all three need the same SNR to within half a decibel, "+
+			"because the receiver's burst gate sets the floor; with the noise only around "+
+			"a frame, as through a closed squelch, anyradio needs no more than dataport and "+
+			"dataport-wide the most, up to 3.5 dB over anyradio. "+
 			"Both ends must be set the same: the profile is not negotiated, and a station "+
 			"cannot hear a foreign profile at all, so a mismatch is a dead link rather than "+
 			"a slow one")

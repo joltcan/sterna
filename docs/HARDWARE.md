@@ -61,7 +61,8 @@ simulator nothing else:
 |---|---|---|---|
 | carriers | 36 | 50 | 99 |
 | speed for the same data, same mode | — | **21-37% faster** | faster again |
-| simulated floor, 60-byte QPSK-1/2 frame | 12.0 dB | 12.0 dB | 12.0 dB |
+| simulated floor, 60-byte QPSK-1/2 frame, noise continuing between frames | 12.0 dB | 12.0 dB | 12.0 dB |
+| the same, noise only around the frame | −2.5 dB | −2.5 dB | −1.0 to 0.0 dB |
 
 The speed figure is a range because the four-symbol preamble is fixed: at
 QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
@@ -69,28 +70,47 @@ QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
 get longer. In airtime that is 18% to 27% less for the same data. So the gain
 is larger for file transfer than for chat.
 
-The floor is the same for all three. This table used to say otherwise —
-`dataport` about 2 dB more sensitive than `anyradio`, and `dataport-wide` a
-further 1 dB — and that changed the advice: an operator with a data port was
-told they were choosing how far the link reaches as well as its speed. Those
-figures came from a test harness that scaled its noise against a stream
-holding half a second of silence either side of the burst, so a shorter burst
-met less noise than the figure said, and the data-port profiles' bursts are
-the shorter ones. With the noise at the stated SNR against each burst's own
-power, which is equal transmit power, the floor — the lowest SNR, in 0.5 dB
-steps, from which every one of 25 seeds delivered — is 12.0 dB for all three
-at 60 bytes of QPSK-1/2, and the three agree to within half a decibel with
-128-byte frames and at QAM16-3/4 too. What sets it is the receiver's burst
-gate, a level test on the whole received band that does not know how many
-carriers there are: at 11.0 dB it admitted no frame at all in eleven of those
-twelve profile-and-frame measurements, and 3 of 25 in the twelfth.
-`phy/ofdm/sensitivity_test.go` has the table and the sweep that measures it.
+In the simulator the floor depends on what the noise does between frames, and
+in neither case does `anyradio` need more than the others. This table used to
+say otherwise — `dataport` about 2 dB more sensitive than `anyradio`, and
+`dataport-wide` a further 1 dB — and that changed the advice: an operator with
+a data port was told they were choosing how far the link reaches as well as its
+speed. Those figures came from a test harness that scaled its noise against a
+stream holding half a second of silence either side of the burst, so a shorter
+burst met less noise than the figure said, and the data-port profiles' bursts
+are the shorter ones.
+
+Both rows put the noise at the stated SNR against each burst's own power, which
+is equal transmit power, and give the floor: the lowest SNR, in 0.5 dB steps,
+from which every one of 25 seeds delivered.
+
+With the noise continuing between frames at the level it has during them — as
+through an open squelch, and a data port has none to close — the floor is
+12.0 dB for all three at 60 bytes of QPSK-1/2, and the three agree to within
+half a decibel with 128-byte frames and at QAM16-3/4 too. What sets it is the
+receiver's burst gate, whose level threshold, applied to the whole received
+band, does not depend on the carrier count: at 11.0 dB it admitted no frame at
+all in eleven of those twelve profile-and-frame measurements, and 3 of 25 in
+the twelfth.
+
+With the noise only around the frame — a closed squelch, which the far
+station's carrier opens, measured with the noise on the burst alone and again
+from half a second before it, the default `-txdelay` — the gate has learned
+silence and hands every frame on, so the demodulator is the limit, and a
+profile with fewer carriers never needs more. `dataport` ties `anyradio` at
+QPSK-1/2 and needs 1.5 to 2.0 dB more at QAM16-3/4; `dataport-wide` needs 1.0
+to 2.5 dB more than `anyradio` at QPSK-1/2 and 2.5 to 3.5 dB more at
+QAM16-3/4. That is the order in which the same transmit power, spread over
+more carriers, leaves each one weaker; see `dataport-wide` below.
+`phy/ofdm/sensitivity_test.go` has both tables and the sweeps that measure
+them.
 
 These are the channel simulator's figures: white noise over the whole sample
 band, at the simulator's own SNR. They are not `SN` readings taken on a radio,
-and no profile's floor has been measured on the air. The floor is also only
-where frames stop arriving at all, not which rung a link reaches above it; for
-that, see `dataport-wide` below.
+and no profile's floor has been measured on the air. Nor is either case FM:
+the simulator models neither the radio's squelch nor the quieting a carrier
+brings to the hiss. The floor is also only where frames stop arriving at all,
+not which rung a link reaches above it; for that, see `dataport-wide` below.
 
 **None of that makes `anyradio` the wrong default.** On the hardware it exists
 for, `dataport` is not faster, it is unusable — 0 frames of 4. But if you have a
