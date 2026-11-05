@@ -259,8 +259,13 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 			"this process dies keyed. "+
 			"Lower it on a handheld: an HT's PA is rated for conversation duty, "+
 			"not minutes of continuous data at full power")
+	// The cost is in the help because the natural place to leave this on is a
+	// gateway with an intermittent fault, where it grows until the machine
+	// runs out of memory; see audio.NewRecorder for the figures.
 	fs.StringVar(&r.record, "record", "",
-		"save all captured audio to this WAV file on exit, for offline analysis of test runs")
+		"save all captured audio to this WAV file on exit, for offline analysis. For test "+
+			"runs only: the recording is held in memory until exit, about 5.5 MiB a minute "+
+			"and 330 MiB an hour, and stops at 12 h 25 min, the most a WAV file can describe")
 	// OFDM, on the profile a handheld can actually carry. Both defaults are
 	// chosen for the same reason: the commonest station is somebody's HT with
 	// a USB interface on its speaker and microphone jacks, and a modem that
@@ -443,6 +448,16 @@ func (r *radioFlags) validate() error {
 			"as the backstop", r.maxTransmit)
 	}
 	return nil
+}
+
+// closeRadio closes a command's radio and logs what closing it returns. The
+// error that matters is a -record file that could not be written: the
+// recorder writes it on Close, so a deferred Close that dropped the error
+// lost the recording without a word, and a recording is made to be evidence.
+func closeRadio(r *radio.Radio, logger *slog.Logger) {
+	if err := r.Close(); err != nil {
+		logger.Error("closing the radio failed", "err", err)
+	}
 }
 
 func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
@@ -753,7 +768,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer closeRadio(r, logger)
 	// Channel-occupancy transitions are forwarded to the client, which uses
 	// them to decide when it may ask us to transmit.
 	r.SetBusyHandler(func(busy bool) {
@@ -1519,7 +1534,7 @@ func cmdTX(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer closeRadio(r, logger)
 	// The identification shares a keyup with a test frame, so the pair has to
 	// fit the transmit cap; refused here rather than as every send failing.
 	longest := len(fmt.Sprintf("%s #%d", *text, max(*count, 1)))
@@ -1576,7 +1591,7 @@ func cmdRX(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer closeRadio(r, logger)
 	if err := r.Start(ctx); err != nil {
 		return err
 	}
