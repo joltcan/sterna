@@ -32,7 +32,9 @@ import (
 //   - With a station transmitting, the reading is the signal. FM capture
 //     quiets the hiss, so this is what to set against the clipping point.
 //
-// Aim for a PEAK of about -15 dBFS either way, but do not work at it: the
+// Aim a received signal's PEAK at about -15 dBFS, and until one has been
+// heard, idle hiss's at about -25 (hissTarget says why the two differ); the
+// gauge centres on whichever it is showing. But do not work at it: the
 // usable range is enormous. Replaying a real on-air QAM16-3/4 recording at
 // gains from +12 to -50 dB decoded all seven frames at every level from -1
 // down to -63 dBFS peak -- 62 dB with no degradation at all. It first lost a
@@ -203,8 +205,8 @@ func cmdLevels(args []string) error {
 		// something is wrong, and the verdict says so in words when it is.
 		// Point the gauge at whichever thing is being set. With a signal
 		// heard, the marker is that signal and the centre is where a
-		// signal belongs; with only hiss, both move down by the offset a
-		// signal will add.
+		// signal belongs; with only hiss, the marker is the hiss and the
+		// centre is hissTarget.
 		mark, ideal := smoothed(recent), hissTarget
 		if heardPeak > 0 {
 			mark, ideal = heardPeak, gaugeIdeal
@@ -441,8 +443,8 @@ func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 
 	// squelch closed the floor collapses toward digital silence, and then
 	// "16 dB above the floor" is a bar that ordinary converter noise clears
 	// several times a second. Each crossing flipped the gauge onto its other
-	// scale — the centre means -15 dBFS for a signal and -31 for hiss — so the
-	// marker jumped 16 dB and back while nothing had changed in the room. An
+	// scale — the centre means -15 dBFS for a signal and hissTarget for hiss —
+	// so the marker jumped and back while nothing had changed in the room. An
 	// absolute bar fixes it, because a real signal on this path lands near
 	// -21 dBFS and nothing worth calling a signal arrives below -45.
 	if floor > 0 && bandPeak > 0 &&
@@ -485,6 +487,11 @@ const (
 // signalOverHiss is how far above the floor a peak must sit to be a signal
 // rather than the hiss's own variation. Hiss peaks about 10-13 dB above its
 // own RMS, so anything beyond that is something else arriving.
+//
+// It is a detection threshold, measured from an RMS floor, and it says
+// nothing about where a signal's peak lands against the hiss's peak.
+// hissTarget borrowed it for that once and centred hiss 6 dB under where the
+// meter was designed to put it.
 const signalOverHiss = 16.0
 
 // signalFloorDBFS is the absolute level below which nothing counts as a
@@ -516,15 +523,17 @@ func crestDB(peak, rms float64) string {
 // millimetre of travel the marker appeared to teleport from "quiet" to "good"
 // with nothing in between.
 //
-// So the line spans only the decision. Dead centre is -15 dBFS, the level to
-// aim for; the left end is where the signal gets too quiet to decode and the
+// So the line spans only the decision. Dead centre is the level to aim for:
+// -15 dBFS for a signal, and hissTarget for hiss until a signal has been
+// heard. The left end is where the signal gets too quiet to decode and the
 // right end is where the converter starts clipping. Both ends are failures and
 // the middle is right, which is what a centred display should mean.
 //
-// The two halves are not the same number of dB per cell — there is 40 dB of
-// room below the ideal and 9 above it — and that is deliberate. The scale
-// shows how much margin remains in each direction, not how many decibels have
-// been travelled, because margin is the thing being set.
+// The two halves are not the same number of dB per cell — on a signal's
+// scale there is 40 dB of room below the ideal and 9 above it, on hiss's 30
+// and 19 — and that is deliberate. The scale shows how much margin remains in
+// each direction, not how many decibels have been travelled, because margin
+// is the thing being set.
 func gauge(now, ideal float64) string {
 	// Odd, so there is a true centre. Kept narrow on purpose: the whole line
 	// is the level, this gauge and a verdict, and it has to fit an 80-column
@@ -555,10 +564,11 @@ func gauge(now, ideal float64) string {
 	// to hit something, when in fact anywhere in here is right.
 	//
 	// Symmetric in cells rather than in decibels, deliberately. The two halves
-	// of this line are not the same scale — there is 40 dB of room below the
-	// ideal and 9 above it — so a band drawn at a fixed number of decibels
-	// comes out three cells wide on one side and thirteen on the other, which
-	// reads as a mistake rather than as the asymmetry it is.
+	// of this line are not the same scale — on a signal's scale there is 40 dB
+	// of room below the ideal and 9 above it — so a band drawn at a fixed
+	// number of decibels comes out three cells wide on one side and thirteen
+	// on the other, which reads as a mistake rather than as the asymmetry it
+	// is.
 	for i := max(half-gaugeBandCells, 0); i <= min(half+gaugeBandCells, cells-1); i++ {
 		out[i] = '='
 	}
@@ -583,11 +593,19 @@ const (
 	// gaugeIdeal is where a received *signal* should land: comfortably clear
 	// of the converter and far above where resolution starts to matter.
 	gaugeIdeal = -15.0
-	// hissTarget is where idle hiss should sit so that a signal lands on
-	// gaugeIdeal. A signal arrives above the hiss it replaces — measured on
-	// one radio at 9.8 dB, hiss peaking at -13.4 dBFS and a signal at -0.7 —
-	// so aiming the hiss at the signal's target puts every signal ten
-	// decibels too hot.
+	// hissTarget is where the gauge centres idle hiss until a signal has been
+	// heard: ten decibels under gaugeIdeal, where the meter was designed to
+	// put it ("hiss at -25, a signal at -15", a40d0e6). It was designed on a
+	// radio where a signal arrived above the hiss it replaced, and an
+	// operator there who had set the hiss on the signal's own target saw
+	// signals peak at -0.7 dBFS.
+	//
+	// From a40d0e6 until 2026-11-05 this read gaugeIdeal - signalOverHiss,
+	// which is -31, though the commit that wrote it, its own comment and the
+	// test covering it all aimed hiss at -25. signalOverHiss is a detection
+	// threshold against an RMS floor, not where a signal lands against the
+	// hiss. An operator who centred hiss on -31 left every signal 6 dB lower
+	// than the designed centre would have.
 	//
 	// The centre of the line moves to whichever of the two the meter is
 	// currently looking at, so that "centre the marker" is literally the
@@ -596,7 +614,7 @@ const (
 	// offset and apply it, which is exactly the arithmetic this display exists
 	// to remove — and they asked why -25 was not in the middle, which is how
 	// it was found.
-	hissTarget = gaugeIdeal - signalOverHiss
+	hissTarget = -25.0
 )
 
 // verdict names what the numbers mean, because "-13 dBFS" is only actionable

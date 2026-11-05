@@ -379,25 +379,35 @@ func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
 
 // "Centre the marker" has to be true of whatever the meter is showing.
 //
-// The centre is where a received signal belongs, -15 dBFS, but a signal lands
-// about 10 dB above the hiss it replaces — so an operator setting levels
-// against hiss should be aiming at -25, and a line centred on -15 leaves them
-// reading a marker that is correctly off-centre and asking why. That question
-// was asked, which is how this was found. The target moves to whichever of the
-// two is being looked at.
+// The centre is where a received signal belongs, -15 dBFS. The meter was
+// designed on a radio where a signal landed above the hiss it replaced, so an
+// operator setting levels against hiss there should be aiming at -25, and a
+// line centred on -15 leaves them reading a marker that is correctly
+// off-centre and asking why. That question was asked, which is how this was
+// found. The target moves to whichever of the two is being looked at.
 func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
 	centreOf := func(g string) int {
 		body := g[strings.Index(g, "[")+1 : strings.Index(g, "]")]
 		return strings.Index(g, "[") + 1 + len(body)/2
 	}
 
-	// Hiss at its own target is centred...
-	hiss := gauge(hissTarget, hissTarget)
+	// Hiss at -25 dBFS is centred. Pinned by number, against this file's
+	// habit, because the number is the advice: an operator centring idle hiss
+	// sets the radio's volume by it. The bug this pins was a derived value,
+	// gaugeIdeal - signalOverHiss, that put the centre at -31 while the
+	// commit, the comment and this test all said -25 — and the test only
+	// checked that hissTarget was centred on itself, which any value is.
+	hiss := gauge(-25, hissTarget)
 	if got := strings.Index(hiss, "#"); got != centreOf(hiss) {
-		t.Errorf("hiss at its target %.0f dBFS sits at %d, not the centre %d: %s",
-			hissTarget, got, centreOf(hiss), hiss)
+		t.Errorf("hiss at -25 dBFS sits at %d, not the centre %d: %s",
+			got, centreOf(hiss), hiss)
 	}
-	// ...and so is a signal at its own, which is 10 dB louder.
+	if old := gauge(gaugeIdeal-signalOverHiss, hissTarget); strings.Index(old, "#") == centreOf(old) {
+		t.Errorf("hiss at %.0f dBFS, the old centre, is centred: %s — signalOverHiss is "+
+			"a detection threshold, not where a signal lands against the hiss",
+			gaugeIdeal-signalOverHiss, old)
+	}
+	// ...and so is a signal at its own target, 10 dB higher.
 	sig := gauge(gaugeIdeal, gaugeIdeal)
 	if got := strings.Index(sig, "#"); got != centreOf(sig) {
 		t.Errorf("a signal at its target %.0f dBFS is not centred: %s", gaugeIdeal, sig)
@@ -522,10 +532,11 @@ func TestTheMeterLineFitsAnEightyColumnTerminal(t *testing.T) {
 // sits above a floor that has itself collapsed.
 //
 // This is what made the gauge jump. The centre of the scale means -15 dBFS
-// when a signal is present and -31 when it is hiss, so every false detection
-// shifted the whole scale 16 dB and back. With the squelch closed the floor
-// falls toward digital silence and a purely relative test — 16 dB over the
-// floor — is cleared by ordinary converter noise several times a second.
+// when a signal is present and -25 when it is hiss, so every false detection
+// shifted the whole scale 10 dB and back (16 dB when this was found, while
+// the hiss centre was still -31). With the squelch closed the floor falls
+// toward digital silence and a purely relative test — 16 dB over the floor —
+// is cleared by ordinary converter noise several times a second.
 func TestNearSilenceIsNotASignalHoweverFarAboveItsFloor(t *testing.T) {
 	// A collapsed floor, and "loud" noise 30 dB above it — but still far
 	// below anything a radio would deliver.
@@ -536,7 +547,7 @@ func TestNearSilenceIsNotASignalHoweverFarAboveItsFloor(t *testing.T) {
 	if got := tr.observe(noise, floor, time.Now()); got != 0 {
 		t.Errorf("noise at -65 dBFS over a -95 dBFS floor was called a signal; "+
 			"30 dB of ratio against a collapsed floor is not evidence, and "+
-			"treating it as one shifts the gauge by %.0f dB", signalOverHiss)
+			"treating it as one shifts the gauge by %.0f dB", gaugeIdeal-hissTarget)
 	}
 
 	// The same ratio, at a level a radio actually produces, still counts.
