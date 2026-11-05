@@ -1608,6 +1608,16 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// with everything else this loop reads.
 			timeout := s.cfg.AckTimeout * time.Duration(len(batch)) * time.Duration(1+hops)
 			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
+			// The wait dispatches whatever else it hears, so the session can
+			// end inside it: a DISC from the peer is answered and the session
+			// closed there. Retrying after that kept retransmitting the group
+			// into a closed session for the whole retry budget, and the
+			// link-lost path below then finished the session a second time,
+			// identifying once more and reporting a second disconnection with no
+			// peer. sendData leaves a session that is no longer connected alone.
+			if s.State() != StateConnected {
+				return ErrNotConnected
+			}
 			if err != nil || f == nil {
 				// No acknowledgement of its own arrived — but on a link
 				// carrying traffic both ways the far end may already have
