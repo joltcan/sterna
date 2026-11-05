@@ -1,0 +1,8 @@
+# Shell scripts are run by bash on every runner, the Windows ones included, and
+# Git for Windows checks files out with CRLF line endings by default
+# (core.autocrlf=true). Bash reads the carriage return as part of the command:
+# a CRLF go-test.sh fails on its first line, on a run whose tests all pass. The
+# same holds for contrib/'s harnesses under Git Bash, and for the hooks, which
+# Git for Windows runs through its own sh and which have no .sh to match.
+*.sh text eol=lf
+.githooks/* text eol=lf

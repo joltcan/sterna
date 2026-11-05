@@ -1,5 +1,0 @@
-# Shell scripts are run by bash on every runner, the Windows ones included, and
-# Git for Windows checks files out with CRLF line endings by default
-# (core.autocrlf=true). Bash reads the carriage return as part of the command:
-# a CRLF go-test.sh fails on its first line, on a run whose tests all pass.
-*.sh text eol=lf

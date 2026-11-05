@@ -57,7 +57,7 @@ jobs:
       # skip, and without -v the log says only "ok" (docs/TESTING.md). The exit
       # status is go test's; nothing is filtered out of the log. bash, because
       # the Windows default is PowerShell, and the script needs LF line endings
-      # there, which .github/.gitattributes sees to (Git for Windows would
+      # there, which the root .gitattributes sees to (Git for Windows would
       # check it out with CRLF, and bash would fail on the first line).
       - name: go test -race
         shell: bash
