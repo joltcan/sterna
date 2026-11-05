@@ -55,7 +55,10 @@ From a download to a first contact. Each step has more detail further down.
    complaint, only a third slower. To build from source instead you need Go
    1.23 or later: `go build ./cmd/sterna`. (On macOS the native CoreAudio
    backend needs cgo, and so a C compiler; a build without cgo falls back to
-   `sox`.)
+   `sox`.) A plain `go build` names the commit it was built from in its
+   version, as Go guesses it, and inside a worktree nested in another checkout
+   that guess is the outer checkout's commit; build anything you will deploy
+   or compare with `make`, which stamps the version from the checkout itself.
 
 2. **Find the interface.** `sterna devices` lists the names `-in` and `-out`
    accept.
@@ -134,9 +137,10 @@ go build ./cmd/sterna
 ./sterna selftest
 ```
 
-That modulates a frame on the `fsk1200` bring-up waveform, demodulates it, and
-reports the result; `sterna eval` (under [Contributing](#contributing)) puts
-the OFDM waveform through a simulated channel. No sound card, no radio, no
+That modulates a frame and demodulates it again, on the `fsk1200` bring-up
+waveform and on the OFDM waveform `sterna run` uses by default, and reports
+each result; `sterna eval` (under [Contributing](#contributing)) puts the OFDM
+waveform through a simulated channel. No sound card, no radio, no
 dependencies — the whole project builds with plain `go build` on a fresh
 Raspberry Pi.
 
@@ -160,11 +164,17 @@ is a transmission like any other, so start into a dummy load. Normal
 operation is `sterna run`, which listens continuously and transmits when there
 is something to send.
 
-On macOS the backend is CoreAudio and `-audio` can be left off, as can `-in` and
-`-out` when exactly one recognisable radio interface is attached — sterna picks
-it over the system default, which is otherwise whatever the machine is set to
-and almost never the radio. It logs which device it chose and why, and refuses
-to guess when two are plugged in. `sterna devices` lists the names.
+On macOS and Linux `-in` and `-out` can be left off when exactly one
+recognisable radio interface (an AIOC, a Digirig, a USB PnP sound fob) is
+attached: sterna picks it over the system default, which is whatever the
+machine is set to and almost never the radio. It logs which device it chose
+and why, and refuses to guess when two are plugged in. On Linux it also
+refuses, saying why, when that interface is busy or cannot carry the
+waveform; naming one direction makes the other use the same card, and with
+nothing recognisable attached it falls back to the first card that fits and
+warns. On macOS `-audio` can be left off too, since the backend is
+CoreAudio. Windows uses the system default devices. `sterna devices` lists the
+names.
 
 ## Actually sending something
 
@@ -173,11 +183,18 @@ Winlink Express, Pat, BPQ32 and VarAC are the clients it exists for. To move
 something without setting one of those up — or to prove the link works before
 you do — `sterna connect` is a small client for that same interface.
 
-Start the modem at both ends, then on the receiving station:
+Start the modem at both ends, then on the receiving station, before the
+sending station calls:
 
 ```bash
 ./sterna connect -mycall N0CALL -recv incoming.bin
 ```
+
+The order matters: a station with nothing on its data port answers a call and
+then ends the session at the first data it cannot hand to a client. The
+receiving client stays up after a session ends, ready for the next caller, and
+writes each later session beside the first, to `incoming.bin.2`,
+`incoming.bin.3` and on, so a later call never overwrites what was received.
 
 and on the sending station:
 
@@ -226,11 +243,11 @@ interface on its speaker and microphone jacks.
 | Flag | Default | Why |
 |---|---|---|
 | `-waveform` | `ofdm` | The real waveform. `fsk1200` is a bring-up tool at roughly a tenth the throughput, and defaulting to it meant everyone who did not read the flags got the slow one. |
-| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is about 39% faster and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: with the squelch open — and a data port has none to close — a far station arriving no louder than the hiss reads as a clear channel, and this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
+| `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is 21–37% faster (the more, the longer the frame) and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: with the squelch open — and a data port has none to close — a far station arriving no louder than the hiss reads as a clear channel, and this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
 | `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Chosen by measurement: mean goodput 592 bit/s at the old `QPSK-1/2` ceiling against 1350 here. |
 | `-adapt` | on | Walks the mode ladder on retry statistics. |
-| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. |
-| `-txdelay` | `500ms` | Cheap handhelds are slow to key, and the far radio needs time to come back to receive after its own transmission. Too little takes the front off every burst and *nothing* decodes — not even the header. A session lengthens it on its own for a station that keeps missing our replies. Shorten it only on the strength of a real transfer, never a count of one-way frames ([FIELD-TEST](docs/FIELD-TEST.md) measurement 5). |
+| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. Not listening is not silence: each call is then answered with a short transmitted refusal, so the caller stops retrying; only `-monitor` keeps the transmitter silent. |
+| `-txdelay` | `500ms` | Cheap handhelds are slow to key, and the far radio needs time to come back to receive after its own transmission. Too little takes the front off every burst and *nothing* decodes — not even the header. A session lengthens it on its own for a station that keeps missing our replies. Shorten it only on the strength of a real transfer, never a count of one-way frames ([FIELD-TEST](docs/FIELD-TEST.md) measurement 5). Accepted from 0 to 2 s. |
 
 **Both ends must run the same profile.** It is not negotiated and cannot be: a
 receiver matched-filters a sync symbol built from its own carriers, so it
@@ -240,9 +257,11 @@ name the profile it heard.
 
 **Identification is not a setting.** The station identifies in clear text,
 with the `-mycall` callsign, before every call, when it answers one, before
-every general call, at the end of an orderly disconnect, and about every
-nine minutes during a session, never more than ten minutes apart. Nothing
-turns it off: a client's `CWID` and `CALLINT` are accepted and ignored.
+every general call, in its last transmission of every session however the
+session ends (an abort, which transmits nothing, is the one exception), and
+about every nine minutes during a session, never more than ten minutes apart.
+Nothing turns it off: a client's `CWID` and `CALLINT` are accepted and
+ignored.
 
 ## Hardware
 
@@ -359,9 +378,9 @@ it.
 ```
 
 Give it the same `-in` that `run` will use. Left off, `-in` means the
-interface that looks like a radio only on macOS; on Linux it is the first card
-that can do the job, and on Windows the system default, which with a radio
-attached is usually not the radio.
+interface that looks like a radio on macOS and Linux, as for `run`; on Windows
+it is the system default, which with a radio attached is usually not the
+radio.
 
 Set it by **peak**, with the squelch open, and aim for about **−15 dBFS** —
 but do not work at it, because the usable range is enormous. Replaying a real
