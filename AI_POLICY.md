@@ -25,8 +25,10 @@ for what the commit history does and does not record.
 The research behind the design was likewise AI-assisted: surveying the
 proprietary modem this project replaces, reviewing comparable open
 implementations, and checking regulatory requirements across jurisdictions.
-Sources are cited in the design documents so that every factual claim can be
-checked against its primary source rather than taken on trust.
+Sources are cited in the research report so that every factual claim in it
+can be checked against its primary source rather than taken on trust. The
+report is kept outside this repository, with the project's other working
+documents; [docs/README.md](docs/README.md) says why.
 
 We do not publish a percentage. Any number we gave would be unfalsifiable and
 would invite an argument about the number rather than about the code.
@@ -68,10 +70,12 @@ carries the maintainer's `Signed-off-by`, and none carries a tool's.
 
 ## Licence hygiene
 
-This project is Apache-2.0 and links against permissively licensed code. The
-specific hazard in this domain is that the public corpus of amateur-radio DSP
-is small and dominated by GPL implementations, so accidental absorption of
-GPL-licensed code would be a serious problem, not a cosmetic one.
+This project is Apache-2.0 and has no third-party dependencies: besides its
+own code, it links only Go's standard library, which is under Go's BSD-style
+licence, and the operating system's own interfaces. The specific hazard in
+this domain is that the public corpus of amateur-radio DSP is small and
+dominated by GPL implementations, so accidental absorption of GPL-licensed
+code would be a serious problem, not a cosmetic one.
 
 Accordingly:
 
