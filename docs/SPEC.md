@@ -1297,9 +1297,11 @@ complex baseband, no interpolation, and no mixer.
 > **Why real-valued audio-rate OFDM.** The channel is a radio's audio path:
 > a few kilohertz wide, no multipath to speak of, but with unknown gain,
 > unknown frequency response, several hertz of carrier error from the radios'
-> reference oscillators, and sample clocks at each end that disagree by up to
-> a few thousand ppm. OFDM with dense pilots turns all of that into per-carrier
-> complex gains that a receiver can estimate and divide out.
+> reference oscillators, and sample clocks at each end that disagree by
+> anything from about 200 ppm to about 1800, the worst measured, set as much
+> by a host's USB stack as by its converters. OFDM with dense pilots turns
+> all of that into per-carrier complex gains that a receiver can estimate
+> and divide out.
 
 ## 20.2 Frozen invariants
 
@@ -1380,12 +1382,13 @@ the profile: a station MUST advertise the token of the profile it actually
 transmits.
 
 `anyradio` is the reference default of the sterna command: it is the layout
-measured to decode on every kind of hardware, including the microphone path
-whose group delay destroys `dataport`'s lowest carriers — over the air on two
-handhelds `dataport` decoded 0 of 4 frames where `anyradio` decoded 4 of 4
-(see the note below). `dataport` is the default only of the library
-`NewWaveform` constructor; it remains the right answer for a wired data port on
-a 12.5 kHz channel plan, but it is not a mandate for every implementation.
+chosen to work through a handheld's microphone path as well as through a
+data port, because the microphone path's group delay destroys `dataport`'s
+lowest carriers — over the air on two handhelds `dataport` decoded 0 of 4
+frames where `anyradio` decoded 4 of 4 (see the note below). `dataport` is
+the default only of the library `NewWaveform` constructor; it remains the
+right answer for a wired data port on a 12.5 kHz channel plan, but it is
+not a mandate for every implementation.
 
 > **Why `anyradio` starts at 1031 Hz.** A microphone path's ~300 Hz high-pass
 > has group delay near its corner that exceeds the 20-sample cyclic prefix:
