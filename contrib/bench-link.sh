@@ -83,9 +83,16 @@ for h in "$RX_HOST" "$TX_HOST"; do
   ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
 done
 # Same build at both ends, or a difference in results means nothing.
-a=$(ssh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
-b=$(ssh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
-[ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
+#
+# By checksum, as link-asymmetry.sh and linkcheck.sh do, not by the version
+# token: a plain go build inside a worktree nested in another checkout stamps
+# the outer checkout's commit and calls it clean, so two different builds can
+# report the same version. An empty checksum (no sha256sum there) is a
+# failure, not a match.
+a=$(ssh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+b=$(ssh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+[ -n "$a" ] && [ -n "$b" ] || die "could not checksum $BIN on both hosts (rx: '$a', tx: '$b')"
+[ "$a" = "$b" ] || die "different builds: rx=$a $(ssh "$RX_HOST" "$BIN version") tx=$b $(ssh "$TX_HOST" "$BIN version")"
 # A stale process holds the sound card and every later result is garbage.
 # Both names: the systemd service runs the binary as "sterna-ab", so a check
 # for "sterna" alone misses the very process most likely to be holding the card.

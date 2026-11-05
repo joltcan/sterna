@@ -177,9 +177,15 @@ for h in "$RX_HOST" "$TX_HOST"; do
   rsh "$h" true 2>/dev/null || die "$h unreachable"
   rsh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
 done
-a=$(rsh "$RX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
-b=$(rsh "$TX_HOST" "$BIN version" | grep -o 'sterna [^ ]*')
-[ "$a" = "$b" ] || die "different builds: rx=$a tx=$b"
+# Same build at both ends, by checksum, as link-asymmetry.sh and linkcheck.sh
+# do, not by the version token: a plain go build inside a worktree nested in
+# another checkout stamps the outer checkout's commit and calls it clean, so
+# two different builds can report the same version. An empty checksum (no
+# sha256sum there) is a failure, not a match.
+a=$(rsh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+b=$(rsh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
+[ -n "$a" ] && [ -n "$b" ] || die "could not checksum $BIN on both hosts (rx: '$a', tx: '$b')"
+[ "$a" = "$b" ] || die "different builds: rx=$a $(rsh "$RX_HOST" "$BIN version") tx=$b $(rsh "$TX_HOST" "$BIN version")"
 for h in "$RX_HOST" "$TX_HOST"; do
   # Both names. The systemd unit runs the binary as "sterna-ab", so a check
   # for "sterna" alone misses the very process most likely to be holding the
