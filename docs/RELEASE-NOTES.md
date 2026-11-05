@@ -21,7 +21,10 @@ Winlink gateway running VARA FM. Run the same release at both ends of a link.
 
 The figures below were taken on 2026-11-05, all from one commit, and those
 from the air on one pair of stations. It is an alpha's evidence: one bench,
-one day.
+one day. The release is that commit with later ones on it, which change
+comments, tests and documentation and, where a user sees it, the hiss centre
+and the verdict for hiss in `sterna levels` and the `-profile` help, all under
+What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -239,6 +242,35 @@ what bears on transmitting safely:
   first.
 - The `-ptt` help pairs each example with the interface it keys, and a serial
   port that will not open says whether it is missing, busy or not permitted.
+- `sterna levels` centres idle hiss on −25 dBFS, where the meter was designed
+  to put it, and a received signal on −15 as before. It centred hiss on −31,
+  so an operator who centred the hiss left every signal 6 dB lower than the
+  design meant. Its verdict for hiss reads "hiss — key the far station"; it
+  read "hiss — signal lands higher", and in recordings of 2026-09-28 the far
+  station's signal read below the hiss at both stations named above. The
+  README and step 7 of `docs/FIELD-TEST.md` now say a signal can land below
+  the hiss, and that the far station's signal, not the hiss, is the level to
+  centre.
+
+#### Profiles and modes
+
+- The `-profile` help and `docs/HARDWARE.md` no longer say that `dataport` is
+  about 2 dB more sensitive than `anyradio` and `dataport-wide` a further 1 dB.
+  Those figures came from a test harness that scaled its noise against a
+  stream padded with half a second of silence either side of the burst. With
+  the noise set against the burst's own power, in the simulator, the three
+  profiles need the same SNR to within half a decibel when the noise continues
+  between frames, as through an open squelch or a data port; with the noise
+  only around a frame, as through a closed squelch, `anyradio` needs no more
+  than `dataport`, and `dataport-wide` the most, up to 3.5 dB over
+  `anyradio`. No profile's floor has been measured on a radio.
+- The README's `-mode` row gives the measurement behind the `QAM16-3/4`
+  default ceiling as it was re-run four times on 2026-11-05, on the simulated
+  channel and the `dataport` profile: mean goodputs of 835–882 bit/s at the
+  old `QPSK-1/2` ceiling against 1224–1375 bit/s at `QAM16-3/4`, the highest
+  mean of the four ceilings tried in every run. The 592 and 1350 bit/s it
+  quoted before came from a run whose 0 dB point added no noise. The default
+  is unchanged.
 
 #### Tooling and release
 
@@ -303,8 +335,11 @@ what bears on transmitting safely:
   answered again for a session that has already ended, and a call nobody
   answers, whose last keyup is a bare CONNECT because only its first attempt
   carries the identification.
-- `wire.ValidCallsign` accepts the Hangul fillers U+115F, U+3164 and U+FFA0
-  and unassigned default-ignorable code points in a callsign.
+- `wire.ValidCallsign` accepts in a callsign the Hangul fillers U+115F,
+  U+3164 and U+FFA0; other invisible default-ignorable characters that are
+  not format characters, such as the combining grapheme joiner U+034F and the
+  variation selectors; and unassigned code points, default-ignorable ones
+  included.
 - Version 1 authenticates nothing, so a station that can hear a session can
   inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
   "Known limitations").
