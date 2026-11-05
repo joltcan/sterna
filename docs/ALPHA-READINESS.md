@@ -1,17 +1,21 @@
 # Alpha readiness — inventory and vetting
 
-*Taken 2026-11-05, on the release candidate for the first alpha
-(`v0.1.0-alpha.1`). A snapshot, not a plan: what exists, what is measured, and
-what stands between here and a public release. The figures will drift, so each
-comes with the conditions it was taken under and, where the repository can
-retake it, the command that does. It replaces the snapshot of 2026-09-04,
-which is in this file's history.*
+*Taken 2026-11-05, for the first alpha (`v0.1.0-alpha.1`). A snapshot, not a
+plan: what exists, what is measured, and what stands between here and a public
+release. The measurements of 2026-11-05 were all taken on one commit, "tnc:
+keep a departed client's callsign until its withdrawn call returns". The
+release candidate is that commit with later ones on it, whose only changes a
+user sees are the hiss centre and the verdict for hiss in `sterna levels` and
+the `-profile` help ([RELEASE-NOTES.md](RELEASE-NOTES.md)). The figures will
+drift, so each comes with the conditions it was taken under and, where the
+repository can retake it, the command that does. It replaces the snapshot of
+2026-09-04, which is in this file's history.*
 
 ## The short version
 
 There are **no external dependencies** and **no `TODO`, `FIXME`, `XXX` or
-`HACK` markers in non-test code**. Test code outweighs product code: **41,271
-lines of tests against 32,374 of product**. The suite passes on darwin/arm64
+`HACK` markers in non-test code**. Test code outweighs product code: **41,626
+lines of tests against 32,456 of product**. The suite passes on darwin/arm64
 with and without the race detector, and on linux/arm64 in a Go 1.23
 container. Windows has been vetted and built, but its tests have never run.
 
@@ -43,11 +47,11 @@ is cgo against Apple's frameworks, so a macOS build without cgo falls back to
 | package | product lines | test lines | coverage |
 |---|---|---|---|
 | `phy` | 179 | 56 | 100.0 % |
-| `phy/ofdm` | 5,247 | 8,044 | 96.8 % |
+| `phy/ofdm` | 5,247 | 8,374 | 96.8 % |
 | `phy/fsk` | 296 | 274 | 88.4 % |
 | `wire` | 934 | 831 | 82.9 % |
 | `channel` | 1,295 | 1,469 | 84.7 % |
-| `internal/arq` | 5,436 | 9,717 | 91.3 % |
+| `internal/arq` | 5,447 | 9,719 | 91.3 % |
 | `internal/radio` | 2,918 | 4,093 | 89.7 % |
 | `internal/link` | 1,151 | 4,813 | 92.4 % |
 | `internal/tnc` | 2,313 | 4,157 | 93.2 % |
@@ -59,9 +63,9 @@ is cgo against Apple's frameworks, so a macOS build without cgo falls back to
 | `internal/bench` | 464 | 94 | 59.0 % |
 | `internal/audio` | 3,176 | 878 | 36.6 % |
 | `internal/gatediag` | 20 | 0 | 0.0 % |
-| `cmd/sterna` | 4,297 | 3,529 | 50.3 % |
+| `cmd/sterna` | 4,368 | 3,552 | 50.3 % |
 | `vectors` | 543 | 271 | 0.0 % |
-| all 277 `.go` files | 32,374 | 41,271 | |
+| all 277 `.go` files | 32,456 | 41,626 | |
 
 A line count is every line of a directory's `.go` files, the `_test.go` files
 counted apart:
@@ -71,8 +75,9 @@ for d in channel cmd/sterna internal/* phy phy/* vectors wire; do [ -d "$d" ] &&
 git ls-files '*.go' | grep -v '_test\.go$' | xargs cat | wc -l ; git ls-files '*_test.go' | xargs cat | wc -l
 ```
 
-Coverage is `go test -cover` on darwin/arm64 with Go 1.26.1, with the on-air
-recordings in `debug/` present.
+The line counts are the release candidate's. Coverage is `go test -cover` on
+darwin/arm64 with Go 1.26.1, with the on-air recordings in `debug/` present,
+on the commit the measurements were taken on.
 
 The low figures are explained by what the code is:
 
@@ -171,7 +176,7 @@ Counts include subtests. Every run below had no failures.
 - Under `-race`, `phy/ofdm` took 521.5 s and `internal/link` 444.1 s on
   darwin/arm64, against `go test`'s default timeout of ten minutes; CI and
   the release gate pass `-timeout 30m`.
-- The three `LINK_SOAK` contracts in `internal/link` passed, run as step 4
+- The three `LINK_SOAK` contracts in `internal/link` passed, run as step 5
   of [RELEASING.md](RELEASING.md) runs them: the whole package with
   `LINK_SOAK=1`, without `-race`, on darwin/arm64 with Go 1.26.1 and the
   recordings present. `TestLongFramesSurviveClockWander` took 59.15 s,
@@ -188,14 +193,6 @@ gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
 bash .github/scripts/go-test.sh ./...
 GOOS=linux go vet ./... ; GOOS=windows go vet ./...
 LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
-```
-
-The two container rows, from the checkout that has `debug/`, in the
-`golang:1.23` image:
-
-```bash
-docker run --rm --network none -v "$PWD":/src -w /src golang:1.23 go test -count=1 ./...
-docker run --rm --network none -v "$PWD":/src -w /src golang:1.23 sh -c 'go test -race -count=1 $(go list ./... | grep -v -E "/(phy/ofdm|internal/link|internal/hum|internal/bench|vectors)$")'
 ```
 
 ### CPU
@@ -457,17 +454,18 @@ Every item is the maintainer's. None is done by an automated session.
 
 1. **Sign off and push.** The alpha's commits are authored by Sterna Bot and
    carry no `Signed-off-by`. The maintainer reads them, signs them off and
-   pushes ([RELEASING.md](RELEASING.md#before-tagging), step 1). None of them
+   pushes ([RELEASING.md](RELEASING.md#before-tagging), step 2). None of them
    has been pushed, and the alpha is not tagged.
 2. **The local gate and the `LINK_SOAK` contracts, on the commit to be
-   tagged** (steps 2 and 4). The release candidate passed the race suite with
-   the recordings present, and the three contracts, above.
+   tagged** (steps 3 and 5). The commit the measurements were taken on passed
+   the race suite with the recordings present, and the three contracts,
+   above; the commit to be tagged has to pass them again.
 3. **The dry run of `release.yml`** on a throwaway tag, while the repository
    is still private. The workflow has never run, so its publish path — the
    artifact download, the archives, the checksums and the release action — is
    untested ([RELEASING.md](RELEASING.md#the-dry-run)).
 4. **The first hosted CI run, Windows included.** Dispatch `CI`, `Lint`,
-   `Vulnerabilities` and `Licenses` (step 3). That run is the first time
+   `Vulnerabilities` and `Licenses` (step 4). That run is the first time
    Windows tests run at all, and the first check of the Windows legs' shell
    (Git Bash's gawk, the summary file's path, scripts checked out with LF
    endings through the root `.gitattributes`) and of the skipped-tests list on
@@ -495,7 +493,7 @@ Every item is the maintainer's. None is done by an automated session.
       ([TNC.md](TNC.md#the-data-socket)).
     - Whether the tracked `CLAUDE.md`, the instructions for AI sessions,
       stays in the public repository. It is not in the release archives, and
-      the search for private paths in RELEASING.md step 5 finds it.
+      the search for private paths in RELEASING.md step 6 finds it.
     - Whether to keep a change the second round made, or revert it. A client
       that leaves with a session up keeps its callsign until that session's
       teardown has returned, so the DISC and the closing identification go

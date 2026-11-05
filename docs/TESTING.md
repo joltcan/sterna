@@ -111,7 +111,7 @@ failing it (see below), and a skip is not a pass.
 LINK_SOAK=1 go test -count=1 -v -timeout 30m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
 ```
 
-`grep -n 'soakOnly(t' internal/link/*_test.go` lists them. Step 4 of
+`grep -n 'soakOnly(t' internal/link/*_test.go` lists them. Step 5 of
 [RELEASING.md](RELEASING.md) runs the whole package with the variable set,
 and the same `-timeout 30m`.
 
