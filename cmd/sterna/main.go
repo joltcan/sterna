@@ -99,7 +99,7 @@ func usage() string {
 // simply a third slower — so "which build is this?" has to be answerable
 // without deducing it from a benchmark.
 func cmdVersion(args []string) error {
-	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	fs := newFlagSet("version")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -607,7 +607,7 @@ func checkProbeBudget(d time.Duration) error {
 }
 
 func cmdRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newFlagSet("run")
 	var rf radioFlags
 	rf.register(fs)
 	mycall := fs.String("mycall", "", "your callsign (required)")
@@ -1360,29 +1360,34 @@ func printPathChart(r *radio.Radio, from func() string) {
 	fmt.Fprint(operatorStderr, "\n"+path.Render(rep, label, time.Since(rep.LastAt))+"\n")
 }
 
-// cmdDevices answers "what do I type after -in and -out" without making the
-// operator provoke a startup error to find out.
 // deviceVolume annotates a device line with its own volume, addressed by name
 // and never by making it the default. Input is the receive gain, output the
-// transmit gain. Silent when the platform cannot report it or the device has
-// no software control — a fixed-gain interface is common and not worth a note.
+// transmit gain. Silent when the platform cannot report it.
 func deviceVolume(name, kind string) string {
 	in, out, ok := audio.DeviceVolumes(name)
 	if !ok {
 		return ""
 	}
-	v := out
 	if kind == "capture" {
-		v = in
+		return volumeNote(in)
 	}
-	if v < 0 {
+	return volumeNote(out)
+}
+
+// volumeNote renders one direction's volume, 0..1, or negative for none.
+func volumeNote(v float64) string {
+	// NaN as well as negative: a device whose volume control reads back as
+	// no number at all has none worth quoting, and printed "volume NaN%".
+	if v < 0 || math.IsNaN(v) {
 		return "   (no software volume control)"
 	}
 	return fmt.Sprintf("   volume %.0f%%", v*100)
 }
 
+// cmdDevices answers "what do I type after -in and -out" without making the
+// operator provoke a startup error to find out.
 func cmdDevices(args []string) error {
-	fs := flag.NewFlagSet("devices", flag.ExitOnError)
+	fs := newFlagSet("devices")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -1394,6 +1399,12 @@ func cmdDevices(args []string) error {
 				return
 			}
 			for i, n := range names {
+				// No index on macOS, where nothing accepts one: printing it
+				// there invited -in 2, which selects nothing.
+				if runtime.GOOS == "darwin" {
+					fmt.Printf("  %s%s\n", n, deviceVolume(n, kind))
+					continue
+				}
 				fmt.Printf("  %d  %s%s\n", i, n, deviceVolume(n, kind))
 			}
 		}
@@ -1402,14 +1413,21 @@ func cmdDevices(args []string) error {
 		printDevices("playback", "-out", playback)
 		// How a name is interpreted is the backend's business, so the advice
 		// has to match the backend rather than describe ALSA everywhere. On
-		// macOS the sox backend hands the string to CoreAudio through AUDIODEV
-		// unchanged, so neither an index nor a partial name resolves — telling
-		// an operator otherwise sends them debugging a device that was never
-		// selected.
-		if runtime.GOOS == "darwin" {
-			fmt.Println("\nPass the name exactly as shown; it goes to CoreAudio unchanged.")
-			fmt.Println("Names contain spaces, so quote them:")
+		// macOS the coreaudio backend matches a device's whole name, ignoring
+		// case, or its UID, and the sox fallback hands the string to CoreAudio
+		// through AUDIODEV unchanged; neither resolves an index or a partial
+		// name, and telling an operator otherwise sends them debugging a
+		// device that was never selected. winmm takes an index or any part of
+		// a name, and has no ALSA device strings.
+		switch runtime.GOOS {
+		case "darwin":
+			fmt.Println("\nPass the whole name as shown. Names contain spaces, so quote them:")
 			fmt.Println(`  -in "USB PnP Sound Device" -out "USB PnP Sound Device"`)
+			return nil
+		case "windows":
+			fmt.Println("\nSelect by index or by any part of the name:")
+			fmt.Println("  -in 0    -in pnp")
+			fmt.Println("A number is exact; a name picks the first device containing it.")
 			return nil
 		}
 		fmt.Println("\nSelect by the device string shown, by index, or by any part of the name:")
@@ -1435,7 +1453,7 @@ func cmdDevices(args []string) error {
 }
 
 func cmdTX(args []string) error {
-	fs := flag.NewFlagSet("tx", flag.ExitOnError)
+	fs := newFlagSet("tx")
 	var rf radioFlags
 	rf.register(fs)
 	// Required, exactly as run's is, and whatever -ptt says: -ptt none is also
@@ -1506,7 +1524,7 @@ func cmdTX(args []string) error {
 }
 
 func cmdRX(args []string) error {
-	fs := flag.NewFlagSet("rx", flag.ExitOnError)
+	fs := newFlagSet("rx")
 	var rf radioFlags
 	rf.register(fs)
 	if err := parseFlags(fs, args); err != nil {
@@ -1582,7 +1600,7 @@ func cmdRX(args []string) error {
 }
 
 func cmdPTTTest(args []string) error {
-	fs := flag.NewFlagSet("ptt-test", flag.ExitOnError)
+	fs := newFlagSet("ptt-test")
 	spec := fs.String("ptt", "", "PTT spec: "+pttForms)
 	hold := fs.Duration("hold", 2*time.Second,
 		"how long to keep the transmitter keyed, into a dummy load; at most "+defaultMaxTransmit.String()+
@@ -1697,7 +1715,7 @@ func cmdPTTTest(args []string) error {
 }
 
 func cmdRig(args []string) error {
-	fs := flag.NewFlagSet("rig", flag.ExitOnError)
+	fs := newFlagSet("rig")
 	addr := fs.String("rig", rig.DefaultAddr, "rigctld address")
 	setMode := fs.String("set-mode", "", "switch the radio to this mode first, e.g. FM")
 	if err := parseFlags(fs, args); err != nil {
@@ -1833,7 +1851,7 @@ func benchModems(waveform, mode, profile string) ([]phy.Modem, error) {
 // cmdBench measures what the waveform costs here, so the receive-capability
 // figure the protocol advertises is measured rather than guessed.
 func cmdBench(args []string) error {
-	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	fs := newFlagSet("bench")
 	repeats := fs.Int("repeats", 5, "runs per payload size; the fastest is kept")
 	save := fs.Bool("save", true, "cache the result as this machine's receive capability")
 	asJSON := fs.Bool("json", false, "print the capability record as JSON")
@@ -1937,7 +1955,7 @@ func cmdBench(args []string) error {
 // used to try fsk1200 alone, so a passing selftest said nothing about the
 // waveform a station would actually key its transmitter with.
 func cmdSelftest(args []string) error {
-	fs := flag.NewFlagSet("selftest", flag.ExitOnError)
+	fs := newFlagSet("selftest")
 	out := fs.String("wav", "", "also write the modulated audio to this WAV file, each waveform's frame in turn")
 	if err := parseFlags(fs, args); err != nil {
 		return err

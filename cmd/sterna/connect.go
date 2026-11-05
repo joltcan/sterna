@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -32,7 +31,7 @@ import (
 // depends on.
 
 func cmdConnect(args []string) error {
-	fs := flag.NewFlagSet("connect", flag.ExitOnError)
+	fs := newFlagSet("connect")
 	host := fs.String("host", "127.0.0.1", "address of a running 'sterna run'")
 	port := fs.Int("port", 8300, "command port; the data port is this plus one")
 	mycall := fs.String("mycall", "", "your callsign (required)")

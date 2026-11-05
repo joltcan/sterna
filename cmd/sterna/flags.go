@@ -6,6 +6,41 @@ import (
 	"strings"
 )
 
+// summaries holds each command's one-line summary for its -h text. It is
+// filled from the command table by init rather than read from the table
+// directly, because the table refers to the commands and a command reading
+// the table back would be an initialisation cycle.
+var summaries = map[string]string{}
+
+func init() {
+	for _, c := range commands {
+		summaries[c.name] = c.summary
+	}
+}
+
+// newFlagSet is a subcommand's flag set, whose -h says what the command is
+// for before listing its flags. The flag package's own usage line is "Usage
+// of devices:" and nothing more, which for a command with no flags was the
+// whole of its help.
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	fs.Usage = func() {
+		w := fs.Output()
+		flags := 0
+		fs.VisitAll(func(*flag.Flag) { flags++ })
+		synopsis := "sterna " + name
+		if flags > 0 {
+			synopsis += " [flags]"
+		}
+		fmt.Fprintf(w, "usage: %s\n\n%s\n", synopsis, summaries[name])
+		if flags > 0 {
+			fmt.Fprintln(w, "\nflags:")
+			fs.PrintDefaults()
+		}
+	}
+	return fs
+}
+
 // parseFlags parses a subcommand's flags and refuses anything left over.
 //
 // No subcommand takes a positional argument, and the flag package stops at

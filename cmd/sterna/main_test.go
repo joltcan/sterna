@@ -169,15 +169,17 @@ func TestBinaryDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("every command accepts -h", func(t *testing.T) {
+	// And says what the command is for: `devices -h` printed "Usage of
+	// devices:" and nothing else.
+	t.Run("every command accepts -h and says what it is for", func(t *testing.T) {
 		for _, c := range commands {
-			if c.name == "version" {
-				continue // takes no flags
-			}
 			out, err := exec.Command(bin, c.name, "-h").CombinedOutput()
 			// Go's flag package exits 0 for -h on ExitOnError sets.
-			if err != nil && !strings.Contains(string(out), "Usage of") && !strings.Contains(string(out), "-") {
-				t.Errorf("%s -h failed without printing flags: %v\n%s", c.name, err, out)
+			if err != nil {
+				t.Errorf("%s -h failed: %v\n%s", c.name, err, out)
+			}
+			if !strings.Contains(string(out), "usage: sterna "+c.name) || !strings.Contains(string(out), c.summary) {
+				t.Errorf("%s -h does not give its usage line and summary:\n%s", c.name, out)
 			}
 		}
 	})

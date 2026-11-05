@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -70,7 +69,7 @@ import (
 // The number was plausible, the waveform was not, and only the second of
 // those is hard to fake.
 func cmdLevels(args []string) error {
-	fs := flag.NewFlagSet("levels", flag.ExitOnError)
+	fs := newFlagSet("levels")
 	backend := fs.String("audio", "", "audio backend (default: this platform's native one)")
 	in := fs.String("in", "", "capture device (default: the one that looks like a radio)")
 	every := fs.Duration("interval", 250*time.Millisecond, "how often to print a reading")

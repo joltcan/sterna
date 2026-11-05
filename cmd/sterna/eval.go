@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,7 +31,7 @@ import (
 // measurement an autonomous run may take, and the on-air ones are the
 // maintainer's.
 func cmdEval(args []string) error {
-	fs := flag.NewFlagSet("eval", flag.ExitOnError)
+	fs := newFlagSet("eval")
 	accept := fs.Bool("accept", false, "record the current results as the baseline")
 	check := fs.Bool("check", false, "compare against the baseline and fail on a regression")
 	note := fs.String("note", "", "what was being tried, recorded alongside the results")

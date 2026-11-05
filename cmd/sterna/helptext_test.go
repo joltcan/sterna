@@ -4,11 +4,29 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/joltcan/sterna/phy/ofdm"
 )
+
+// A volume that reads back as no number is no software control, not
+// "volume NaN%", which is what one headset printed.
+func TestVolumeNoteNeverPrintsNaN(t *testing.T) {
+	for _, c := range []struct {
+		v    float64
+		want string
+	}{
+		{0.5, "volume 50%"},
+		{-1, "no software volume control"},
+		{math.NaN(), "no software volume control"},
+	} {
+		if got := volumeNote(c.v); !strings.Contains(got, c.want) {
+			t.Errorf("volumeNote(%v) = %q, want %q", c.v, got, c.want)
+		}
+	}
+}
 
 // radioHelp returns the usage text of one radio flag as an operator reads it.
 func radioHelp(t *testing.T, name string) string {
