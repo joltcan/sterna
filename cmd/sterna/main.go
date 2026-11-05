@@ -737,6 +737,8 @@ func cmdRun(args []string) error {
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
 
+	// Written once, below, before the radio starts the goroutines whose
+	// callbacks read it; see the r.Start call for why that order matters.
 	var server *tnc.Server
 	r, err := rf.open(logger, func(on bool) {
 		if server != nil {
@@ -754,17 +756,6 @@ func cmdRun(args []string) error {
 			server.SetBusy(busy)
 		}
 	})
-	// The radio listens on a context the stop signal does not cancel. The
-	// session still transmits after that signal, a DISC to a connected peer
-	// on its way out, and carrier sense reads the squelch the capture loop
-	// keeps: stopped with the signal, it would judge that frame on whatever
-	// the channel was doing at the moment of the interrupt. It stops when
-	// run returns.
-	listening, stopListening := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopListening()
-	if err := r.Start(listening); err != nil {
-		return err
-	}
 
 	lcfg := arq.DefaultConfig()
 	lcfg.MyCall = call
@@ -829,6 +820,24 @@ func cmdRun(args []string) error {
 	// SN, BITRATE and PATH read the radio's own measurements directly rather
 	// than taking a round trip through the session.
 	server.SetPathSource(r)
+
+	// Started only now that server is set. The busy and PTT callbacks read
+	// it from the capture goroutine Start launches, and the first busy edge
+	// comes with the first chunk of audio, while the squelch is still
+	// learning: started earlier, as it was, that read raced this function's
+	// write of server, unsynchronised. Nothing above needs a started radio.
+	//
+	// The radio listens on a context the stop signal does not cancel. The
+	// session still transmits after that signal, a DISC to a connected peer
+	// on its way out, and carrier sense reads the squelch the capture loop
+	// keeps: stopped with the signal, it would judge that frame on whatever
+	// the channel was doing at the moment of the interrupt. It stops when
+	// run returns.
+	listening, stopListening := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopListening()
+	if err := r.Start(listening); err != nil {
+		return err
+	}
 
 	// A host interface that stops ends the run with its error, so a
 	// supervisor sees a failure and restarts the station rather than a clean
