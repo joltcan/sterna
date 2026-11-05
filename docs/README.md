@@ -14,7 +14,7 @@ Documents that ship with the code and describe what it does:
   [`phy`](../phy) packages are that implementation's public part.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
-- [TESTING.md](TESTING.md) — the five layers of test, which one a failure
+- [TESTING.md](TESTING.md) — the six layers of test, which one a failure
   belongs to, and the rule that governs all of them.
 - [FIELD-TEST.md](FIELD-TEST.md) — the running order for a night on the air
   with real radios.
