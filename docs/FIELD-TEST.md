@@ -38,8 +38,13 @@ so "worse than yesterday" is a fact rather than an impression.
 It keys both radios, so tell it about both stations first: their ssh hosts,
 their callsigns and their hardware go in `~/.config/sterna/bench.env` (or the
 environment), which [`contrib/bench.env.example`](../contrib/bench.env.example)
-documents, and it refuses to start without them. Each station's test
-transmissions identify it with its own callsign, as every transmission must.
+documents, and it refuses to start without them: `A_SSH`, `B_SSH`, `A_CALL`
+and `B_CALL`. The calls are what goes on the air, so each must be the licensed
+call of the station that transmits; each station's test transmissions identify
+it with its own. A station that normally runs sterna as a service also needs
+`A_STOP` and `A_START` (or `B_STOP` and `B_START`), the commands that free the
+sound card for the run and give it back afterwards; without them the run
+refuses to start if any `sterna` or `sterna-ab` process holds the card.
 
 Run it:
 
@@ -106,7 +111,7 @@ minutes.
    data-port radio keyed by CAT or a proper PTT line may be quicker, and since
    the delay is dead airtime on every transmission a shorter one is worth
    finding — but only with a real transfer, as measurement 5 describes. Leave
-   the default until then.
+   the default until then. `-txdelay` is accepted from 0 to 2 s.
 10. **Prove each direction carries *modulation*, not just carrier — and
     re-prove it whenever results change character.** Transmit from each end
     while watching the far end's level line: a healthy transmission arrives
@@ -199,8 +204,8 @@ The core question. Same radios, same everything, only the cable moves.
     sterna run -mycall N0CALL -profile dataport      # data port
     sterna run -mycall N0CALL -profile anyradio      # microphone path
 
-Expected from the bench: `dataport` about 39% faster than `anyradio`, because
-it uses 50 carriers against 36. **Expected is not measured** — the reason
+Expected from the bench: `dataport` 21–37% faster than `anyradio` at the same
+mode (the more, the longer the frame), because it uses 50 carriers against 36. **Expected is not measured** — the reason
 `anyradio` exists is that `dataport` decoded 0 frames of 4 over a microphone
 path where `anyradio` decoded 4, and nobody has confirmed the reverse case on
 real hardware.
