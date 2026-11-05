@@ -64,7 +64,7 @@ upstream is not yet known: see
 | `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60, or `-probe-budget`, and back to that when the client goes. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. A release build reports its tag; a source build that was not stamped reports the commit it was built from, as Go recorded it, for example `0.1.0-dev+d222cd04eb94`, with `-dirty` appended when the tree had changes. The version is one token, since clients split the reply on spaces. |
 | `CLEANTXBUFFER` | Accepted with `OK` and **not acted on**: nothing is dropped, and data already queued drains on `DISCONNECT`. A client that needs the queue discarded must use `ABORT`. |
-| `BW500` / `BW2300` / `BW2750` | Accepted — they are HF vocabulary, and an HF client may still send them — but they do not change anything. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the modem is built. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG`, because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. The number is read as `CQFRAME` reads one, digits only and more than zero, so a zero, a sign or a unit after the digits answers `WRONG`. |
+| `BW500` / `BW2300` / `BW2750` | Recognised — they are HF vocabulary, and an HF client may still send them — but they do not change anything, and unlike the commands [accepted but not acted on](#accepted-but-not-acted-on) they do not always answer `OK`. The `NARROW` or `WIDE` token reported in `CONNECTED` describes the carrier profile this station is actually transmitting, which is set with `-profile` when the station is started. A request that agrees with it answers `OK`; one that asks for a different profile answers `WRONG` (a number up to 2750 asks for `NARROW`, a larger one for `WIDE`), because a client cannot widen a radio by asking and answering `OK` would file the station upstream as something it is not. The number is read as `CQFRAME` reads one, digits only and more than zero, so a zero, a sign or a unit after the digits answers `WRONG`. |
 
 ### The general call
 
@@ -204,7 +204,7 @@ PATH END
   profile whose carriers all measured usable. It can only ever be narrower
   than the profile in use — there is no evidence about carriers nobody
   transmitted on. **Nothing is applied automatically, ever**: both ends must
-  be rebuilt together, and the report only advises.
+  be restarted on the new `-profile` together, and the report only advises.
 - `PATH CARRIER <hz> <level> <mer> <P or D>`: one line per carrier. Both
   figures are dB **relative to this station's own mid-band** — level never
   appears anywhere without the quality figure beside it. P marks pilot
