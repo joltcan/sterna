@@ -287,8 +287,8 @@ identical runs was as large as the effect being measured.
 
 `sterna rx -record` writes what arrived, and a recording can be re-analysed
 indefinitely where a remembered impression cannot. The archive lives in
-`debug/`, which is **gitignored** — the files are megabytes each and are
-carried by hand.
+`debug/`, which is **gitignored** — the larger files run to tens of megabytes
+and the archive is carried by hand.
 
 ```bash
 sterna rx -waveform ofdm -mode QAM16-1/2 -profile dataport -audio wav -in debug/<file>.wav
@@ -302,12 +302,12 @@ would tell it so. Without the flag every one of these files reports **zero
 frames**, which looks exactly like a broken decoder. That cost a session on
 2026-08-27.
 
-The archive is not published: the files are on-air recordings, megabytes each,
-and they are carried by hand. Tests that read a capture skip when it is absent
-(`recording not in this checkout`), so a fresh clone is green without the
-archive. That green proves nothing about them: [what a fresh clone and CI do
-not run](#what-a-fresh-clone-and-ci-do-not-run) lists them, and if you change
-code they guard, say so in the pull request. The archive has its own
+The archive is not published: the files are on-air recordings, from about
+130 KB to 23 MB, and they are carried by hand. Tests that read a capture skip
+when it is absent (`recording not in this checkout`), so a fresh clone is green
+without the archive. That green proves nothing about them: [what a fresh clone
+and CI do not run](#what-a-fresh-clone-and-ci-do-not-run) lists them, and if
+you change code they guard, say so in the pull request. The archive has its own
 `debug/README.md` indexing the files; it travels with the archive and is not in
 this repository either.
 

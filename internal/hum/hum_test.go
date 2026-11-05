@@ -441,7 +441,7 @@ func TestHumMeterOnRecordings(t *testing.T) {
 		}
 	}
 	if read == 0 {
-		t.Skip("recordings not in this checkout; see docs/TESTING.md, Recordings")
+		t.Skip("recording not in this checkout (none of the six); see docs/TESTING.md, Recordings")
 	}
 }
 

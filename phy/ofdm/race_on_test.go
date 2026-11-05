@@ -34,7 +34,8 @@ const raceEnabled = true
 // 85 % of the default timeout on a fast laptop, and a hosted runner is slower
 // per core. So the timeout is raised rather than more tests trimmed: the
 // default 10 m is a hang detector, not a speed gate for the race build, and
-// CI, the release gate and the hand-back check pass -timeout 30m.
+// CI and the release gate pass -timeout 30m, as docs/TESTING.md gives it for
+// a run by hand.
 //
 // A measurement whose bar is a count over its whole sample, a recording or a
 // rate across seeds, cannot be thinned without changing what it asserts.
