@@ -2844,11 +2844,12 @@ Identification MUST be transmitted:
 - during a session, at least every identification interval — when
   adapting, at the calling rung, for the same reason: a station that has
   only received may still be at its configured ceiling (§30.10.1). A
-  station transmitting once the interval has lapsed identifies in that
-  transmission, not after it: one host write can keep a sender
-  transmitting for minutes, every retransmission of a group included, and
-  an identification that waits for the write to end can overrun the
-  interval;
+  station sending a data group or an acknowledgement once the interval
+  has lapsed identifies with it — in the same transmission, or alone just
+  ahead of it where the two cannot share (below) — never after it: one
+  host write can keep a sender transmitting for minutes, every
+  retransmission of a group included, and an identification that waits
+  for the write to end can overrun the interval;
 - at the end of every session, by both stations — when adapting, at
   the calling rung, for the same reason. In an orderly teardown
   (§30.10.1) the disconnecting station identifies after its wait for the
@@ -2915,8 +2916,9 @@ REQUIRED]**.
 
 The reference checks its timers every 30 s **[guidance]**; a shorter
 identification interval therefore does not identify an idle session
-more often than that tick. A transmission made once the interval has
-lapsed carries the identification itself, whatever the tick.
+more often than that tick. A data group or acknowledgement made once the
+interval has lapsed brings the identification with it (above), whatever
+the tick.
 
 Received ID and BEACON frames are informational. They MUST NOT change
 session state and need no reply.
