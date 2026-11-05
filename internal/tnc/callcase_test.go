@@ -2,6 +2,7 @@ package tnc
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,5 +52,36 @@ func TestCallsignsFromAClientFoldInASCIIAlone(t *testing.T) {
 
 	if got, want := upperCall("ö-ä\xffz"), "ö-ä\xffZ"; got != want {
 		t.Errorf("upperCall changed an octet outside a-z: %q, want %q", got, want)
+	}
+}
+
+// A client's MYCALL is what the station identifies with while that client is
+// connected, so it is doubted as -mycall is: N0CALL, the documentation's
+// placeholder, and a call with no digit draw a warning, and are still
+// accepted, since no rule here can know every country's calls.
+func TestADoubtfulClientCallsignIsWarnedOfNotRefused(t *testing.T) {
+	for _, tc := range []struct {
+		call string
+		warn bool
+	}{
+		{"N0CALL", true},
+		{"N0CALL-7", true},
+		{"SM/N0CALL", true},
+		{"NOCALL", true},
+		{"W1AW", false},
+		{"W1AW-12", false},
+	} {
+		sess := newFakeSession()
+		port, logs := startLogged(t, sess)
+		c, r := dialCmd(t, port)
+		send(t, c, "MYCALL "+tc.call)
+		expect(t, r, "OK") // the warning, if any, is logged before the OK
+		if got := sess.callsign(); got != tc.call {
+			t.Errorf("MYCALL %s registered %q", tc.call, got)
+		}
+		if warned := strings.Contains(logs.String(), "level=WARN"); warned != tc.warn {
+			t.Errorf("MYCALL %s: warned %v, want %v:\n%s", tc.call, warned, tc.warn, logs.String())
+		}
+		c.Close()
 	}
 }

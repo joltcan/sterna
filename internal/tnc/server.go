@@ -792,6 +792,9 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			return
 		}
 		s.log.Info("station callsigns set", "mycall", calls[0], "aliases", calls[1:])
+		if doubt := callDoubt(calls[0]); doubt != "" {
+			s.log.Warn(doubt, "mycall", calls[0])
+		}
 		s.reply("OK")
 
 	case "LISTEN":
@@ -1553,6 +1556,31 @@ func upperCall(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// callDoubt names what looks wrong with a callsign a client set that is still
+// allowed on the air, or returns "" when nothing does, as cmd/sterna's
+// callsignDoubt does for -mycall: a warning, never a refusal, since no rule
+// here can know every country's calls. N0CALL is the documentation's
+// placeholder, and amateur callsigns carry a digit. The client's MYCALL is
+// what the station identifies with while that client is connected, so it is
+// judged as -mycall is.
+func callDoubt(call string) string {
+	base := call
+	if i := strings.LastIndexByte(base, '-'); i > 0 {
+		base = base[:i] // an SSID carries a digit of its own
+	}
+	for _, part := range strings.Split(base, "/") {
+		if part == "N0CALL" {
+			return "N0CALL is the documentation's placeholder, not a callsign, and this " +
+				"station will identify with it on the air: the client's MYCALL should be your own"
+		}
+	}
+	if !strings.ContainsAny(base, "0123456789") {
+		return "the callsign the client set has no digit, which amateur callsigns carry: " +
+			"check the client's MYCALL, because this is what the station identifies with on the air"
+	}
+	return ""
 }
 
 // token renders an optional closed-set name, or the dialect's placeholder. A
