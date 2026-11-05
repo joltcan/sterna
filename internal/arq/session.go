@@ -962,8 +962,10 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // Starting the handshake at the bottom removes the search rather than tuning
 // it. A call is a few dozen bytes, so the extra airtime at BPSK-1/2 is a
 // fraction of a second, and in exchange the session opens wherever the
-// waveform works at all. Data resumes at the ceiling the moment the handshake
-// is done, which is where the two-sided step-down does its work.
+// waveform works at all. Data then resumes at the rung the ladder held before
+// the handshake, restored when it is done (SPEC §30.9.5), not at the ceiling;
+// rate control carries on from there, which is where the two-sided step-down
+// does its work.
 //
 // Teardown comes here too, for a reason of its own: nothing in it is
 // retried, so rate control cannot repair it. A DISC goes once and each DISC
@@ -1270,7 +1272,7 @@ func (s *Session) abort() error {
 // collide, both time out, and both retransmit — 40 to 70 ms apart, every
 // single attempt, until both sessions are torn down with nothing delivered.
 // Carrier sense cannot separate them because neither is transmitting when the
-// other checks; the p-persistent draw operates in 20 ms slots and would need
+// other checks; the p-persistent draw operates in 100 ms slots and would need
 // about eleven consecutive losing draws to move one station a frame's airtime
 // clear of the other. So two stations that called each other at the same
 // moment, both on the default configuration, simply could not talk.
