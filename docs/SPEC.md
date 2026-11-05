@@ -3846,9 +3846,12 @@ What this specification has to say about it:
   that arrived from the air (callsigns, bandwidth tokens) are validated
   before being echoed into the line-oriented client protocol — the
   injection rationale of §10.12 and §30.11 — and the modem never claims
-  to be another mode (`VERSION` answers `sterna FM <version>`).
-* The dialect adds one query beyond the VARA vocabulary, `HEARD` (a
-  passive who-is-on-channel list); it is documented in `docs/TNC.md`.
+  to be another mode (`VERSION` replies `VERSION sterna FM <version>`).
+* The dialect adds five commands beyond the VARA vocabulary, all
+  documented in `docs/TNC.md`: the queries `PATH` (the receive-path health
+  report) and `HEARD` (a passive who-is-on-channel list), and `PROBE`,
+  `PROBERESPOND` and `PROBEBUDGET`, which drive the channel-sounding probe
+  of §30.13.
 
 ---
 
