@@ -356,8 +356,7 @@ func openPCM(card, dev int, playback bool, periodFrames int, log *slog.Logger) (
 		}
 	}
 	if s.channels == 0 {
-		err := fmt.Errorf("%s: no 48 kHz 16-bit configuration: %w%s",
-			path, lastErr, describeSupported(fd))
+		err := noConfiguration(path, lastErr, describeSupported(fd))
 		syscall.Close(fd) //nolint:errcheck // already failing
 		return nil, err
 	}
@@ -386,6 +385,20 @@ func openPCM(card, dev int, playback bool, periodFrames int, log *slog.Logger) (
 		return nil, fmt.Errorf("%s: preparing: %w", path, err)
 	}
 	return s, nil
+}
+
+// errNoConfiguration marks a card that opened but will not carry the one
+// format this backend speaks, as distinct from one that would not open at
+// all. The difference decides the advice: alsa-lib's plug layer converts
+// formats, so the first has a way out through -audio alsa-exec, and a card
+// another program holds is not helped by it.
+var errNoConfiguration = errors.New("no 48 kHz 16-bit configuration")
+
+// noConfiguration is openPCM's refusal of a card that offers no configuration
+// it can use. offers is describeSupported's account of what the card would
+// accept instead, which is the part of the message that says what to change.
+func noConfiguration(path string, err error, offers string) error {
+	return fmt.Errorf("%s: %w: %w%s", path, errNoConfiguration, err, offers)
 }
 
 func (s *pcmStream) configureSoftware(playback bool) error {
@@ -574,25 +587,26 @@ type alsaDevice struct {
 }
 
 // openALSA resolves both devices up front so a wrong name fails at startup
-// with the available devices in the message, not at the first transmission.
+// with the available devices in the message, not at the first transmission —
+// and opens each one once, so a device that is busy or cannot carry the
+// waveform fails there too, with the reason.
 func openALSA(cfg Config) (Device, error) {
-	// When no device is named, a card is chosen by opening candidates rather
-	// than by taking the first node, which on any laptop is the on-board
-	// codec. This probe is what the choice is made on.
-	probe := func(card, dev int, playback bool) error {
+	// Every device is opened here the way Capture and Play will open it,
+	// named or not. When none is named, a card is chosen on what this open
+	// reports rather than by taking the first node, which on any laptop is the
+	// on-board codec. A named device is held to it as well. It used to be
+	// opened first by the first Play, which runs after the transmitter has
+	// been keyed: a card held by another program — often another sterna — or
+	// one that cannot do 16-bit keyed the radio, sent nothing, and unkeyed on
+	// an error, on every transmission, with a startup log that looked healthy.
+	probe := func(card, dev int, playback bool) (time.Duration, error) {
 		s, err := openPCM(card, dev, playback, cfg.ChunkSamples, cfg.Logger)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		slack := s.slack()
 		s.close()
-		if slack < minUsableSlack {
-			// Opening is not the same as being suitable. A codec that will only
-			// grant a few milliseconds of buffering can be made to work if
-			// someone insists, but it must never be what gets picked for them.
-			return fmt.Errorf("only %s of buffering, too little to run a modem on", slack.Round(time.Millisecond))
-		}
-		return nil
+		return slack, nil
 	}
 	// A radio interface is one card carrying both directions, so naming one
 	// direction names the card, and an unnamed other direction follows it.
@@ -885,6 +899,15 @@ func pcmNodes(playback bool) []pcmNode {
 	return nodes
 }
 
+// probeFunc opens a device as Capture or Play will and reports how much
+// buffering it granted, or why it would not open. It reports rather than
+// judges, because what is enough depends on who chose the device: one picked
+// on the operator's behalf needs enough slack to run a modem on, and one the
+// operator named is used however little it grants, with openPCM's warning.
+// Nil skips the open, which is what the unit tests do when the open is not
+// what they are testing.
+type probeFunc func(card, dev int, playback bool) (slack time.Duration, err error)
+
 // resolveALSA turns whatever the operator typed into a card and device number.
 //
 // It accepts the alsa-lib spellings — including "plughw:CARD=Device,DEV=0" —
@@ -894,15 +917,17 @@ func pcmNodes(playback bool) []pcmNode {
 // do any converting. That is a real difference and not a hidden one, because
 // the only conversion it was doing for us is done explicitly instead, and
 // anything else fails at startup with the card's actual capabilities named.
-// probeFunc reports whether a device can actually be opened in the format the
-// modem needs. Nil skips the check, which is what the unit tests do.
-type probeFunc func(card, dev int, playback bool) error
-
+//
 // partner is the card the other direction was named on, or noPartner; an
 // unnamed spec follows it. See pickUnnamedALSA.
 func resolveALSA(spec string, playback bool, partner int, probe probeFunc, log *slog.Logger) (card, dev int, label string, err error) {
-	nodes := pcmNodes(playback)
-	cards := readSoundCards()
+	return chooseALSA(spec, pcmNodes(playback), readSoundCards(), playback, partner, probe, log)
+}
+
+// chooseALSA is resolveALSA with the machine taken out of it: the devices and
+// cards are given rather than read, so that both a named and an unnamed spec
+// can be tested without a sound card.
+func chooseALSA(spec string, nodes []pcmNode, cards []soundCard, playback bool, partner int, probe probeFunc, log *slog.Logger) (card, dev int, label string, err error) {
 	direction := "capture"
 	if playback {
 		direction = "playback"
@@ -987,11 +1012,56 @@ func resolveALSA(spec string, playback bool, partner int, probe probeFunc, log *
 	}
 	for _, n := range nodes {
 		if n.card == index && n.dev == wantDev {
+			if err := checkNamedALSA(n, cards, playback, probe); err != nil {
+				return 0, 0, "", err
+			}
 			return index, wantDev, cardLabel(cards, index), nil
 		}
 	}
 	return 0, 0, "", fmt.Errorf("card %d has no %s device %d\navailable %s devices:\n%s",
 		index, direction, wantDev, direction, describeNodes(nodes, cards))
+}
+
+// checkNamedALSA opens a named device once, so that one another program
+// holds, or one that cannot carry the waveform, is refused at startup with
+// the device and the reason rather than found out by the first transmission.
+//
+// How little buffering it grants is not held against it. The operator chose
+// it, and openPCM has already said so at Warn; refusing it would leave a
+// station that runs badly on the hardware it has unable to run at all.
+func checkNamedALSA(n pcmNode, cards []soundCard, playback bool, probe probeFunc) error {
+	if probe == nil {
+		return nil
+	}
+	_, err := probe(n.card, n.dev, playback)
+	if err == nil {
+		return nil
+	}
+	device := fmt.Sprintf("hw:%d,%d", n.card, n.dev)
+	if desc := cardDescription(cards, n.card); desc != "" {
+		device += " (" + desc + ")"
+	}
+	var way string
+	if errors.Is(err, errNoConfiguration) {
+		// The card is there and answers; it is the format it will not do,
+		// and converting formats is what alsa-lib's plug layer is for. Only
+		// this case gets the advice: a busy card is no less busy through it.
+		way = fmt.Sprintf("\nif this is the radio's card, -audio alsa-exec %s %s reaches it through alsa-lib, which converts the format",
+			alsaFlag(playback), plugSpec(cards, n))
+	}
+	return fmt.Errorf("%s names %s, which cannot be used: %w%s", alsaFlag(playback), device, err, way)
+}
+
+// plugSpec spells a device the way alsa-exec hands it to alsa-lib, through
+// the plug layer that converts. By card id where there is one, because a
+// card's index can change between boots and its id does not.
+func plugSpec(cards []soundCard, n pcmNode) string {
+	for _, c := range cards {
+		if c.index == n.card && c.id != "" {
+			return fmt.Sprintf("plughw:CARD=%s,DEV=%d", c.id, n.dev)
+		}
+	}
+	return fmt.Sprintf("plughw:%d,%d", n.card, n.dev)
 }
 
 // pickUnnamedALSA chooses a device when none is named, with the machine taken
@@ -1028,7 +1098,17 @@ func pickUnnamedALSA(nodes []pcmNode, cards []soundCard, playback bool, partner 
 		if probe == nil {
 			return nil
 		}
-		return probe(n.card, n.dev, playback)
+		slack, err := probe(n.card, n.dev, playback)
+		if err != nil {
+			return err
+		}
+		if slack < minUsableSlack {
+			// Opening is not the same as being suitable. A codec that will only
+			// grant a few milliseconds of buffering can be made to work if
+			// someone insists, but it must never be what gets picked for them.
+			return fmt.Errorf("only %s of buffering, too little to run a modem on", slack.Round(time.Millisecond))
+		}
+		return nil
 	}
 
 	if partner != noPartner {

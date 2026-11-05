@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -149,14 +150,17 @@ func TestDeviceSpecParsing(t *testing.T) {
 	}
 }
 
+// A malformed spec is refused before any device is opened, with the mistake
+// named.
 func TestUnknownDeviceOptionIsRejected(t *testing.T) {
-	// Real hardware is needed to resolve a device, but a malformed spec must
-	// be refused before any of that, with the mistake named.
-	_, _, _, err := resolveALSA("hw:CARD=Device,DEVICE=0", false, noPartner, nil, nil)
-	if err == nil {
-		t.Skip("no sound devices on this machine to fail against")
+	cards := []soundCard{fobCard}
+	nodes := []pcmNode{{3, 0}}
+	probe := func(card, dev int, _ bool) (time.Duration, error) {
+		t.Errorf("hw:%d,%d was opened for a spec that names no device", card, dev)
+		return time.Second, nil
 	}
-	if !strings.Contains(err.Error(), "DEVICE") && !strings.Contains(err.Error(), "no capture device") {
+	_, _, _, err := chooseALSA("hw:CARD=Device,DEVICE=0", nodes, cards, false, noPartner, probe, nil)
+	if err == nil || !strings.Contains(err.Error(), "DEVICE") {
 		t.Errorf("error does not name the bad option: %v", err)
 	}
 }
@@ -172,10 +176,29 @@ var (
 	digirigCard = soundCard{index: 3, id: "digirig_m_dev", desc: "USB-Audio - USB PnP Sound Device"}
 )
 
-// probeRefusing fails the named cards the way a real open would, and passes
-// everything else.
+// ampleSlack is buffering enough for any device to be chosen on.
+const ampleSlack = time.Second
+
+// probeRefusing fails the given cards the way a real open would, and opens
+// everything else with ample buffering.
 func probeRefusing(fail map[int]error) probeFunc {
-	return func(card, _ int, _ bool) error { return fail[card] }
+	return func(card, _ int, _ bool) (time.Duration, error) {
+		if err := fail[card]; err != nil {
+			return 0, err
+		}
+		return ampleSlack, nil
+	}
+}
+
+// probeGranting opens every device, the given cards with that little
+// buffering and the rest with ample.
+func probeGranting(slack map[int]time.Duration) probeFunc {
+	return func(card, _ int, _ bool) (time.Duration, error) {
+		if s, ok := slack[card]; ok {
+			return s, nil
+		}
+		return ampleSlack, nil
+	}
 }
 
 // An unnamed run used to take the lowest-numbered card that opened, which on a
@@ -201,11 +224,11 @@ func TestUnnamedALSAPrefersTheOnlyRadioInterface(t *testing.T) {
 func TestUnnamedALSATriesEachDeviceOfTheRadioCard(t *testing.T) {
 	cards := []soundCard{hdmiCard, aiocCard}
 	nodes := []pcmNode{{0, 3}, {2, 0}, {2, 1}}
-	probe := func(card, dev int, _ bool) error {
+	probe := func(card, dev int, _ bool) (time.Duration, error) {
 		if card == 2 && dev == 0 {
-			return errors.New("only 5ms of buffering, too little to run a modem on")
+			return 5 * time.Millisecond, nil
 		}
-		return nil
+		return ampleSlack, nil
 	}
 	n, how, err := pickUnnamedALSA(nodes, cards, false, noPartner, probe)
 	if err != nil || n != (pcmNode{2, 1}) || how != choseRadio {
@@ -254,14 +277,15 @@ func TestUnnamedALSARefusesTwoRadioInterfaces(t *testing.T) {
 func TestUnnamedALSAFallsBackWhenNothingLooksLikeARadio(t *testing.T) {
 	cards := []soundCard{hdmiCard, codecCard}
 	nodes := []pcmNode{{0, 3}, {1, 0}}
-	shallow := errors.New("only 5ms of buffering, too little to run a modem on")
-	n, how, err := pickUnnamedALSA(nodes, cards, true, noPartner, probeRefusing(map[int]error{0: shallow}))
+	shallow := 5 * time.Millisecond
+	n, how, err := pickUnnamedALSA(nodes, cards, true, noPartner, probeGranting(map[int]time.Duration{0: shallow}))
 	if err != nil || n != (pcmNode{1, 0}) || how != choseFirstFit {
 		t.Errorf("chose hw:%d,%d (how %d, err %v), want hw:1,0 unrecognised", n.card, n.dev, how, err)
 	}
 
-	_, _, err = pickUnnamedALSA(nodes, cards, true, noPartner, probeRefusing(map[int]error{0: shallow, 1: shallow}))
-	if err == nil || !strings.Contains(err.Error(), "hw:0,3") || !strings.Contains(err.Error(), "hw:1,0") {
+	_, _, err = pickUnnamedALSA(nodes, cards, true, noPartner, probeGranting(map[int]time.Duration{0: shallow, 1: shallow}))
+	if err == nil || !strings.Contains(err.Error(), "hw:0,3") || !strings.Contains(err.Error(), "hw:1,0") ||
+		!strings.Contains(err.Error(), "too little to run a modem on") {
 		t.Errorf("with nothing usable the error must list every device and why: %v", err)
 	}
 }
@@ -327,6 +351,97 @@ func TestALSAUnnamedSpecs(t *testing.T) {
 	for _, spec := range []string{"hw:0,0", "plughw:CARD=AllInOneCable,DEV=0", "Device", "1"} {
 		if alsaUnnamed(spec) {
 			t.Errorf("%q names a device", spec)
+		}
+	}
+}
+
+// A named device another program holds — often another sterna — used to pass
+// at startup and be opened first by the first transmission, after the
+// transmitter had been keyed for it. It is opened at startup now and refused
+// there, in either direction, naming the device, the flag that named it and
+// what may be holding it. A converting backend would not free it, so that is
+// not offered.
+func TestNamedALSAThatIsBusyIsRefusedAtStartup(t *testing.T) {
+	cards := []soundCard{hdmiCard, aiocCard}
+	for _, playback := range []bool{false, true} {
+		path := "/dev/snd/pcmC2D0c"
+		if playback {
+			path = "/dev/snd/pcmC2D0p"
+		}
+		busy := fmt.Errorf("opening %s: %w", path, describeOpenError(syscall.EBUSY, path))
+		nodes := []pcmNode{{0, 3}, {2, 0}}
+		for _, spec := range []string{"plughw:CARD=AllInOneCable,DEV=0", "hw:2,0", "AllInOneCable", "2"} {
+			_, _, _, err := chooseALSA(spec, nodes, cards, playback, noPartner, probeRefusing(map[int]error{2: busy}), nil)
+			if err == nil {
+				t.Errorf("%s %q: a busy named device was accepted at startup", alsaFlag(playback), spec)
+				continue
+			}
+			for _, want := range []string{alsaFlag(playback) + " names hw:2,0", "AllInOneCable", path, "another sterna"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s %q: refusal does not mention %q: %v", alsaFlag(playback), spec, want, err)
+				}
+			}
+			if !errors.Is(err, syscall.EBUSY) {
+				t.Errorf("%s %q: refusal does not carry EBUSY: %v", alsaFlag(playback), spec, err)
+			}
+			if strings.Contains(err.Error(), "alsa-exec") {
+				t.Errorf("%s %q: a busy card was sent to alsa-exec, which cannot free it: %v", alsaFlag(playback), spec, err)
+			}
+		}
+	}
+}
+
+// A named card that opens but will not do 48 kHz 16-bit is refused at
+// startup with what it offers instead, and with the way round it: alsa-exec,
+// spelled for this card through the plug layer that converts.
+func TestNamedALSAThatCannotCarryTheFormatSaysWhatItOffers(t *testing.T) {
+	cards := []soundCard{hdmiCard, codecCard}
+	nodes := []pcmNode{{0, 3}, {1, 0}}
+	refused := noConfiguration("/dev/snd/pcmC1D0p", syscall.EINVAL,
+		" (the card offers 48000 Hz, 2 channels, and S32_LE)")
+	_, _, _, err := chooseALSA("hw:1,0", nodes, cards, true, noPartner, probeRefusing(map[int]error{1: refused}), nil)
+	if err == nil {
+		t.Fatal("a named card that cannot do 16-bit was accepted at startup")
+	}
+	for _, want := range []string{"-out names hw:1,0", "Generic", "no 48 kHz 16-bit configuration",
+		"the card offers 48000 Hz, 2 channels, and S32_LE", "-audio alsa-exec -out plughw:CARD=Generic,DEV=0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal does not mention %q: %v", want, err)
+		}
+	}
+}
+
+// How little buffering a named device grants is not held against it: the
+// operator chose it, and the open says so at Warn. The same device left to be
+// chosen is passed over, because it must never be picked for someone.
+func TestNamedALSAWithLittleBufferingIsStillUsed(t *testing.T) {
+	cards := []soundCard{hdmiCard, aiocCard}
+	nodes := []pcmNode{{0, 3}, {2, 0}}
+	shallow := probeGranting(map[int]time.Duration{2: 5 * time.Millisecond})
+	card, dev, label, err := chooseALSA("hw:2,0", nodes, cards, true, noPartner, shallow, nil)
+	if err != nil || card != 2 || dev != 0 || label != "AllInOneCable" {
+		t.Errorf("named hw:2,0 with 5 ms of buffering: got hw:%d,%d (%s), %v; want it used", card, dev, label, err)
+	}
+	if _, _, _, err := chooseALSA("", nodes, cards, true, noPartner, shallow, nil); err == nil {
+		t.Error("unnamed, a radio interface with 5 ms of buffering was chosen")
+	}
+}
+
+// The device opened is the one named, in the direction asked for, and only
+// it: opening anything else would hold a card this run was not given.
+func TestNamedALSAOpensExactlyTheNamedDevice(t *testing.T) {
+	cards := []soundCard{hdmiCard, aiocCard}
+	nodes := []pcmNode{{0, 3}, {2, 0}, {2, 1}}
+	for _, playback := range []bool{false, true} {
+		var opened []string
+		probe := func(card, dev int, pb bool) (time.Duration, error) {
+			opened = append(opened, fmt.Sprintf("hw:%d,%d playback=%v", card, dev, pb))
+			return ampleSlack, nil
+		}
+		card, dev, _, err := chooseALSA("CARD=AllInOneCable,DEV=1", nodes, cards, playback, noPartner, probe, nil)
+		want := fmt.Sprintf("hw:2,1 playback=%v", playback)
+		if err != nil || card != 2 || dev != 1 || len(opened) != 1 || opened[0] != want {
+			t.Errorf("playback=%v: chose hw:%d,%d (%v) after opening %v; want only %s", playback, card, dev, err, opened, want)
 		}
 	}
 }
