@@ -72,7 +72,7 @@ import (
 func cmdLevels(args []string) error {
 	fs := newFlagSet("levels")
 	backend := fs.String("audio", "", "audio backend (default: this platform's native one)")
-	in := fs.String("in", "", "capture device (default: the one that looks like a radio)")
+	in := fs.String("in", "", levelsInHelp())
 	every := fs.Duration("interval", 250*time.Millisecond, "how often to print a reading")
 	plain := fs.Bool("plain", false, "one line per reading instead of a redrawn meter, for logging")
 	detail := fs.Bool("detail", false,
@@ -284,6 +284,37 @@ func cmdLevels(args []string) error {
 			}
 			emit()
 		}
+	}
+}
+
+// levelsInHelp is the -in help, which says what leaving -in off means with
+// this binary's default backend.
+func levelsInHelp() string {
+	return "capture device; left off, " + levelsCaptureDefault(audio.DefaultBackend())
+}
+
+// levelsCaptureDefault says which device an unnamed -in captures from. It
+// differs by backend, and the help once said "the one that looks like a
+// radio" on every platform, which on Windows is false: winmm takes the
+// system default, and with a radio attached that is usually not the radio. A
+// meter reading the wrong device has the operator turning a knob it cannot
+// see. The backend is named, so the sentence stays true for an operator who
+// chooses another with -audio.
+func levelsCaptureDefault(backend string) string {
+	switch backend {
+	case "alsa":
+		return "alsa takes the only card that looks like a radio interface, refuses to guess " +
+			"between two, and with none takes the first card that can do 48 kHz 16-bit"
+	case "coreaudio":
+		return "coreaudio takes the only device that looks like a radio interface, refuses to " +
+			"guess between two, and with none takes this Mac's default input"
+	case "winmm":
+		return "winmm takes Windows' default recording device, which with a radio attached is " +
+			"usually not the radio; name it"
+	case "sox":
+		return "sox takes this machine's default input"
+	default:
+		return backend + " takes its own default"
 	}
 }
 

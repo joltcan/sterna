@@ -606,3 +606,33 @@ func TestLevelsReadsARecording(t *testing.T) {
 	}
 	t.Logf("%d readings from a 0.5 s recording", lines)
 }
+
+// The -in help says what an unnamed -in captures from with the backend that
+// will capture. It said "the one that looks like a radio" on every platform,
+// and on Windows that is false: winmm takes the system default, which is
+// usually not the radio. Every backend DefaultBackend can return is covered,
+// by name, so no platform's help falls through to the vague default.
+func TestLevelsInHelpSaysWhatEachPlatformTakes(t *testing.T) {
+	for _, c := range []struct {
+		backend string
+		want    string
+		radio   bool // whether it chooses a radio-looking device unasked
+	}{
+		{"alsa", "first card that can do 48 kHz 16-bit", true},
+		{"coreaudio", "this Mac's default input", true},
+		{"winmm", "Windows' default recording device", false},
+		{"sox", "this machine's default input", false},
+	} {
+		got := levelsCaptureDefault(c.backend)
+		if !strings.HasPrefix(got, c.backend+" takes ") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: help %q does not say %q", c.backend, got, c.want)
+		}
+		if radio := strings.Contains(got, "looks like a radio"); radio != c.radio {
+			t.Errorf("%s: help %q claims a radio-looking device is chosen: %v, want %v", c.backend, got, radio, c.radio)
+		}
+	}
+	if help := levelsInHelp(); !strings.HasSuffix(help, levelsCaptureDefault(audio.DefaultBackend())) ||
+		strings.Contains(help, "its own default") {
+		t.Errorf("the -in help does not describe this platform's default backend, %s: %q", audio.DefaultBackend(), help)
+	}
+}
