@@ -121,6 +121,13 @@ jobs:
   # submitting the work can add it, so this job can fail a commit but never fix
   # one. Merge commits are skipped: the flow here is rebase, and GitHub's own
   # "Update branch" button makes a merge commit nobody could sign.
+  #
+  # A Signed-off-by from a bot does not count (AI_POLICY.md: sign-off is made by
+  # humans only). Dependabot adds `Signed-off-by: dependabot[bot]
+  # <support@github.com>` to its own commits, and an agent's commits are
+  # authored as Sterna Bot; neither is a person certifying anything, so a pull
+  # request of theirs fails here until the maintainer has re-signed it
+  # (docs/RELEASING.md).
   dco:
     name: DCO sign-off
     # A push to main is the maintainer's, behind the hook; this is for pull
@@ -133,7 +140,7 @@ jobs:
           fetch-depth: 0 # the range below needs the history at both ends
           persist-credentials: false
 
-      - name: Every commit carries a Signed-off-by
+      - name: Every commit carries a person's Signed-off-by
         env:
           # Through env, never interpolated into the script, as with any value
           # a pull request controls.
@@ -155,15 +162,27 @@ jobs:
           # the hook's `2>/dev/null` pattern into this step.
           commits=$(git rev-list --no-merges "$range")
           for c in $commits; do
-            if ! git show -s --format='%(trailers:key=Signed-off-by)' "$c" | grep -q .; then
-              echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by trailer"
+            # Taken in an assignment for the same reason as $commits above.
+            trailers=$(git show -s --format='%(trailers:key=Signed-off-by)' "$c")
+            # Drop what a bot signed: any name or address with [bot] in it
+            # (dependabot[bot], 12345+dependabot[bot]@users.noreply.github.com)
+            # and Sterna Bot's own address. grep -v exits 1 when nothing is
+            # left, which is the answer here and not an error.
+            people=$(grep -viE '\[bot\]|sterna-bot@' <<<"$trailers" || true)
+            if ! grep -q '[^[:space:]]' <<<"$people"; then
+              if [ -n "$trailers" ]; then
+                echo "::error::$(git show -s --format='%h %s' "$c") is signed off only by a bot"
+              else
+                echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by trailer"
+              fi
               bad=1
             fi
           done
           if [ "$bad" = 1 ]; then
-            echo "Every commit needs the contributor's own Signed-off-by (CONTRIBUTING.md)."
+            echo "Every commit needs a person's own Signed-off-by (CONTRIBUTING.md)."
+            echo "A bot's does not count: the maintainer re-signs Dependabot's and Sterna Bot's commits."
             echo "To add it to the commits of a branch:"
             echo "  git rebase BASE --exec 'git commit --amend --no-edit -s'"
             exit 1
           fi
-          echo "every commit in the range is signed off"
+          echo "every commit in the range is signed off by a person"

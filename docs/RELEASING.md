@@ -276,11 +276,19 @@ none is done by a session.
   top of `release.yml`, which both describe the manual-only state, and
   `CONTRIBUTING.md`'s account of what CI checks.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
-  commit that has no `Signed-off-by`. It checks every non-merge commit, as the
-  hook does. Dependabot signs off its own commits (`Signed-off-by:
-  dependabot[bot] <support@github.com>`, as on commit `a1351ba`), so its pull
-  requests pass. The DCO GitHub App is the alternative if the sign-off should
-  also be matched to the commit author. Then mark the `CI`, `Lint` and DCO
+  commit that has no `Signed-off-by` from a person. It checks every non-merge
+  commit, as the hook does. A sign-off by a bot does not count, because only a
+  person can make the DCO's certification (`AI_POLICY.md`): the job ignores any
+  `Signed-off-by` with `[bot]` in its name or address, and Sterna Bot's. That
+  includes Dependabot's own (`Signed-off-by: dependabot[bot]
+  <support@github.com>`, as on commit `a1351ba`), so a Dependabot pull request
+  fails the job until the maintainer has re-signed its commits, the way the bot's
+  commits are signed before a push (`git rebase BASE --exec 'git commit --amend
+  --no-edit -s'` on the pull request's branch, then a push with
+  `--force-with-lease`). Dependabot stops rebasing a branch someone else has
+  pushed to, so merge it promptly. The DCO GitHub App is the alternative if
+  the sign-off should also be matched to the commit author, though it too would
+  have to be told not to accept a bot. Then mark the `CI`, `Lint` and DCO
   checks as required for `main` in the branch protection rules.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
