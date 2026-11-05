@@ -144,9 +144,17 @@ type ProbeOutcome struct {
 // It blocks for up to probe.HardDeadline. Received frames are still dispatched
 // throughout — the wait runs the same loop an acknowledgement wait does — but
 // no other host request is served until it returns, exactly as during a call.
+// AbandonCall stops it, as it stops a call.
 func (s *Session) Probe(dst string) (ProbeOutcome, error) {
+	return s.ProbeContext(context.Background(), dst)
+}
+
+// ProbeContext is Probe for a probe that ctx can withdraw, as ConnectContext
+// is for a call: cancelled before the run loop takes it up, nothing is
+// transmitted, and cancelled during it, it stops before its next PING.
+func (s *Session) ProbeContext(ctx context.Context, dst string) (ProbeOutcome, error) {
 	var out ProbeOutcome
-	err := s.doProbe(dst, &out)
+	err := s.doProbe(ctx, dst, &out)
 	return out, err
 }
 
@@ -156,8 +164,15 @@ func (s *Session) SetAnswerProbes(on bool) { s.responder.SetAnswering(on) }
 // SetProbeBudget changes the global answer rate.
 func (s *Session) SetProbeBudget(d time.Duration) error { return s.responder.SetBudget(d) }
 
-// probe runs one operator request on the session goroutine.
-func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome) error {
+// probe runs one operator request on the session goroutine. stop withdraws it,
+// as it withdraws a call (see connect).
+func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop context.Context) error {
+	if stop.Err() != nil {
+		return abandonedEarly("probe of "+dst, stop)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(stop, cancel)()
 	dst = strings.TrimSpace(dst)
 	if s.State() == StateConnected {
 		// A probe is a diagnostic and this one can occupy the station for 45 s.

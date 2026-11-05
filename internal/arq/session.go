@@ -271,11 +271,16 @@ type Session struct {
 	cfg Config
 	tx  Transceiver
 
-	// callCancel cancels a connection attempt in flight. It is set for the
-	// duration of connect() and read by AbandonCall from the host-interface
-	// goroutine, so a client that vanishes mid-call stops the transmitter
-	// rather than leaving it keying for the whole retry budget. Guarded by mu.
-	callCancel context.CancelFunc
+	// abandon is what AbandonCall cancels, replacing it with a fresh one in
+	// the same step. A call or a probe takes the one current when it is
+	// requested and ends when that is cancelled, so AbandonCall reaches every
+	// call and probe requested before it, running or still waiting for the
+	// run loop, and none requested after. It used to cancel only a call the
+	// run loop had started: one queued behind anything else went on to run
+	// in full for a client that had gone, and a probe could not be stopped
+	// at all. Guarded by mu; see abandonment.
+	abandon    context.Context
+	abandonNow context.CancelFunc
 
 	events   chan Event
 	requests chan request
@@ -367,6 +372,10 @@ type request struct {
 	// out carries a probe's result back to the requesting goroutine. Written
 	// by the handler before the reply is sent, which is what orders the two.
 	out *ProbeOutcome
+	// stop ends a call or a probe: the requester's context, or AbandonCall.
+	// Done before the run loop takes the request up, the request is answered
+	// without transmitting anything. Nil for every other request.
+	stop context.Context
 }
 
 // New creates a session.
@@ -675,6 +684,20 @@ func (s *Session) SetListen(on bool) {
 // majority of calls have no path, and a route is the exception that has to
 // say so.
 func (s *Session) Connect(dst string, via ...string) error {
+	return s.ConnectContext(context.Background(), dst, via...)
+}
+
+// ConnectContext is Connect for a call that ctx can withdraw, as AbandonCall
+// can: cancelled before the run loop takes the call up, it returns without
+// anything transmitted, and cancelled during it, the call stops before its
+// next transmission.
+//
+// It exists for a requester that decides to call on one goroutine and makes
+// the call on another, as the host interface does. AbandonCall reaches only a
+// call already requested, so one made between that decision and the request
+// slipped past it and ran for a client that had gone; a context made with the
+// decision has no such gap.
+func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	// Refused here rather than in connect() below, because this is a mistake
 	// in the request and not a decision the session has to be running to
 	// make. It is reachable, not theoretical: a station that hears its own
@@ -686,32 +709,67 @@ func (s *Session) Connect(dst string, via ...string) error {
 			return fmt.Errorf("arq: %s is this station; a station cannot call itself", dst)
 		}
 	}
+	stop, release := s.abandonment(ctx)
+	defer release()
 	reply := make(chan error, 1)
 	select {
-	case s.requests <- request{kind: "connect", arg: dst, via: via, reply: reply}:
+	case s.requests <- request{kind: "connect", arg: dst, via: via, reply: reply, stop: stop}:
 		return <-reply
+	case <-stop.Done():
+		return abandonedEarly("call to "+dst, stop)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: connect request timed out")
 	}
 }
 
-// AbandonCall cancels a connection attempt in flight, if any. The host
-// interface calls it when the client that asked for the call has gone: a
-// CONNECT retransmits for its whole budget, and keeping the transmitter keyed
-// for a client that has vanished is the orphaned-session failure the host-loss
-// teardown exists to prevent. It runs from the host-interface goroutine, not
-// the run loop — which is busy inside connect() — so it cancels through the
-// call's context rather than the request channel. No-op when no call is in
-// flight. A call that has already given way to a session — the called
-// station's crossed call, answered — is not undone: that is a session, and it
-// ends through Disconnect with a DISC (see callGaveWay).
+// AbandonCall stops every call and probe requested before it: one in flight
+// before its next transmission, and one still waiting for the run loop
+// without transmitting at all. A call or probe requested after it is not
+// touched. No-op when there is none.
+//
+// The host interface used it when the client that asked for a call had gone:
+// a CONNECT retransmits for its whole budget, and keeping the transmitter
+// keyed for a client that has vanished is the orphaned-session failure the
+// host-loss teardown exists to prevent. It runs from another goroutine than
+// the run loop, which may be busy inside the very call, so it cancels through
+// a context rather than the request channel (see abandon). It used to reach
+// only a call already started, so a call queued behind anything else the run
+// loop was doing ran in full afterwards, and a probe could not be stopped at
+// all.
+//
+// A call that has already given way to a session — the called station's
+// crossed call, answered — is not undone: that is a session, and it ends
+// through Disconnect with a DISC (see callGaveWay).
 func (s *Session) AbandonCall() {
 	s.mu.Lock()
-	cancel := s.callCancel
+	cancel := s.abandonNow
+	s.abandon, s.abandonNow = context.WithCancel(context.Background())
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// abandonment returns the context a call or probe runs under: done when ctx
+// is, or when AbandonCall is next called. release frees it, and must be
+// called once the request has returned.
+func (s *Session) abandonment(ctx context.Context) (context.Context, func()) {
+	s.mu.Lock()
+	if s.abandon == nil {
+		s.abandon, s.abandonNow = context.WithCancel(context.Background())
+	}
+	abandon := s.abandon
+	s.mu.Unlock()
+	stop, cancel := context.WithCancel(ctx)
+	unlink := context.AfterFunc(abandon, cancel)
+	return stop, func() { unlink(); cancel() }
+}
+
+// abandonedEarly is the outcome of a call or probe withdrawn before it
+// transmitted anything. It wraps the context's error, so a requester can
+// tell it from a failure with errors.Is(err, context.Canceled).
+func abandonedEarly(what string, stop context.Context) error {
+	return fmt.Errorf("arq: %s abandoned before it started: %w", what, stop.Err())
 }
 
 // Disconnect closes the current session, letting queued data drain first.
@@ -752,21 +810,30 @@ func (s *Session) do(kind, arg string, data []byte) error {
 	}
 }
 
-// doProbe is do for the one request that returns more than an error.
-func (s *Session) doProbe(dst string, out *ProbeOutcome) error {
+// doProbe is do for the one request that returns more than an error, and that
+// can be withdrawn as a call can.
+func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) error {
+	stop, release := s.abandonment(ctx)
+	defer release()
 	reply := make(chan error, 1)
 	select {
-	case s.requests <- request{kind: "probe", arg: dst, reply: reply, out: out}:
+	case s.requests <- request{kind: "probe", arg: dst, reply: reply, out: out, stop: stop}:
 		return <-reply
+	case <-stop.Done():
+		return abandonedEarly("probe of "+dst, stop)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: probe request timed out")
 	}
 }
 
 func (s *Session) handleRequest(ctx context.Context, req request) error {
+	stop := req.stop
+	if stop == nil {
+		stop = context.Background()
+	}
 	switch req.kind {
 	case "connect":
-		return s.connect(ctx, req.arg, req.via)
+		return s.connect(ctx, req.arg, req.via, stop)
 	case "disconnect":
 		return s.disconnect(ctx)
 	case "abort":
@@ -776,13 +843,21 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 	case "cq":
 		return s.sendCQ(ctx, req.arg)
 	case "probe":
-		return s.probe(ctx, req.arg, req.out)
+		return s.probe(ctx, req.arg, req.out, stop)
 	default:
 		return fmt.Errorf("arq: unknown request %q", req.kind)
 	}
 }
 
-func (s *Session) connect(ctx context.Context, dst string, via []string) error {
+// connect makes a call. stop withdraws it: done before it starts, nothing is
+// transmitted; done during it, it ends before its next transmission.
+func (s *Session) connect(ctx context.Context, dst string, via []string, stop context.Context) error {
+	// Withdrawn while it waited for its turn: a call queued behind a
+	// general call, an identification or a frame being answered, whose
+	// client has gone or sent ABORT.
+	if stop.Err() != nil {
+		return abandonedEarly("call to "+dst, stop)
+	}
 	dst = strings.TrimSpace(dst)
 	if err := wire.ValidCallsign(dst); err != nil {
 		return err
@@ -838,18 +913,11 @@ func (s *Session) connect(ctx context.Context, dst string, via []string) error {
 	s.beginLead(dst)
 
 	// From here the call transmits, and it must stop the moment the host that
-	// asked for it goes away (AbandonCall) — not after the whole retry budget
-	// has kept the transmitter keyed for a client that is no longer there.
+	// asked for it goes away (stop) — not after the whole retry budget has
+	// kept the transmitter keyed for a client that is no longer there.
 	ctx, cancel := context.WithCancel(ctx)
-	s.mu.Lock()
-	s.callCancel = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.callCancel = nil
-		s.mu.Unlock()
-		cancel()
-	}()
+	defer cancel()
+	defer context.AfterFunc(stop, cancel)()
 
 	s.mu.Lock()
 	ours := s.sessID

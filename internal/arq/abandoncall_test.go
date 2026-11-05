@@ -1,10 +1,144 @@
 package arq
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/wire"
 )
+
+// A call still waiting for the run loop when AbandonCall comes is dropped
+// without transmitting at all. AbandonCall used to reach only a call the run
+// loop had started, so one queued behind anything else it was doing (here,
+// nothing yet: the loop has not started) went on to run in full once its turn
+// came, for a client that had gone.
+func TestAbandonCallDropsACallStillWaitingForTheRunLoop(t *testing.T) {
+	ea, _, ch := newPair() // nobody answers
+	cfg := DefaultConfig()
+	cfg.MyCall = "N0CALL"
+	cfg.AckTimeout = 300 * time.Millisecond
+	s, err := New(cfg, ea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Connect("W1AW") }()
+	time.Sleep(20 * time.Millisecond) // the request parked, waiting to be handed over
+
+	s.AbandonCall()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the abandoned call returned %v, want an abandonment", err)
+		}
+	case <-time.After(time.Second):
+		runFor(t, s)
+		<-done
+		t.Fatal("a call abandoned while it waited for the run loop was not dropped")
+	}
+	runFor(t, s)
+	time.Sleep(50 * time.Millisecond)
+	ch.mu.Lock()
+	sent := ch.sent
+	ch.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("%d frames went out for a call abandoned before it started", sent)
+	}
+}
+
+// The run loop may take a call up in the same moment it is abandoned. Then it
+// is the run loop that drops it, still without transmitting.
+func TestACallAbandonedAsTheRunLoopTakesItUpIsNotMade(t *testing.T) {
+	ea, _, ch := newPair()
+	cfg := DefaultConfig()
+	cfg.MyCall = "N0CALL"
+	s, err := New(cfg, ea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = s.handleRequest(context.Background(), request{kind: "connect", arg: "W1AW", stop: stop})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("the call returned %v, want an abandonment", err)
+	}
+	if st := s.State(); st != StateIdle {
+		t.Errorf("the dropped call left the station %s", st)
+	}
+	ch.mu.Lock()
+	sent := ch.sent
+	ch.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("%d frames went out for a call abandoned before it started", sent)
+	}
+}
+
+// AbandonCall stops what was asked for before it, and nothing asked for
+// after: the next client's call is its own.
+func TestAbandonCallLeavesALaterCallAlone(t *testing.T) {
+	ea, _, ch := newPair()
+	st := newStation(t, "N0CALL", ea, false)
+	st.sess.AbandonCall()
+	if err := st.sess.Connect("W1AW"); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("a call nobody answered, made after AbandonCall, ended with %v; want it made and unanswered", err)
+	}
+	ch.mu.Lock()
+	sent := ch.sent
+	ch.mu.Unlock()
+	if want := st.sess.cfg.Retries + 1; sent < want {
+		t.Fatalf("%d frames went out; a call made after AbandonCall must run, %d attempts", sent, want)
+	}
+}
+
+// ConnectContext's context withdraws a call as AbandonCall does, and one
+// already done never transmits.
+func TestACallWhoseContextIsDoneIsNotMade(t *testing.T) {
+	ea, _, ch := newPair()
+	st := newStation(t, "N0CALL", ea, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := st.sess.ConnectContext(ctx, "W1AW"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a call on a done context returned %v, want an abandonment", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	ch.mu.Lock()
+	sent := ch.sent
+	ch.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("%d frames went out for a call whose context was done", sent)
+	}
+}
+
+// AbandonCall stops a probe in flight before its next PING, as it stops a
+// call. It used to have no way into a probe at all, so a client that left
+// mid-probe left the station probing for up to 45 s on its behalf.
+func TestAbandonCallStopsAProbeInFlight(t *testing.T) {
+	ea, _, _ := newPair()
+	tx := newProbeStation(ea) // nothing at the far end
+	st := newStation(t, "SM0ABC", tx, false)
+	st.sess.probeWait = 2 * time.Second
+	st.sess.probeDeadline = 10 * time.Second
+
+	done := make(chan error, 1)
+	go func() { _, err := st.sess.Probe("W1AW"); done <- err }()
+	waitFor(t, func() bool { return countType(t, tx, wire.TypePing) == 1 }, "the first PING")
+	st.sess.AbandonCall()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the abandoned probe returned %v, want an abandonment", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("AbandonCall did not stop the probe; it went on waiting for its answer")
+	}
+	if n := countType(t, tx, wire.TypePing); n != 1 {
+		t.Errorf("%d PINGs went out; the abandoned probe must not send another", n)
+	}
+}
 
 // A CONNECT retransmits for its whole retry budget. If the client that asked
 // for it goes away mid-call, the transmitter must stop at once, not keep
