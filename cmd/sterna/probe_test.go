@@ -60,3 +60,18 @@ func flagBlock(t *testing.T, help, flag string) string {
 	}
 	return rest
 }
+
+// The refusal's advice has to work as printed: a client needs the data port
+// as well as the command port, so a tunnel that forwards one of them is no
+// tunnel. The refusal comes before anything is opened.
+func TestBindRefusalTunnelsBothPorts(t *testing.T) {
+	err := cmdRun([]string{"-mycall", "N0CALL", "-bind", "0.0.0.0", "-port", "9000"})
+	if err == nil {
+		t.Fatal("a non-loopback -bind without -expose-tnc was accepted")
+	}
+	for _, fwd := range []string{"-L 9000:127.0.0.1:9000", "-L 9001:127.0.0.1:9001"} {
+		if !strings.Contains(err.Error(), fwd) {
+			t.Errorf("the refusal's ssh tunnel lacks %q: %v", fwd, err)
+		}
+	}
+}

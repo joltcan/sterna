@@ -685,11 +685,16 @@ func cmdRun(args []string) error {
 	// gets typed and forgotten for six months. Refuse it unless the operator
 	// says the words, and point at the answer that actually works: every
 	// machine this has ever run on already has ssh.
+	//
+	// The tunnel forwards both ports. It used to forward the command port
+	// alone, which every client needs the data port beside, so the safe
+	// answer followed as printed broke every client and pushed the operator
+	// back towards -expose-tnc.
 	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
 		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
 			"authentication: anything that can reach them can key your transmitter. "+
-			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d user@station), or pass "+
-			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port)
+			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d user@station), or pass "+
+			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port, *port+1, *port+1)
 	}
 	call, err := stationCall(*mycall)
 	if err != nil {
