@@ -395,10 +395,11 @@ about **−15 dBFS**. Until the meter has heard one it is showing hiss, and it
 centres its scale on −25 dBFS for hiss rather than on −15, so centring the
 marker is the instruction either way. Hiss is only a starting point, though:
 where a signal lands against it depends on how hard the far station drives
-its transmitter, and on the two stations here signals have landed below their
-hiss. Once the hiss is centred, have the far station key up and centre its
-signal. Do not work at it, though: the usable range is enormous. Replaying a real
-on-air QAM16-3/4 recording at gains from +12 to −50 dB decoded every frame at
+its transmitter: on the two stations here, in recordings of 2026-09-28,
+signals read below their hiss. Once the hiss is centred, have the far
+station key up and centre its signal. Do not work at it, though: the usable
+range is enormous. Replaying a real on-air QAM16-3/4
+recording at gains from +12 to −50 dB decoded every frame at
 every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
 all. It first lost a frame at 0 dBFS, where the samples clip, lost three at
 −72, and decoded nothing by −78. The clean range's two ends, −1 and −63 dBFS,

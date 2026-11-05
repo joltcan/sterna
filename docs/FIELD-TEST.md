@@ -100,7 +100,8 @@ minutes.
    radio adds, and on one handheld that was 33 dB. Aim for a *received signal*
    near −15 dBFS. The meter will tell you when it has heard one; until then it
    is showing you hiss, and a signal can land above or below the hiss (on the
-   two stations here it landed below), so centre the signal, not the hiss.
+   two stations here, in recordings of 2026-09-28, it landed below), so centre
+   the signal, not the hiss.
 8. **Same profile and mode ceiling at both ends.** A profile is not negotiated:
    a receiver cannot decode a foreign profile at all, so a mismatch is a dead
    link rather than a slow one.
