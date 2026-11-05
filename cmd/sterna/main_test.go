@@ -142,14 +142,21 @@ func TestBinaryDispatch(t *testing.T) {
 	})
 
 	// selftest is the one command that needs no hardware and no network, so it
-	// is the one that can be run end to end here.
-	t.Run("selftest round-trips the waveform", func(t *testing.T) {
+	// is the one that can be run end to end here. It has to cover the waveform
+	// run transmits by default, not only the bring-up one: it tried fsk1200
+	// alone, and a green selftest said nothing about the station's waveform.
+	t.Run("selftest round-trips both waveforms", func(t *testing.T) {
 		out, err := exec.Command(bin, "selftest").CombinedOutput()
 		if err != nil {
 			t.Fatalf("selftest: %v\n%s", err, out)
 		}
-		if !strings.Contains(string(out), "ok") {
-			t.Errorf("selftest did not report success: %s", out)
+		if n := strings.Count(string(out), "decode:    ok"); n != 2 {
+			t.Errorf("selftest reported %d successful decodes, want 2:\n%s", n, out)
+		}
+		for _, want := range []string{"fsk1200", defaultOFDMProfile.Name()} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("selftest never names %s:\n%s", want, out)
+			}
 		}
 	})
 

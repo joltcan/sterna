@@ -1929,39 +1929,67 @@ func cmdBench(args []string) error {
 	return nil
 }
 
-// cmdSelftest exercises the waveform with no hardware at all, which is how
+// cmdSelftest exercises the waveforms with no hardware at all, which is how
 // contributors without a radio can still work on the modem.
+//
+// Two of them: fsk1200, the bring-up waveform, and the one run transmits when
+// told nothing, built from run's own flag defaults so the two cannot drift. It
+// used to try fsk1200 alone, so a passing selftest said nothing about the
+// waveform a station would actually key its transmitter with.
 func cmdSelftest(args []string) error {
 	fs := flag.NewFlagSet("selftest", flag.ExitOnError)
-	out := fs.String("wav", "", "also write the modulated audio to this WAV file")
+	out := fs.String("wav", "", "also write the modulated audio to this WAV file, each waveform's frame in turn")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	m := fsk.New()
-	payload := []byte("sterna selftest: if you can read this, the waveform round-trips")
-
-	samples, err := m.Modulate(payload)
+	var defaults radioFlags
+	defaults.register(flag.NewFlagSet("defaults", flag.ContinueOnError))
+	runs, err := defaults.buildModem()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("waveform:  %s at %d Hz\n", m.Name(), m.SampleRate())
-	fmt.Printf("payload:   %d bytes\n", len(payload))
-	fmt.Printf("airtime:   %s (%d samples)\n", m.FrameDuration(len(payload)).Round(time.Millisecond), len(samples))
-
-	rx := m.NewReceiver()
-	frames := rx.Process(samples)
-	if len(frames) != 1 || string(frames[0]) != string(payload) {
-		return fmt.Errorf("selftest FAILED: decoded %d frames", len(frames))
+	modems := []phy.Modem{fsk.New()}
+	labels := []string{"the bring-up waveform"}
+	if runs.Name() != modems[0].Name() {
+		modems = append(modems, runs)
+		labels = append(labels, "what run uses by default")
 	}
-	fmt.Printf("decode:    ok, %d frame recovered\n", len(frames))
+	payload := []byte("sterna selftest: if you can read this, the waveform round-trips")
 
-	if *out != "" {
-		if err := audio.WriteWAV(*out, samples); err != nil {
+	var all []int16
+	for i, m := range modems {
+		samples, err := m.Modulate(payload)
+		if err != nil {
 			return err
 		}
-		fmt.Printf("wrote:     %s\n", *out)
+		if i > 0 {
+			fmt.Println()
+		}
+		fmt.Printf("waveform:  %s at %d Hz (%s)\n", m.Name(), m.SampleRate(), labels[i])
+		fmt.Printf("payload:   %d bytes\n", len(payload))
+		fmt.Printf("airtime:   %s (%d samples)\n", m.FrameDuration(len(payload)).Round(time.Millisecond), len(samples))
+
+		// Quiet before and after the burst, as a channel always has: a
+		// streaming receiver cannot end a burst that runs to the end of the
+		// audio it was given, and takes its first noise floor from what
+		// leads it. bench.Measure pads the same way, for the same reasons.
+		lead := max(len(samples)/10, m.SampleRate()/2)
+		padded := make([]int16, lead+len(samples)+m.SampleRate()/4)
+		copy(padded[lead:], samples)
+		frames := m.NewReceiver().Process(padded)
+		if len(frames) != 1 || string(frames[0]) != string(payload) {
+			return fmt.Errorf("selftest FAILED on %s: decoded %d frames", m.Name(), len(frames))
+		}
+		fmt.Printf("decode:    ok, %d frame recovered\n", len(frames))
+		all = append(all, padded...)
 	}
-	var _ phy.Modem = m // the waveform satisfies the interface the link layer uses
+
+	if *out != "" {
+		if err := audio.WriteWAV(*out, all); err != nil {
+			return err
+		}
+		fmt.Printf("\nwrote:     %s\n", *out)
+	}
 	return nil
 }
 
