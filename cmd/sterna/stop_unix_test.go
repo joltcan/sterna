@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -19,8 +20,9 @@ import (
 // Go's default for a signal nobody caught is to exit on the spot with every
 // deferred call skipped, and a CM108 GPIO or a rigctld PTT then stays keyed
 // with nothing left to release it. These run the real binary because the
-// property is about the process, not about any function in it: -audio null and
-// -ptt none, so nothing here can key a radio.
+// property is about the process, not about any function in it: -audio null,
+// -ptt none or -monitor, and for ptt-test a stand-in rigctld on loopback, so
+// nothing here can key a radio.
 func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the binary")
@@ -96,19 +98,27 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 		}
 	})
 
+	// ptt-test refuses -ptt none, which keys nothing, so these key a stand-in
+	// rigctld on loopback. That also lets them check the line itself ended
+	// unkeyed, rather than only that the process said so.
 	t.Run("a lost stdout stops ptt-test in order", func(t *testing.T) {
+		rig := startFakeRigctld(t)
 		// 100 cycles take over three minutes; the first line written after
 		// the reader goes, cycle 1's, has to end it well inside wait's 20 s.
-		cmd := exec.Command(bin, "ptt-test", "-ptt", "none", "-cycles", "100", "-hold", "1s", "-gap", "1s")
+		cmd := exec.Command(bin, "ptt-test", "-ptt", rig.spec(), "-cycles", "100", "-hold", "1s", "-gap", "1s")
 		p := startStopping(t, cmd, "cycles,")
 		p.closeOutput()
 		if err := p.wait(t); err != nil {
 			t.Fatalf("ptt-test exited with %v after its stdout reader went away", err)
 		}
+		if keyed, _ := rig.state(); keyed {
+			t.Error("ptt-test exited with the line still keyed")
+		}
 	})
 
 	t.Run("ptt-test unkeys on an interrupt", func(t *testing.T) {
-		cmd := exec.Command(bin, "ptt-test", "-ptt", "none", "-hold", "30s")
+		rig := startFakeRigctld(t)
+		cmd := exec.Command(bin, "ptt-test", "-ptt", rig.spec(), "-hold", "30s")
 		// Ready once keyed, so the interrupt lands in the hold the test is
 		// about rather than, now and then, before cycle 1 has begun.
 		p := startStopping(t, cmd, "Keyed;")
@@ -123,17 +133,83 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("ptt-test held the carrier %v after Ctrl-C", took)
 		}
+		if keyed, keys := rig.state(); keyed || keys != 1 {
+			t.Errorf("after Ctrl-C the line is keyed=%v, having been keyed %d times; want unkeyed after one key",
+				keyed, keys)
+		}
 	})
 
 	t.Run("ptt-test refuses to hold a carrier", func(t *testing.T) {
-		out, err := exec.Command(bin, "ptt-test", "-ptt", "none", "-hold", "61s").CombinedOutput()
+		rig := startFakeRigctld(t)
+		out, err := exec.Command(bin, "ptt-test", "-ptt", rig.spec(), "-hold", "61s").CombinedOutput()
 		if err == nil {
 			t.Fatalf("a 61 s hold was accepted:\n%s", out)
 		}
 		if !strings.Contains(string(out), "-hold") {
 			t.Errorf("the refusal does not name -hold:\n%s", out)
 		}
+		if _, keys := rig.state(); keys != 0 {
+			t.Errorf("a refused -hold keyed the line %d times", keys)
+		}
 	})
+}
+
+// fakeRigctld answers rigctld's PTT commands on a loopback port and keeps the
+// state they set. It is a line with nothing on the end of it: ptt-test's
+// shutdown paths can be run against it with no radio anywhere.
+type fakeRigctld struct {
+	ln    net.Listener
+	mu    sync.Mutex
+	keyed bool
+	keys  int
+}
+
+func startFakeRigctld(t *testing.T) *fakeRigctld {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRigctld{ln: ln}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(c)
+		}
+	}()
+	return f
+}
+
+// serve answers every command with success, as rigctld does a PTT set.
+func (f *fakeRigctld) serve(c net.Conn) {
+	defer c.Close()
+	sc := bufio.NewScanner(c)
+	for sc.Scan() {
+		f.mu.Lock()
+		switch strings.TrimSpace(sc.Text()) {
+		case "T 1":
+			f.keyed = true
+			f.keys++
+		case "T 0":
+			f.keyed = false
+		}
+		f.mu.Unlock()
+		if _, err := c.Write([]byte("RPRT 0\n")); err != nil {
+			return
+		}
+	}
+}
+
+func (f *fakeRigctld) spec() string { return "rig:" + f.ln.Addr().String() }
+
+func (f *fakeRigctld) state() (keyed bool, keys int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keyed, f.keys
 }
 
 // stopping is a sterna process under test, with its output collected.

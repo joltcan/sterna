@@ -85,3 +85,15 @@ func TestPTTHelpPairsEachLineWithItsInterface(t *testing.T) {
 		t.Errorf("the -ptt help pairs the AIOC's device with plain RTS again: %s", help)
 	}
 }
+
+// ptt-test sends no audio, so -ptt none keys nothing at all, and the test
+// used to print "Keyed" over a radio nothing had touched. It is refused, in
+// any spelling Open takes as none, before any keyer is opened.
+func TestPTTTestRefusesALineItCannotKey(t *testing.T) {
+	for _, spec := range []string{"none", "NONE", " none ", "none:anything"} {
+		err := cmdPTTTest([]string{"-ptt", spec})
+		if err == nil || !strings.Contains(err.Error(), "VOX") || !strings.Contains(err.Error(), "dummy load") {
+			t.Errorf("ptt-test -ptt %q: got %v, want a refusal that says VOX keys from audio", spec, err)
+		}
+	}
+}

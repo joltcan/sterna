@@ -239,6 +239,23 @@ func TestBinaryDispatch(t *testing.T) {
 		}
 	})
 
+	// The help offers only what the command does: ptt-test cannot test VOX,
+	// and rx, which never keys, should not say how to key through rigctld.
+	t.Run("ptt-test and rx offer nothing they do not do", func(t *testing.T) {
+		for _, c := range []struct{ cmd, notWant string }{
+			{"ptt-test", "none (VOX)"},
+			{"rx", "-ptt rig"},
+		} {
+			out, _ := exec.Command(bin, c.cmd, "-h").CombinedOutput()
+			if strings.Contains(string(out), c.notWant) {
+				t.Errorf("%s -h still offers %q:\n%s", c.cmd, c.notWant, out)
+			}
+		}
+		if out, _ := exec.Command(bin, "ptt-test", "-h").CombinedOutput(); !strings.Contains(string(out), "dtr-rts (AIOC)") {
+			t.Errorf("ptt-test -h lost its -ptt forms:\n%s", out)
+		}
+	})
+
 	// And says what the command is for: `devices -h` printed "Usage of
 	// devices:" and nothing else.
 	t.Run("every command accepts -h and says what it is for", func(t *testing.T) {

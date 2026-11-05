@@ -138,14 +138,19 @@ func main() {
 // its carrier to the same bound.
 const defaultMaxTransmit = 60 * time.Second
 
-// pttForms is the -ptt help, shared by every command that opens a keyer.
+// pttForms is the -ptt help of every command that transmits; ptt-test, which
+// only keys, offers pttLineForms.
 // Each serial example is paired with the interface it keys, because the line
 // is not interchangeable: an AIOC keys on DTR with RTS held low and plain RTS
 // leaves it unkeyed, while a Digirig's DTR pin is not connected at all. The
 // help used to pair the AIOC's device with the Digirig's line, which an AIOC
 // owner copying it got as a radio that never transmitted.
-const pttForms = "serial:/dev/ttyACM0:dtr-rts (AIOC) | serial:/dev/ttyUSB0:rts (Digirig) | " +
-	"cm108:auto | rig[:host:port] | none (VOX)"
+const pttForms = pttLineForms + " | none (VOX)"
+
+// pttLineForms is the forms that key a line, which is all ptt-test can
+// exercise: it sends no audio, so a VOX station has nothing there to key it.
+const pttLineForms = "serial:/dev/ttyACM0:dtr-rts (AIOC) | serial:/dev/ttyUSB0:rts (Digirig) | " +
+	"cm108:auto | rig[:host:port]"
 
 // radioFlags collects the hardware options every on-air subcommand needs.
 type radioFlags struct {
@@ -1555,6 +1560,11 @@ func cmdRX(args []string) error {
 			f.Usage = "not used by rx, which never transmits and never opens the PTT device"
 		}
 	}
+	// -rig is used, but its help goes on to say how to key through rigctld.
+	if f := fs.Lookup("rig"); f != nil {
+		f.Usage = "rigctld address, e.g. 127.0.0.1:4532. The radio's frequency and mode are read " +
+			"from it at startup, to catch a radio that is not in FM"
+	}
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -1629,7 +1639,7 @@ func cmdRX(args []string) error {
 
 func cmdPTTTest(args []string) error {
 	fs := newFlagSet("ptt-test")
-	spec := fs.String("ptt", "", "PTT spec: "+pttForms)
+	spec := fs.String("ptt", "", "PTT spec: "+pttLineForms)
 	hold := fs.Duration("hold", 2*time.Second,
 		"how long to keep the transmitter keyed, into a dummy load; at most "+defaultMaxTransmit.String()+
 			", the -max-transmit default")
@@ -1640,6 +1650,13 @@ func cmdPTTTest(args []string) error {
 	}
 	if *spec == "" {
 		return fmt.Errorf("-ptt is required")
+	}
+	// none opens a keyer that does nothing, and the test used to go on to
+	// print "Keyed" over a radio nothing had touched, which reads as wiring
+	// that works.
+	if kind, _, _ := strings.Cut(strings.TrimSpace(*spec), ":"); strings.EqualFold(kind, "none") {
+		return fmt.Errorf("-ptt none has no line to key: a VOX station keys from audio, which ptt-test " +
+			"does not send, so test it with tx into a dummy load")
 	}
 	if *cycles < 1 {
 		return fmt.Errorf("-cycles must be at least 1")
