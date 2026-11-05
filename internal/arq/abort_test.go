@@ -81,7 +81,7 @@ func drainEvents(s *Session) []Event {
 
 // An abort sends no DISC, but a session whose last transmission named nobody
 // is identified first, once, as a session that ends because the link was lost
-// is (D30). It used to transmit nothing at all, so a session aborted after a
+// is. It used to transmit nothing at all, so a session aborted after a
 // data frame ended on the data frame: the host's escape hatch was a way to end
 // a communication unidentified.
 func TestAnAbortAfterATransmissionIdentifiesOnceAndSendsNoDISC(t *testing.T) {

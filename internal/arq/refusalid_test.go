@@ -10,7 +10,7 @@ import (
 
 // A refusal identifies the station that refuses, in the same transmission as
 // its CONNACK and ahead of it, as the acceptance does, so the transmission
-// still ends on the frame the caller is waiting for (D31). It used to go out
+// still ends on the frame the caller is waiting for. It used to go out
 // alone, naming nobody: for a station that only ever refuses, a whole run of
 // transmissions with no identification in any of them. And the ID goes the
 // way the CONNACK goes: back along a routed caller's relay, stamped with the

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// A broadcast name is never this station's callsign or alias (D34). CQ and
+// A broadcast name is never this station's callsign or alias. CQ and
 // ALL name every station, so an identification under one identifies nobody,
 // and a station answering to one could not be called: a frame addressed to a
 // broadcast name is let in only as identification, a beacon or a general

@@ -87,7 +87,7 @@ func TestADoubtfulClientCallsignIsWarnedOfNotRefused(t *testing.T) {
 }
 
 // A broadcast name is refused outright, as the callsign or as any alias, as
-// -mycall refuses it (D34), and the log says why. It used to be taken: a
+// -mycall refuses it, and the log says why. It used to be taken: a
 // client's MYCALL CQ put the station on the air identifying as everybody.
 func TestABroadcastNameIsRefusedAsMYCALL(t *testing.T) {
 	for _, line := range []string{"MYCALL CQ", "MYCALL cq", "MYCALL ALL", "MYCALL W1AW W1AW-1 all"} {
