@@ -969,8 +969,11 @@ identifier is not required to be ASCII. The categories and the property are
 those of the Unicode version an implementation uses; the reference uses
 Unicode 15.0.0. A character assigned in a later version may be refused by
 one implementation and accepted by another, so such an identifier is not
-interoperable: a station that cannot classify it rejects the frame at
-decode (§10.13, rule 7).
+interoperable. A code point an implementation's tables leave unassigned is
+in none of these classes and is accepted: the reference accepts every code
+point Unicode 15.0.0 leaves unassigned, U+2065 among them. An implementation
+whose tables make the same code point a format or space character rejects
+the frame at decode (§10.13, rule 7).
 
 *Why these exclusions, and only these.* Callsigns arrive from the air and
 are echoed into host protocols that are line- and space-delimited, so an

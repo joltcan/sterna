@@ -278,6 +278,13 @@ func TestCallsignsCarryNoUnicodeWhitespaceControlOrFormatCharacters(t *testing.T
 			t.Errorf("ValidCallsign(%q) = %v, want it accepted", ok, err)
 		}
 	}
+	// Nor a code point the tables leave unassigned (U+2065, general category
+	// Cn in Unicode 15.0.0): it is in none of the refused classes, and SPEC
+	// §10.12 says the reference accepts it. Pinned so the sentence cannot
+	// drift from the build it describes.
+	if err := ValidCallsign("N0⁥CALL"); err != nil {
+		t.Errorf("ValidCallsign refused an unassigned code point (%v), which SPEC §10.12 says the reference accepts", err)
+	}
 }
 
 // A remote station must not be able to smuggle host-protocol syntax through a
