@@ -3,6 +3,7 @@ package tnc
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -66,22 +67,23 @@ func TestRadioEdgesArriveInOrder(t *testing.T) {
 // socket filled, every busy edge froze audio capture past its buffer and
 // every keyup came up to 5 s after carrier sense had said clear.
 //
-// And when the client reads again it is told the current state, even though
-// edges it could not take in time were dropped.
+// And when the client reads again it is told every edge that was queued, in
+// order, and then the current state of each kind whose later edges had to be
+// dropped.
 func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 	port, srv := startWithServer(t, newFakeSession())
 	c, r := dialCmd(t, port)
 	defer c.Close()
 	send(t, c, "VERSION")
 	readLine(t, r)
+	// The one notification due unasked, so nothing else this server writes
+	// lands in the middle of what follows.
+	awaitLine(t, c, r, "BUFFER 0")
 
-	// Both ends of the socket are bounded, so it fills soon: the server's
-	// send buffer, and the client's receive buffer, which Darwin otherwise
-	// grows towards 4 MiB as data arrives whether or not anything reads it.
-	// Not below a loopback segment, though. At 4 KiB, which this used to
-	// set, the edges queued on Linux trickled in with gaps longer than the
-	// quiet that ends the read below, and under the race detector the client
-	// never heard PTT OFF.
+	// Both ends of the socket are bounded, so filling it costs the client
+	// little to read back: the server's send buffer, and the client's
+	// receive buffer, which Darwin otherwise grows towards 4 MiB as data
+	// arrives whether or not anything reads it.
 	if tcp, ok := c.(*net.TCPConn); ok {
 		_ = tcp.SetReadBuffer(256 << 10)
 	}
@@ -92,62 +94,83 @@ func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 		_ = tcp.SetWriteBuffer(16 << 10)
 	}
 
-	// Edges until the writer is parked on a full socket, which is the hung
-	// client this is about. Only that makes it a test: with room in the
-	// socket the writer keeps up and nothing here could ever wait. A count
-	// of edges says nothing about it, because the queue drops what the
-	// writer cannot take: a million edges once ended in a tenth of a second
-	// with room to spare, and a loop that never paused starved the writer
-	// of the lock it shares with SetBusy for 20 s. So the queue is kept
-	// full and the writer given the time to empty it, and a queue that has
-	// stayed full for 50 ms has a writer that cannot. Stopped then, because
-	// the server's own write gives up after 5 s of a client not reading, and
-	// this test is about the client that reads again.
-	giveUp := time.Now().Add(20 * time.Second)
-	n := 0
-	var fullSince time.Time
+	// The hung client this is about is one whose socket is full, and only
+	// that makes it a test: with room in the socket the writer keeps up and
+	// nothing here could ever wait. It used to be filled with the edges
+	// themselves, and on Linux eight-octet writes do not reliably fill it:
+	// the kernel goes on taking tiny segments in bursts, the writer crawls
+	// without ever parking, and about one run in ten gave up after 20 s
+	// still waiting for a full socket. Filled here in large writes, of
+	// carriage returns only, so the client reads them back as empty lines
+	// wherever a write the full socket cut short ended. Full is a write the
+	// kernel would not take for 200 ms.
+	fill := bytes.Repeat([]byte{'\r'}, 4<<10)
+	filled := 0
 	for {
-		if time.Now().After(giveUp) {
-			t.Fatalf("after %d busy edges the server's writer was still keeping up: "+
-				"the socket never filled, so nothing was tested", n)
+		if filled > 64<<20 {
+			t.Fatalf("the socket took %d octets and never filled, so nothing was tested", filled)
 		}
-		if len(srv.edges) < cap(srv.edges) {
-			fullSince = time.Time{}
-			t0 := time.Now()
-			srv.SetBusy(n%2 == 0)
-			if d := time.Since(t0); d > 500*time.Millisecond {
-				t.Fatalf("busy edge %d waited %s for a client that was not reading", n, d)
-			}
-			n++
-			continue
-		}
-		if fullSince.IsZero() {
-			fullSince = time.Now()
-		} else if time.Since(fullSince) >= 50*time.Millisecond {
+		_ = sc.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+		n, err := sc.Write(fill)
+		filled += n
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
 			break
 		}
-		time.Sleep(time.Millisecond)
-	}
-	// Dropped, all three, since the queue is full: what the client is told
-	// about them comes from the state, once it reads again.
-	srv.SetPTT(true)
-	srv.SetPTT(false)
-	// The last word on each: busy, and the transmitter released.
-	srv.SetBusy(true)
-	t.Logf("%d busy edges reported to a client that was not reading", n)
-
-	got := radioLines(c, r, time.Second)
-	lastBusy, lastPTT := "", ""
-	for _, l := range got {
-		if strings.HasPrefix(l, "BUSY ") {
-			lastBusy = l
-		} else {
-			lastPTT = l
+		if err != nil {
+			t.Fatalf("filling the socket: %v", err)
 		}
 	}
-	if lastBusy != "BUSY ON" || lastPTT != "PTT OFF" {
-		t.Fatalf("after catching up, the client last heard %q and %q; want BUSY ON and PTT OFF "+
-			"(%d radio lines read)", lastBusy, lastPTT, len(got))
+
+	// Every edge must be handed over at once, whatever the socket is doing.
+	edge := func(kind int, on bool) string {
+		e := radioEdge{kind: kind, on: on}
+		t0 := time.Now()
+		if kind == edgeBusy {
+			srv.SetBusy(on)
+		} else {
+			srv.SetPTT(on)
+		}
+		if d := time.Since(t0); d > 500*time.Millisecond {
+			t.Fatalf("%s waited %s for a client that was not reading", e.line(), d)
+		}
+		return e.line()
+	}
+	// One edge for the writer to take and park on the full socket with,
+	// then exactly enough to fill the queue behind it. A queue that is not
+	// still full after that has a writer that was not parked.
+	queued := []string{edge(edgeBusy, false)}
+	waitFor(t, func() bool { return len(srv.edges) == 0 }, "the writer to take the first edge")
+	for i := 1; i <= cap(srv.edges); i++ {
+		queued = append(queued, edge(edgeBusy, i%2 == 1))
+	}
+	if n := len(srv.edges); n != cap(srv.edges) {
+		t.Fatalf("the writer took %d more edges from a socket the client was not reading: "+
+			"it was not parked, so nothing was tested", cap(srv.edges)-n)
+	}
+	// Dropped, all of these, since the queue is full: what the client is
+	// told about them comes from the state, once it reads again. The last
+	// queued busy edge is OFF, so the state has something to tell of both
+	// kinds.
+	edge(edgeBusy, false)
+	edge(edgePTT, true)
+	edge(edgePTT, false)
+	edge(edgeBusy, true)
+	srv.mu.Lock()
+	lost := srv.edgesLost
+	srv.mu.Unlock()
+	if !lost {
+		t.Fatal("no edge was dropped behind a full queue, so the catch-up was not tested")
+	}
+	t.Logf("%d octets filled the socket", filled)
+
+	// What was queued, in order, then the last word on each: busy, and the
+	// transmitter released. The PTT ON went with the rest that were dropped,
+	// and is not owed: by the time the client reads, the transmitter is not
+	// keyed.
+	want := append(queued, "BUSY ON", "PTT OFF")
+	if got := radioLines(c, r, time.Second); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("after catching up, the client read\n%v\nwant\n%v", got, want)
 	}
 }
 
