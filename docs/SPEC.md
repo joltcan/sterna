@@ -2867,11 +2867,13 @@ cannot answer a group until it has demodulated all of it, and a routed reply
 crosses each relay twice. On timeout the sender retransmits the
 still-unconfirmed frames of the window, oldest first, poll on the last. The
 data path bounds its retries by a time budget rather than a fixed count (the
-retry factor times the first attempt's measured airtime, which reproduces
-about six attempts on a steady link **[guidance]**), and then makes exactly
-one final attempt at the calling rung after dropping to it — so a group gets
-one guaranteed try at the most robust rung before the link is declared lost.
-The call path, by contrast, is a fixed count of Retries + 1 attempts.
+retry count, 5, times the first attempt's measured duration — its
+transmission and its wait for a reply together — which holds about five
+attempts on a link that is not descending **[guidance]**), and then makes
+exactly one final attempt at the calling rung after dropping to it, about
+six in all — so a group gets one guaranteed try at the most robust rung
+before the link is declared lost. The call path, by contrast, is a fixed
+count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
 
 Before each retransmission the sender MUST delay a random interval;
@@ -3438,7 +3440,7 @@ Receiving — a CQ is information and nothing else:
 | Acknowledgement timeout        | 4 s                | must comfortably exceed the longest reply plus two radio turnarounds — for a call, the accepting CONNACK with the identification sharing its transmission (§30.7) |
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
-| Retry budget (call and data)   | 6 attempts total   | finite; silence at the end, no error frame |
+| Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one attempt at the calling rung (§30.5.7) | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
