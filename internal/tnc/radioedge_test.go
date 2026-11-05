@@ -67,9 +67,8 @@ func TestRadioEdgesArriveInOrder(t *testing.T) {
 // socket filled, every busy edge froze audio capture past its buffer and
 // every keyup came up to 5 s after carrier sense had said clear.
 //
-// And when the client reads again it is told every edge that was queued, in
-// order, and then the current state of each kind whose later edges had to be
-// dropped.
+// And when the client reads again it is told the current state, even though
+// edges it could not take in time were dropped.
 func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 	port, srv := startWithServer(t, newFakeSession())
 	c, r := dialCmd(t, port)
@@ -136,41 +135,44 @@ func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 		}
 		return e.line()
 	}
-	// One edge for the writer to take and park on the full socket with,
-	// then exactly enough to fill the queue behind it. A queue that is not
-	// still full after that has a writer that was not parked.
-	queued := []string{edge(edgeBusy, false)}
-	waitFor(t, func() bool { return len(srv.edges) == 0 }, "the writer to take the first edge")
-	for i := 1; i <= cap(srv.edges); i++ {
-		queued = append(queued, edge(edgeBusy, i%2 == 1))
+	// Four queues' worth of busy edges, ending on BUSY OFF, then the
+	// transmitter keyed and released and the channel busy again: the last
+	// word on each kind is BUSY ON and PTT OFF. How many of them the writer
+	// gets through before the client reads again is up to the kernel, and
+	// is not asserted: on Linux a socket that has refused 200 ms of writes
+	// can still take a few octets more a moment later. In 30 runs it once
+	// took four more edges as the queue was being filled, and once a PTT
+	// OFF that a full queue would have dropped.
+	var sent []string
+	for i := 0; i < 4*cap(srv.edges); i++ {
+		sent = append(sent, edge(edgeBusy, i%2 == 0))
 	}
-	if n := len(srv.edges); n != cap(srv.edges) {
-		t.Fatalf("the writer took %d more edges from a socket the client was not reading: "+
-			"it was not parked, so nothing was tested", cap(srv.edges)-n)
-	}
-	// Dropped, all of these, since the queue is full: what the client is
-	// told about them comes from the state, once it reads again. The last
-	// queued busy edge is OFF, so the state has something to tell of both
-	// kinds.
-	edge(edgeBusy, false)
-	edge(edgePTT, true)
-	edge(edgePTT, false)
-	edge(edgeBusy, true)
-	srv.mu.Lock()
-	lost := srv.edgesLost
-	srv.mu.Unlock()
-	if !lost {
-		t.Fatal("no edge was dropped behind a full queue, so the catch-up was not tested")
-	}
+	sent = append(sent, edge(edgePTT, true), edge(edgePTT, false), edge(edgeBusy, true))
 	t.Logf("%d octets filled the socket", filled)
 
-	// What was queued, in order, then the last word on each: busy, and the
-	// transmitter released. The PTT ON went with the rest that were dropped,
-	// and is not owed: by the time the client reads, the transmitter is not
-	// keyed.
-	want := append(queued, "BUSY ON", "PTT OFF")
-	if got := radioLines(c, r, time.Second); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("after catching up, the client read\n%v\nwant\n%v", got, want)
+	got := radioLines(c, r, time.Second)
+	// Some edges were dropped, which only a writer that fell behind a client
+	// not reading drops: all of them, in order, would mean the socket had
+	// room after all, and nothing here could have waited.
+	if strings.Join(got, ",") == strings.Join(sent, ",") {
+		t.Fatalf("all %d edges reached the client in order: the writer never fell behind, "+
+			"so nothing was tested", len(sent))
+	}
+	// And what the client is told once it reads again ends on the true
+	// state of each, whatever was dropped on the way. The PTT ON may be
+	// among what was: by the time the client reads, the transmitter is not
+	// keyed, and it must not be told otherwise last.
+	lastBusy, lastPTT := "", ""
+	for _, l := range got {
+		if strings.HasPrefix(l, "BUSY ") {
+			lastBusy = l
+		} else {
+			lastPTT = l
+		}
+	}
+	if lastBusy != "BUSY ON" || lastPTT != "PTT OFF" {
+		t.Fatalf("after catching up, the client last heard %q and %q; want BUSY ON and PTT OFF "+
+			"(%d of %d edges read)", lastBusy, lastPTT, len(got), len(sent))
 	}
 }
 
