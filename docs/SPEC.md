@@ -863,11 +863,11 @@ rests on `Next`, `HopCount`, `Origin` and the rule that a station never relays
 a frame it originated — not on suppression.
 
 The one exception is a relay that is itself waiting for a reply — to a call
-of its own, a data group of its own, or its own teardown (§30.4, §30.5,
-§30.10.1). It MAY leave unrepeated what it hears during that wait, and the
-reference does, then and afterwards: a keyup for a third party while its own
-reply may be arriving would land on that reply, and a repeat held back until
-the wait ends would go out stale. The endpoints' own retransmissions recover
+of its own, a data group of its own, its own teardown, or a probe of its own
+(§30.4, §30.5, §30.10.1, §30.13). It MAY leave unrepeated what it hears
+during that wait, and the reference does, then and afterwards: a keyup for a
+third party while its own reply may be arriving would land on that reply, and
+a repeat held back until the wait ends would go out stale. The endpoints' own retransmissions recover
 the frame, and the relay carries those once its wait is over. A station that
 relays for others while working sessions of its own therefore costs the
 others retransmissions; one that must carry every frame makes no calls.
