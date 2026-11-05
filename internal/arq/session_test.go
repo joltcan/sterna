@@ -249,11 +249,12 @@ func TestNotListeningRefusesPromptly(t *testing.T) {
 	}
 }
 
-// Aborting drops the session at once and sends no DISC. It used to send
-// nothing at all, and here that left the session's last transmission naming
-// nobody: this caller cannot batch, so its CONNECT went out after its ID, in
-// a transmission of its own. The abort sends the identification that is owed.
-func TestAbortIsImmediateAndSendsNoDISC(t *testing.T) {
+// Aborting has ended the session by the time Abort returns, and sends no
+// DISC. It used to send nothing at all, and here that left the session's
+// last transmission naming nobody: this caller cannot batch, so its CONNECT
+// went out after its ID, in a transmission of its own. The abort sends the
+// identification that is owed.
+func TestAbortEndsTheSessionAndSendsNoDISC(t *testing.T) {
 	ea, eb, _ := newPair()
 	tx := &sendLog{endpoint: ea}
 	caller := newStation(t, "N0CALL", tx, false)
@@ -268,7 +269,7 @@ func TestAbortIsImmediateAndSendsNoDISC(t *testing.T) {
 		t.Fatal(err)
 	}
 	if caller.sess.State() == StateConnected {
-		t.Fatal("abort should have dropped the session immediately")
+		t.Fatal("abort returned with the session still up")
 	}
 	if after := tx.frames()[before:]; len(after) != 1 || after[0].Type != wire.TypeID {
 		t.Fatalf("abort transmitted %v; want the identification it owed, alone, and no DISC", frameTypes(after))

@@ -3354,13 +3354,16 @@ disconnect: the reference still makes it, with the same 5 s of its own
 ### 30.10.2 Abort
 
 Abort is the escape hatch for a channel that has become unusable: the
-station drops the session immediately, discards queued data, and sends
-**no DISC**. The far end is left to discover the loss through its own
-retries or the liveness backstop; that is the accepted cost. It still
-owes the end of the session its identification (§30.7), on the same
-terms as a session dropped without a teardown: once, best effort, and
-only if the station has transmitted anything since it last identified.
-An abort with nothing owed transmits nothing.
+station drops the session without a teardown, discards queued data, and
+sends **no DISC**. The far end is left to discover the loss through its
+own retries or the liveness backstop; that is the accepted cost. It
+still owes the end of the session its identification (§30.7), on the
+same terms as a session dropped without a teardown: once, best effort,
+and only if the station has transmitted anything since it last
+identified. The session ends once that identification has been sent or
+given up on, which the reference bounds at 5 s of carrier sense
+**[guidance]**. An abort with nothing owed transmits nothing and ends
+the session at once.
 
 > **Why an abort identifies:** identification at the end of a
 > communication is not the host's to switch off, and an abort is the

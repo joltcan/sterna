@@ -806,16 +806,19 @@ func abandonedEarly(what string, stop context.Context) error {
 // Disconnect closes the current session, letting queued data drain first.
 func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
 
-// Abort drops the session immediately: queued data is discarded and no DISC
-// is sent. The far end is left to time out, which is the point — it is the
-// escape hatch for when the channel has become unusable.
+// Abort drops the session without a teardown: queued data is discarded and
+// no DISC is sent. The far end is left to time out, which is the point — it
+// is the escape hatch for when the channel has become unusable.
 //
 // It identifies first, once and best effort, when anything has gone on the
 // air since this station last identified, exactly as a session that ends
 // because the link was lost does (see identifyIfOwed): identification at the
 // end of a communication is not the host's to switch off, and an abort is
-// the host's way of losing the link. An abort with nothing owed transmits
-// nothing.
+// the host's way of losing the link. So the session ends, and
+// EventDisconnected is emitted, only after that identification has gone or
+// been given up on: up to farewellWait of carrier sense, and its airtime,
+// during which the run loop serves nothing else. An abort with nothing owed
+// transmits nothing and ends the session at once.
 func (s *Session) Abort() error { return s.do("abort", "", nil) }
 
 // Send queues host data for transmission.
