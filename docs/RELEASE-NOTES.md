@@ -1,0 +1,326 @@
+# Release notes
+
+Each release gets a section here, newest first. A section says what the
+release is, what was measured on it and under which conditions, what changed
+since the release before, and what is known not to work. It is what the
+release's page carries as its notes; what every release shares (which file to
+take, how to verify it, the macOS and Linux setup) is written on that page by
+the release workflow.
+
+## v0.1.0-alpha.1 — not yet tagged
+
+The first alpha of sterna, an open, permissively licensed soundcard modem for
+amateur radio data over FM. Its host interface is the TNC-over-TCP dialect
+existing soundcard modems speak, so that the clients people already use can
+drive it without modification; that is a compatibility interface, and sterna
+never claims to be another mode. On the air it talks only to other sterna stations on the same
+profile: it cannot connect to a VARA FM station, or to a Winlink gateway
+running VARA FM. Run the same release at both ends of a link.
+
+### What has been measured
+
+The figures below were taken on 2026-11-05, all from one commit, and those
+from the air on one pair of stations. It is an alpha's evidence: one bench,
+one day.
+
+**On the air.** Two stations, both on Linux: one with an AIOC (PTT
+`serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
+(PTT `serial:/dev/ttyUSB0:rts`) on an AMD Ryzen 9 5950X, both interfaces behind
+USB isolators. Each of 26 transfers moved a 2000-byte file through ARQ with
+`contrib/xfer-link.sh`: the OFDM waveform, the `anyradio` profile, a 500 ms TX
+delay, and a recording at both ends. A transfer passed only when the received
+file's SHA-256 matched the sent one.
+
+| mode | rate control | AIOC → Digirig | Digirig → AIOC |
+|---|---|---|---|
+| QAM64-3/4 ceiling | adaptive | 5/5: 17, 18, 35, 35, 20 s | 5/5: 38, 41, 41, 53, 44 s |
+| QPSK-1/2 | fixed | 2/2: 42, 41 s | 2/2: 41, 42 s |
+| QAM16-1/2 | fixed | 2/2: 23, 22 s | 2/2: 22, 22 s |
+| QAM16-3/4 | fixed | 2/2: 20, 19 s | 1/2: failed (0 bytes in 59 s), 19 s |
+| QAM64-3/4 | fixed | 0/2: the call never connected (30 s, 30 s) | 0/2: failed (0 bytes in 124 s); the call never connected (29 s) |
+
+21 of the 26 passed. All five failures were a mode pinned above what the
+Digirig → AIOC direction carried that day. In the two fixed QAM64-3/4 runs
+that way, most frames arrived strong but undecodable: 2 of 25 decoded (best
+SNR 25.4 dB, median 24.5) and 0 of 7 (best 25.4, median 25.2). A fixed
+QAM64-3/4 call from the AIOC station failed because the answers come back that
+same way at that mode: the Digirig station decoded all 7 of the AIOC station's
+frames in each run, and the AIOC station 0 of 7 and 1 of 7 of the replies. The
+failed QAM16-3/4 run decoded 7 of its 15 data frames. The adaptive runs lost
+the same QAM64-3/4 frames, 5 or 6 per Digirig → AIOC run, stepped down and
+finished. Every failed run ended cleanly, with "did not answer after 6
+attempts" or a session dropped with its data unacknowledged; nothing was
+delivered wrong.
+
+The channel: in every run the receiving modem warned of mains hum under the
+far carrier, at a fundamental of 49.96-50.04 Hz and 15.4-22.3 dB over the
+noise, in both directions. The median data SNR of a run was 24.3-28.0 dB, and
+the median reply SNR 24.2-26.9 dB.
+
+**CPU.** `sterna bench -save=false`, five repeats per payload size with the
+fastest kept. Each figure is the worst case over payload sizes, in times
+faster than real time; the modem's own threshold is 3x.
+
+| CPU | `anyradio`, slowest mode (QAM256-3/4) | slowest of all profiles (`dataport-wide` QAM256-3/4) | `fsk1200` |
+|---|---|---|---|
+| Apple M4 Pro, 12 CPUs, on AC, macOS | 32.2x | 31.5x | 169.7x |
+| AMD Ryzen 9 5950X, 32 threads, Linux, powersave governor | 27.2x | 26.2x | 94.1x |
+| Intel i5-6360U, 4 threads, on mains, Linux, powersave governor | 15.3x | 11.9x | 40.8x |
+
+No Raspberry Pi was measured for this release.
+
+**Hardware checks.**
+
+- With another sterna holding the AIOC, `sterna rx` naming
+  `plughw:CARD=AllInOneCable` refused at startup with "device or resource busy
+  — another program is using this card", and `sterna levels` with no `-in`
+  named the AIOC as the only radio card and refused rather than pick another.
+- With the Digirig free, `sterna levels` with no `-in` picked it by itself.
+- `sterna tx` on the AIOC station, four modes of 10 frames each: every first
+  and last keyup carried the station's identification, and carrier sense held
+  each first keyup 2-2.5 s while the squelch learned the noise floor.
+
+**Tests.** Counts include subtests.
+
+| platform | Go | run | tests | pass | fail | skip |
+|---|---|---|---|---|---|---|
+| macOS, arm64 | 1.26.1 | `-race`, with the on-air recordings | 1021 | 1001 | 0 | 20 |
+| macOS, arm64 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
+| macOS, arm64 | 1.26.1 | without the recordings, as CI sees it | 1021 | 988 | 0 | 33 |
+| Linux, arm64, in a container | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
+| Linux, arm64, in a container | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
+
+`go vet` for Linux and for Windows is clean, and `gofmt -l .` prints nothing.
+The skips are opt-in sweeps and slow contracts, one test waiting on a
+maintainer decision, a few measurements that skip under `-race`, and, without
+the recordings, the 18 tests that replay recordings made on the air;
+[TESTING.md](TESTING.md) lists every one. The Windows tests have never been
+run.
+
+**Clients.** Pat has driven sterna unmodified, end to end over the air: a
+Winlink message with an attachment, Pat to Pat over two radios, delivered
+byte-exact. The 26 transfers above used `sterna connect`, through
+`contrib/xfer-link.sh`, not Pat.
+
+**Simulator.** `sterna eval -check` on the `anyradio` profile, 5 seeds and 4
+frames per point: no regression against the stored baseline, and 5 points
+improved. Its low-SNR columns are a known limit; see below.
+
+To retake them, from a checkout:
+
+```bash
+go test -race -count=1 -timeout 30m ./...
+sterna bench -save=false
+sterna eval -check
+ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
+```
+
+`xfer-link.sh` needs the two stations' callsigns in RXCALL and TXCALL, and
+takes the rest of a bench from `~/.config/sterna/bench.env` or the
+environment, whose variables
+[`contrib/bench.env.example`](../contrib/bench.env.example) documents; ADAPT=0
+with a fixed mode gives the pinned rows. The on-air recordings the fixture
+tests replay are not published ([TESTING.md](TESTING.md#recordings)).
+
+### What changed
+
+The work before this alpha was a search for dead code, a release-readiness
+audit, and the fixes they led to. What an operator or a client will notice, or
+what bears on transmitting safely:
+
+#### Safety and licensing
+
+- `sterna tx` requires `-mycall` and identifies: its identification frame goes
+  out in the same transmission as the first test frame and the last, always
+  behind the test frame, and again at least every nine minutes on a long run,
+  and a run stopped part way identifies once more on its way out. `rx` reports
+  an identification on a line of its own and does not count it as a frame.
+- `ptt-test` unkeys on Ctrl-C, SIGTERM or a hangup, refuses a `-hold` longer
+  than 60 s and `-ptt none`, and says it is for a dummy load only: it keys a
+  bare carrier, with no identification and no carrier sense.
+- `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
+  SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
+  gone, as when an ssh session without a pty drops. They used to exit on the
+  spot, without unkeying.
+- The identification interval holds inside a long host write: each data
+  group, on every attempt, and each acknowledgement checks the nine-minute
+  interval itself. One slow write used to be able to carry a station past ten
+  minutes without identifying.
+- A session ends on an identification from both ends. The DISCACK and the
+  shutdown DISC carry one in the same transmission; a session that ends
+  without a teardown (the link lost, an `ABORT`) identifies once, best effort,
+  if anything has gone out since the last identification; and a refusal
+  identifies, in the same transmission as its CONNACK where the two fit. The
+  identification on the timer goes out at the rung a call uses, not at the
+  session's current mode.
+- A broadcast name (CQ or ALL) is refused as the station's callsign or an
+  alias, from `-mycall` and from a client's `MYCALL` alike.
+- A callsign that is not valid UTF-8, or holds Unicode whitespace, control or
+  format characters, is refused, and callsign case is folded in ASCII alone.
+- `-mycall` is checked before any hardware opens. A value that is really the
+  next flag is refused, and N0CALL or a callsign with no digit draws a warning,
+  from `-mycall` and from a client's `MYCALL` alike.
+- The bounds on transmitting cannot be configured away: a `-txdelay` outside 0
+  to 2 s, a `-max-transmit` of zero or less, and a `-probe-budget` outside 10 s
+  to 24 h are refused before any device opens.
+- A stopping station acts on nothing but its shutdown's identification and
+  DISC, and the radio refuses to key for a send whose caller has already
+  stopped.
+
+#### Host interface
+
+- The command port closes a connection that speaks HTTP, so a web page's
+  request is no longer obeyed; a command line is capped at 64 KiB; and a new
+  connection takes the port from a working client only once it has sent a
+  command, or after a minute of silence.
+- One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
+  answers `WRONG`, and `ABORT` stops a call or probe in flight or still
+  waiting to start.
+- `BUFFER` counts what the modem has read from the data socket as well as what
+  the link layer holds, so it no longer reads 0 in the middle of a write;
+  `sterna connect -send` used to hang up on that 0 and lose the tail of the
+  file.
+- Received data that cannot be delivered to a client ends the session, so the
+  client sees its stream end rather than a stream with a hole in it.
+- When a client goes, probe answering and the probe budget go back to the
+  station's own settings, as listening and the callsign already did. A
+  departed client's callsign stays until the teardown of a session it left up,
+  or of a call it made that was answered as it left, has gone out, so the
+  session ends under the callsign it ran under.
+- `BUSY` and `PTT` notifications no longer wait behind a client that has
+  stopped reading, so a stalled client cannot hold up capture or keying.
+- The TNC ports are bound before the radio opens, so a port already in use
+  stops the start with nothing touched, and the run exits with an error rather
+  than status 0. `-bind ::1` now works.
+- `-monitor` no longer listens, and the `-listen` help says what
+  `-listen=false` does: a call to the station is refused with a short
+  transmission, and only `-monitor` keeps the transmitter silent.
+- A command the station does not know is logged at the default level, once
+  per verb per client, and a failed call logs this station's profile and says
+  to check that both ends run the same one.
+- `sterna connect` waits for the `OK` or `WRONG` answering each command and
+  stops on `WRONG`; `-recv` writes each later session to FILE.2, FILE.3 and on
+  rather than over the first; and the far station's control characters are
+  kept off the terminal.
+
+#### Audio and hardware
+
+- Linux: with no `-in` or `-out`, sterna takes the one card that looks like a
+  radio interface (an AIOC, a Digirig, a USB PnP fob), and refuses, saying
+  why, when it is busy or two look like one. Naming one direction makes the
+  other use the same card, and with nothing recognisable attached it falls
+  back to the first card that fits, and warns. It used to take the
+  lowest-numbered card that would open at 48 kHz and 16 bits.
+- Linux: a named `-in` or `-out` is opened once at startup, so a card held by
+  another program, or one that cannot carry the waveform, is refused before
+  the PTT device is opened. It used to be found at the first transmission,
+  with the radio keyed.
+- `rx` no longer opens the PTT device, since opening a serial port can key an
+  RTS-keyed interface.
+- `-record` stops keeping audio at the most a WAV file can describe, with one
+  warning, instead of writing a corrupt file, and a recording that could not
+  be written is reported.
+- Windows: a capture buffer that ran dry is now logged, as an overrun is on
+  every other backend, and serial PTT releases the line that keys the radio
+  first.
+- The `-ptt` help pairs each example with the interface it keys, and a serial
+  port that will not open says whether it is missing, busy or not permitted.
+
+#### Tooling and release
+
+- The macOS release binaries are built on a macOS runner with the native
+  CoreAudio backend, for macOS 13 and later, and the release fails if one does not link
+  CoreAudio. They used to be the `sox` fallback, which cannot capture from an
+  AIOC.
+- Releases are built and tested with the newest Go, the race suite has 30
+  minutes, and a tag with a suffix such as `-alpha.1` publishes a pre-release.
+- The archives carry AI_POLICY.md, CONTRIBUTING.md, SECURITY.md and the Go
+  licence, and are assembled deterministically; SHA256SUMS lists each bare
+  binary as well as each archive. Only the publishing job holds a write token,
+  and the release action is pinned by commit.
+- CI has a DCO job that fails a commit without a person's Signed-off-by (a
+  bot's does not count), and CI and the release gate end their logs with every
+  skipped test and its reason. CI stays manual-only while the repository is
+  private.
+- `sterna selftest` round-trips the OFDM waveform `run` uses as well as
+  `fsk1200`.
+- A stray word on a command line is refused, naming it. It used to end flag
+  parsing in silence, dropping every flag after it.
+- `sterna version` from a plain `go build` names the commit it was built
+  from, as Go records it.
+- The `contrib/` harnesses carry no hosts or callsigns of their own: they read
+  `~/.config/sterna/bench.env` or the environment, and every station they start
+  identifies.
+- [RELEASING.md](RELEASING.md) says how a release is made and checked.
+
+#### Removed
+
+- From the public API, before anything could depend on them:
+  `wire.ErrCriticalExtension`, which nothing returned, and `ofdm.PAPR` and
+  `ofdm.Rx.ClockPPMCoarse`, which nothing called.
+- `rig`'s frequency setter, `ModeLSB`, `ModePKT` and `Controller.Addr`, which
+  nothing used: sterna reads a radio's frequency and never changes it.
+- Members nothing set or read inside the internal packages (`arq.Event.Busy`,
+  two probe getters on the session, `radio.Radio.RxMode`, and state written
+  and never read in `radio`, `channel`, `audio`, `ofdm` and `tnc`), and the
+  demodulator's `rxDebug` trace.
+- Three throwaway test files, and from `docs/` a working research note on
+  detecting Digirig and AIOC interfaces, whose hardware facts are in
+  [HARDWARE.md](HARDWARE.md).
+
+### Known issues and limitations
+
+- Only Pat has been tried: Winlink Express, BPQ32 and VarAC speak the same
+  dialect and have not been tried against sterna, and reports are welcome.
+- Which mode BPQ32 and the Winlink CMS record a sterna session under has not
+  been verified, so no gateway should rely on sterna for Winlink traffic, and
+  none may be listed in a Winlink channel list under a VARA mode
+  ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
+- No panic is recovered, and if sterna dies while it is transmitting (a panic
+  in any goroutine but the one transmitting, `kill -9`, the out-of-memory
+  killer), nothing in it is left to unkey the radio and, depending on the
+  interface, the transmitter can stay keyed: set the radio's own time-out
+  timer, to about two minutes.
+- Two kinds of transmission carry no identification of their own: a DISCACK
+  answered again for a session that has already ended, and the last attempt of
+  a call nobody answers, a bare CONNECT whose identification went with the
+  first attempt.
+- `wire.ValidCallsign` accepts the Hangul fillers U+115F, U+3164 and U+FFA0
+  and unassigned default-ignorable code points in a callsign.
+- Version 1 authenticates nothing, so a station that can hear a session can
+  inject data into it or tear it down with a forged disconnect
+  ([SECURITY.md](../SECURITY.md#known-limitations)).
+- With serial PTT on Linux or macOS, or CM108 PTT on Linux, an interface that
+  drops off USB and comes back while keyed leaves a release that fails and is
+  not retried on a fresh device, and the station refuses to key until it is
+  restarted: unplug the interface and confirm the radio has stopped
+  transmitting.
+- On the data-port profiles, with no squelch to close, a far station arriving
+  no louder than the hiss reads as a clear channel and this station can key
+  over it ([FIELD-TEST.md](FIELD-TEST.md) step 11); on a radio that has a
+  squelch, close it to operate.
+- A station with no client on its data port still answers calls and ends the
+  session at the first data it cannot deliver, so start the client before
+  expecting traffic, or run with `-listen=false`.
+- Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
+  have not been tried on the air; a relay needs a third station.
+- The test suite has never been run on Windows: the Windows build is vetted
+  and compiled, nothing more.
+- When these notes were written, neither the release workflow nor CI in its
+  present form had run on a hosted runner; [RELEASING.md](RELEASING.md) has the
+  dry run and the CI dispatch that come before a tag.
+- SHA256SUMS is not signed, and signing it is a decision to take before the
+  first stable release; the macOS binaries are not signed by Apple or
+  notarised; and the release page says what each means for a download.
+- The similarity scan against the major open amateur-radio DSP projects, which
+  [AI_POLICY.md](../AI_POLICY.md) requires before the first public release,
+  has not been run yet.
+- `sterna eval`'s low-SNR columns measure the receiver's energy gate rather
+  than how robust each mode is, because the simulator adds white noise across
+  0-24 kHz while the signal sits in 1.0-2.7 kHz, so it cannot yet show the
+  ladder's low rungs paying off; on the air, frames have decoded at a modem SNR
+  of 7-8 dB.
+- A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
+  startup with what it does offer and the `-audio alsa-exec` route to it, but
+  that has been tested only without a sound card, never on such a card.
+- The name is a working title.

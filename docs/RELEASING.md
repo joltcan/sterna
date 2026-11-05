@@ -27,7 +27,13 @@ can still be deleted and made again.
 Everything below is the maintainer's to run. The release gate re-runs vet and
 the race suite, but a failure there lands on the tag, so find it first.
 
-1. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
+1. **Write the release notes.** Add the version's section to
+   [`RELEASE-NOTES.md`](RELEASE-NOTES.md), newest first, and date it in the
+   commit that will be tagged, in place of "not yet tagged". It is what the
+   draft release's notes are made from (see
+   [Tagging the release](#tagging-the-release)).
+
+2. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
    pre-push hook refuses an unsigned commit, and a tag over one.
 
    ```bash
@@ -37,7 +43,7 @@ the race suite, but a failure there lands on the tag, so find it first.
    Then check that no content moved (`git diff --quiet ORIG_HEAD HEAD`), and push.
    [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act.
 
-2. **The local gate**, from a clean tree at the commit to be tagged:
+3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
    gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
@@ -50,14 +56,14 @@ the race suite, but a failure there lands on the tag, so find it first.
    exists: without it those tests skip, silently, and the gate passes on less
    than it looks like.
 
-3. **The checks that are manual-only while the repository is private.** From
+4. **The checks that are manual-only while the repository is private.** From
    the Actions tab, dispatch `CI`, `Lint`, `Vulnerabilities` and `Licenses` on
    the commit. The `-timeout 30m` on the race suite was set from a workstation's
    measurements, not a hosted runner's, so on this first run note how long
    `phy/ofdm` and `internal/link` take under `-race`, and raise the timeout in
    `ci.yml` and `release.yml` if either is anywhere near it.
 
-4. **The slow contracts, by hand.** A few tests in `internal/link` wait out
+5. **The slow contracts, by hand.** A few tests in `internal/link` wait out
    timers built for a real channel, or a physical period, and skip unless
    `LINK_SOAK=1`. They are not part of any gate. They cover a session that
    failed to tear down (on the bench both stations went on beaconing their
@@ -72,7 +78,7 @@ the race suite, but a failure there lands on the tag, so find it first.
    `grep -n 'soakOnly(t' internal/link/*_test.go` lists which tests they are. Any
    line saying `set LINK_SOAK=1 to run` means the variable did not reach a test.
 
-5. **Look for what should not ship.** The archives carry `docs/` and `contrib/`
+6. **Look for what should not ship.** The archives carry `docs/` and `contrib/`
    whole, so anything in either is published. Search the tree for the
    maintainer's private paths and home-network addresses:
 
@@ -140,8 +146,11 @@ The workflow then:
 4. publishes a **draft** pre-release.
 
 Read the draft, edit the notes, and publish it by hand. Nothing is public until
-you do. To run a release again, dispatch `Release` from the Actions tab with the
-**tag** chosen in "Use workflow from"; run from a branch it does nothing. It
+you do. The notes are the version's section of
+[`RELEASE-NOTES.md`](RELEASE-NOTES.md), added to the draft beside the body the
+workflow writes, which is generic across releases. To run a release again,
+dispatch `Release` from the Actions tab with the **tag** chosen in "Use
+workflow from"; run from a branch it does nothing. It
 uses the workflow file as it is at that tag, so a workflow fix needs a new tag.
 
 ## What is in a release
