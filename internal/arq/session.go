@@ -725,8 +725,8 @@ func (s *Session) Connect(dst string, via ...string) error {
 //
 // It exists for a requester that decides to call on one goroutine and makes
 // the call on another, as the host interface does. AbandonCall reaches only a
-// call already requested, so one made between that decision and the request
-// slipped past it and ran for a client that had gone; a context made with the
+// call already requested, so an AbandonCall made between that decision and
+// the request would miss the call it was meant for; a context made with the
 // decision has no such gap.
 func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	// Refused here rather than in connect() below, because this is a mistake
