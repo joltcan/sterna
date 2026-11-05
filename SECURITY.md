@@ -20,10 +20,16 @@ not ordinary bugs:
 - Crashes or resource exhaustion triggered by received frames, since an
   unattended gateway that dies is off the air until someone drives to it.
 
-The host command socket binds to the loopback interface by default. Exposing it
-to a network without authentication lets anyone who can reach it transmit under
-the operator's licence; that is a documented consequence of overriding the
-default, not a vulnerability in itself.
+The host ports bind to the loopback interface by default. That keeps them off
+the network, not away from everything on the machine: any local program can
+reach them, and so can a web page if the browser lets it reach a local address.
+The command port closes a connection that speaks HTTP, and a connection that
+says nothing takes the port from a working client only after a minute; the
+data port carries binary data and cannot be screened that way. See
+[docs/TNC.md](docs/TNC.md). Exposing the ports to a network without
+authentication lets anyone who can reach them transmit under the operator's
+licence; that is a documented consequence of overriding the default, not a
+vulnerability in itself.
 
 ## Known limitations
 
@@ -48,6 +54,14 @@ that it exists is not news.
   the out-of-memory killer — nothing in it is left to unkey the radio, and
   depending on the interface the transmitter can stay keyed. Set the radio's
   own time-out timer; it is the backstop.
+- **A PTT release that fails is not retried on a fresh device on Linux or
+  macOS.** If the interface drops off USB and comes back while keyed, the
+  serial backend there, and Linux's CM108 one, retry on the handle that
+  died, so the release fails and the station refuses to key again until it
+  is restarted (`ptt: the transmitter could not be released`). That is the
+  safe direction, but the operator has to unplug the interface and confirm
+  the radio has stopped transmitting. The Windows serial backend and `-ptt
+  rig` reopen the device and retry.
 
 ## Reporting
 
