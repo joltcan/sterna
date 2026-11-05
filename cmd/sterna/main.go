@@ -103,14 +103,12 @@ func cmdVersion(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	fmt.Printf("sterna %s %s/%s%s\n", version, runtime.GOOS, runtime.GOARCH, buildStamp())
+	fmt.Printf("sterna %s %s/%s%s\n", buildVersion(), runtime.GOOS, runtime.GOARCH, buildStamp())
 	for _, note := range bench.BuildNotes() {
 		fmt.Printf("note: %s\n", note)
 	}
 	return nil
 }
-
-var version = "0.1.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -805,7 +803,7 @@ func cmdRun(args []string) error {
 	// claims to be another mode.
 	tcfg.MyCall = call
 	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
-	tcfg.Version = "sterna FM " + version
+	tcfg.Version = "sterna FM " + buildVersion()
 	tcfg.Monitor = rf.monitor
 	// The NARROW/WIDE token has to describe what is going on the air, so it is
 	// read off the modem rather than off the flag that built it: a waveform
