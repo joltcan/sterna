@@ -116,3 +116,45 @@ func TestStoppingTheServerClosesItsClients(t *testing.T) {
 		return len(listens) == 2 && !listens[1]
 	}, "hostGone to release listening")
 }
+
+// A server that is stopping does not put the operator's callsign back. The
+// link layer stops on the same context and ends a session still up with an
+// identification and a DISC, under whatever callsign it has at that moment;
+// hostGone's restore, run as the client's connection closed, raced it, so
+// the session's last transmission could name a station other than the one
+// the session had run under. The probe settings stay as they are too, since
+// nothing is left to answer under them.
+func TestAStoppingServerLeavesTheClientsCallsignInPlace(t *testing.T) {
+	cmdLn, dataLn := holdPortPair(t)
+	port := cmdLn.Addr().(*net.TCPAddr).Port
+	sess := newFakeSession()
+	srv := New(Config{CommandPort: port, MyCall: "W1AW"}, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.serve(ctx, cmdLn, dataLn) }()
+
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "MYCALL SM0ABC")
+	expect(t, r, "OK")
+	send(t, c, "PROBERESPOND ON")
+	expect(t, r, "OK")
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	waitFor(t, func() bool {
+		listens, _, _ := sess.snapshot()
+		return len(listens) == 2 && !listens[1]
+	}, "hostGone to release listening")
+	if got := sess.callsign(); got != "SM0ABC" {
+		t.Errorf("the stopping server set the callsign to %q under the link layer's shutdown; "+
+			"want the client's SM0ABC left in place", got)
+	}
+	if _, answering, budgets := sess.probeSnapshot(); len(answering) != 1 || len(budgets) != 0 {
+		t.Errorf("the stopping server put probe answering back: %v %v", answering, budgets)
+	}
+}

@@ -402,9 +402,15 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 // one closes itself when the context ends (see serveCommand and serveData).
 // They used to outlive it, readers parked on their sockets, so a Server could
 // not be stopped cleanly by anything that embedded it. Closing the command
-// connection runs hostGone, which at shutdown may queue a DISC: harmless if
-// the link layer has stopped (the request times out unserved) and right if it
-// has not, since the client's going is what ended the session.
+// connection runs hostGone, which at shutdown may queue a Disconnect. A link
+// layer stopping on the same context answers it with its own cancellation,
+// or never takes it up, and ends the session itself with an identification
+// and a DISC (arq's Run); one that is still running disconnects, which is
+// right, since the client's going is what ended the session. What hostGone
+// would put back of the operator's configuration is left alone while
+// stopping (see serveCommand): put back, the station's own callsign could be
+// what that last identification and DISC went out under, on a session the
+// client's callsign had carried.
 func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 	defer cmdLn.Close()
 	defer dataLn.Close()
@@ -659,7 +665,9 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		if ours {
 			// Only clean up if we were still the active client; otherwise a
 			// newer connection has already taken over and owns the state.
-			s.hostGone()
+			// Closed because the server is stopping, nothing is put back:
+			// see serve.
+			s.hostGone(ctx.Err() != nil)
 		}
 	}()
 
@@ -1635,16 +1643,22 @@ const (
 // established, so the far end waits on a station that is no longer listening to
 // anyone and the channel stays occupied. Tearing the link down is the honest
 // response — the conversation genuinely has no other end any more.
-func (s *Server) hostGone() {
+//
+// stopping says the server is shutting down, and then the client's callsign
+// and probe settings are not put back. Nothing is left to use them, and the
+// callsign would change under the link layer's own shutdown, which is sending
+// the session's last identification and DISC at that moment: they went out
+// under whichever callsign won the race.
+func (s *Server) hostGone(stopping bool) {
 	s.log.Info("command client disconnected; releasing what it held")
 
 	// Stop answering calls: the client that asked us to is gone.
 	s.mu.Lock()
 	dataConn := s.dataConn
 	s.dataConn = nil
-	restore := s.callOverridden
+	restore := s.callOverridden && !stopping
 	s.callOverridden = false
-	restoreProbes := s.probeOverridden
+	restoreProbes := s.probeOverridden && !stopping
 	s.probeOverridden = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
