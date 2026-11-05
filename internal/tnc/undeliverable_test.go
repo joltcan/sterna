@@ -3,7 +3,6 @@ package tnc
 import (
 	"bytes"
 	"io"
-	"net"
 	"testing"
 	"time"
 
@@ -53,9 +52,14 @@ func TestAStalledDataClientGetsAnEndNotASplice(t *testing.T) {
 	readLine(t, r)
 	d := dialData(t, port)
 	defer d.Close()
-	if tcp, ok := d.(*net.TCPConn); ok {
-		_ = tcp.SetReadBuffer(4096)
-	}
+	// The socket buffers are left at their defaults. 32 MiB is far more than
+	// both hold on any platform this runs on, so the write still fails
+	// partway, and what they do hold drains at loopback speed once the
+	// connection is closed. A 4 KiB receive buffer, which this used to set,
+	// is smaller than one loopback segment on Linux, and there what the
+	// server had queued drained so slowly that the read below timed out on
+	// every run.
+	//
 	// The data connection must be registered before the events arrive, or
 	// they meet no client at all, which is the other test.
 	waitFor(t, func() bool {

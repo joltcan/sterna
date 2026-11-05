@@ -72,25 +72,64 @@ func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 	port, srv := startWithServer(t, newFakeSession())
 	c, r := dialCmd(t, port)
 	defer c.Close()
-	if tcp, ok := c.(*net.TCPConn); ok {
-		_ = tcp.SetReadBuffer(4096)
-	}
 	send(t, c, "VERSION")
 	readLine(t, r)
 
-	// Far more notification octets than the two socket buffers hold, with
-	// nothing reading them: a million edges is about 8 MB. Bounded in time
-	// as well, because the server's own write gives up after 5 s of a client
-	// not reading, and this test is about the client that reads again.
-	stop := time.Now().Add(2 * time.Second)
-	n := 0
-	for ; n < 1_000_000 && time.Now().Before(stop); n++ {
-		t0 := time.Now()
-		srv.SetBusy(n%2 == 0)
-		if d := time.Since(t0); d > 500*time.Millisecond {
-			t.Fatalf("busy edge %d waited %s for a client that was not reading", n, d)
-		}
+	// Both ends of the socket are bounded, so it fills soon: the server's
+	// send buffer, and the client's receive buffer, which Darwin otherwise
+	// grows towards 4 MiB as data arrives whether or not anything reads it.
+	// Not below a loopback segment, though. At 4 KiB, which this used to
+	// set, the edges queued on Linux trickled in with gaps longer than the
+	// quiet that ends the read below, and under the race detector the client
+	// never heard PTT OFF.
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.SetReadBuffer(256 << 10)
 	}
+	srv.mu.Lock()
+	sc := srv.cmdConn
+	srv.mu.Unlock()
+	if tcp, ok := sc.(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(16 << 10)
+	}
+
+	// Edges until the writer is parked on a full socket, which is the hung
+	// client this is about. Only that makes it a test: with room in the
+	// socket the writer keeps up and nothing here could ever wait. A count
+	// of edges says nothing about it, because the queue drops what the
+	// writer cannot take: a million edges once ended in a tenth of a second
+	// with room to spare, and a loop that never paused starved the writer
+	// of the lock it shares with SetBusy for 20 s. So the queue is kept
+	// full and the writer given the time to empty it, and a queue that has
+	// stayed full for 50 ms has a writer that cannot. Stopped then, because
+	// the server's own write gives up after 5 s of a client not reading, and
+	// this test is about the client that reads again.
+	giveUp := time.Now().Add(20 * time.Second)
+	n := 0
+	var fullSince time.Time
+	for {
+		if time.Now().After(giveUp) {
+			t.Fatalf("after %d busy edges the server's writer was still keeping up: "+
+				"the socket never filled, so nothing was tested", n)
+		}
+		if len(srv.edges) < cap(srv.edges) {
+			fullSince = time.Time{}
+			t0 := time.Now()
+			srv.SetBusy(n%2 == 0)
+			if d := time.Since(t0); d > 500*time.Millisecond {
+				t.Fatalf("busy edge %d waited %s for a client that was not reading", n, d)
+			}
+			n++
+			continue
+		}
+		if fullSince.IsZero() {
+			fullSince = time.Now()
+		} else if time.Since(fullSince) >= 50*time.Millisecond {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Dropped, all three, since the queue is full: what the client is told
+	// about them comes from the state, once it reads again.
 	srv.SetPTT(true)
 	srv.SetPTT(false)
 	// The last word on each: busy, and the transmitter released.
@@ -131,16 +170,14 @@ func TestPTTOffIsNotHeldBehindADataWrite(t *testing.T) {
 	readLine(t, r)
 	d := dialData(t, port)
 	defer d.Close()
-	if tcp, ok := d.(*net.TCPConn); ok {
-		_ = tcp.SetReadBuffer(4096)
-	}
 	waitFor(t, func() bool {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		return srv.dataConn != nil
 	}, "the data connection to be registered")
 
-	// Far more than the two socket buffers hold, so the write parks.
+	// Far more than the two socket buffers hold at their defaults, so the
+	// write parks without shrinking either.
 	sess.emit(arq.Event{Kind: arq.EventData, Data: bytes.Repeat([]byte{'a'}, 32<<20)})
 	time.Sleep(300 * time.Millisecond)
 
