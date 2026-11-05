@@ -48,7 +48,7 @@ upstream is not yet known: see
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
-| `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`; any other request already in progress (a data block, a probe) finishes first, since the link layer serves host requests one at a time. |
+| `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start: behind this station's own general call it is dropped without transmitting at all; behind anything else the link layer is doing (an identification, a frame being answered) it is cancelled as it starts, which on a clear channel can let its first transmission out. A probe still waiting behind a general call is dropped and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a probe) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `SN` | Query: replies `SN <value>` — the last measured signal-to-noise ratio, in dB over the **whole sample band** (the figure other soundcard modems report), not the in-band figure, which would read about 10 dB higher. Answers `WRONG` before the first measurement and whenever the newest measurement is older than 60 seconds: the alternative is reporting a five-minute-old number as current, which is worse than none. |
 | `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
@@ -234,7 +234,9 @@ PROBE DONE N0PEER
   and from every reason a station has for not answering: over budget, inside
   your cooldown, in a session with somebody else, or unable to fit an answer
   into its own waveform. All of them are silent by design, because a refusal
-  would itself be a transmission.
+  would itself be a transmission. It also ends a probe that `ABORT` dropped
+  while it was still waiting behind a general call, which never sent a frame
+  and so never sent `PROBE PENDING` either.
 
 Per-carrier rows are deliberately not sent here. `PATH` is the query that
 carries them, for the receive direction, and adding a second multi-line
@@ -464,7 +466,8 @@ nobody answers.
   carried as session payload while a session is up. Loopback, or an ssh tunnel
   to it, is the whole of the protection.
 - **When the client disappears, everything it held is released**: the radio link
-  is torn down, listening is switched off, the data socket is closed, a
+  is torn down, a call it asked for is abandoned as `ABORT` abandons one, and so
+  is a probe still waiting to start, listening is switched off, the data socket is closed, a
   callsign set with `MYCALL` reverts to the one the station was started with,
   and probe answering and its budget, if the client changed them, revert to
   `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
