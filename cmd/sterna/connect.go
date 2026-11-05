@@ -168,7 +168,10 @@ func cmdConnect(args []string) error {
 		case <-giveUp:
 			return fmt.Errorf("no session after %s; giving up", *wait)
 		}
-		fmt.Printf("Connected: %s\n", who)
+		// who is the far station's callsign as it came off the air, and
+		// this line starts every session, so it is filtered as the chat
+		// lines are rather than trusting what the callsign check admits.
+		fmt.Printf("Connected: %s\n", terminalSafe(who))
 
 		if *send != "" {
 			return sess.sendFile(data, *send)

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joltcan/sterna/phy"
 	"github.com/joltcan/sterna/phy/fsk"
@@ -166,6 +169,73 @@ func TestBinaryDispatch(t *testing.T) {
 		out, _ := exec.Command(bin, "bench", "-h").CombinedOutput()
 		if want := "(default: " + defaultOFDMProfile.Name() + ","; !strings.Contains(string(out), want) {
 			t.Errorf("bench -h does not say %q:\n%s", want, out)
+		}
+	})
+
+	// The CONNECTED line carries the far station's callsign as it came off
+	// the air, and connect prints it at the start of every session. The
+	// callsign check admits a C1 control written as UTF-8 (U+009B is CSI to
+	// xterm), so the line is filtered as the chat lines are. Run as a
+	// process because the line goes to the process's own stdout.
+	t.Run("connect keeps the far call's controls off the terminal", func(t *testing.T) {
+		cmdLn, dataLn, port := stubTNC(t)
+		defer cmdLn.Close()
+		defer dataLn.Close()
+		go func() {
+			cmd, err := cmdLn.Accept()
+			if err != nil {
+				return
+			}
+			defer cmd.Close()
+			data, err := dataLn.Accept()
+			if err != nil {
+				return
+			}
+			defer data.Close()
+			rd := bufio.NewReader(cmd)
+			for listens := 0; ; {
+				line, err := rd.ReadString('\r')
+				if err != nil {
+					return
+				}
+				fmt.Fprint(cmd, "OK\r")
+				if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "LISTEN") {
+					continue
+				}
+				// The second LISTEN is the client re-arming after the
+				// session; hanging up then ends it.
+				if listens++; listens > 1 {
+					return
+				}
+				// Back to back on purpose: a session that ends as it
+				// opens must still be reported, which it was not in 12
+				// runs of 40 before the client checked for it.
+				fmt.Fprint(cmd, "CONNECTED N0CALL N0XYZ\x1b]0;owned\x07\u009b2J\r")
+				fmt.Fprint(cmd, "DISCONNECTED\r")
+			}
+		}()
+		c := exec.Command(bin, "connect", "-port", fmt.Sprint(port), "-mycall", "N0CALL",
+			"-recv", filepath.Join(t.TempDir(), "got.bin"))
+		var stdout strings.Builder
+		c.Stdout = &stdout
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- c.Wait() }()
+		select {
+		case <-done: // ends with the lost-modem error once the stub hangs up
+		case <-time.After(20 * time.Second):
+			_ = c.Process.Kill()
+			<-done
+			t.Fatal("connect still running 20 s after the stub hung up")
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "Connected: N0CALL N0XYZ.]0;owned..2J") {
+			t.Errorf("the Connected line is not the call with its controls dotted out:\n%q", out)
+		}
+		if strings.ContainsAny(out, "\x1b\x07\u009b") {
+			t.Errorf("a control from the far station reached the terminal:\n%q", out)
 		}
 	})
 
