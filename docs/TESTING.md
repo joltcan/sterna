@@ -129,8 +129,9 @@ proves that the cgo-less macOS fallback still compiles, and keeps nothing,
 because the macOS release binaries are native CoreAudio (cgo) builds that the
 release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a `Signed-off-by`, which is the DCO check the pre-push hook makes
-locally; it runs when dispatched or on a pull request, never on a push. The
-release workflow gates a tag on the same race run; see
+locally; it runs when CI is dispatched and, once the triggers are restored,
+on every pull request, but never on a push. The release workflow gates a tag
+on the same race run; see
 [RELEASING.md](RELEASING.md) for the procedure, and for the block that restores
 the push and pull_request triggers when the repository goes public.
 
