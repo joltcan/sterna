@@ -25,6 +25,8 @@ Documents that ship with the code and describe what it does:
   commands to retake it.
 - [RELEASING.md](RELEASING.md) — how a release is made and checked, what is in
   one, and what has to be done once before the repository goes public.
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) — what each release is, what was
+  measured on it, what changed, and its known issues, newest first.
 
 ## What deliberately does not live here
 
