@@ -5,7 +5,6 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,10 +22,10 @@ func TestMonitorStationClaimsNothingItCannotDo(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	port := freePortPair(t)
-	cmd := exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
-		"-answer-probes", "-port", strconv.Itoa(port))
-	p := startStopping(t, cmd, "modem running")
+	p := startOnFreePorts(t, "modem running", func(port string) *exec.Cmd {
+		return exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
+			"-answer-probes", "-port", port)
+	})
 	p.signal(t, syscall.SIGINT)
 	if err := p.wait(t); err != nil {
 		t.Fatalf("run exited with %v:\n%s", err, p.output())

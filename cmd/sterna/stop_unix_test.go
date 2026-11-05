@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -44,10 +45,9 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 	})
 
 	t.Run("a hangup stops run in order", func(t *testing.T) {
-		port := freePortPair(t)
-		cmd := exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
-			"-port", strconv.Itoa(port))
-		p := startStopping(t, cmd, "modem running")
+		p := startOnFreePorts(t, "modem running", func(port string) *exec.Cmd {
+			return exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor", "-port", port)
+		})
 		p.signal(t, syscall.SIGHUP)
 		if err := p.wait(t); err != nil {
 			t.Fatalf("run exited with %v on SIGHUP; a lost ssh session must end in the orderly shutdown:\n%s",
@@ -88,10 +88,9 @@ func TestStoppingAlwaysRunsTheShutdown(t *testing.T) {
 	})
 
 	t.Run("a lost stderr stops run in order", func(t *testing.T) {
-		port := freePortPair(t)
-		cmd := exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor",
-			"-port", strconv.Itoa(port))
-		p := startStopping(t, cmd, "modem running")
+		p := startOnFreePorts(t, "modem running", func(port string) *exec.Cmd {
+			return exec.Command(bin, "run", "-mycall", "N0CALL", "-audio", "null", "-monitor", "-port", port)
+		})
 		p.closeOutput()
 		if err := p.wait(t); err != nil {
 			t.Fatalf("run exited with %v after its stderr reader went away", err)
@@ -225,6 +224,38 @@ type stopping struct {
 // once a line containing ready has appeared.
 func startStopping(t *testing.T, cmd *exec.Cmd, ready string) *stopping {
 	t.Helper()
+	p, err := tryStart(t, cmd, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// startOnFreePorts starts the run that build makes for a free pair of
+// loopback ports, as startStopping does, and starts it again on another pair
+// if it lost one of them before it could bind it. freePortPair can only find
+// ports that are free when it looks, and has to let them go so the child can
+// bind them; anything else on the machine may take one in between. Measured:
+// one full -race run of the suite on a busy workstation lost a data port that
+// way, and the test failed on a port, not on what it tests.
+func startOnFreePorts(t *testing.T, ready string, build func(port string) *exec.Cmd) *stopping {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		p, err := tryStart(t, build(strconv.Itoa(freePortPair(t))), ready)
+		if err == nil {
+			return p
+		}
+		if attempt == 5 || !strings.Contains(err.Error(), "already in use") {
+			t.Fatal(err)
+		}
+		t.Logf("attempt %d lost a port before binding it; trying another pair", attempt)
+	}
+}
+
+// tryStart is startStopping, reporting a process that exited before ready, or
+// never said it, as an error rather than failing the test.
+func tryStart(t *testing.T, cmd *exec.Cmd, ready string) (*stopping, error) {
+	t.Helper()
 	// A real pipe rather than an io.Writer: exec would otherwise copy through
 	// a pipe of its own, which keeps reading after this side stops, and the
 	// process would never see a reader go away.
@@ -252,14 +283,14 @@ func startStopping(t *testing.T, cmd *exec.Cmd, ready string) *stopping {
 		select {
 		case l, ok := <-p.lines:
 			if !ok {
-				t.Fatalf("exited before %q:\n%s", ready, p.all.String())
+				return nil, fmt.Errorf("exited before %q:\n%s", ready, p.all.String())
 			}
 			p.all.WriteString(l + "\n")
 			if strings.Contains(l, ready) {
-				return p
+				return p, nil
 			}
 		case <-deadline:
-			t.Fatalf("no %q within 20 s:\n%s", ready, p.all.String())
+			return nil, fmt.Errorf("no %q within 20 s:\n%s", ready, p.all.String())
 		}
 	}
 }

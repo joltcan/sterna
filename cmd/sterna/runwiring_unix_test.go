@@ -33,8 +33,15 @@ func TestRunWiringEndsCleanlyAtTheEndOfItsAudio(t *testing.T) {
 	if err := audio.WriteWAV(in, hiss); err != nil {
 		t.Fatal(err)
 	}
-	err := cmdRun([]string{"-mycall", "N0CALL", "-audio", "wav", "-in", in, "-monitor",
-		"-port", strconv.Itoa(freePortPair(t))})
+	// Retried on a lost port, for the reason startOnFreePorts gives.
+	var err error
+	for attempt := 1; attempt <= 5; attempt++ {
+		err = cmdRun([]string{"-mycall", "N0CALL", "-audio", "wav", "-in", in, "-monitor",
+			"-port", strconv.Itoa(freePortPair(t))})
+		if err == nil || !strings.Contains(err.Error(), "already in use") {
+			break
+		}
+	}
 	// The session ends because its receiver did: the file ran out.
 	if err == nil || !strings.Contains(err.Error(), "receiver stopped") {
 		t.Fatalf("run over a one-second file ended with %v, want the receiver stopping", err)
