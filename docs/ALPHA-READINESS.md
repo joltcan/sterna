@@ -1,366 +1,459 @@
 # Alpha readiness — inventory and vetting
 
-*Taken 2026-09-04. A snapshot, not a plan: what exists, what is measured, and
-what stands between here and a first alpha release. Numbers are from the tree
-at the time of writing and will drift; the method for retaking them is stated
-so they can be.*
+*Taken 2026-11-05, on the release candidate for the first alpha
+(`v0.1.0-alpha.1`). A snapshot, not a plan: what exists, what is measured, and
+what stands between here and a public release. The figures will drift, so each
+comes with the conditions it was taken under and, where the repository can
+retake it, the command that does. It replaces the snapshot of 2026-09-04,
+which is in this file's history.*
 
 ## The short version
 
-The engineering is in better shape than the release plumbing is used. There
-are **no external dependencies**, **no `TODO`, `FIXME`, `XXX` or `HACK`
-markers anywhere in non-test code**, an Apache-2.0 licence, five CI workflows,
-a pre-push hook, and cross-platform builds already produced. Test code very
-nearly equals product code: **21,106 lines of tests against 22,771 of
-product**.
+There are **no external dependencies** and **no `TODO`, `FIXME`, `XXX` or
+`HACK` markers in non-test code**. Test code outweighs product code: **41,271
+lines of tests against 32,374 of product**. The suite passes on darwin/arm64
+with and without the race detector, and on linux/arm64 in a Go 1.23
+container. Windows has been vetted and built, but its tests have never run.
 
-What is missing is not code quality. It is a published protocol document, and a
-re-measurement of the on-air behaviour: every such figure recorded here was
-taken over an interface that was failing, and the size of the real residual
-loss is currently unknown.
+On the air, between two stations, one with an AIOC and one with a Digirig
+Mobile, **21 of 26 ARQ transfers of a 2000-byte file passed** on 2026-11-05,
+including all ten with the adaptive mode ladder on. All five failures were a mode
+pinned above what one direction carried that day. Each ended cleanly, and
+nothing was delivered wrong.
+
+This is an alpha, measured on one pair of stations. Only Pat has been driven
+end to end over the air; Winlink Express, BPQ32 and VarAC speak the same
+dialect and are untested. What stands between here and a public release is
+the maintainer's to do, and is listed at the end.
 
 ## What is here
 
 ### Dependencies
 
-`go.mod` has **no `require` block at all**. The constraint in CLAUDE.md — that
-`go build` must keep working on a fresh Raspberry Pi with no libraries
-installed — holds absolutely, and the ALSA, CoreAudio and winmm backends are
-written against the kernel and OS interfaces directly rather than through
-bindings.
+`go.mod` names the module and `go 1.23`, and has **no `require` block at
+all**, so the project builds with plain `go build` on a fresh Raspberry Pi,
+and must go on doing so with no additional system libraries
+([CONTRIBUTING.md](../CONTRIBUTING.md)). The ALSA backend calls the kernel's
+ioctls directly and the winmm backend Windows' own DLLs. The CoreAudio backend
+is cgo against Apple's frameworks, so a macOS build without cgo falls back to
+`sox`, and the release builds its macOS binaries on a macOS runner.
 
-### Size and test balance
+### Size and coverage
 
-| package | product | test | coverage |
+| package | product lines | test lines | coverage |
 |---|---|---|---|
-| `phy` | 144 | 56 | **100.0 %** |
-| `phy/ofdm` | 3,772 | 3,754 | 94.5 % |
-| `phy/fsk` | 296 | 519 | 88.4 % |
-| `wire` | 860 | 653 | 80.5 % |
-| `channel` | 1,009 | 1,258 | 83.9 % |
-| `internal/arq` | 3,497 | 4,165 | 84.4 % |
-| `internal/radio` | 1,319 | 1,210 | 80.7 % |
-| `internal/link` | 1,093 | 3,537 | **92.1 %** |
-| `internal/tnc` | 1,194 | 1,787 | 81.2 % |
+| `phy` | 179 | 56 | 100.0 % |
+| `phy/ofdm` | 5,247 | 8,044 | 96.8 % |
+| `phy/fsk` | 296 | 274 | 88.4 % |
+| `wire` | 934 | 831 | 82.9 % |
+| `channel` | 1,295 | 1,469 | 84.7 % |
+| `internal/arq` | 5,436 | 9,717 | 91.3 % |
+| `internal/radio` | 2,918 | 4,093 | 89.7 % |
+| `internal/link` | 1,151 | 4,813 | 92.4 % |
+| `internal/tnc` | 2,313 | 4,157 | 93.2 % |
 | `internal/path` | 1,065 | 756 | 81.6 % |
-| `internal/probe` | 1,254 | 1,025 | 90.9 % |
-| `internal/ptt` | 774 | 305 | 62.7 % |
-| `internal/rig` | 303 | 256 | 74.2 % |
-| `internal/bench` | 447 | 76 | 59.0 % |
-| `internal/audio` | 2,780 | 402 | **17.0 %** |
-| `cmd/sterna` | 2,964 | 1,347 | 25.4 % |
+| `internal/probe` | 1,255 | 1,025 | 90.9 % |
+| `internal/hum` | 632 | 520 | 97.6 % |
+| `internal/ptt` | 861 | 497 | 71.5 % |
+| `internal/rig` | 292 | 247 | 74.4 % |
+| `internal/bench` | 464 | 94 | 59.0 % |
+| `internal/audio` | 3,176 | 878 | 36.6 % |
+| `internal/gatediag` | 20 | 0 | 0.0 % |
+| `cmd/sterna` | 4,297 | 3,529 | 50.3 % |
+| `vectors` | 543 | 271 | 0.0 % |
+| all 277 `.go` files | 32,374 | 41,271 | |
 
-Retake with `go test -cover ./...`.
+A line count is every line of a directory's `.go` files, the `_test.go` files
+counted apart:
 
-The two low figures are both explainable and only one is worth acting on.
-`internal/audio` is overwhelmingly platform-specific backend code — ALSA
-ioctls, CoreAudio, winmm — that cannot execute without the hardware it drives;
-what *is* testable there (the WAV backend, device-name matching, the recorder)
-is tested. `cmd/sterna` is CLI wiring, and its acceptance-shaped tests cover
-the parts that decide behaviour.
+```bash
+for d in channel cmd/sterna internal/* phy phy/* vectors wire; do [ -d "$d" ] && printf '%s %s %s\n' "$d" "$(ls $d/*.go | grep -v '_test\.go$' | xargs cat | wc -l)" "$(ls $d/*_test.go 2>/dev/null | xargs cat 2>/dev/null | wc -l)"; done
+git ls-files '*.go' | grep -v '_test\.go$' | xargs cat | wc -l ; git ls-files '*_test.go' | xargs cat | wc -l
+```
+
+Coverage is `go test -cover` on darwin/arm64 with Go 1.26.1, with the on-air
+recordings in `debug/` present.
+
+The low figures are explained by what the code is:
+
+- **`internal/audio`** is mostly backend code — ALSA ioctls, CoreAudio, winmm —
+  that cannot run without the hardware it drives. What can run without it is
+  tested: the WAV backend, device-name matching, the recorder.
+- **`cmd/sterna`** is the command line wired to the packages above.
+- **`internal/gatediag`** is one variable, which `phy/ofdm` sets.
+- **`vectors`** reads 0.0 % because its tests run the generator as a separate
+  process (`go run .`) and check `SPEC.md`'s worked examples against `wire`,
+  so none of the package's own code runs inside the test binary.
+
+In the 2026-09-04 snapshot `internal/audio` read 17.0 % and `cmd/sterna`
+25.4 %.
+
+### Markers
+
+```bash
+grep -rn 'TODO\|FIXME\|XXX\|HACK' --include=*.go . | grep -v _test | wc -l
+```
+
+prints 0. The one marker in test code is the skip on `TestDStepCalibration`
+in `internal/path`, which waits on a maintainer decision about the
+provisional `D_step` of 6 dB.
 
 ### Release plumbing
 
-- **Licence:** Apache 2.0.
-- **CI:** `ci.yml`, `lint.yml`, `vuln.yml`, `licenses.yml`, `release.yml`.
-- **Lint:** `.golangci.yml` in v2 format, CI pinned to `v2.1` deliberately so
-  a linter release cannot turn a green branch red without a commit.
-- **Hook:** `.githooks/pre-push` re-runs the checks and refuses unsigned
-  commits.
-- **Builds:** `dist/` already carries darwin amd64/arm64, linux
-  amd64/arm64/armv7 and windows amd64, with `SHA256SUMS`.
+- **Licence:** Apache-2.0 for the code, CC BY 4.0 for `SPEC.md`.
+- **Workflows:** five. `ci.yml`, `lint.yml`, `vuln.yml` and `licenses.yml`
+  run only when dispatched by hand while the repository is private (their
+  only trigger is `workflow_dispatch`); restoring the push and pull-request
+  triggers is on the going-public list in [RELEASING.md](RELEASING.md).
+  `release.yml` runs when a `v` tag is pushed, and has never run.
+- **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
+  and Windows against Go 1.23, the floor in `go.mod`, and the current Go. The
+  run ends its log with the tests it skipped and why. It cross-builds five
+  targets and keeps four of them as artifacts, and a `dco` job checks that
+  every commit carries a person's `Signed-off-by`.
+- **Release:** a verify job runs `go vet` and the race suite on Linux with the
+  newest Go, then six targets are built: four on Linux with `CGO_ENABLED=0`,
+  and the two macOS ones on a macOS runner with cgo, in a job that fails if a
+  macOS binary does not link CoreAudio. The archives are assembled
+  deterministically, and `SHA256SUMS` lists the archives and the bare
+  binaries. It is not signed. The release is published as a draft
+  pre-release.
+- **Lint:** `.golangci.yml` in v2 format, with the linter pinned to `v2.1` so
+  that a linter release cannot turn a green branch red without a commit.
+- **Hook:** `.githooks/pre-push` runs gofmt, `go vet` and `go test`, and
+  refuses a commit with no person's `Signed-off-by`; a bot's does not count.
 
-## What stands between here and an alpha
+### The release-readiness audit
 
-### 1. ~~The module path cannot be imported~~ — done
+An audit of the tree for release readiness, run with AI assistance on
+2026-11-04, recorded **168 findings**: 10 blocker, 44 major, 85 minor and 29
+nit, by the severity its verifier gave each. The verifier confirmed 116 and
+partly confirmed 52, and refuted none. Two rounds of fixes followed. The final
+review of the second round found no blocker or major issue left open; what it
+left that is still open is under [Known, and left open](#known-and-left-open),
+and the decisions it left to the maintainer are at the end.
 
-`go.mod` read `module sterna`, so nothing outside this checkout could import
-the packages that exist specifically to be imported. It is now
-`github.com/joltcan/sterna`, matching the repository, and `wire` and `phy` can
-be referenced by the independent implementations they are a commitment to.
+The ten blockers, and where each stands:
 
-The rename touched 74 files and no behaviour; `make check` and `go test -race`
-are green across it.
+| finding | now |
+|---|---|
+| README and CONTRIBUTING described the FSK bring-up waveform; the default is OFDM | both describe OFDM |
+| The macOS release binaries had no CoreAudio and fell back to `sox` (two findings) | built on a macOS runner with cgo; the job fails if CoreAudio is not linked |
+| `sterna tx` transmitted with no identification, and the harnesses keyed radios with it (three findings) | `tx` requires `-mycall` and identifies in its first and last keyups and at least every nine minutes; every harness gives it a callsign |
+| `ptt-test` had no signal handling, so Ctrl-C while keyed never unkeyed | it catches signals before it opens PTT, and every wait ends in an unkey; `-hold` is bounded at 60 s |
+| The periodic identification could not fire during one long host write | once the interval has lapsed, a data group or a reply to one goes out with the identification ahead of it |
+| `AI_POLICY.md` promised similarity-scan results that did not exist (two findings) | it now says the scan is required before a public release and has not been run; running it is still open |
 
-### 2. `SPEC.md` is in the tree — done
+Unused code was removed in the same rounds, public API included:
+`ofdm.PAPR`, `ofdm.Rx.ClockPPMCoarse` and `wire.ErrCriticalExtension` are
+gone.
 
-The on-air protocol now has a specification, [`SPEC.md`](SPEC.md), promoted
-into the repository from its long-lived out-of-tree draft. It is still a draft:
-until it is published for review the reference implementation is normative and
-SPEC.md describes it (its §1), and publishing it makes the specification the
-normative artifact. It is ~3,500 lines
-covering the frame layer, the OFDM waveform, numerology, profiles, the ARQ
-layer, worked examples, byte-exact test vectors and a conformance checklist —
-so an independent implementation can be written from it, which is the whole
-point of `wire` and `phy` being public-API commitments.
+## What is measured
 
-It was reconciled with the code section by section before promotion (a 7-agent
-audit, every normative claim checked against the implementation): the routed
-`ExtPath` origin field, the relay's repeat-every-frame rule, the bounded
-reassembly buffer, the refined rate controller, the calling-rung refusal rule
-and the crossed-call tiebreak are all described as the code actually behaves.
-The §40 vectors are generated by [`vectors/main.go`](../vectors) and are
-byte-identical to what the implementation emits; `go run ./vectors` regenerates
-them.
+### The test suite
 
-What remains is finishing rather than founding: publishing it for review, and
-the ordinary work of keeping the prose in step as the code moves. (Updated
-2026-11-05: the open question named here when this was taken, refusing an
-empty-source CONNECT, is closed as App B Q25, and no question in Appendix B's
-link-layer group remains open. The probe exchange's layout is open as Q26,
-outside the interoperability contract. The 20.10 and 10.15 vectors are now
-held to the code by `phy/ofdm/specvectors_test.go` and `vectors/main_test.go`.)
+Counts include subtests. Every run below had no failures.
 
-[`TESTING.md`](TESTING.md) is written: the five layers of test, which one a
-given failure belongs to, the rule that governs all of them, and what none of
-them covers.
+| run | Go | tests | pass | fail | skip |
+|---|---|---|---|---|---|
+| darwin/arm64, `-race`, recordings present | 1.26.1 | 1021 | 1001 | 0 | 20 |
+| darwin/arm64, `-cover`, recordings present | 1.26.1 | 1021 | 1006 | 0 | 15 |
+| darwin/arm64, no recordings, as a fresh clone has | 1.26.1 | 1021 | 988 | 0 | 33 |
+| linux/arm64 in a Go 1.23 container, recordings present | 1.23 | 1031 | 1016 | 0 | 15 |
+| linux/arm64 in a Go 1.23 container, `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 1.23 | 805 | 804 | 0 | 1 |
 
-### 3. On-air figures on the repaired rig — the residual loss was the hardware and the channel, not the modem
+- `go vet` for `GOOS=linux` and `GOOS=windows` is clean, and `gofmt -l .`
+  prints nothing.
+- The 18 tests that skip only without `debug/` all replay recordings made on
+  the air. [TESTING.md](TESTING.md#what-a-fresh-clone-and-ci-do-not-run)
+  lists every skip and why.
+- Under `-race`, `phy/ofdm` took 521.5 s and `internal/link` 444.1 s on
+  darwin/arm64, against `go test`'s default timeout of ten minutes; CI and
+  the release gate pass `-timeout 30m`.
+- The three `LINK_SOAK` contracts in `internal/link` passed together in
+  210.8 s, without `-race`, on an Apple M4 Pro with Go 1.26.1.
+- **Windows tests have never run.** There is no Windows machine on the bench;
+  Windows has had `go vet` and a build, nothing more.
 
-**Read this before citing any on-air number in this document.**
+Retake with the local gate in [RELEASING.md](RELEASING.md), from a checkout
+that has `debug/`, and once more from one that does not:
 
-Every on-air measurement taken up to 2026-09-05 was made between two stations
-whose link was badly asymmetric: one interface had failed on its receive side
-(a staircase capture, median sample-to-sample change of zero, 89 % of energy
-below 100 Hz). Those figures were retained only for the shape of the question.
-The interface was replaced, the other station's receive level — clipping
-analog, ahead of the converter — was brought down at the radio, and the link
-was re-measured on 2026-09-08.
-
-```
-simulator, QAM16-3/4:   0.00 at 6 dB SNR,  1.00 at 9 dB
-on air,    QAM16-3/4 (repaired rig, 30 frames x 3 rounds):
-  birch -> alder   90/90  (100 %)   peak -25.9 dBFS   SNR ~25.5 dB   steady across rounds
-  alder -> birch   66/90   (73 %)   per round 14, 23, 29  -- spread = channel activity
-ARQ, 4000 bytes, QAM16-3/4:
-  alder -> birch   4000/4000 in 29 s, 0 retries, 0 undecodable at both ends
-  birch -> alder   3480/4000, 6 undecodable at the receiver during a transient
-```
-
-**What that establishes.** On a quiet channel the link is clean in both
-directions: one-way delivery is 100 % at −26 dBFS and 25 dB SNR, and a
-4000-byte ARQ transfer completes with zero retries. The old "~25 % residual
-loss" was never a modem property — it was the failed interface, and, once that
-was replaced, ordinary time-varying activity on the channel. The 73 % figure
-above is that activity, not an asymmetry: its within-direction spread is as
-wide as the gap between directions, which is the harness's own stated test for
-"you measured the noise". The same transient cost one 4000-byte transfer in
-the other direction minutes earlier; the next transfer completed cleanly.
-
-**What is still open.** The earlier speculation that some fixed loss remained
-after the hardware was fixed is withdrawn. What a marginal channel costs is now
-a rate-control question — how quickly each end steps down and back up as
-conditions move — not a search for a hidden waveform defect. A relayed
-(digipeated) session cannot be measured on this two-station rig; it needs a
-third radio and is covered by in-process reachability tests until then.
-
-What is NOT in doubt, because it was all measured offline in the simulator:
-the mode-independence of a timing step, the group-delay reproduction, the
-carrier-count sensitivity ordering, and the profile header-width floor. Those
-stand.
-
-**The eval ratchet is green and still says nothing about whatever limits a real
-link.** That remains worth stating before a release whose headline is a working
-modem — it is simply no longer clear that the limit is in the modem.
-
-#### The model gap is closed; the receiver survives what closed it
-
-`channel` could not express **group delay without attenuation**. Every filter
-in it is minimum-phase, and in a minimum-phase filter delay and roll-off are
-two views of one thing — so the simulator delivered quiet-and-broken carriers
-while the radios deliver loud-and-broken ones. The modem's own diagnosis
-separates those cases and prescribes different remedies, so a receiver screened
-against the model was never tested on the channel it meets.
-
-`channel.DispersionSamples` (an all-pass cascade) fixes that. At 30 samples
-aimed at 1031 Hz the bottom two carriers come out at **−9.1 and −7.3 dB MER
-with their level flat**, against the radios' −9.1 and −6.4 at +2.5 dB. The
-fault is reproduced.
-
-**And the receiver loses nothing to it** — 10/10 in every mode at every
-severity up to three cyclic prefixes, combined with clock offset, an EVM floor,
-a carrier offset and a realistic noise floor. Three independent attempts to
-find a demodulator fix (per-carrier LLR weighting, a robust CFO unwrap, and an
-exhaustive 25-position header-window oracle) each recovered **zero** frames.
-Everything downstream of acquisition is now excluded by measurement rather than
-by argument. See `docs/DEAD-ENDS.md`.
-
-**A correction to what stood here.** The earlier claim that "zero undecodable
-excludes the payload, so the loss is acquisition" over-reached. `Undecoded()`
-is `hdr − frames` and `hdr` rises only *after* a header decodes, so a header CRC
-failure moved no counter at all — zero undecodable is precisely what a header
-failure produces. `Rx.HeaderFails` now counts it and it appears on the path
-line as `header_fails`.
-
-#### One impairment found, and it is not enough either
-
-`channel` had no way to express a **seamless sample excision** — the capture
-chain losing a run of samples outright, with no gap, no click and no level
-change, so that everything after it is early by that much. Every timing knob
-in the package is smooth by construction (a constant ratio, a ramp, a filtered
-wander), so no combination of them could produce a step.
-
-It is measured, not hypothesised. A 238 s bench capture carries 24 data-frame
-transmissions of which **5 contain an excision of 240 to 340 samples**. And its
-signature is exactly the missing one — spliced into a burst at 25 dB SNR, it
-destroys the frame from almost any position, and it costs **every mode the
-same**: BPSK-1/2 and QAM16-3/4 both survive 1 position in 6. No
-signal-to-noise phenomenon does that, which is why stepping down the rate
-ladder never helped.
-
-`channel.ExcisionsPerMinute` and `ExcisionSamples` now model it, and
-`phy/ofdm/excision_test.go` pins the signature.
-
-**It does not yet account for the magnitude, and saying so matters.** At the
-rate that one capture measured — about 5 per minute of audio — the predicted
-loss is:
-
-| | burst | predicted loss |
-|---|---|---|
-| QAM16-3/4, 60-byte payload (what the asymmetry runs used) | 0.20 s | **1.7 %** |
-| QAM16-3/4, full payload | 1.07 s | 8.6 % |
-| BPSK-1/2, 60-byte payload | 0.68 s | 5.5 % |
-
-Against roughly 25 % observed. So excisions are either far more frequent on
-the current rig than on the machine that capture came from, or they are one
-contributor among several.
-
-Two distinct things can remove samples, and they must not be conflated:
-
-- **Reported overruns.** The ALSA backend already logs these
-  (`capture overrun … overruns_this_run=N`, an `EPIPE` from the kernel).
-- **Unreported excisions.** What the capture actually showed. No log line, no
-  gap, no level change — which is precisely why they went unmodelled.
-
-**The reported half has now been measured on the current rig and it is not the
-answer.** Seven minutes of continuous reception on the live station
-(2026-09-03, 21:58:31–22:05:32) delivered 61 frames against **4 logged
-overruns** — 0.57 per minute, an order of magnitude *below* the ~5 per minute
-read off the older capture. Even assuming every one destroyed a frame, that
-caps their contribution at 4 in 65, about 6 %, and the model's expectation for
-bursts of that length is nearer 1 %.
-
-So reported overruns are excluded, and the residual is either the unreported
-kind or a different mechanism entirely.
-
-**The remaining step is a measurement rather than a search, and the
-instrument now exists.** The receiver reports the unreported kind itself: every
-frame's quality line carries `timing_step`, the largest jump in symbol timing
-the frame's own clock offset does not explain. A healthy capture reads 0.3
-samples; a chain that lost a run reads tens. So the rate no longer needs a
-capture picked through by hand — it is a grep over ordinary operation, and
-`ExcisionsPerMinute` turns it straight into a predicted loss to set against the
-observed one. The procedure is in [TESTING.md](TESTING.md).
-
-Its one blind spot is that an excision landing in the preamble produces no
-frame to report against.
-
-#### The instrument was used, and it refuted the hypothesis
-
-An interleaved on-air run (2026-09-04, both stations on one build) measured
-61 % and 48 % delivery at 24–27 dB SNR. Every frame that arrived reported a
-healthy `timing_step` — the largest across both receivers was 1.6 samples,
-against the tens an excision produces. Zero overruns, zero undecodable frames.
-
-The refutation is quantitative rather than an absence of evidence. Excisions
-land uniformly in time and the preamble is roughly 40 % of these bursts, so
-killing ~40 % of frames by preamble hits implies ~60 % of excisions landing in
-payloads instead — where they would be plainly visible. **In 23 decoded
-frames, not one was.** Excisions are real, modelled, and rare; they are not
-this.
-
-#### What the loss actually is
-
-`Rx.Bursts` and `Rx.Undecoded` exist to separate the three ways a receiver can
-hear audio and produce nothing, and the run reads unambiguously:
-
-| instrument | reading | excludes |
-|---|---|---|
-| `above_gate` | 48.1 dB | level — the gate floor is −87 dBFS against a −26 dBFS signal |
-| `undecodable`, `blocks` | 0, `0 of 2 failed` | the payload — every frame that acquired decoded perfectly |
-| remainder | | **acquisition**: regions are gated and no header is found in them |
-
-And the modem diagnosed the path itself:
-
-```
-verdict: GROUP DELAY between 1031 and 1078 Hz.
-  Those carriers arrive at or above mid-band level and still do not
-  carry data. That is group delay past the cyclic prefix, not a level
-  problem. Turning gain down will not help; neither will turning it up.
-
-suggest: nothing — no catalogue profile avoids the failed carriers.
-  The usable run is 1125 to 2672 Hz; no profile the modem can build
-  fits inside it, and this report will not invent one.
+```bash
+gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+bash .github/scripts/go-test.sh ./...
+GOOS=linux go vet ./... ; GOOS=windows go vet ./...
+LINK_SOAK=1 go test -count=1 -v -timeout 30m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
 ```
 
-The two lowest `anyradio` carriers arrive **+2.5 and +2.4 dB above mid-band**
-with MER of **−9.1 and −6.4 dB**: loud and unusable at once. This is
-`AnyRadio`'s own founding problem recurring one profile up — that profile
-exists because `DataPort`'s bottom carriers did exactly this. Bin 22 (1031 Hz)
-is a **pilot**, so the lowest pilot is the worst carrier on the path, which is
-a natural mechanism for a timing fit that fails at acquisition while decoded
-frames still look clean.
+### CPU
 
-Two leads follow.
+How many times faster than real time the receiver decodes, worst case over
+payload sizes, with five repeats per size and the fastest kept. The modem
+treats a mode as unusable on a machine below 3x
+(`bench.MinRealTimeFactor`); every figure here is above it.
 
-**20 transmissions produced 36 gated regions** on both receivers, and 2 of them
-before any frame arrived. Read this carefully before chasing it: `Rx.Process`
-documents that the counter is deliberately *not* one-per-transmission — its
-anchor is a region's energy start as seen from `r.done`, so a fused batch
-counts once per frame, and re-anchoring it to read one per transmission is
-"deliberately left to the maintainer". So 36 is not automatically evidence of
-spurious gating. What would settle it is a run that logs region boundaries:
-either something ahead of each real burst is being gated (a squelch opening, a
-PTT transient — which would be sterna's bug rather than the radio's), or the
-receiver simply gated noise while it ran on past the transmissions.
+| machine | `anyradio`, slowest mode | lowest of all profiles | `fsk1200` |
+|---|---|---|---|
+| Apple M4 Pro, 12 CPUs, darwin/arm64, on AC power | 32.2x (QAM256-3/4) | 31.5x (`dataport-wide` QAM256-3/4) | 169.7x |
+| AMD Ryzen 9 5950X, 32 threads, linux/amd64, CPU governor powersave | 27.2x (QAM256-3/4) | 26.2x (`dataport-wide` QAM256-3/4) | 94.1x |
+| Intel Core i5-6360U, 4 threads, linux/amd64, on mains, CPU governor powersave | 15.3x (QAM256-3/4) | 11.9x (`dataport-wide` QAM256-3/4) | 40.8x |
 
-**No profile in the catalogue fits the usable band, and none can.** Bins
-24..57 (1125–2672 Hz) is 34 carriers, and a profile needs **at least 36** to
-carry its own header — a minimum discovered by building one that did not and
-watching it score 0 of 60 on the air with a healthy signal, then 0 of 5 on a
-clean simulated channel. `newProfile` now refuses such a geometry rather than
-letting it reach a transmitter. Every option therefore spends carriers above
-2672 Hz, which already reads marginal at −3.5/−4.2 dB; bins 24..59 is the
-least bad. **A new profile is the last resort, not the neutral option.** Nothing about a
-profile is negotiated, so both ends must be configured identically out of band
-— and sterna's users are people arriving from software that mostly just works.
-Every setting they must understand is a reason not to switch. Configuration is
-for hardware the modem cannot detect (which sound card, which PTT wiring), not
-for a channel it could measure itself — and it demonstrably can, because it
-printed the GROUPDELAY verdict unaided.
+The Ryzen is the Digirig station's machine and the i5 the AIOC station's. No
+Raspberry Pi was measured this time. Retake on each machine with:
 
-**So the work is receiver-side robustness.** Three of the six pilots on this
-path are damaged and the worst carrier of all is the lowest pilot — the
-receiver's own reference. A receiver that noticed an untrustworthy pilot and
-stopped leaning on it would need no configuration, no agreement with the far
-station, and would help every station on every dispersive path. That is the
-route being taken; **the group-delay theory itself remains untested until it
-lands.**
+```bash
+sterna bench -save=false
+sterna bench -save=false -waveform ofdm -profile dataport
+sterna bench -save=false -waveform ofdm -profile dataport-wide
+```
 
-One consistency check already points the right way. That same window logged
-**one** undecodable frame against 61 delivered. A frame that fails acquisition
-is never seen at all and never counted, whereas one damaged after acquisition
-is logged — so a near-zero undecodable count alongside heavy loss says the
-frames are being lost *before* acquisition, which is exactly what a timing step
-in the preamble does.
+### The simulator
 
-### 4. Smaller, known, and deliberate
+`sterna eval -check`, `anyradio` profile, 5 seeds and 4 frames per point,
+fraction of frames delivered. Nothing regressed against the stored baseline,
+and 5 points improved.
 
-- **Stage 2 of the streaming decode** (a frames-remaining TLV) is designed and
-  deliberately unbuilt: measurement showed its premise — that Stage 1 saves
-  time on the poll frame — does not hold.
-- **Per-hop ARQ for digipeated routes.** Relaying is implemented and a relay
-  forwards opaquely, so a frame lost on the second hop costs a retransmission
-  over both hops. A speed question, not a correctness one.
-- **`wire.CRC16`** duplicates `phy.CRC16` on purpose, "so that an independent
-  implementation has one definition to check against". As of 2026-09-04 it is
-  tested against the published CRC-16/CCITT-FALSE check value *and* against
-  the copy that verifies real frames, so the two cannot drift apart unnoticed.
+| mode | −6 | −3 | 3 | 6 | 9 | 12 | 15 | 18 dB SNR |
+|---|---|---|---|---|---|---|---|---|
+| BPSK-1/2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 |
+| QPSK-1/2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.25 | 1.00 | 1.00 | 1.00 |
+| QPSK-3/4 | 0.00 | 0.00 | 0.00 | 0.00 | 0.75 | 1.00 | 1.00 | 1.00 |
+| QAM16-1/2 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| QAM16-3/4 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| QAM64-3/4 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+
+**Read the low-SNR columns with care.** They measure the receiver's energy
+gate, not how robust each mode is. `channel` adds white noise across the whole
+0–24 kHz of the sample band, scaled to the signal's power, while the signal
+sits in 1.0–2.7 kHz, and below the cliff no burst is ever gated: BPSK-1/2
+opens at about 10 dB and QAM64-3/4 at about 7–8. That is why BPSK-1/2 reads
+0.00 at 9 dB where QAM64-3/4 reads 1.00. On the air, frames have decoded at a
+modem SNR of 7–8 dB (2026-11-02). So the simulator cannot yet show the
+ladder's low rungs paying off. The `dataport` table was recorded too, but has
+no baseline to compare with.
+
+Retake with `sterna eval -check` from a checkout; see
+[TESTING.md](TESTING.md#the-waveform-ratchet).
+
+### On the air, 2026-11-05
+
+Two stations, from about 06:49 to 07:29 CET:
+
+- one with an **AIOC**, PTT `serial:/dev/ttyACM0:dtr-rts`;
+- one with a **Digirig Mobile**, PTT `serial:/dev/ttyUSB0:rts`.
+
+Both interfaces have sat behind USB isolators since 2026-10-22, and nothing
+was changed for this run. Both stations ran the same linux/amd64 binary,
+compared by checksum. Every transfer moved a 2000-byte file through ARQ with
+`contrib/xfer-link.sh`: the OFDM waveform, the `anyradio` profile, a TXDELAY
+of 500 ms, recordings at both ends. A run is a PASS only when the received
+file's sha256 matches the sent one's.
+
+| mode | adapt | AIOC → Digirig | Digirig → AIOC |
+|---|---|---|---|
+| ceiling QAM64-3/4 | yes | 5/5 PASS: 17, 18, 35, 35, 20 s | 5/5 PASS: 38, 41, 41, 53, 44 s |
+| QPSK-1/2 | no | 2/2 PASS: 42, 41 s | 2/2 PASS: 41, 42 s |
+| QAM16-1/2 | no | 2/2 PASS: 23, 22 s | 2/2 PASS: 22, 22 s |
+| QAM16-3/4 | no | 2/2 PASS: 20, 19 s | 1/2: FAIL (0 B in 59 s), PASS 19 s |
+| QAM64-3/4 | no | 0/2: the call never connected (30 s, 30 s) | 0/2: FAIL (0 B in 124 s); the call never connected (29 s) |
+
+21 of 26 transfers passed. All five failures are a mode pinned above what the
+Digirig → AIOC direction carried that day:
+
+- In the pinned QAM64-3/4 runs in that direction, most frames arrived strong
+  but undecodable: 2 of 25 decoded (best SNR 25.4 dB, median 24.5), and 0
+  of 7 (best 25.4 dB, median 25.2).
+- A pinned QAM64-3/4 call from the AIOC station failed because the answers
+  come back over that same direction at that mode. The Digirig station
+  decoded all 7 frames of the call in each run; the AIOC station decoded 0 of
+  the 7 frames sent back in one run and 1 of 7 in the other.
+- The pinned QAM16-3/4 failure decoded 7 of 15 data frames at a median SNR of
+  24.5 dB, and the session dropped with its data unacknowledged.
+- The adaptive runs lose the same QAM64-3/4 frames, 5 or 6 per Digirig → AIOC
+  run, step down, and finish.
+
+Every failed run ended cleanly, with "did not answer after 6 attempts" or a
+session dropped with its data unacknowledged. Nothing was delivered wrong.
+
+**The channel.** In every run the receiving modem warned of mains hum under
+the far carrier, in both directions, at a fundamental of 49.96–50.04 Hz and
+15.4–22.3 dB over the noise. The median data SNR of a run was 24.3–28.0 dB,
+and the median reply SNR 24.2–26.9 dB. The evening before, at 22:30 CET,
+unmodulated keyups read the 950–2800 Hz band under the Digirig station's
+carrier at −59.4 dB at the AIOC station, and under the AIOC station's carrier
+at −65.4 dB at the Digirig station; on 2026-11-02, with the Digirig station's
+radio charging, the same readings were −45 and −44.
+
+Retake one run of the table with `contrib/xfer-link.sh`, with the stations'
+`DEV_` and `PTT_` settings as its header describes, and with `A_SSH`, `B_SSH`,
+`A_CALL` and `B_CALL` set in the shell as
+[`contrib/bench.env.example`](../contrib/bench.env.example) describes. An
+adaptive run, station A sending:
+
+```bash
+RXCALL=$B_CALL TXCALL=$A_CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$B_SSH" "$A_SSH" 2000 ofdm QAM64-3/4
+```
+
+Leave out `ADAPT=1` for a pinned mode, and swap the hosts and the callsigns
+for the other direction. Run both directions before concluding anything
+([TESTING.md](TESTING.md#the-bench-two-machines-two-sound-cards)).
+
+### Hardware checks, 2026-11-05
+
+- On the AIOC station, with a running sterna holding the AIOC, `sterna rx`
+  naming that card refused at startup: "device or resource busy — another
+  program is using this card". `sterna levels` with no `-in` named the AIOC as
+  the only radio card there and refused, rather than picking another card.
+- On the Digirig station, with its card free, `sterna levels` with no `-in`
+  picked the Digirig by itself.
+- `sterna tx` on the AIOC station, four modes of 10 frames each: every first
+  and every last keyup carried the station's identification, and carrier sense
+  held each first keyup for 2 to 2.5 s while the squelch learned the noise
+  floor.
+
+## Earlier on-air findings
+
+Kept as history. The figures of 2026-11-05 above supersede them.
+
+**The failed interface, 2026-09.** Every on-air figure taken up to 2026-09-05
+was made over a link one of whose interfaces had failed on its receive side:
+its capture was a staircase, with a median sample-to-sample change of zero and
+89 % of its energy below 100 Hz, and the link carried 3 frames one way for
+every 12 the other. The loss of roughly one frame in four read off that link
+was the interface, not the modem. Once it was replaced and the other station's
+receive level brought down at the radio, the link was re-measured on
+2026-09-08 at QAM16-3/4. One way delivered 90 of 90 frames, the other 66 of 90,
+14, 23 and 29 per round, a spread as wide as the gap between the directions,
+which is channel activity. A 4000-byte ARQ transfer completed in 29 s with no
+retries one way; the other way moved 3480 of 4000 bytes during a transient.
+The investigation of that month — a channel model of group delay without
+attenuation, seamless sample excisions, and the `timing_step` measurement that
+ruled excisions out as the cause — is told in the 2026-09-04 snapshot of this
+file, and what was tried and rejected in [DEAD-ENDS.md](DEAD-ENDS.md).
+
+**Hum and a charging radio.** From 2026-09-25 to 2026-10-07 a 50 Hz comb stood
+under every far carrier: field pickup on one station's interface lead, plus a
+ground loop through its radio's charger while it charged. Both interfaces have
+been behind USB isolators since 2026-10-22. On 2026-11-02, with the Digirig
+station's radio on its charger and charging, three 2000-byte transfers all
+passed, but took 79, 83 and 101 s against 17, 19 and 16 s with the charger
+out, and the median SNR of the data the Digirig station received was 8.5, 8.4
+and 7.3 dB against 29.2–29.5. The noise did not fall in 3.5 hours of charging,
+staying within about ±2 dB, so an always-on station needs a different supply.
+That is why the runs above quote the channel check of the evening before.
+
+## Known, and left open
+
+- **Two transmissions with no identification.** A DISCACK re-sent for a
+  session already closed carries none; `SPEC.md` §30.7 asks for one only with
+  the DISCACK answering a DISC that cites the session. And a call nobody
+  answers ends on a bare CONNECT, its identification having gone with the
+  first attempt.
+- **Callsign validation** accepts the Hangul fillers U+115F, U+3164 and
+  U+FFA0, and unassigned code points, default-ignorable ones included. It
+  refuses invalid UTF-8, whitespace, control and format characters.
+- **`run`'s `-in` and `-out` help** does not say what leaving them off means
+  on each system; the README does.
+- **`D_step` is provisional** at 6 dB, and `TestDStepCalibration` skips until
+  the maintainer decides it.
+- **A station with no client on its data port answers calls**, and the
+  session ends at the first data it cannot deliver. Whether it should refuse
+  them instead is an open decision ([TNC.md](TNC.md#the-data-socket)).
+- **No code recovers from a panic.** If a panic in any goroutine but the
+  transmitting one ends the process while it is keyed, nothing is left to
+  unkey the radio, and depending on the interface the transmitter can stay
+  keyed. The radio's own time-out timer is the backstop
+  ([SECURITY.md](../SECURITY.md)).
+- **`SHA256SUMS` is not signed**, and the macOS binaries are neither signed by
+  Apple nor notarised ([RELEASING.md](RELEASING.md)).
+- **A relay repeats frames and never learns whether its repeat arrived.**
+  Retransmission is end to end, so a frame lost on the second hop costs a
+  retransmission over both. A speed question, not a correctness one.
+- **A late log line at shutdown.** If the link layer stops before it takes up
+  the disconnect the TNC server queues at shutdown, that request waits out
+  its 120 s timeout and is then logged as a failed disconnect. The `sterna`
+  process has exited by then; only a program that embeds the server and
+  keeps running sees the line.
+- **`wire.CRC16` duplicates `phy.CRC16` on purpose**, so that an independent
+  implementation has one definition to check against. It is tested against the
+  published CRC-16/CCITT-FALSE check value and against `phy.CRC16`, so the two
+  cannot drift apart unnoticed.
+
+## Not yet measured
+
+- **Windows**, beyond vet and a build.
+- **A Raspberry Pi**, this time.
+- **Linux's choice of interface with several plugged in.** With none named,
+  it has been tried on the two stations, each with one interface, and with
+  several only on synthetic card lists. A card that cannot do S16_LE could
+  not be tried on this bench.
+- **A relayed session.** It needs a third station; in-process tests cover the
+  relay until then.
+- **`dataport-wide` on the air.** It has been measured through a simulated data
+  port only ([HARDWARE.md](HARDWARE.md)).
+- **Any client but Pat.** Pat has carried a Winlink message with an attachment,
+  Pat to Pat over two radios, delivered byte-exact; Winlink Express, BPQ32 and
+  VarAC have not been tried ([TNC.md](TNC.md)).
+- **More than one pair of stations.** Nothing here has been on the air at
+  scale.
 
 ## How to retake this inventory
 
 ```bash
-go test -cover ./...
+for d in channel cmd/sterna internal/* phy phy/* vectors wire; do [ -d "$d" ] && printf '%s %s %s\n' "$d" "$(ls $d/*.go | grep -v '_test\.go$' | xargs cat | wc -l)" "$(ls $d/*_test.go 2>/dev/null | xargs cat 2>/dev/null | wc -l)"; done
+git ls-files '*.go' | grep -v '_test\.go$' | xargs cat | wc -l ; git ls-files '*_test.go' | xargs cat | wc -l
 grep -rn 'TODO\|FIXME\|XXX\|HACK' --include=*.go . | grep -v _test | wc -l
 cat go.mod
+go test -count=1 -cover ./...
+gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+sterna bench -save=false
+sterna eval -check
 ```
+
+The on-air runs and the hardware checks need two stations; see
+[On the air](#on-the-air-2026-11-05) and [TESTING.md](TESTING.md).
+
+## What stands between here and a public release
+
+Every item is the maintainer's. None is done by an automated session.
+
+1. **Sign off and push.** The alpha's commits are authored by Sterna Bot and
+   carry no `Signed-off-by`. The maintainer reads them, signs them off and
+   pushes ([RELEASING.md](RELEASING.md#before-tagging), step 1). None of them
+   has been pushed, and the alpha is not tagged.
+2. **The local gate and the `LINK_SOAK` contracts, on the commit to be
+   tagged** (steps 2 and 4). The release candidate passed the race suite with
+   the recordings present, and the three contracts, above.
+3. **The dry run of `release.yml`** on a throwaway tag, while the repository
+   is still private. The workflow has never run, so its publish path — the
+   artifact download, the archives, the checksums and the release action — is
+   untested ([RELEASING.md](RELEASING.md#the-dry-run)).
+4. **The first hosted CI run, Windows included.** Dispatch `CI`, `Lint`,
+   `Vulnerabilities` and `Licenses` (step 3). That run is the first time
+   Windows tests run at all, and the first check of the Windows legs' shell
+   (Git Bash's gawk, the summary file's path, scripts checked out with LF
+   endings through the root `.gitattributes`) and of the skipped-tests list on
+   the summary page. Note how long `phy/ofdm` and `internal/link` take under
+   `-race`, and raise the 30-minute timeout if either is near it. The `dco`
+   job still has to meet a real Dependabot pull request.
+5. **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
+   before the first public release. It has not been run.
+6. **The name.** The README calls it a working title. The repository, the
+   module path, the binary and the macOS bundle identifier change together,
+   before anyone imports `wire` and `phy`.
+7. **The copyright holder.** None is named in the README, `LICENSE` or a
+   `NOTICE`, and `SPEC.md` §2 names no licensor, so neither the Apache-2.0
+   licensor nor the CC BY creator is identified.
+8. **What BPQ32 and the Winlink CMS record a sterna session as.** Unverified;
+   until it has been checked, no gateway should rely on sterna for Winlink
+   traffic, and none may be listed under a VARA mode
+   ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
+9. **The rest of the going-public list** in
+   [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
+   reporting, restore the automatic triggers, and make `CI`, `Lint` and the
+   DCO check required for `main`.
+10. **Two open decisions:** whether a station with no client should refuse
+    calls ([TNC.md](TNC.md#the-data-socket)), and whether the tracked
+    `CLAUDE.md`, the instructions for AI sessions, stays in the public
+    repository. It is not in the release archives, and the search for private
+    paths in RELEASING.md step 5 finds it.
