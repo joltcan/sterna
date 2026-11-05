@@ -75,8 +75,9 @@ one no-answer and one slow run falling in different arms.** No arm
 effect at all.
 
 **Because the fault had been fixed elsewhere.** Closing the radios'
-squelches — the correct configuration, and the one the field-test
-checklist now teaches — gives carrier sense about 50 dB between idle and
+squelches — the configuration the field-test checklist recommends first,
+though no longer the only one carrier sense handles (see **Returned**
+below) — gives carrier sense about 50 dB between idle and
 occupied instead of about 3, and the quieting-collapse mechanism these
 experiments fought simply cannot arise on that receive path. Both
 toggles and the code they gated are removed rather than left as

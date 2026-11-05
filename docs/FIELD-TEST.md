@@ -157,7 +157,9 @@ minutes.
     rather than a balance between two, and the phantom-busy holds that
     once cost an evening cannot arise at all — the two interlock
     experiments built to fight them measured no effect on a closed-squelch
-    path and have been removed.
+    path and were removed as switches. Keeping the quieting out of the
+    floor came back in September 2026 as part of the open-squelch rule
+    below; see [DEAD-ENDS.md](DEAD-ENDS.md).
 
     The cost is bounded and already paid for: squelch attack time hides
     inside the transmit delay, which is why the preamble-clipping cliff
