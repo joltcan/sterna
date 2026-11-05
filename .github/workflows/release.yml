@@ -318,9 +318,9 @@ jobs:
             **Linux.** HID PTT needs the udev rule in `contrib/udev/`, which
             gives the HID device to the `audio` group, and serial PTT needs the
             `dialout` group (`uucp` on Arch). Join both and log in again:
-            `sudo usermod -aG audio,dialout $USER`. The Linux and Windows
-            binaries are static and dependency-free; the macOS ones link only
-            Apple's own frameworks.
+            `sudo usermod -aG audio,dialout $USER` (`audio,uucp` on Arch).
+            The Linux and Windows binaries are static and dependency-free; the
+            macOS ones link only Apple's own frameworks.
 
             `sterna version` prints what you are running. Start with `README.md`
             in the archive, then `docs/HARDWARE.md` for your interface.
