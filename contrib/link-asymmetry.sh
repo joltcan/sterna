@@ -174,7 +174,18 @@ rx_quality() {
             echo -n ' '
             grep 'frame quality' $2 2>/dev/null | grep -o 'snr=\"[0-9.]*' | tr -d 'snr=\"' | sort -n | awk '{a[NR]=\$1} END{if(NR)printf \"%.1f\", a[int((NR+1)/2)]; else printf \"-\"}'"
 }
-rx_stop()  { ssh "$1" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
+# rx_stop <host> -- SIGINT the receiver and wait for it to exit, so that its
+# shutdown has run and the sound card is free before the next cell, rather than
+# sleeping for a guess. Exact names (-x), both of them, since BIN may be the
+# service's sterna-ab; -f would match the ssh command line carrying it. The
+# wait is bounded and fails loudly: a receiver that will not exit still holds
+# the card, and the next cell's count would be garbage.
+rx_stop() {
+  local rc
+  ssh "$1" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || exit 0; sleep 1; done; exit 3' >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 0 ] || die "$1: sterna did not stop (ssh exit $rc; 3 = still running 20 s after SIGINT); it may be holding the sound card"
+}
 
 # one_cell <tx-host> <rx-host> <rx-log> -- leaves the number of frames decoded
 # in CELL. It is not printed and captured with $(...), because a die inside a

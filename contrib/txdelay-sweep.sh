@@ -168,7 +168,18 @@ rx_start() {
 # for. tx numbers its frames "<text> #<n>", and rx logs a frame's text, so frame
 # 1 is the one whose text ends in " #1".
 rx_count() { ssh "$RX_HOST" "awk '/msg=frame / && !/ #1\"/{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
-rx_stop() { ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; sleep 2' >/dev/null 2>&1; }
+# Stop the receiver: SIGINT it and wait for it to exit, so that its shutdown
+# has run and the sound card is free before the next cell, rather than
+# sleeping for a guess. Exact names (-x), both of them, since BIN may be the
+# service's sterna-ab; -f would match the ssh command line carrying it. The
+# wait is bounded and fails loudly: a receiver that will not exit still holds
+# the card, and the next cell's count would be garbage.
+rx_stop() {
+  local rc
+  ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || exit 0; sleep 1; done; exit 3' >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 0 ] || die "$RX_HOST: sterna did not stop (ssh exit $rc; 3 = still running 20 s after SIGINT); it may be holding the sound card"
+}
 
 declare -A GOT
 for d in $DELAYS; do GOT[$d]=""; done
