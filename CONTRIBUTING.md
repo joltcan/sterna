@@ -15,7 +15,7 @@ input can still change the design, which is the best time to offer it.
    enormously between radios and we are building a public matrix.
 3. **On-air and bench testing**, especially against other modes on identical
    hardware. Honest numbers, including unflattering ones.
-4. **Code**, once the structural work settles: the Go API is not stable yet.
+4. **Code**, once the rest of the protocol and the Go API settle.
 
 You do not need a radio to contribute. Both waveforms can be exercised entirely
 in software — `sterna selftest` round-trips a frame on the `fsk1200` bring-up
