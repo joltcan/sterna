@@ -75,7 +75,12 @@ choosing speed, when they are also choosing how far the link reaches.
 Acquisition correlates a sync symbol across the profile's own carriers, so the
 energy it has to work with scales with how many there are — a narrow profile is
 inherently harder to acquire, and 10·log₁₀(50/36) is 1.4 dB of the 2 dB
-measured.
+measured. The floors were measured in the channel simulator, not on a radio:
+the lowest SNR at which each profile still delivered every 60-byte QPSK-1/2
+frame across 25 seeds, with white noise over the whole sample band. That is
+the scale `SN` reports, not the in-band figure, but noise on a real FM audio
+path arrives band-limited rather than white, so an `SN` reading on the air
+does not compare directly with them.
 
 **None of that makes `anyradio` the wrong default.** On the hardware it exists
 for, `dataport` is not 2 dB worse, it is unusable — 0 frames of 4. You cannot
