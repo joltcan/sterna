@@ -597,20 +597,21 @@ Four corollaries, each of which has bitten:
 Stated plainly, because a green suite that is silent about a real failure is
 worse than a red one.
 
-- **What limits a real link is measured on one pair of stations, not
-  modelled.** The loss of roughly one frame in four at QAM16-3/4 and 25 dB
-  SNR, read on the air up to 2026-09-05, was taken over an interface that had
-  failed on its receive side, carrying 3 frames for every 12 the other
-  direction carried. Re-measured once it was replaced (2026-09-08), a
-  4000-byte ARQ transfer at QAM16-3/4 completed with no retries, and the
-  one-way loss that remained spread as widely between rounds as between the
-  directions: channel activity, not the modem. On 2026-11-05, between a
-  station with an AIOC and one with a Digirig Mobile, 21 of 26 ARQ transfers
-  of 2000 bytes passed, every adaptive one among them. The five failures were
-  QAM16-3/4 and QAM64-3/4 pinned above what one direction carried that day,
-  with mains hum under the far carrier in both directions.
-  [ALPHA-READINESS.md](ALPHA-READINESS.md) has the figures and their
-  conditions.
+- **What a real link loses is now measured on one pair of stations.** The
+  loss of roughly one frame in four at QAM16-3/4 and 25 dB SNR, read on the
+  air up to 2026-09-05, was taken over an interface that had failed on its
+  receive side, carrying 3 frames for every 12 the other direction carried.
+  Re-measured once it was replaced (2026-09-08), a 4000-byte ARQ transfer at
+  QAM16-3/4 completed with no retries one way, and the other way moved 3480
+  of 4000 bytes during a transient; the one-way loss that remained spread as
+  widely between rounds as between the directions: channel activity, not the
+  modem. On 2026-11-05, between a station with an AIOC and one with a Digirig
+  Mobile, 21 of 26 ARQ transfers of 2000 bytes passed, every adaptive one
+  among them. The five failures were QAM16-3/4 and QAM64-3/4 pinned above
+  what one direction carried that day. In every run, passing or failing, the
+  receiving modem warned of mains hum under the far carrier, in both
+  directions. [ALPHA-READINESS.md](ALPHA-READINESS.md) has the figures and
+  their conditions.
 - **What `sterna eval` cannot show.** `channel` has no hum, and the low-SNR
   columns measure the receiver's energy gate rather than each mode: its white
   noise spans the whole 0–24 kHz sample band while the signal sits in
