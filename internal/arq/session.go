@@ -206,7 +206,11 @@ type Config struct {
 	IDInterval time.Duration
 	// AckTimeout must comfortably exceed one frame plus two radio turnarounds.
 	AckTimeout time.Duration
-	// Retries is how many times a frame is repeated before the link fails.
+	// Retries is how many times a CONNECT is repeated before the call fails,
+	// Retries+1 attempts in all. A data group is bounded by time rather than
+	// by count: its first attempt's cost times Retries, then one final attempt
+	// at the calling rung (sendChunks), so the repeats it gets are only near
+	// this number and depend on what each attempt costs.
 	Retries int
 	// MaxPayload is the largest chunk of host data carried in one frame.
 	MaxPayload int
@@ -1000,8 +1004,8 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// exists for, and establishment is its most expensive instance:
 			// every rung the controller might later have found is unreachable
 			// if the session never opens at all. Until this was here the rate
-			// controller was consulted only while sending data, so all five
-			// attempts went out at the ceiling, and a ceiling the far end
+			// controller was consulted only while sending data, so every
+			// attempt went out at the ceiling, and a ceiling the far end
 			// could not demodulate failed the call outright — measured on the
 			// simulated channel at -3 dB, where a QAM64-3/4 ceiling could not
 			// connect while fixed QPSK-3/4 moved 1223 bit/s over the same

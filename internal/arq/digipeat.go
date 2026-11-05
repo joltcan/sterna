@@ -77,9 +77,9 @@ func (s *Session) repeatOf(f *wire.Frame) (r *repeat, mine bool) {
 	// frame it hears again is far more likely a retransmission it must carry
 	// than a copy it already delivered. This was measured, not argued: with a
 	// 30 s memo, ONE lost onward copy of a CONNECT killed the whole routed call
-	// -- the caller retransmitted seven times and the memo swallowed every one
-	// ("did not answer after 7 attempts"). The same held for DATA, whose ARQ
-	// retransmit is byte-identical to the original and could never be keyed
+	// -- the caller sent its CONNECT seven times and the memo swallowed every
+	// repeat ("did not answer after 7 attempts"). The same held for DATA, whose
+	// ARQ retransmit is byte-identical to the original and could never be keyed
 	// apart from a duplicate anyway. The endpoint already tolerates a genuine
 	// repeat: an in-session CONNECT is answered again without touching state,
 	// and a repeated DATA is dropped by ordinary sequence reassembly. So the

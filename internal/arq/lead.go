@@ -49,8 +49,8 @@ type RungReporter interface {
 const (
 	// leadStep is how much one piece of evidence lengthens the lead. Two steps
 	// take the shipped 500 ms to 900 ms, which cleared the slowest radio
-	// measured; small enough that a call's five attempts converge well before
-	// they are spent.
+	// measured; small enough that a call's attempts (Retries+1, six at the
+	// default) converge well before they are spent.
 	leadStep = 200 * time.Millisecond
 
 	// lostAcksBeforeStretch is how many acknowledgements in a row must go
@@ -58,8 +58,8 @@ const (
 	// has evidence to spare — every group asks for a reply — and a floor-rung
 	// link with a little noise loses the odd acknowledgement to the channel,
 	// which a longer lead does nothing for. A repeated call is taken on one
-	// piece: a caller has five attempts in all, and waiting for a second would
-	// spend two of them per step.
+	// piece: a caller has Retries+1 attempts in all, six at the default, and
+	// waiting for a second would spend two of them per step.
 	lostAcksBeforeStretch = 2
 
 	// callingRungIndex is where atTheCallingRung puts a handshake: one rung

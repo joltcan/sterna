@@ -165,10 +165,12 @@ func TestASessionIsNotDeclaredLostAboveTheCallingRung(t *testing.T) {
 	t.Logf("walked %v", compress(got))
 }
 
-// A station with nowhere to descend to gets no last-ditch attempt, because
-// there is nothing more robust to make it at. Without this the previous test
-// could be satisfied by retrying forever.
-func TestAStationWithNowhereToGoEarnsNoLastDitchAttempt(t *testing.T) {
+// A station with nowhere to descend to still stops, near the budget it was
+// configured with. It gets the last-ditch attempt like any other — sendChunks
+// grants it whether or not there is a more robust rung to make it at — but a
+// ladder that cannot move must not buy it more than that one. Without this the
+// previous test could be satisfied by retrying forever.
+func TestAStationWithNowhereToGoStopsNearItsBudget(t *testing.T) {
 	d := newDeafPeer([]string{"BPSK-1/2"}) // a one-rung ladder
 
 	cfg := DefaultConfig()
