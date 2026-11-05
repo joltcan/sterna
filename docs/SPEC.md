@@ -2455,7 +2455,10 @@ operator nothing new.
 
 On no reply within the acknowledgement timeout, the caller MAY
 retransmit the CONNECT, up to its retry budget (default: 6 attempts
-total **[guidance]**). Each silent attempt SHOULD step the transmit
+total **[guidance]**). A routed call (§10.10.4) waits for its CONNACK as
+for the reply to a one-frame group: the reference multiplies the timeout by
+one plus the number of relays, as in §30.5.7, because the CONNACK crosses
+each relay as the CONNECT did **[guidance]**. Each silent attempt SHOULD step the transmit
 mode down one rung when adaptation is enabled (§30.9.3). When the
 budget is exhausted the call has failed; nothing further is
 transmitted.
@@ -2526,9 +2529,11 @@ field is as §30.4.2 describes.
 it has sent a CONNECT and is awaiting the CONNACK — and the arriving CONNECT is
 from the very station it is calling, the two calls have crossed. This is settled
 before the numbered rules below, deterministically and with no extra frame: the
-two callsigns are compared octet by octet, as unsigned values, after mapping
-ASCII `a`–`z` to `A`–`Z` and nothing else (§10.12), a callsign that is a prefix
-of the other being the lower, and **the lower callsign wins.** The direction of
+two callsigns compared are the Src of each station's own CONNECT (in the
+reference, its primary MYCALL), and they are compared octet by octet, as
+unsigned values, after mapping ASCII `a`–`z` to `A`–`Z` and nothing else
+(§10.12), a callsign that is a prefix of the other being the lower, and **the
+lower callsign wins.** The direction of
 the fold is part of the rule: `[`, `\`, `]`, `^`, `_` and `` ` `` sit between
 the upper- and lower-case letters, so two stations that folded in opposite
 directions could order the same pair differently and both answer, or both
@@ -3312,7 +3317,11 @@ A station receiving DISC addressed to it:
 On process shutdown while connected, a station SHOULD make one
 best-effort DISC (the reference allows it 5 s **[guidance]**) so the
 far end is not left to time out, with the identification §30.7 owes
-the end of the session ahead of it in the same transmission.
+the end of the session ahead of it in the same transmission. A shutdown
+that arrives while the station is already waiting for a DISCACK sends no
+second DISC, but it does not cancel the identification that ends that
+disconnect: the reference still makes it, with the same 5 s of its own
+**[guidance]**.
 
 ### 30.10.2 Abort
 
@@ -3321,7 +3330,9 @@ station drops the session immediately, discards queued data, and
 **transmits nothing** — by definition, since the premise is that
 transmission no longer works. The far end is left to discover the
 loss through its own retries or the liveness backstop; that is the
-accepted cost.
+accepted cost. It is the one end of a session that owes no closing
+identification (§30.7): an aborted session ends on whatever was last
+sent.
 
 ---
 
@@ -3378,6 +3389,7 @@ Receiving — a CQ is information and nothing else:
 |--------------------------------|--------------------|------------------------------------------|
 | Acknowledgement timeout        | 4 s                | must comfortably exceed the longest reply plus two radio turnarounds — for a call, the accepting CONNACK with the identification sharing its transmission (§30.7) |
 | Group await                    | timeout × group size × (1 + relays) | —                        |
+| Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget (call and data)   | 6 attempts total   | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
@@ -3842,10 +3854,10 @@ As the called station:
 
 11. Answer or refuse every CONNECT addressed to you — never silence by
     policy — using the decision procedure of §30.4.3: the REQUIRED
-    crossed-call tiebreak (the call of the callsign that is lower octet
-    by octet after upper-casing ASCII letters wins), the teardown rule, the
-    numbered rules with the restarted-peer rule of §30.4.4, and the
-    refusal of the degenerate CONNECTs (no source callsign: drop it;
+    crossed-call tiebreak (the call whose CONNECT's Src is lower octet
+    by octet after upper-casing ASCII letters alone, §10.12, wins), the
+    teardown rule, the numbered rules with the restarted-peer rule of
+    §30.4.4, and the refusal of the degenerate CONNECTs (no source callsign: drop it;
     Session 0: refuse with `protocol error`). When accepting, identify at
     the calling rung — in the CONNACK's transmission, ahead of it, where
     you can (§30.4.3 rule 5, §30.7).
@@ -4096,8 +4108,9 @@ absence of authentication.
 **Q16 — Simultaneous cross-connect now has a deterministic tiebreak (§30.4).**
 Two stations calling each other at the same moment resolve it without a coin
 flip: on hearing the peer's crossing CONNECT while still connecting, each
-compares the two callsigns octet by octet after upper-casing ASCII letters,
-and the lower one's call wins — the winner ignores the crossing call and waits
+compares the Src of its own CONNECT with the Src of the crossing one, octet by
+octet after upper-casing ASCII letters and nothing else (§10.12), and the
+lower one's call wins — the winner ignores the crossing call and waits
 for the answer it is owed, the loser abandons its own call and answers. No
 negotiation, no extra frame, no dependence on timing. Now normative and
 REQUIRED of all implementations (§30.4.3), the direction of the fold included:
