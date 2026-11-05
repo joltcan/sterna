@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -66,9 +67,49 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	if flags == 0 {
 		return fmt.Errorf("%s. It takes no arguments", msg)
 	}
+	// `-listen false` is the likeliest way to get here with nothing wrong
+	// but the spelling: a switch takes its value only after an equals sign,
+	// so the flag package read -listen as true and stopped at "false". The
+	// quoting advice below would send the operator to the wrong fix.
+	if name := switchBefore(fs, args); name != "" {
+		if _, err := strconv.ParseBool(fs.Arg(0)); err == nil {
+			return fmt.Errorf("%s. -%s is a switch, so its value goes after an equals sign, as in -%s=%s",
+				msg, name, name, fs.Arg(0))
+		}
+	}
 	msg += ". It takes flags only, so a value that contains spaces must be quoted"
 	if fs.Lookup("in") != nil {
 		msg += `, as in -in "USB PnP Sound Device"`
 	}
 	return fmt.Errorf("%s", msg)
+}
+
+// switchBefore names the boolean flag written immediately before the first
+// word the parse left over, or returns "" if the word before it was anything
+// else. The flag must also have been set by the parse: that tells a switch
+// from the same text taken as another flag's value, as -listen is in
+// `-mycall -listen false`.
+func switchBefore(fs *flag.FlagSet, args []string) string {
+	i := len(args) - fs.NArg()
+	if i <= 0 {
+		return ""
+	}
+	prev := args[i-1]
+	if !strings.HasPrefix(prev, "-") || strings.Contains(prev, "=") {
+		return ""
+	}
+	name := strings.TrimLeft(prev, "-")
+	f := fs.Lookup(name)
+	if f == nil {
+		return ""
+	}
+	if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+		return ""
+	}
+	set := false
+	fs.Visit(func(g *flag.Flag) { set = set || g == f })
+	if !set {
+		return ""
+	}
+	return name
 }
