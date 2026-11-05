@@ -313,42 +313,40 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// attenuation — a coupling network's high-pass corner spreads group delay
 	// past the cyclic prefix — so it is not something a stronger signal fixes.
 	//
-	// It costs 31% of throughput against the dataport profile on hardware that
-	// could have carried it, AND about 2 dB of sensitivity. The second figure
-	// was not stated here for a long time, and it changes the advice: an
-	// operator with a data port was being told they were choosing speed, when
-	// they are also choosing how far the link reaches.
+	// It costs speed on hardware that could have carried dataport: for the
+	// same data at the same mode dataport is 21-37% faster, the more the
+	// longer the frame, because the four-symbol preamble is fixed.
 	//
-	// Measured offline, QPSK-1/2, 60-byte payload, 25 seeds per point, at the
-	// SNR each profile last delivers every frame:
-	//
-	//	anyradio       36 carriers   fails below ~8.5 dB
-	//	dataport       50 carriers   fails below ~6.5 dB
-	//	dataport-wide  99 carriers   fails below ~5.5 dB
-	//
-	// The ordering is the point and it is not a tuning artefact: acquisition
-	// correlates a sync symbol across the profile's own carriers, so the
-	// energy it has to work with scales with how many there are. A narrow
-	// profile is inherently harder to acquire, and 10*log10(50/36) is 1.4 dB
-	// of the 2 measured. TestSensitivityImprovesWithCarrierCount pins the
-	// ordering so a change that quietly costs sensitivity is caught.
+	// It does not cost sensitivity, although from 2026-09-05 this said it cost
+	// about 2 dB and that dataport-wide gained a further 1. Those figures came
+	// from a harness that scaled its noise against a stream padded with half a
+	// second of silence either side of the burst, so the shorter the burst the
+	// less noise it met — and the data-port profiles' bursts are the shorter.
+	// Measured in the simulator with the noise at the stated SNR against each
+	// burst's own power, all three profiles deliver every 60-byte QPSK-1/2
+	// frame from 12.0 dB, over 25 seeds in 0.5 dB steps, and agree to within
+	// half a decibel at 128 bytes and at QAM16-3/4. phy/ofdm/sensitivity_test.go
+	// has the table and the sweep that measures it; no profile's floor has
+	// been measured on a radio.
 	//
 	// None of that makes anyradio the wrong default. On the hardware it exists
-	// for, dataport is not 2 dB better, it is unusable. A station with a data
-	// port can still ask for dataport or dataport-wide.
+	// for, dataport is not faster, it is unusable. A station with a data port
+	// can still ask for dataport or dataport-wide, for the speed.
 	fs.StringVar(&r.ofdmProfile, "profile", defaultOFDMProfile.Name(),
 		"OFDM carrier profile when -waveform ofdm: "+strings.Join(ofdm.ProfileNames(), ", ")+". "+
 			"anyradio spans 1.0-2.7 kHz and is the default because it is the one that works "+
 			"through a handheld's speaker and microphone jacks, port or no port. dataport "+
 			"spans 0.4-2.7 kHz "+
-			"and is 21-37% faster (the more, the longer the frame) AND about 2 dB more sensitive, but only on a data "+
+			"and is 21-37% faster (the more, the longer the frame), but only on a data "+
 			"port: on a microphone path its lowest carriers sit where the coupling network "+
 			"disperses them past the cyclic prefix, and it decoded 0 frames of 4 over the "+
 			"air where anyradio decoded 4. "+
 			"dataport-wide spans 0.4-5.0 kHz and needs the data port (the 9600 pin on the six-pin "+
-			"mini-DIN) — roughly twice dataport's speed and a further ~1 dB of sensitivity, "+
+			"mini-DIN) — roughly twice dataport's speed at the same mode, "+
 			"but the transmitted signal is about "+
 			"20 kHz wide, which does not fit IARU Region 1's 12.5 kHz 2 m channels at all. "+
+			"None of the three is more sensitive than another: in the simulator all three "+
+			"need the same SNR, to within half a decibel. "+
 			"Both ends must be set the same: the profile is not negotiated, and a station "+
 			"cannot hear a foreign profile at all, so a mismatch is a dead link rather than "+
 			"a slow one")

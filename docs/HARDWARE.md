@@ -31,7 +31,7 @@ licensing. It is slow because there is physically less room to work in.
 
 ```bash
 sterna run -mycall N0CALL                          # ofdm on the anyradio profile, the default
-sterna run -mycall N0CALL -profile dataport        # data port: 21-37% faster, ~2 dB more sensitive
+sterna run -mycall N0CALL -profile dataport        # data port: 21-37% faster
 sterna run -mycall N0CALL -profile dataport-wide   # data port only, roughly twice dataport again
 ```
 
@@ -54,14 +54,14 @@ corner costs 14 of the 50 carriers and buys a working link: over the air it
 ran clean to QAM16-3/4.
 ### What the default costs, and why it is still the default
 
-`anyradio` gives up two things for working on a microphone path, and both are
-worth knowing before you accept them:
+`anyradio` gives up speed for working on a microphone path, and in the
+simulator nothing else:
 
 | | `anyradio` | `dataport` | `dataport-wide` |
 |---|---|---|---|
 | carriers | 36 | 50 | 99 |
 | speed for the same data, same mode | — | **21-37% faster** | faster again |
-| acquisition floor | ~8.5 dB | **~6.5 dB** | ~5.5 dB |
+| simulated floor, 60-byte QPSK-1/2 frame | 12.0 dB | 12.0 dB | 12.0 dB |
 
 The speed figure is a range because the four-symbol preamble is fixed: at
 QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
@@ -69,25 +69,32 @@ QAM16-3/4 it is 21% on a 60-byte frame and 37% on a full one, approaching the
 get longer. In airtime that is 18% to 27% less for the same data. So the gain
 is larger for file transfer than for chat.
 
-The sensitivity figure was not documented at all for a long time, and its
-absence changed advice: an operator with a data port was told they were
-choosing speed, when they are also choosing how far the link reaches.
-Acquisition correlates a sync symbol across the profile's own carriers, so the
-energy it has to work with scales with how many there are — a narrow profile is
-inherently harder to acquire, and 10·log₁₀(50/36) is 1.4 dB of the 2 dB
-measured. The floors were measured in the channel simulator, not on a radio:
-the lowest nominal SNR at which each profile still delivered every 60-byte
-QPSK-1/2 frame across 25 seeds. Nominal means the simulator's own figure, as
-the test that pins the floors' order (`phy/ofdm/sensitivity_test.go`) applies
-it: white noise over the whole sample band, scaled against the average power
-of a stream that holds half a second of silence either side of the burst, so
-the burst itself sees less noise than the figure says. They are not `SN`
-readings, and an `SN` reading on the air does not compare with them.
+The floor is the same for all three. This table used to say otherwise —
+`dataport` about 2 dB more sensitive than `anyradio`, and `dataport-wide` a
+further 1 dB — and that changed the advice: an operator with a data port was
+told they were choosing how far the link reaches as well as its speed. Those
+figures came from a test harness that scaled its noise against a stream
+holding half a second of silence either side of the burst, so a shorter burst
+met less noise than the figure said, and the data-port profiles' bursts are
+the shorter ones. With the noise at the stated SNR against each burst's own
+power, which is equal transmit power, the floor — the lowest SNR, in 0.5 dB
+steps, from which every one of 25 seeds delivered — is 12.0 dB for all three
+at 60 bytes of QPSK-1/2, and the three agree to within half a decibel with
+128-byte frames and at QAM16-3/4 too. What sets it is the receiver's burst
+gate, a level test on the whole received band that does not know how many
+carriers there are: at 11.0 dB it admitted no frame at all in eleven of those
+twelve profile-and-frame measurements, and 3 of 25 in the twelfth.
+`phy/ofdm/sensitivity_test.go` has the table and the sweep that measures it.
+
+These are the channel simulator's figures: white noise over the whole sample
+band, at the simulator's own SNR. They are not `SN` readings taken on a radio,
+and no profile's floor has been measured on the air. The floor is also only
+where frames stop arriving at all, not which rung a link reaches above it; for
+that, see `dataport-wide` below.
 
 **None of that makes `anyradio` the wrong default.** On the hardware it exists
-for, `dataport` is not 2 dB worse, it is unusable — 0 frames of 4. You cannot
-spend sensitivity you never had. But if you have a data port, name it: you are
-leaving both speed and range on the table.
+for, `dataport` is not faster, it is unusable — 0 frames of 4. But if you have a
+data port, name it: you are leaving speed on the table.
 
 `dataport-wide` occupies 4.6 kHz of audio, from 375 Hz to 4.97 kHz, and needs
 the data port. At the same mode a symbol carries exactly twice the payload —
