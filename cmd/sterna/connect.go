@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"strconv"
@@ -42,7 +43,10 @@ func cmdConnect(args []string) error {
 			"(-via N0DIGI). Each named station must be running with -digipeat "+
 			"or the call goes nowhere: nothing relays uninvited")
 	send := fs.String("send", "", "send this file once connected, then hang up")
-	recv := fs.String("recv", "", "write received data to this file instead of to the terminal")
+	recv := fs.String("recv", "",
+		"write received data to this file instead of to the terminal. A listener stays up "+
+			"after a session ends, and each later session writes beside the file, to FILE.2, "+
+			"FILE.3 and on, so that a later caller never overwrites what an earlier one sent")
 	wait := fs.Duration("wait", 5*time.Minute,
 		"when calling, give up if no session is established in this long. "+
 			"Ignored when listening: a station waiting for a call waits until "+
@@ -223,6 +227,43 @@ type tncClient struct {
 	// for a zero that arrived *after* the write is the difference between
 	// timing the radio and timing a memcpy.
 	bufSeq atomic.Int64
+
+	// recvSessions counts the sessions that have opened a -recv file, and
+	// nextRecv is the number the next later one tries first. Only the
+	// session loop touches either.
+	recvSessions, nextRecv int
+}
+
+// recvFile opens the file one session's received bytes go to, and returns
+// the name it opened. The first session writes the file the operator named;
+// each later one a numbered sibling that did not exist, so nothing an
+// earlier session wrote, or anything else already on disk, is overwritten.
+//
+// A listener re-arms after every session, and it used to reopen the named
+// file each time: the next station to call, a stranger or the same sender
+// retrying, truncated the transfer just received the moment it connected,
+// before it had sent a byte. Appending instead would splice that caller's
+// bytes onto a finished transfer and spoil both.
+func (c *tncClient) recvFile(path string) (*os.File, string, error) {
+	c.recvSessions++
+	if c.recvSessions == 1 {
+		c.nextRecv = 2
+		f, err := os.Create(path)
+		return f, path, err
+	}
+	for tries := 0; tries < 1000; tries++ {
+		name := fmt.Sprintf("%s.%d", path, c.nextRecv)
+		c.nextRecv++
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		if err == nil {
+			return f, name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, name, err
+		}
+	}
+	return nil, "", fmt.Errorf("no unused name beside %s for this session's data: "+
+		"a thousand numbered files already exist there", path)
 }
 
 // send writes a command whose answer nobody waits for.
@@ -414,13 +455,13 @@ func (c *tncClient) interactive(data net.Conn, recvPath, mycall, target, who str
 	var out io.Writer
 	var log *chatLog
 	if recvPath != "" {
-		f, err := os.Create(recvPath)
+		f, name, err := c.recvFile(recvPath)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		out = f
-		fmt.Printf("Writing everything received to %s. Ctrl-C when the transfer is finished.\n", recvPath)
+		fmt.Printf("Writing everything received to %s. Ctrl-C when the transfer is finished.\n", name)
 	} else {
 		log = newChatLog(who, mycall, target)
 		c.chat.Store(log)

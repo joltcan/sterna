@@ -115,13 +115,43 @@ func TestSecondSessionReceivesItsFirstBytes(t *testing.T) {
 		t.Fatal("client still running 10 s after the modem closed")
 	}
 
-	got, err := os.ReadFile(recv)
+	// The second session writes beside the first, never over it.
+	got, err := os.ReadFile(recv + ".2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := append(append([]byte(nil), part1...), part2...)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("second session's file holds %d bytes, want %d — the first read was stolen by the previous session's reader", len(got), len(want))
+	}
+	if first, err := os.ReadFile(recv); err != nil || string(first) != "session-one\n" {
+		t.Errorf("the first session's file holds %q (%v); the next caller overwrote it", first, err)
+	}
+}
+
+// A later session never truncates anything already on disk: not the file an
+// earlier session wrote, and not a numbered file left by an earlier run.
+func TestLaterSessionsNeverOverwriteAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incoming.bin")
+	if err := os.WriteFile(path+".2", []byte("yesterday"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var c tncClient
+	var names []string
+	for i := 0; i < 3; i++ {
+		f, name, err := c.recvFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(f, "session %d", i+1)
+		f.Close()
+		names = append(names, name)
+	}
+	if want := []string{path, path + ".3", path + ".4"}; strings.Join(names, " ") != strings.Join(want, " ") {
+		t.Errorf("sessions wrote %v, want %v", names, want)
+	}
+	if old, _ := os.ReadFile(path + ".2"); string(old) != "yesterday" {
+		t.Errorf("a file already on disk was overwritten: it now holds %q", old)
 	}
 }
 
