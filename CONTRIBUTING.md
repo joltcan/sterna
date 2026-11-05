@@ -19,8 +19,9 @@ input can still change the design, which is the best time to offer it.
 
 You do not need a radio to contribute. Both waveforms can be exercised entirely
 in software — `sterna selftest` round-trips a frame on the `fsk1200` bring-up
-waveform, and `sterna eval` measures OFDM against the simulated channel — and
-the test suite runs with no hardware at all.
+waveform and on the OFDM waveform `sterna run` uses by default, and `sterna
+eval` measures OFDM against the simulated channel — and the test suite runs
+with no hardware at all.
 
 ## Developer Certificate of Origin
 
@@ -70,8 +71,12 @@ cross-builds.
 ```bash
 gofmt -l .              # must print nothing
 go vet ./...
-go test -race ./...
+go test -race -timeout 30m ./...
 ```
+
+`-timeout 30m` because `go test` gives up after ten minutes by default, and the
+race build of `phy/ofdm` alone takes most of that on a fast machine
+([docs/TESTING.md](docs/TESTING.md) says more).
 
 There are no external dependencies and it should stay that way: the project
 must build with plain `go build` on a fresh Raspberry Pi 3 (or equivalent) 
