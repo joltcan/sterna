@@ -1,7 +1,9 @@
 // Command sterna is an open soundcard modem for amateur radio data.
 //
 // It presents the TNC-over-TCP interface that existing clients already speak,
-// so Winlink Express, Pat, BPQ32 and VarAC can drive it without modification.
+// the dialect of Winlink Express, Pat, BPQ32 and VarAC. Pat has driven it
+// unmodified over the air; the others speak the same dialect and have not
+// been tried against it (docs/TNC.md).
 //
 // The subcommands are ordered by how you will actually bring a station up:
 // check the audio path, check PTT, prove the link between two sound cards on a
@@ -374,11 +376,10 @@ func ofdmModeNames() []string {
 	return out
 }
 
-// buildModem turns the flags into a waveform.
-//
-// fsk1200 stays the default until the OFDM waveform has been proven on real
-// radios rather than only in the simulator. It is slow — tens of bytes per
-// second — but it is the one that has moved a file over the air.
+// buildModem turns the flags into a waveform: OFDM by default, on the profile
+// and mode ceiling the flags name, or the fsk1200 bring-up waveform, which is
+// kept for diagnosing the audio path (see the -waveform flag for why the
+// default moved).
 func (r *radioFlags) buildModem() (phy.Modem, error) {
 	switch strings.ToLower(r.waveform) {
 	case "fsk1200", "fsk":

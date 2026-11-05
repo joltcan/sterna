@@ -54,7 +54,8 @@ import (
 // beyond one bad constant: the audio gain cannot change signal-to-noise at
 // all, because hiss and signal leave the receiver through the same amplifier
 // and the knob scales both together. Only the RF link sets SNR. Every
-// on-air recording that decoded here peaked at -13 to -15 dBFS.
+// on-air recording that had decoded when this was written peaked at -13 to
+// -15 dBFS.
 //
 // It also reports crest factor, the peak-to-RMS ratio, because a level alone
 // cannot tell you whether you are looking at the right thing. Hiss is random,
