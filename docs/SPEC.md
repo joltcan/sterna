@@ -3522,10 +3522,10 @@ have since been closed in the reference: the reassembly buffer is now bounded
 simultaneous cross-connect resolves by a deterministic callsign tiebreak
 (§30.4, Q16, now normative and REQUIRED), an accepting CONNACK is matched
 by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
-are refused (§30.4.3, Q25). No question in Appendix B's link-layer group
-remains open; the probe exchange's layout (§30.13) is open as Q26, outside
-the interoperability contract. Q15 leaves the CONNACK's source unchecked by
-design, for want of authentication.
+are refused (§30.4.3, Q25). Of Appendix B's link-layer group only Q15 is
+not wholly closed, and what it leaves open is by design: the CONNACK's
+source stays unchecked, for want of authentication. The probe exchange's
+layout (§30.13) is open as Q26, outside the interoperability contract.
 Independent implementers should still handle establishment defensively.
 
 ---
@@ -4057,15 +4057,16 @@ three fields (four octets); it now reads "Three fields, four octets".
 Extension 0x83's optional-form base 0x03 is still absent from the
 assigned extension list in `wire/`; §10.10.3 lists it as reserved.
 
-**Q22 — Refusals have no on-air vehicle, and the session layer never
-checks critical extensions (§10.3, §10.10.2, §30.13).** The wire layer's
-contract says unknown critical types and extensions are refused "telling
-the sender why", and its decoder keeps the rejection reasons
-distinguishable for exactly that purpose — but v1 has no frame to carry
-such a refusal outside CONNECT → CONNACK, and `internal/arq` never calls
-`UnknownCriticalExtensions` at all: a CONNECT carrying an unknown
-critical extension is accepted and the extension ignored, contradicting
-the wire package's own documented contract. Now closed: the session layer
+**Q22 — Refusals have no on-air vehicle, and the session layer did not
+check critical extensions (§10.3, §10.10.2, §30.13). Partly closed.** The
+wire layer's contract says unknown critical types and extensions are
+refused "telling the sender why", and its decoder keeps the rejection
+reasons distinguishable for exactly that purpose — but v1 has no frame to
+carry such a refusal outside CONNECT → CONNACK, and `internal/arq` once
+never called `UnknownCriticalExtensions` at all: a CONNECT carrying an
+unknown critical extension was accepted and the extension ignored,
+contradicting the wire package's own documented contract. That half is
+now closed: the session layer
 calls `UnknownCriticalExtensions` on every CONNECT it would otherwise accept
 (§30.4.3) and refuses an unimplemented critical extension with a CONNACK
 bearing `ReasonUnsupportedCritical`, and drops any other frame for it that
