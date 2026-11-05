@@ -306,9 +306,11 @@ identical runs was as large as the effect being measured.
 `-txdelay` and counts one-way frames at each value, which finds the delay below
 which the preamble is clipped and frames vanish silently. A one-way count has
 no turnaround in it, so it cannot choose a working value: that is
-`xfer-link.sh`'s job. The first keyup of each cell also carries the station's
-identification, so frame 1 is not scored; a cell needs at least two frames and
-scores the other N−1.
+`xfer-link.sh`'s job. Every frame of a cell is scored. `tx` sends the station's
+identification in the first and last keyups, always behind the test frame in
+the same keyup and never ahead of it, so frame 1 meets the clipped front like
+every other frame; an identification ahead of it would have sheltered it and
+made every delay look safer than it is.
 
 ## Recordings
 

@@ -69,12 +69,13 @@
 # contrib/bench.env.example.
 #
 # `sterna tx` sends its station identification in the same keyup as its first
-# frame, ahead of it, and frame 1 therefore starts an identification burst and
-# a gap after the carrier comes up. That shelters it from the clipped front
-# this sweep exists to find. Frame 1 is not scored: a cell is N-1 frames, and
-# the last frame, which carries its identification after it, is. Needs N >= 2.
-# (A cell that runs past nine minutes sees another identification ahead of a
-# later frame; the default N is far from that.)
+# frame and its last, and again beside a frame that goes out nine minutes or
+# more after the last one, always BEHIND the test frame and never ahead of it
+# (cmd/sterna/txid.go). So frame 1 meets the clipped front like every other
+# frame, which is what this sweep exists to find, and every frame is scored: a
+# cell is N frames. An identification ahead of frame 1 would have sheltered it,
+# and every cell would then read better than it is. rx reports an
+# identification on a line of its own, so it is not counted as a test frame.
 set -uo pipefail
 
 # Station details belong to a bench, not to this script.
@@ -104,9 +105,10 @@ N=${3:-10}
 case $N in
   ''|*[!0-9]*) die "frames wants a number, not '$N'" ;;
 esac
-[ "$N" -ge 2 ] || die "frames must be at least 2: frame 1 is not scored (see the head of this script), so one frame would score nothing"
-# Frames scored per cell.
-K=$((N - 1))
+[ "$N" -ge 1 ] || die "frames must be at least 1"
+# Frames scored per cell: all of them. tx puts its identification behind the
+# test frame, so none of the N is sheltered from the clipped front.
+K=$N
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
@@ -142,7 +144,7 @@ sb=$(ssh "$RX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ "$sa" = "$sb" ] || die "different builds: tx $sa, rx $sb"
 
 echo "build: $(ssh "$TX_HOST" "$BIN version" | head -1)"
-echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value, frame 1 not scored (${K} scored)"
+echo "mode: $MODE  profile: $PROFILE  ${N} frames x ${ROUNDS} rounds per value, every frame scored"
 echo "delays: $DELAYS"
 echo "$TX_HOST transmits as $TXCALL"
 echo
@@ -163,11 +165,10 @@ rx_start() {
     || die "$RX_HOST never learned a noise floor; it treats the channel as busy"
 }
 # Counted with awk, not `grep -c ... || echo 0`, which prints two lines when
-# nothing matches. Frame 1 is left out: tx sends its identification ahead of it
-# in the same keyup, which shelters it from the clipped front this sweep looks
-# for. tx numbers its frames "<text> #<n>", and rx logs a frame's text, so frame
-# 1 is the one whose text ends in " #1".
-rx_count() { ssh "$RX_HOST" "awk '/msg=frame / && !/ #1\"/{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
+# nothing matches. Every test frame counts, the first included: tx's
+# identification goes behind the test frame, and rx reports it as "station
+# identified", which this pattern does not match.
+rx_count() { ssh "$RX_HOST" "awk '/msg=frame /{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
 # Stop the receiver: SIGINT it and wait for it to exit, so that its shutdown
 # has run and the sound card is free before the next cell, rather than
 # sleeping for a guess. Exact names (-x), both of them, since BIN may be the

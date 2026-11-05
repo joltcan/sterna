@@ -205,8 +205,11 @@ one_cell() {
   local sent
   local d p c
   d=$(devfor "$tx"); p=$(pttfor "$tx"); c=$(callfor "$tx")
-  # -mycall is not optional: this keys a real transmitter, and every keyup
-  # carries the sender's identification.
+  # -mycall is not optional: this keys a real transmitter, and tx identifies
+  # it: in the first keyup and the last, and again beside a frame sent nine
+  # minutes or more after the last identification, each time behind the test
+  # frame in the same keyup. rx reports an identification on a line of its own,
+  # so the count below is test frames only.
   sent=$(ssh "$tx" "$BIN tx -mycall '$c' -waveform ofdm -mode '$MODE' -profile $PROFILE \
       -count $N -interval 1s -text '$TEXT' -in $d -out $d -ptt $p 2>&1 \
       | grep -c 'msg=sent'")
