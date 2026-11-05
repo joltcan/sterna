@@ -389,6 +389,8 @@ func TestSplitPath(t *testing.T) {
 		{" sm2digi , sm3rly ", []string{"SM2DIGI", "SM3RLY"}},
 		{"SM2DIGI,", []string{"SM2DIGI"}},
 		{",,", nil},
+		// Case folds in ASCII alone (SPEC §10.12): å stays å.
+		{"sm2digå", []string{"SM2DIGå"}},
 	} {
 		got := splitPath(tc.in)
 		if len(got) != len(tc.want) {

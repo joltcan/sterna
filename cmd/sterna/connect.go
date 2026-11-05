@@ -85,7 +85,7 @@ func cmdConnect(args []string) error {
 	// left it printing "Listening" and waiting for ever, and a refused
 	// CONNECT waited out the whole of -wait; and as the dialect's one worked
 	// example it taught every reader to ignore a refusal.
-	if err := sess.ask("MYCALL " + strings.ToUpper(*mycall)); err != nil {
+	if err := sess.ask("MYCALL " + asciiUpper(*mycall)); err != nil {
 		return err
 	}
 	listening := *target == ""
@@ -101,16 +101,16 @@ func cmdConnect(args []string) error {
 				return err
 			}
 			fmt.Printf("Listening as %s. Waiting for a call — Ctrl-C to stop.\n",
-				strings.ToUpper(*mycall))
+				asciiUpper(*mycall))
 		} else {
-			cmd := "CONNECT " + strings.ToUpper(*mycall) + " " + strings.ToUpper(*target)
+			cmd := "CONNECT " + asciiUpper(*mycall) + " " + asciiUpper(*target)
 			if hops := splitPath(*via); len(hops) > 0 {
 				cmd += " VIA " + strings.Join(hops, " ")
 			}
 			if err := sess.ask(cmd); err != nil {
 				return err
 			}
-			fmt.Printf("Calling %s as %s...\n", strings.ToUpper(*target), strings.ToUpper(*mycall))
+			fmt.Printf("Calling %s as %s...\n", asciiUpper(*target), asciiUpper(*mycall))
 		}
 
 		var who string
@@ -157,7 +157,7 @@ func cmdConnect(args []string) error {
 			// DISCONNECTED does not say whether the call went unanswered or
 			// was refused, so both are allowed for.
 			if !listening {
-				t := strings.ToUpper(*target)
+				t := asciiUpper(*target)
 				return fmt.Errorf("the call to %s did not open, and the modem's log says why. "+
 					"If it went unanswered while %s is on the air, check that both stations "+
 					"run the same -profile: a station on another profile cannot hear the call "+
@@ -613,12 +613,12 @@ type chatLog struct {
 }
 
 func newChatLog(who, mycall, target string) *chatLog {
-	mine := strings.ToUpper(mycall)
-	theirs := strings.ToUpper(target)
+	mine := asciiUpper(mycall)
+	theirs := asciiUpper(target)
 	// CONNECTED names both stations in call order, so which field is the far
 	// end depends on who called. Take whichever one is not us.
 	for _, f := range strings.Fields(who) {
-		if u := strings.ToUpper(f); u != mine && wire.ValidCallsign(u) == nil {
+		if u := asciiUpper(f); u != mine && wire.ValidCallsign(u) == nil {
 			theirs = u
 			break
 		}
@@ -716,7 +716,7 @@ func (c *chatLog) Close() {
 func splitPath(v string) []string {
 	var out []string
 	for _, h := range strings.Split(v, ",") {
-		if h = strings.ToUpper(strings.TrimSpace(h)); h != "" {
+		if h = asciiUpper(strings.TrimSpace(h)); h != "" {
 			out = append(out, h)
 		}
 	}

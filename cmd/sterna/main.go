@@ -924,7 +924,7 @@ func cmdRun(args []string) error {
 // receiver, its own level meter and its own peak reading.
 func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 	fmt.Fprintf(operatorStderr, "\nprobing %s at BPSK-1/2, waiting up to %s\n",
-		strings.ToUpper(call), probe.HardDeadline)
+		asciiUpper(call), probe.HardDeadline)
 	out, err := sess.Probe(call)
 	if err != nil {
 		// The ambiguity is real and is not papered over: a probe can only be
@@ -937,20 +937,20 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 				"  (%s). If that station runs another one, or if %s is the thing that is\n"+
 				"  broken here, this looks exactly like nobody being there.\n"+
 				"  Try: sterna run -profile <other> -probe %s\n\n",
-			strings.ToUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
-			out.Attempts, out.PingBytes, err, profile, profile, strings.ToUpper(call))
+			asciiUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
+			out.Attempts, out.PingBytes, err, profile, profile, asciiUpper(call))
 		logger.Info("probe failed", "call", call, "attempts", out.Attempts, "err", err)
 		return
 	}
 	m := out.M
 	fmt.Fprintf(operatorStderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
-		strings.ToUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
+		asciiUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
 		m.ChannelWait.Truncate(100*time.Millisecond))
 	// Everything on this line is a number that was range-checked on decode or a
 	// token compiled into this build. The callsign is the one the operator
 	// typed, not one echoed back off the air.
 	fmt.Fprintf(operatorStderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
-		strings.ToUpper(call), m.ModeName(),
+		asciiUpper(call), m.ModeName(),
 		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
 	if out.Rep.Frames == 0 {
 		// The measurement decoded but carried no level curve, so there is no
@@ -961,7 +961,7 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 			"scalars only, so there is nothing to classify\n\n")
 		return
 	}
-	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, strings.ToUpper(call), 0)+"\n")
+	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level
