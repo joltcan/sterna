@@ -267,11 +267,19 @@ rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-
 TX_RC=$?
 ELAPSED=$(($(date +%s) - START))
 
-# The receiving client exits on DISCONNECTED by itself. Give it a bounded wait
-# and say so if it does not, rather than hanging or silently moving on.
-for _ in $(seq 1 60); do kill -0 $RXC_SSH 2>/dev/null || break; sleep 1; done
+# The receiving client does not exit when the session ends: a listening
+# connect re-arms for the next caller (and would write a second session to
+# /tmp/xfer-dst.bin.2, never over this one). So wait, bounded, for it to report
+# the session over, say so if it never does, and then stop it in order either
+# way, waiting for it to exit before the ssh connection goes.
+for _ in $(seq 1 60); do
+  grep -q '^Session ended\.' "$WORK/rx-connect.log" 2>/dev/null && break
+  kill -0 $RXC_SSH 2>/dev/null || break
+  sleep 1
+done
+grep -q '^Session ended\.' "$WORK/rx-connect.log" 2>/dev/null ||
+  echo "NOTE: the receiving client never reported the session ended; stopping it." >&2
 if kill -0 $RXC_SSH 2>/dev/null; then
-  echo "NOTE: the receiving client did not see DISCONNECTED; stopping it." >&2
   # -f matches the whole command line, which includes the shell that is running
   # this very pkill; the bracket keeps the pattern from matching its own text.
   rsh "$RX_HOST" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
