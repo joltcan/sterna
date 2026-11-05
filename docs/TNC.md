@@ -466,7 +466,7 @@ nobody answers.
 `CONNECTED <caller> <the callsign they called> <bw>`. If the handshake fails,
 `CANCELPENDING` (bare, as always) and no `DISCONNECTED`.
 
-**Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`. Sent while no session exists, both still answer `OK` and nothing follows.
+**Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`. Sent while no session exists and no call or probe is in flight, both still answer `OK` and nothing follows. An `ABORT` that stops a call or a probe is followed by that request's own outcome, `DISCONNECTED` or `PROBE FAILED <call> NOANSWER`, after its `OK`.
 
 **Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
 `PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
