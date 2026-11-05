@@ -121,12 +121,18 @@ checklist in [RELEASING.md](RELEASING.md).
 
 It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
 Windows against both Go 1.23 (the floor in `go.mod`) and current, then
-cross-builds the five release targets with `CGO_ENABLED=0` — which is a
-project constraint rather than a convenience, since a static binary is what
-makes deploying to a Raspberry Pi a single file copy. A separate job checks
-that every commit carries a `Signed-off-by`, which is the DCO check the
-pre-push hook makes locally. The release workflow gates a tag on the same race
-run; see [RELEASING.md](RELEASING.md) for the procedure.
+cross-builds with `CGO_ENABLED=0` — which is a project constraint rather than
+a convenience, since a static binary is what makes deploying to a Raspberry Pi
+a single file copy. Four of those builds (linux amd64, arm64 and armv7, and
+windows amd64) are kept as downloadable artifacts; a fifth, darwin arm64, only
+proves that the cgo-less macOS fallback still compiles, and keeps nothing,
+because the macOS release binaries are native CoreAudio (cgo) builds that the
+release workflow makes on a Mac. A separate `dco` job checks that every commit
+carries a `Signed-off-by`, which is the DCO check the pre-push hook makes
+locally; it runs when dispatched or on a pull request, never on a push. The
+release workflow gates a tag on the same race run; see
+[RELEASING.md](RELEASING.md) for the procedure, and for the block that restores
+the push and pull_request triggers when the repository goes public.
 
 **A green CI run proves less than a local run does.** It has none of the
 recordings, so the tests that pin on-air regressions skip, and it runs under
@@ -245,7 +251,17 @@ value.
 
 ## The bench: two machines, two sound cards
 
-Four scripts, in the order you should reach for them.
+Five scripts, in the order you should reach for them. They carry no hosts or
+callsigns of their own: each reads `~/.config/sterna/bench.env` (or the file
+`STERNA_BENCH_ENV` names) if it exists, and stops at the start, saying what it
+wants, when a variable it needs is unset.
+[`contrib/bench.env.example`](../contrib/bench.env.example) documents every
+variable and which script reads it. The callsigns are required because every
+`sterna tx` and `sterna run` a harness starts identifies with one on the air:
+`A_CALL` and `B_CALL` for `linkcheck.sh` (with `A_SSH` and `B_SSH`) and
+`link-asymmetry.sh`, and, given on the command line for each run because they
+name a role rather than a station, `TXCALL` for `bench-link.sh` and
+`txdelay-sweep.sh` and `RXCALL` and `TXCALL` for `xfer-link.sh`.
 
 **`contrib/linkcheck.sh` — first, always.** Five frames each way on the
 `fsk1200` bring-up waveform. That waveform has no mode ladder, no rate control
@@ -282,6 +298,14 @@ It exists because a sweep of transmit drive once read "−4 dB is best" from
 8/10 against 5/10, the setting was applied, the link collapsed to 0/10 — and
 the same setting scored 7/20 twenty minutes later. The variance between
 identical runs was as large as the effect being measured.
+
+**`contrib/txdelay-sweep.sh` — the cliff, not the setting.** It sweeps
+`-txdelay` and counts one-way frames at each value, which finds the delay below
+which the preamble is clipped and frames vanish silently. A one-way count has
+no turnaround in it, so it cannot choose a working value: that is
+`xfer-link.sh`'s job. The first keyup of each cell also carries the station's
+identification, so frame 1 is not scored; a cell needs at least two frames and
+scores the other N−1.
 
 ## Recordings
 
