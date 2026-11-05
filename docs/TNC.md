@@ -20,6 +20,11 @@ upstream is not yet known: see
   Never CRLF: clients split their read buffer on `\r`, so a stray newline
   becomes the first byte of the next token and breaks their parsing. Inbound,
   sterna also tolerates lines ending in LF, because humans reach for `telnet`.
+  On Windows, which ships PowerShell but not `nc`,
+  [`contrib/tnc-terminal.ps1`](../contrib/tnc-terminal.ps1) is a minimal line
+  terminal that needs nothing installed and ends each line with a bare CR
+  (`.\tnc-terminal.ps1 -Port 8300` for the command port; the data port is its
+  default).
 - Commands are uppercase. Several may arrive before any reply is read, and
   several replies may arrive in one packet — neither side may assume lock-step.
 - Every command answers `OK` or `WRONG`, except the queries noted below. A
