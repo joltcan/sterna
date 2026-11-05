@@ -36,6 +36,17 @@ var pseudoVersion = regexp.MustCompile(`[-.]\d{14}-[0-9a-f]{12}(\+dirty)?$`)
 // into a pseudo-version too; the commit is preferred to it because it keeps
 // the release line in view, which "v0.0.0-..." does not. The result is one
 // token, since TNC clients split the VERSION reply on spaces.
+//
+// The commit is only as good as Go's guess at the checkout, and the guess can
+// be wrong. Go reads it from the nearest enclosing directory that has a .git
+// directory, and a git worktree's .git is a file. A worktree on its own
+// therefore records no commit and reports devVersion; a worktree nested
+// inside another checkout, as .claude/worktrees is, records the outer
+// checkout's commit and cleanliness, which can name a commit this binary was
+// not built from and call it clean. Nothing in the build information says
+// which happened. `make` stamps `git describe --tags --always --dirty`
+// through -X main.version, which is right in any worktree, so build anything
+// that will be deployed or compared with make.
 func resolveVersion(stamped string, bi *debug.BuildInfo, ok bool) string {
 	if stamped != devVersion || !ok || bi == nil {
 		return stamped
