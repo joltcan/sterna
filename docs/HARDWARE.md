@@ -21,7 +21,7 @@ directly off the modulator and the discriminator. It bypasses the emphasis
 curves and the voice filter entirely, and passes roughly **6 kHz, flat**.
 
 Twice the bandwidth is worth roughly twice the speed. For comparison, the
-proprietary modem this project replaces reaches about 12,700 bps through the
+proprietary modem this project replaces reaches about 12,750 bps through the
 microphone path and about 25,200 bps through the data port.
 
 So a radio without a usable data port is not slow because of software or
@@ -117,7 +117,8 @@ reads it, logs a warning naming the profile the far station is on — but that
 is diagnosis after the fact, not negotiation. Set the profile out of band, the
 same way you agree a frequency.
 
-Wide has been measured through a simulated data port, not yet over the air.
+Wide has been measured in the simulator and over the bench pair's cable,
+standing in for a data port, and not yet over the air.
 
 ## Three things that catch people out
 
