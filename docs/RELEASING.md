@@ -31,7 +31,10 @@ the race suite, but a failure there lands on the tag, so find it first.
    [`RELEASE-NOTES.md`](RELEASE-NOTES.md), newest first, and date it in the
    commit that will be tagged, in place of "not yet tagged". It is what the
    draft release's notes are made from (see
-   [Tagging the release](#tagging-the-release)).
+   [Tagging the release](#tagging-the-release)), so write it for that page:
+   name files by their path in the repository, in backticks, as the
+   workflow's body does, and say what was measured rather than what has not
+   run yet, which the checks below change before the release is published.
 
 2. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
    pre-push hook refuses an unsigned commit, and a tag over one.
@@ -148,10 +151,12 @@ The workflow then:
 Read the draft, edit the notes, and publish it by hand. Nothing is public until
 you do. The notes are the version's section of
 [`RELEASE-NOTES.md`](RELEASE-NOTES.md), added to the draft beside the body the
-workflow writes, which is generic across releases. To run a release again,
-dispatch `Release` from the Actions tab with the **tag** chosen in "Use
-workflow from"; run from a branch it does nothing. It
-uses the workflow file as it is at that tag, so a workflow fix needs a new tag.
+workflow writes, which is generic across releases; check its known issues
+against what has been done since it was written, a decision from
+[Going public](#going-public) among them. To run a release again, dispatch
+`Release` from the Actions tab with the **tag** chosen in "Use workflow from";
+run from a branch it does nothing. It uses the workflow file as it is at that
+tag, so a workflow fix needs a new tag.
 
 ## What is in a release
 
