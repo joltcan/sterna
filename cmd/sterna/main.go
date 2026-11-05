@@ -290,21 +290,22 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// multiplied its airtime, so the walk-down cost more than the higher rung
 	// earned. Now that frames follow the ladder it wins.
 	//
-	// Measured 2026-11-05 by internal/link's TestWhichCeilingShouldBeTheDefault
-	// (STERNA_CEILING_SWEEP=1): one 2048-byte transfer per ceiling at each of
-	// -3, 1, 3, 9 and 15 dB on the simulated channel, -adapt on, on the
+	// QAM16-3/4 was chosen on 2026-08-09 by internal/link's
+	// TestWhichCeilingShouldBeTheDefault (STERNA_CEILING_SWEEP=1), from a mean
+	// goodput of 592 bit/s at QPSK-1/2 against 1350 at QAM16-3/4 over -3, 0,
+	// 3, 9 and 15 dB, where 0 dB added no noise at all. Re-measured four times
+	// on 2026-11-05 with the 0 dB point moved to 1 dB: one 2048-byte transfer
+	// per ceiling at each point on the simulated channel, -adapt on, on the
 	// dataport profile its stations are built with rather than the anyradio
-	// default. Mean goodput over the five was 835 bit/s at a QPSK-1/2 ceiling,
-	// 1094 at QPSK-3/4, 1355 at QAM16-3/4 and 945 at QAM64-3/4, and no
-	// transfer failed. QAM16-3/4 took three of the five points, the one at
-	// -3 dB by 4 bit/s; QPSK-3/4 took 1 dB and QAM64-3/4 took 15. One transfer
-	// a point is noisy at the bottom of the range: an earlier run the same
-	// morning gave QAM16-3/4 530 bit/s at -3 dB where this one gave 790,
-	// though its means fell in the same order.
+	// default. In every run QAM16-3/4 had the highest mean over the five
+	// points and no transfer failed. Across the four the means ran from 835
+	// to 882 bit/s at a QPSK-1/2 ceiling, 1094 to 1136 at QPSK-3/4, 1224 to
+	// 1375 at QAM16-3/4 and 927 to 1017 at QAM64-3/4.
 	//
-	// The figures this replaced, 592 bit/s at QPSK-1/2 against 1350 at
-	// QAM16-3/4, came from the same test on 2026-08-09 over -3, 0, 3, 9 and
-	// 15 dB, where 0 dB added no noise at all.
+	// It is the means that decide, because one transfer a point is noisy, and
+	// not only at the bottom of the range: QAM16-3/4 took 2, 3, 1 and 2 of the
+	// five points in the four runs, -3 dB went three different ways, and
+	// QAM16-3/4 at 3 dB gave 1683, 1615, 935 and 1680 bit/s.
 	//
 	// QAM16-3/4 rather than QAM64-3/4: it had the higher mean, it is the rung
 	// the radios here actually reached over the air, and it leaves a shorter
