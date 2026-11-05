@@ -130,14 +130,14 @@ proves that the cgo-less macOS fallback still compiles, and keeps nothing,
 because the macOS release binaries are native CoreAudio (cgo) builds that the
 release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a person's `Signed-off-by` (a bot's, Dependabot's or Sterna Bot's, does
-not count), which is the DCO check the pre-push hook makes locally; it runs
-when CI is dispatched and, once the triggers are restored, on every pull
-request, but never on a push. The race run goes through
+not count, nor may one stay on a commit beside a person's). That is the DCO
+check the pre-push hook makes locally, but stricter: the hook takes any
+`Signed-off-by`. The job runs when CI is dispatched and, once the triggers are
+restored, on every pull request, but never on a push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
-and why (next section). The release workflow gates a tag
-on the same race run; see
-[RELEASING.md](RELEASING.md) for the procedure, and for the block that restores
-the push and pull_request triggers when the repository goes public.
+and why (next section). The release workflow gates a tag on the same race run;
+see [RELEASING.md](RELEASING.md) for the procedure, and for the block that
+restores the push and pull_request triggers when the repository goes public.
 
 **A green CI run proves less than a local run does.** It has none of the
 recordings, so the tests that pin on-air regressions skip, and it runs under

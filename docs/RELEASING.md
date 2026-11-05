@@ -277,16 +277,28 @@ none is done by a session.
   `CONTRIBUTING.md`'s account of what CI checks.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
-  commit, as the hook does. A sign-off by a bot does not count, because only a
-  person can make the DCO's certification (`AI_POLICY.md`): the job ignores any
-  `Signed-off-by` with `[bot]` in its name or address, and Sterna Bot's. That
-  includes Dependabot's own (`Signed-off-by: dependabot[bot]
-  <support@github.com>`, as on commit `a1351ba`), so a Dependabot pull request
-  fails the job until the maintainer has re-signed its commits, the way the bot's
-  commits are signed before a push (`git rebase BASE --exec 'git commit --amend
-  --no-edit -s'` on the pull request's branch, then a push with
-  `--force-with-lease`). Dependabot stops rebasing a branch someone else has
-  pushed to, so merge it promptly. The DCO GitHub App is the alternative if
+  commit. A sign-off by a bot does not count, because only a person can make
+  the DCO's certification (`AI_POLICY.md`): the job ignores any `Signed-off-by`
+  with `[bot]` in its name or address, and Sterna Bot's, and it fails a commit
+  that still carries one next to a person's, because no published commit
+  carries a tool's sign-off. That includes Dependabot's own
+  (`Signed-off-by: dependabot[bot] <support@github.com>`, as on commit
+  `a1351ba`), so a Dependabot pull request fails the job until the maintainer
+  has re-signed its commits **with the bot's line taken off**. The plain
+  `git commit --amend --no-edit -s` that Sterna Bot's commits get before a push
+  (they carry no sign-off of their own) would leave Dependabot's line beside the
+  maintainer's. On the pull request's branch:
+
+  ```sh
+  git rebase origin/main --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
+  git push --force-with-lease
+  ```
+
+  The author stays `dependabot[bot]`; the committer, and the only sign-off, is
+  the maintainer's. Dependabot stops rebasing a branch someone else has pushed
+  to, so merge it promptly. The pre-push hook counts any `Signed-off-by`, a
+  bot's too, so a push to `main` is not checked for this by the hook; the
+  `dco` job is, on a pull request. The DCO GitHub App is the alternative if
   the sign-off should also be matched to the commit author, though it too would
   have to be told not to accept a bot. Then mark the `CI`, `Lint` and DCO
   checks as required for `main` in the branch protection rules.
