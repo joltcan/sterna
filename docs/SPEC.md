@@ -2577,8 +2577,8 @@ The decision procedure, in order:
 
 1. **In a session, and the CONNECT cites that session's identifier:**
    this is a retry — the previous CONNACK was lost. Re-answer with
-   CONNACK reason `normal`, at the calling rung, through the
-   immediate-reply path (§30.6). No state changes.
+   CONNACK reason `normal`, at the calling rung, as an immediate
+   reply (§30.6). No state changes.
 2. **In a session, and the CONNECT is from the current peer but cites
    a different session identifier:** the restarted-peer rule,
    §30.4.4.
@@ -2591,8 +2591,8 @@ The decision procedure, in order:
 5. **Not in a session and listening:** accept. Adopt the CONNECT's
    session identifier, reset both sequence spaces to 0, record which
    local callsign was called (hosts route inbound sessions by it),
-   and transmit CONNACK reason `normal` at the calling rung through
-   the immediate-reply path, identifying with it: the ID SHOULD share
+   and transmit CONNACK reason `normal` at the calling rung as an
+   immediate reply (§30.6), identifying with it: the ID SHOULD share
    the CONNACK's transmission and precede it (§30.7). The station is
    now CONNECTED to the caller.
 
@@ -2627,7 +2627,9 @@ and a re-answer under rule 1 does not reach them.
 
 A refusing CONNACK is an ordinary transmission (carrier sense
 applies, §30.6); an accepting or re-answering CONNACK is an immediate
-reply. Every refusal identifies the refusing station, as an acceptance
+reply, which §30.6 lets skip carrier sense and the reference
+carrier-senses all the same — it has no separate path for replies.
+Every refusal identifies the refusing station, as an acceptance
 does (§30.7): the ID SHOULD share the CONNACK's transmission and precede
 it, and goes the way the CONNACK goes, back along the caller's route
 with the same Session field, so a relay that carries the one carries
@@ -3181,10 +3183,13 @@ not protocol]**
   A rung with a proven record (it has carried a group and its measured
   first-try success clears 0.5) steps on the second consecutive unanswered
   transmission, so a single lost acknowledgement does not walk a good rung
-  down; an unproven rung steps on the first. When it does
+  down; an unproven rung steps on the first. The record is this session's,
+  forgotten when the session ends, so no rung is proven while a call is
+  being made and every unanswered CONNECT steps (§30.4.2). When it does
   step, it retreats not one rung but straight to the highest rung below it
   whose measured first-try success clears 0.85 — the ladder already knows
-  which rungs worked, so it need not re-walk them.
+  which rungs worked, so it need not re-walk them; with no such rung
+  measured, it steps one.
 - **Probe up** one rung after 16 consecutive first-try successes. A
   probe that fails (any first-try loss) steps back down and doubles
   the clean run required for the next probe, capped at 128, so a
