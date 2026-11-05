@@ -96,3 +96,32 @@ func TestOpenRefusesBeforeTouchingHardware(t *testing.T) {
 		}
 	}
 }
+
+// rx never opens the PTT device. Opening a serial port raises its control
+// lines until they are cleared, which on an RTS-keyed interface is a key-up,
+// and rx never transmits. A port that does not exist proves it: tx's open
+// reaches the device and fails on it, rx's never looks.
+func TestRxNeverOpensThePTTDevice(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	const spec = "serial:/dev/sterna-no-such-port:rts"
+
+	tx := defaultRadioFlags(t)
+	tx.backend, tx.pttSpec = "null", spec
+	if r, err := tx.open(logger, nil); err == nil {
+		r.Close()
+		t.Fatal("a transmitting command opened a PTT port that does not exist")
+	}
+
+	rx := defaultRadioFlags(t)
+	rx.backend, rx.pttSpec, rx.receiveOnly = "null", spec, true
+	// A transmit setting rx's help calls unused is not judged either.
+	rx.maxTransmit = 0
+	r, err := rx.open(logger, nil)
+	if err != nil {
+		t.Fatalf("rx reached for the PTT device or judged a setting it does not use: %v", err)
+	}
+	defer r.Close()
+	if !r.MonitorOnly() {
+		t.Error("rx's radio would transmit if asked")
+	}
+}

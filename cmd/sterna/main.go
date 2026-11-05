@@ -166,6 +166,9 @@ type radioFlags struct {
 	ofdmProfile string
 	ofdmBlocks  int
 	verbose     bool
+	// receiveOnly is rx: it never transmits, so it never opens the PTT
+	// device and its transmit settings bound nothing.
+	receiveOnly bool
 }
 
 func (r *radioFlags) register(fs *flag.FlagSet) {
@@ -438,8 +441,12 @@ func (r *radioFlags) validate() error {
 }
 
 func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, error) {
-	if err := r.validate(); err != nil {
-		return nil, err
+	// Not judged for a receiver: a refusal there would be over a setting its
+	// help says it does not use.
+	if !r.receiveOnly {
+		if err := r.validate(); err != nil {
+			return nil, err
+		}
 	}
 	// The waveform is built before any device is opened, so that a mistyped
 	// -profile, -mode or -blocks is refused without the PTT port ever being
@@ -453,7 +460,7 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 	// fall back to — it would surface mid-session as a refused transmission
 	// that reads like a dead link. Refuse it here, where the operator can
 	// still change the configuration.
-	if d := modem.FrameDuration(modem.MaxPayload()); d > r.maxTransmit {
+	if d := modem.FrameDuration(modem.MaxPayload()); d > r.maxTransmit && !r.receiveOnly {
 		return nil, fmt.Errorf("one full frame is %s of airtime, over the %s single-transmission limit; lower -blocks",
 			d.Round(time.Millisecond), r.maxTransmit)
 	}
@@ -473,9 +480,12 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 		dev = audio.NewRecorder(dev, r.record)
 	}
 	pttSpec := r.pttSpec
-	if r.monitor {
+	if r.monitor || r.receiveOnly {
 		// Opening the device would take the very port we are trying to leave
-		// alone, so a monitor-only station never touches it.
+		// alone, so a monitor-only station never touches it. Nor does rx:
+		// opening a serial port raises its control lines until they are
+		// cleared, which on an RTS-keyed interface is a key-up, for a command
+		// that never transmits.
 		pttSpec = "none"
 	}
 	key, err := ptt.Open(pttSpec)
@@ -488,7 +498,8 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 	// modem that has stopped making progress, not to cut a long frame that is
 	// still sending, which is what a fixed 30 s did the day -max-transmit
 	// grew past it. validate has made both terms non-negative and the cap
-	// positive, so this is always a deadline the guard arms.
+	// positive, so this is always a deadline the guard arms; rx skips
+	// validate, and has no keyer for a guard to release.
 	guardAt := r.maxTransmit + r.txDelay + 5*time.Second
 	guarded := ptt.NewGuarded(key, guardAt, func() {
 		logger.Error("PTT guard tripped: transmitter was keyed too long and has been released")
@@ -529,8 +540,8 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 	}
 	cfg.TXGainDB = r.txGainDB
 	cfg.MaxTransmit = r.maxTransmit
-	cfg.Monitor = r.monitor
-	if r.monitor {
+	cfg.Monitor = r.monitor || r.receiveOnly
+	if r.monitor && !r.receiveOnly {
 		logger.Warn("MONITOR ONLY: this station will not transmit under any circumstances, " +
 			"and has not opened a PTT device")
 	}
@@ -1525,8 +1536,16 @@ func cmdTX(args []string) error {
 
 func cmdRX(args []string) error {
 	fs := newFlagSet("rx")
-	var rf radioFlags
+	rf := radioFlags{receiveOnly: true}
 	rf.register(fs)
+	// Still accepted, because the bench harnesses pass rx -ptt none and the
+	// flags are shared with tx; but rx never transmits, and its help listed
+	// the transmit settings as though they did something here.
+	for _, name := range []string{"ptt", "txdelay", "txgain", "max-transmit", "ifgap", "monitor"} {
+		if f := fs.Lookup(name); f != nil {
+			f.Usage = "not used by rx, which never transmits and never opens the PTT device"
+		}
+	}
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
