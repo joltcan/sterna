@@ -105,7 +105,8 @@ provisional `D_step` of 6 dB.
   run only when dispatched by hand while the repository is private (their
   only trigger is `workflow_dispatch`); restoring the push and pull-request
   triggers is on the going-public list in [RELEASING.md](RELEASING.md).
-  `release.yml` runs when a `v` tag is pushed, and has never run.
+  `release.yml` runs when a `v` tag is pushed, or when it is dispatched by
+  hand on a tag, and has never run.
 - **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
   and Windows against Go 1.23, the floor in `go.mod`, and the current Go. The
   run ends its log with the tests it skipped and why. It cross-builds five
@@ -116,8 +117,8 @@ provisional `D_step` of 6 dB.
   and the two macOS ones on a macOS runner with cgo, in a job that fails if a
   macOS binary does not link CoreAudio. The archives are assembled
   deterministically, and `SHA256SUMS` lists the archives and the bare
-  binaries. It is not signed. The release is published as a draft
-  pre-release.
+  binaries. It is not signed. The release is published as a draft, and as a
+  pre-release when the tag has a suffix such as `-alpha.1`.
 - **Lint:** `.golangci.yml` in v2 format, with the linter pinned to `v2.1` so
   that a linter release cannot turn a green branch red without a commit.
 - **Hook:** `.githooks/pre-push` runs gofmt, `go vet` and `go test`, and
@@ -129,9 +130,9 @@ An audit of the tree for release readiness, run with AI assistance on
 2026-11-04, recorded **168 findings**: 10 blocker, 44 major, 85 minor and 29
 nit, by the severity its verifier gave each. The verifier confirmed 116 and
 partly confirmed 52, and refuted none. Two rounds of fixes followed. The final
-review of the second round found no blocker or major issue left open; what it
-left that is still open is under [Known, and left open](#known-and-left-open),
-and the decisions it left to the maintainer are at the end.
+review of the second round found no blocker or major issue left open. What is
+still open is under [Known, and left open](#known-and-left-open), and the
+decisions still open are at the end.
 
 The ten blockers, and where each stands:
 
@@ -139,7 +140,7 @@ The ten blockers, and where each stands:
 |---|---|
 | README and CONTRIBUTING described the FSK bring-up waveform; the default is OFDM | both describe OFDM |
 | The macOS release binaries had no CoreAudio and fell back to `sox` (two findings) | built on a macOS runner with cgo; the job fails if CoreAudio is not linked |
-| `sterna tx` transmitted with no identification, and the harnesses keyed radios with it (three findings) | `tx` requires `-mycall` and identifies in its first and last keyups and at least every nine minutes; every harness gives it a callsign |
+| `sterna tx` and `ptt-test` transmitted with no identification, and the harnesses keyed radios with `tx` (three findings) | `tx` requires `-mycall` and identifies in its first and last keyups and at least every nine minutes; every harness gives it a callsign. `ptt-test` still keys a bare carrier with no identification, and tells the operator to put the radio on a dummy load |
 | `ptt-test` had no signal handling, so Ctrl-C while keyed never unkeyed | it catches signals before it opens PTT, and every wait ends in an unkey; `-hold` is bounded at 60 s |
 | The periodic identification could not fire during one long host write | once the interval has lapsed, a data group or a reply to one goes out with the identification ahead of it |
 | `AI_POLICY.md` promised similarity-scan results that did not exist (two findings) | it now says the scan is required before a public release and has not been run; running it is still open |
@@ -170,8 +171,12 @@ Counts include subtests. Every run below had no failures.
 - Under `-race`, `phy/ofdm` took 521.5 s and `internal/link` 444.1 s on
   darwin/arm64, against `go test`'s default timeout of ten minutes; CI and
   the release gate pass `-timeout 30m`.
-- The three `LINK_SOAK` contracts in `internal/link` passed together in
-  210.8 s, without `-race`, on an Apple M4 Pro with Go 1.26.1.
+- The three `LINK_SOAK` contracts in `internal/link` passed, run as step 4
+  of [RELEASING.md](RELEASING.md) runs them: the whole package with
+  `LINK_SOAK=1`, without `-race`, on darwin/arm64 with Go 1.26.1 and the
+  recordings present. `TestLongFramesSurviveClockWander` took 59.15 s,
+  `TestCarrierSenseGiveUpTearsTheSessionDown` 49.54 s and
+  `TestTornDownSessionStopsBeaconing` 102.21 s, and the package 636.189 s.
 - **Windows tests have never run.** There is no Windows machine on the bench;
   Windows has had `go vet` and a build, nothing more.
 
@@ -182,7 +187,15 @@ that has `debug/`, and once more from one that does not:
 gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
 bash .github/scripts/go-test.sh ./...
 GOOS=linux go vet ./... ; GOOS=windows go vet ./...
-LINK_SOAK=1 go test -count=1 -v -timeout 30m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
+LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
+```
+
+The two container rows, from the checkout that has `debug/`, in the
+`golang:1.23` image:
+
+```bash
+docker run --rm --network none -v "$PWD":/src -w /src golang:1.23 go test -count=1 ./...
+docker run --rm --network none -v "$PWD":/src -w /src golang:1.23 sh -c 'go test -race -count=1 $(go list ./... | grep -v -E "/(phy/ofdm|internal/link|internal/hum|internal/bench|vectors)$")'
 ```
 
 ### CPU
@@ -278,11 +291,13 @@ session dropped with its data unacknowledged. Nothing was delivered wrong.
 **The channel.** In every run the receiving modem warned of mains hum under
 the far carrier, in both directions, at a fundamental of 49.96–50.04 Hz and
 15.4–22.3 dB over the noise. The median data SNR of a run was 24.3–28.0 dB,
-and the median reply SNR 24.2–26.9 dB. The evening before, at 22:30 CET,
-unmodulated keyups read the 950–2800 Hz band under the Digirig station's
-carrier at −59.4 dB at the AIOC station, and under the AIOC station's carrier
-at −65.4 dB at the Digirig station; on 2026-11-02, with the Digirig station's
-radio charging, the same readings were −45 and −44.
+and the median reply SNR 24.2–26.9 dB. The evening before, at 22:30 CET, with
+unmodulated keyups, the band power over 950–2800 Hz read −59.4 dB under the
+Digirig station's carrier at the AIOC station, and −65.4 dB under the AIOC
+station's carrier at the Digirig station; on 2026-11-02, with the Digirig
+station's radio charging, the same readings were −45 and −44. They were taken
+with a script that is not in this repository: they compare with each other,
+and cannot be retaken from here.
 
 Retake one run of the table with `contrib/xfer-link.sh`, with the stations'
 `DEV_` and `PTT_` settings as its header describes, and with `A_SSH`, `B_SSH`,
@@ -310,6 +325,24 @@ for the other direction. Run both directions before concluding anything
   and every last keyup carried the station's identification, and carrier sense
   held each first keyup for 2 to 2.5 s while the squelch learned the noise
   floor.
+
+Each check needs one station. Retake them there, with `CARD` and `PTT` set to
+the station's radio card and PTT form (the AIOC station's below), and
+`MYCALL` and `MODE` to its callsign and the mode to send:
+
+```bash
+CARD=plughw:CARD=AllInOneCable
+PTT=serial:/dev/ttyACM0:dtr-rts
+sterna levels
+sterna rx -in "$CARD" -out "$CARD"
+sterna tx -mycall "$MYCALL" -ptt "$PTT" -mode "$MODE" -count 10
+```
+
+On Linux, `sterna levels` with no `-in` picks a station's one radio card, or,
+when that card cannot be used, names it and refuses rather than picking
+another. `sterna rx` is the check to make while another sterna holds the
+card. Each `sent` line `tx` logs for a keyup that carried the identification
+ends with `identified=` and the callsign.
 
 ## Earlier on-air findings
 
@@ -344,14 +377,17 @@ That is why the runs above quote the channel check of the evening before.
 
 ## Known, and left open
 
-- **Two transmissions with no identification.** A DISCACK re-sent for a
+- **Two cases that end without an identification.** A DISCACK re-sent for a
   session already closed carries none; `SPEC.md` §30.7 asks for one only with
   the DISCACK answering a DISC that cites the session. And a call nobody
-  answers ends on a bare CONNECT, its identification having gone with the
-  first attempt.
-- **Callsign validation** accepts the Hangul fillers U+115F, U+3164 and
-  U+FFA0, and unassigned code points, default-ignorable ones included. It
-  refuses invalid UTF-8, whitespace, control and format characters.
+  answers identifies only in its first attempt: the CONNECTs that follow it,
+  the last among them, go out bare.
+- **Callsign validation** refuses invalid UTF-8, whitespace, control and
+  format characters, and accepts the rest. That lets through the Hangul
+  fillers U+115F, U+3164 and U+FFA0; other invisible default-ignorable
+  characters that are not format characters, such as the combining grapheme
+  joiner U+034F and the variation selectors; and unassigned code points,
+  default-ignorable ones included.
 - **`run`'s `-in` and `-out` help** does not say what leaving them off means
   on each system; the README does.
 - **`D_step` is provisional** at 6 dB, and `TestDStepCalibration` skips until
@@ -389,8 +425,9 @@ That is why the runs above quote the channel check of the evening before.
   not be tried on this bench.
 - **A relayed session.** It needs a third station; in-process tests cover the
   relay until then.
-- **`dataport-wide` on the air.** It has been measured through a simulated data
-  port only ([HARDWARE.md](HARDWARE.md)).
+- **`dataport-wide` on the air.** It has been measured in the simulator and
+  over the bench pair's cable, standing in for a data port, and not yet over
+  the air ([HARDWARE.md](HARDWARE.md)).
 - **Any client but Pat.** Pat has carried a Winlink message with an attachment,
   Pat to Pat over two radios, delivered byte-exact; Winlink Express, BPQ32 and
   VarAC have not been tried ([TNC.md](TNC.md)).
@@ -410,8 +447,9 @@ sterna bench -save=false
 sterna eval -check
 ```
 
-The on-air runs and the hardware checks need two stations; see
-[On the air](#on-the-air-2026-11-05) and [TESTING.md](TESTING.md).
+The on-air runs need two stations; see [On the air](#on-the-air-2026-11-05)
+and [TESTING.md](TESTING.md). Each hardware check needs one; see
+[Hardware checks](#hardware-checks-2026-11-05).
 
 ## What stands between here and a public release
 
@@ -452,8 +490,20 @@ Every item is the maintainer's. None is done by an automated session.
    [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
    reporting, restore the automatic triggers, and make `CI`, `Lint` and the
    DCO check required for `main`.
-10. **Two open decisions:** whether a station with no client should refuse
-    calls ([TNC.md](TNC.md#the-data-socket)), and whether the tracked
-    `CLAUDE.md`, the instructions for AI sessions, stays in the public
-    repository. It is not in the release archives, and the search for private
-    paths in RELEASING.md step 5 finds it.
+10. **Four open decisions.**
+    - Whether a station with no client should refuse calls
+      ([TNC.md](TNC.md#the-data-socket)).
+    - Whether the tracked `CLAUDE.md`, the instructions for AI sessions,
+      stays in the public repository. It is not in the release archives, and
+      the search for private paths in RELEASING.md step 5 finds it.
+    - Whether to keep a change the second round made, or revert it. A client
+      that leaves with a session up keeps its callsign until that session's
+      teardown has returned, so the DISC and the closing identification go
+      out under the callsign the session ran under
+      ([TNC.md](TNC.md#robustness)). It was made in the commit "tnc: keep a
+      departed client's callsign through its session's teardown", and
+      extended to a call still in flight in "tnc: keep a departed client's
+      callsign until its withdrawn call returns".
+    - Whether a refusal goes on identifying as the second round made it: in
+      one transmission with the CONNACK last, or with the CONNACK first and
+      the identification after it where the two cannot share one.
