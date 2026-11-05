@@ -246,7 +246,7 @@ interface on its speaker and microphone jacks.
 | `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is 21–37% faster (the more, the longer the frame) and only on a data port; `dataport-wide` roughly twice that and needs a 25 kHz channel. A known limit of both data-port profiles: with the squelch open — and a data port has none to close — a far station arriving no louder than the hiss reads as a clear channel, and this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
 | `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Chosen by measurement: mean goodput 592 bit/s at the old `QPSK-1/2` ceiling against 1350 here. |
 | `-adapt` | on | Walks the mode ladder on retry statistics. |
-| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. Not listening is not silence: each call is then answered with a short transmitted refusal, so the caller stops retrying; only `-monitor` keeps the transmitter silent. |
+| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. Not listening is not silence: each call is then answered with a short transmitted refusal, which identifies the station, so the caller stops retrying; only `-monitor` keeps the transmitter silent. |
 | `-txdelay` | `500ms` | Cheap handhelds are slow to key, and the far radio needs time to come back to receive after its own transmission. Too little takes the front off every burst and *nothing* decodes — not even the header. A session lengthens it on its own for a station that keeps missing our replies. Shorten it only on the strength of a real transfer, never a count of one-way frames ([FIELD-TEST](docs/FIELD-TEST.md) measurement 5). Accepted from 0 to 2 s. |
 
 **Both ends must run the same profile.** It is not negotiated and cannot be: a
@@ -256,11 +256,18 @@ rather than a slow one — though a station that hears one will now say so, and
 name the profile it heard.
 
 **Identification is not a setting.** The station identifies in clear text,
-with the `-mycall` callsign, before every call, when it answers one, before
-every general call, in its last transmission of every session however the
-session ends (an abort, which transmits nothing, is the one exception), and
-about every nine minutes during a session, never more than ten minutes apart.
-Nothing turns it off: a client's `CWID` and `CALLINT` are accepted and
+with the `-mycall` callsign, or with one a client has set with `MYCALL`, which
+lasts as long as the command port has a client and through a shutdown
+([TNC.md](docs/TNC.md#accepted-but-not-acted-on) has the details). It
+identifies before every call, when it answers one, refusals included, before
+every general call, at the start and at the end of every session, and during a
+session whenever nine minutes have passed since it last did, never more than
+ten minutes apart while the channel lets it transmit. A session that ends
+without a teardown — the link lost, the far station gone, an abort — is
+identified once if anything has gone out since the last identification, and a
+station stopped mid-session sends its identification with a DISC; both are
+best effort, and a busy channel or the five seconds each is given can stop
+them. Nothing turns it off: a client's `CWID` and `CALLINT` are accepted and
 ignored.
 
 ## Hardware

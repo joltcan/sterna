@@ -49,11 +49,11 @@ upstream is not yet known: see
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. |
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included. Chat clients send this instead of `LISTEN`, and send no separate `LISTEN`, so `CHAT ON` implying `LISTEN ON` is a hard dependency: without it they would never receive a call. |
-| `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
+| `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
-| `ABORT` | Drop the session — queue discarded, nothing further transmitted, far end left to time out. `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start: behind this station's own general call it is dropped without transmitting at all; behind anything else the link layer is doing (an identification, a frame being answered) it is cancelled as it starts, which on a clear channel can let its first transmission out. A probe still waiting behind a general call is dropped and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a probe) finishes first, since the link layer serves host requests one at a time. |
+| `ABORT` | Drop the session — queue discarded, no DISC frame, far end left to time out. The one thing it may transmit is the station's identification, once and best effort, when anything has gone out since the station last identified, as when a link is lost (see [Accepted but not acted on](#accepted-but-not-acted-on)). `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start, without transmitting at all, wherever it waits: behind this station's own general call, or behind anything else the link layer is doing (an identification, a frame being answered). A probe is stopped the same way, in flight or waiting, and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a general call) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `SN` | Query: replies `SN <value>` — the last measured signal-to-noise ratio, in dB over the **whole sample band** (the figure other soundcard modems report), not the in-band figure, which would read about 10 dB higher. Answers `WRONG` before the first measurement and whenever the newest measurement is older than 60 seconds: the alternative is reporting a five-minute-old number as current, which is worse than none. |
 | `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
@@ -239,9 +239,10 @@ PROBE DONE N0PEER
   and from every reason a station has for not answering: over budget, inside
   your cooldown, in a session with somebody else, or unable to fit an answer
   into its own waveform. All of them are silent by design, because a refusal
-  would itself be a transmission. It also ends a probe that `ABORT` dropped
-  while it was still waiting behind a general call, which never sent a frame
-  and so never sent `PROBE PENDING` either.
+  would itself be a transmission. It also ends a probe that `ABORT` stopped:
+  one already under way, after `PROBE PENDING`, and one still waiting behind a
+  general call, which never sent a frame and so never sent `PROBE PENDING`
+  either.
 
 Per-carrier rows are deliberately not sent here. `PATH` is the query that
 carries them, for the receive direction, and adding a second multi-line
@@ -299,11 +300,20 @@ rather than quietly pretended:
 `IGNOREKISSDCD`, `CLEANTXBUFFER`.
 
 `CWID` and `CALLINT` are ignored because identification is not the client's to
-schedule, or to turn off: the station identifies in clear text under `MYCALL`
-before every call, when it answers one, before every general call, in its last
-transmission of every session however it ends (an abort, which transmits
-nothing, excepted), and about every nine minutes during a session, never more
-than ten minutes apart.
+schedule, or to turn off. The station identifies in clear text under its
+callsign: `-mycall`, or one a client has set with `MYCALL`, which holds until
+no client is left on the command port, and to the end if the station is
+stopped with a client still connected. It identifies before every call; when it
+answers one, refusals included; before every general call; at the end of every
+session; and during a session whenever nine minutes have passed since it last
+did, never more than ten minutes apart while the channel lets it transmit. A
+probe, an answer to one and a frame repeated for others carry an
+identification too when nine minutes have passed. A session that ends without
+a teardown — the link lost, the far station no longer heard, an `ABORT` — is
+identified once if anything has gone out since the last identification, and a
+station stopped mid-session sends its identification with a DISC frame. Those
+are best effort: a busy channel, or the five seconds each is given, can stop
+them.
 
 Arguments accepted and not read:
 
@@ -478,10 +488,10 @@ nobody answers.
   carried as session payload while a session is up. Loopback, or an ssh tunnel
   to it, is the whole of the protection.
 - **When the client disappears, everything it held is released**: the radio link
-  is torn down, a call it asked for is abandoned as `ABORT` abandons one, and so
-  is a probe still waiting to start, listening is switched off, the data socket is closed, a
-  callsign set with `MYCALL` reverts to the one the station was started with,
-  and probe answering and its budget, if the client changed them, revert to
+  is torn down, a call or a probe it asked for is abandoned as `ABORT` abandons
+  one, listening is switched off, the data socket is closed, a callsign set
+  with `MYCALL` reverts to the one the station was started with, and probe
+  answering and its budget, if the client changed them, revert to
   `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
   whoever connected last — a licence field the operator configured — so a new
   client must send its own `MYCALL` again; and answering probes is an
@@ -489,6 +499,10 @@ nobody answers.
   on giving. A crashed client used to leave a session established with nobody
   behind it, a later one answering under the previous client's callsign, and
   the station answering probes at whatever budget the departed client set.
+  The callsign and the probe settings are left as they are when the client is
+  closed because the station itself is stopping: a session still up then ends
+  with an identification and a DISC frame under the client's callsign, rather
+  than under one swapped beneath them as they go out.
 - **TCP keepalive** on both sockets notices a peer that vanished without closing
   in about a minute. There is deliberately no application-level idle timeout: a
   gateway sitting in `LISTEN` sends nothing for hours and is perfectly healthy.

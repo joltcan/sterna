@@ -2403,9 +2403,9 @@ retries of §30.4.2) need not repeat it.
 
 When rate adaptation is enabled (§30.9) and the modem has a mode
 ladder, the pre-call ID, every CONNECT, every CONNACK answering a
-CONNECT, and the identification that accompanies an accepting CONNACK
-MUST be transmitted at the **calling rung**: one rung above
-the most robust mode of the ladder, or the most robust mode when the
+CONNECT, and the identification that accompanies an accepting or a
+refusing CONNACK MUST be transmitted at the **calling rung**: one rung
+above the most robust mode of the ladder, or the most robust mode when the
 ladder has only one rung — or at the station's current rung, where that
 is already below it. The previous mode is restored afterwards for data.
 The frames of an orderly teardown go at the calling rung too
@@ -2616,7 +2616,18 @@ and a re-answer under rule 1 does not reach them.
 
 A refusing CONNACK is an ordinary transmission (carrier sense
 applies, §30.6); an accepting or re-answering CONNACK is an immediate
-reply.
+reply. Every refusal identifies the refusing station, as an acceptance
+does (§30.7): the ID SHOULD share the CONNACK's transmission and precede
+it, and goes the way the CONNACK goes, back along the caller's route
+with the same Session field, so a relay that carries the one carries
+the other. A re-answer under rule 1 does not identify again; the
+acceptance it repeats did.
+
+> **Why a refusal identifies:** it is a transmission like any other, and
+> for a station that is not listening, or is busy with someone else, it
+> may be the only kind it makes. The reference once sent it alone, so
+> such a station could make a run of transmissions none of which named
+> it.
 
 ### 30.4.4 The restarted-peer rule
 
@@ -2885,7 +2896,11 @@ identified. The two are:
    later data under fresh numbers the far end will hold forever while
    it waits for a gap nobody will ever fill. The only honest state
    after a failed send is down. A station in this situation MUST tear
-   the session down.
+   the session down. A transfer cut short because the station is
+   shutting down is not this failure: the session ends with the
+   shutdown's best-effort DISC and its identification (§30.10.1), which
+   tells the far end, where this rule would end it with the
+   identification alone.
 
 > **Why the second rule is written in blood:** without it, one
 > 30-second carrier-sense give-up left a session "connected" while the
@@ -2976,8 +2991,10 @@ Identification MUST be transmitted:
 - ahead of the first CONNECT of a call attempt (§30.4.1) — when
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
-- when accepting an inbound session (§30.4.3, rule 5) — when adapting,
-  at the calling rung, for the same reason;
+- when answering a call, whether accepting it (§30.4.3, rule 5) or
+  refusing it (§30.4.3) — when adapting, at the calling rung, for the
+  same reason. A re-answer to a repeated call (§30.4.3, rule 1) need
+  not identify again;
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
 - during a session, at least every identification interval — when
@@ -2996,20 +3013,19 @@ Identification MUST be transmitted:
   answering station identifies with its DISCACK; a station shutting down
   identifies with its best-effort DISC. A station that drops a session
   with no teardown — a link failure (§30.5.8), a transmission it could
-  not make, a peer it has stopped hearing (§30.8) — identifies once if
-  it has transmitted anything since it last identified; like the
-  shutdown DISC this is attempted, not waited on, since nothing will
-  answer it. An abort (§30.10.2) is the one exception: it transmits
-  nothing, by definition, so an aborted session ends on whatever was
-  last sent.
+  not make, a peer it has stopped hearing (§30.8), an abort
+  (§30.10.2) — identifies once if it has transmitted anything since it
+  last identified; like the shutdown DISC this is attempted, not
+  waited on, since nothing will answer it (the reference allows it 5 s
+  **[guidance]**).
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting CONNACK, a CQ, a relay's repeats (§10.10.4), the
-data group or acknowledgement a connected station sends once the
-interval has lapsed, the DISCACK answering a DISC that cites the
-session, and the shutdown DISC — SHOULD share that frame's transmission
-and precede it, so the transmission ends on the frame the far station
-is waiting for.
+attempt, the accepting or refusing CONNACK, a CQ, a relay's repeats
+(§10.10.4), the data group or acknowledgement a connected station
+sends once the interval has lapsed, the DISCACK answering a DISC that
+cites the session, and the shutdown DISC — SHOULD share that frame's
+transmission and precede it, so the transmission ends on the frame the
+far station is waiting for.
 
 Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
@@ -3317,22 +3333,40 @@ A station receiving DISC addressed to it:
 On process shutdown while connected, a station SHOULD make one
 best-effort DISC (the reference allows it 5 s **[guidance]**) so the
 far end is not left to time out, with the identification §30.7 owes
-the end of the session ahead of it in the same transmission. A shutdown
-that arrives while the station is already waiting for a DISCACK sends no
+the end of the session ahead of it in the same transmission — also when
+the shutdown cuts a data transfer short (§30.5.8). Once it has begun
+shutting down, the reference acts on nothing else it hears or is
+asked, so a peer's DISC or a host's disconnect arriving in that moment
+is left to the shutdown's own DISC **[guidance]**. A shutdown that
+arrives while the station is already waiting for a DISCACK sends no
 second DISC, but it does not cancel the identification that ends that
 disconnect: the reference still makes it, with the same 5 s of its own
 **[guidance]**.
 
+> **Why nothing else:** once its shutdown has begun, the reference
+> refuses every transmission except the few that end a session, which
+> are given a deadline of their own, and it once answered a peer's DISC,
+> or served its host's disconnect, in that moment. The session then
+> closed with neither the identification nor the DISCACK sent, or with
+> the identification and no DISC, and either way the far end was not
+> told.
+
 ### 30.10.2 Abort
 
 Abort is the escape hatch for a channel that has become unusable: the
-station drops the session immediately, discards queued data, and
-**transmits nothing** — by definition, since the premise is that
-transmission no longer works. The far end is left to discover the
-loss through its own retries or the liveness backstop; that is the
-accepted cost. It is the one end of a session that owes no closing
-identification (§30.7): an aborted session ends on whatever was last
-sent.
+station drops the session immediately, discards queued data, and sends
+**no DISC**. The far end is left to discover the loss through its own
+retries or the liveness backstop; that is the accepted cost. It still
+owes the end of the session its identification (§30.7), on the same
+terms as a session dropped without a teardown: once, best effort, and
+only if the station has transmitted anything since it last identified.
+An abort with nothing owed transmits nothing.
+
+> **Why an abort identifies:** identification at the end of a
+> communication is not the host's to switch off, and an abort is the
+> host's version of a lost link. The reference once transmitted
+> nothing on an abort, so a session aborted after a data frame ended on
+> a frame that named nobody.
 
 ---
 
@@ -3780,9 +3814,9 @@ What this specification has to say about it:
   in `CONNECTED` and `CQFRAME` names the carrier profile this station
   actually transmits (§20.4.1, §30.11); `CQFRAME` identifies before
   calling (§30.7, §30.11); `DISCONNECT` is the orderly teardown of
-  §30.10.1 and `ABORT` the silent abort of §30.10.2; `BUFFER` counts
-  bytes accepted from the client but not yet acknowledged by the far end
-  (§30.5).
+  §30.10.1 and `ABORT` the abort of §30.10.2, which sends no DISC;
+  `BUFFER` counts bytes accepted from the client but not yet
+  acknowledged by the far end (§30.5).
 * Two of the dialect's rules exist to protect parties beyond the local
   host, and any reimplementation of the dialect SHOULD keep them: strings
   that arrived from the air (callsigns, bandwidth tokens) are validated
@@ -3858,9 +3892,9 @@ As the called station:
     by octet after upper-casing ASCII letters alone, §10.12, wins), the
     teardown rule, the numbered rules with the restarted-peer rule of
     §30.4.4, and the refusal of the degenerate CONNECTs (no source callsign: drop it;
-    Session 0: refuse with `protocol error`). When accepting, identify at
-    the calling rung — in the CONNACK's transmission, ahead of it, where
-    you can (§30.4.3 rule 5, §30.7).
+    Session 0: refuse with `protocol error`). When accepting or refusing,
+    identify at the calling rung — in the CONNACK's transmission, ahead
+    of it, where you can (§30.4.3, §30.7).
 12. Adopt the caller's session identifier and cite it in the accepting
     CONNACK; accept session frames only for the current session
     identifier; treat session identifier 0 as "no session"; accept a
