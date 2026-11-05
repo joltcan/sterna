@@ -2157,14 +2157,14 @@ the header CRC and every block CRC verified — is an arithmetic guarantee,
 not an absolute one, and an implementation that states the guarantee owes
 its reader the residual.
 
-Each block carries CRC-16/CCITT-FALSE over its 32 payload octets, 256 bits
-(the block's 278 information bits are those, the CRC and the 6 tail bits,
-§20.6.3). That polynomial is
-`(x+1)·p15`, so it detects with certainty every odd-weight error pattern,
-every pattern of weight ≤ 3, and **every single burst of 16 bits or
-fewer**. The only patterns it can miss are even-weight, of weight ≥ 4, and
-spanning more than 16 bits. A block that fails to decode and then passes
-its CRC anyway must therefore have failed in that one specific way.
+Each block carries CRC-16/CCITT-FALSE over its 32 payload octets (256
+bits; with the CRC and the 6 tail bits they make the 278 information bits
+of §20.6.3). That polynomial is `(x+1)·p15`, so it detects with certainty
+every odd-weight error pattern, every pattern of weight ≤ 3, and **every
+single burst of 16 bits or fewer**. The only patterns it can miss are
+even-weight, of weight ≥ 4, and spanning more than 16 bits. A block that
+fails to decode and then passes its CRC anyway must therefore have failed
+in that one specific way.
 
 Two such collisions were observed and analysed in a 76.7-million-block
 simulation campaign in August 2026, out of 1,166,558 wrong decodes: error
@@ -2629,8 +2629,8 @@ and a re-answer under rule 1 does not reach them.
 
 A refusing CONNACK is an ordinary transmission (carrier sense
 applies, §30.6); an accepting or re-answering CONNACK is an immediate
-reply, which §30.6 lets skip carrier sense and the reference
-carrier-senses all the same — it has no separate path for replies.
+reply, which §30.6 lets skip carrier sense; the reference carrier-senses
+it all the same — it has no separate path for replies.
 Every refusal identifies the refusing station, as an acceptance
 does (§30.7): the ID SHOULD share the CONNACK's transmission and precede
 it, and goes the way the CONNACK goes, back along the caller's route
@@ -2871,9 +2871,10 @@ cannot answer a group until it has demodulated all of it, and a routed reply
 crosses each relay twice. On timeout the sender retransmits the
 still-unconfirmed frames of the window, oldest first, poll on the last. The
 data path bounds its retries by a time budget rather than a fixed count (the
-retry count, 5, times the first attempt's measured duration — its
-transmission and its wait for a reply together — which holds about five
-attempts on a link that is not descending **[guidance]**), and then makes
+retry count (5 at the default) times the first attempt's measured
+duration — its transmission and its wait for a reply together — which
+holds about five attempts on a link that is not descending
+**[guidance]**), and then makes
 exactly one final attempt at the calling rung after dropping to it, about
 six in all — so a group gets one guaranteed try at the most robust rung
 before the link is declared lost. The call path, by contrast, is a fixed
@@ -4064,8 +4065,8 @@ check critical extensions (§10.3, §10.10.2, §30.13). Partly closed.** The
 wire layer's contract says unknown critical types and extensions are
 refused "telling the sender why", and its decoder keeps the rejection
 reasons distinguishable for exactly that purpose — but v1 has no frame to
-carry such a refusal outside CONNECT → CONNACK, and `internal/arq` once
-never called `UnknownCriticalExtensions` at all: a CONNECT carrying an
+carry such a refusal outside CONNECT → CONNACK, and `internal/arq` at
+first did not call `UnknownCriticalExtensions` at all: a CONNECT carrying an
 unknown critical extension was accepted and the extension ignored,
 contradicting the wire package's own documented contract. That half is
 now closed: the session layer
