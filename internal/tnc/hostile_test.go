@@ -10,9 +10,9 @@ import (
 )
 
 // browserPost is what a web page's fetch() to the command port puts on the
-// wire: a text/plain POST, which a page may send to any address without the
-// browser asking anyone, and whose body is CR-separated commands. Nothing
-// about it needs the reply to be readable.
+// wire: a text/plain POST, which a page can send without reading the reply,
+// where the browser lets public pages reach local addresses, and whose body
+// is CR-separated commands. Nothing about it needs the reply to be readable.
 func browserPost(body string) string {
 	return "POST / HTTP/1.1\r\n" +
 		"Host: 127.0.0.1:8300\r\n" +

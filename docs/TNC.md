@@ -453,7 +453,7 @@ nobody answers.
 ## Robustness
 
 - **A new client displaces the old one** once it has sent its first command, or
-  after 10 seconds of saying nothing. A client that died without closing its
+  after a minute of saying nothing. A client that died without closing its
   socket can never lock the modem out — the failure this dialect is otherwise
   prone to. Waiting for the first command is what stops a connection that is
   not a client — a port scan, a health check, a web page's request — from

@@ -569,8 +569,15 @@ const (
 	// of memory, and an unattended gateway that does is off the air.
 	maxCommandLine = 64 << 10
 	// firstCommandWait is how long a new connection may stay silent before
-	// it takes the command port over anyway. See serveCommand.
-	firstCommandWait = 10 * time.Second
+	// it takes the command port over anyway. See serveCommand. A minute
+	// rather than the 10 s it was, because a browser can hold a silent
+	// socket open too: a page that preconnects to the port leaves one unused
+	// for as long as the browser keeps such sockets, which nothing here
+	// controls and nobody has measured, and 10 s may not outlast it. No
+	// client that speaks first loses anything by the longer wait, since it
+	// takes over with its first command, and none is known that waits to be
+	// spoken to.
+	firstCommandWait = time.Minute
 )
 
 var (
