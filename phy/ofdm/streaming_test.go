@@ -11,10 +11,10 @@ import (
 
 // A receiver used to learn that a transmission had ended only by watching the
 // silence after it — a median 1.3 s of doing nothing per exchange, measured
-// on the bench (sterna-turnaround-latency-2026-08-19), on top of the 0.2 s
-// the decode itself needs. These tests pin the streaming contract that
-// removed it: frames decode while the burst is still arriving, an incomplete
-// frame is never consumed, and nothing changes when silence does follow.
+// on the bench, on top of the 0.2 s the decode itself needs. These tests pin
+// the streaming contract that removed it: frames decode while the burst is
+// still arriving, an incomplete frame is never consumed, and nothing changes
+// when silence does follow.
 
 // streamOf builds lead-in floor, n frames separated by gapMs of
 // quieted-carrier residual, and trailMs of quiet after the last frame,

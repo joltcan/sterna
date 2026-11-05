@@ -14,12 +14,12 @@ import (
 
 // Where does the 1.48 s go?
 //
-// sterna-turnaround-latency-2026-08-19 measured a median 1.48 s between the
-// end of a burst and the receiver deciding to key, of which only 0.22 s is
-// decoding, and attributed the rest to the burst gate BY ELIMINATION. On
-// 2026-08-27 the gate was measured directly on a synthetic reproduction at
-// 34-107 ms, so the attribution does not hold and ~1.26 s is unaccounted
-// for. The eliminated list never included the capture path itself.
+// A bench measurement on 2026-08-19 (the maintainer's out-of-tree notes) found
+// a median 1.48 s between the end of a burst and the receiver deciding to key,
+// of which only 0.22 s is decoding, and attributed the rest to the burst gate
+// BY ELIMINATION. On 2026-08-27 the gate was measured directly on a synthetic
+// reproduction at 34-107 ms, so the attribution does not hold and ~1.26 s is
+// unaccounted for. The eliminated list never included the capture path itself.
 //
 // This measures the same quantity the journals did — end of one station's
 // transmission to the other station's key-up — over the simulated cable,

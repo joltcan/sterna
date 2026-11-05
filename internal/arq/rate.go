@@ -5,21 +5,22 @@ import "log/slog"
 // Retry-driven rate control.
 //
 // The measured crossover between adjacent code rates sits at roughly 85-90%
-// first-try frame success (see sterna-fec-arq-programme.md): above it the
-// faster mode wins by 20-25%, below it the more robust mode wins by up to an
-// order of magnitude. First-try success is exactly what the session already
-// learns from each group's first acknowledgement, so the controller needs no
-// channel estimator at all. It observes the thing it is trying to optimise
-// rather than a proxy for it, and it keeps working where the estimator runs
-// out: the phy measures SNR over the 43 ms of reference symbols at the head
-// of a burst, so a path that fades within the frame is invisible to it.
+// first-try frame success (measured in the maintainer's out-of-tree research
+// notes): above it the faster mode wins by 20-25%, below it the more robust
+// mode wins by up to an order of magnitude. First-try success is exactly what
+// the session already learns from each group's first acknowledgement, so the
+// controller needs no channel estimator at all. It observes the thing it is
+// trying to optimise rather than a proxy for it, and it keeps working where
+// the estimator runs out: the phy measures SNR over the 43 ms of reference
+// symbols at the head of a burst, so a path that fades within the frame is
+// invisible to it.
 //
 // The ACK stays a measurement, never a command (the EGPRS-grounded decision
-// of research part VII): the *transmitting* station observes its own
-// outcomes and picks its own transmit mode. No coordination is needed — every
-// frame's header names its own mode, so the far receiver follows along
-// frame by frame, and a retransmission may go out a rung lower than the
-// transmission it repeats.
+// of Part VII of the maintainer's out-of-tree research report): the
+// *transmitting* station observes its own outcomes and picks its own transmit
+// mode. No coordination is needed — every frame's header names its own mode,
+// so the far receiver follows along frame by frame, and a retransmission may
+// go out a rung lower than the transmission it repeats.
 
 // ModeStepper is an optional Transceiver capability: a modem with an ordered
 // ladder of modes that can be stepped between transmissions. TxMode reports

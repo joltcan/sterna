@@ -154,7 +154,8 @@ func TestReportedSNRTracksTheChannel(t *testing.T) {
 // So MER is a within-mode measure and nothing else. It answers "is this mode
 // working", never "which mode should we use" and never "is my link better
 // than yours" — and anything built on per-block MER, including the
-// EGPRS-style dispersion measure in research Part VII, has to respect that.
+// EGPRS-style dispersion measure in Part VII of the maintainer's out-of-tree
+// research report, has to respect that.
 // SNR is the number that compares.
 func TestSNRAndMERMeasureDifferentThings(t *testing.T) {
 	const applied = 24

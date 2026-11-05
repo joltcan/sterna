@@ -1369,14 +1369,14 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		// arriving. But the frames at its FRONT have arrived in full, and
 		// the protocol's reply is triggered by the last frame's poll flag —
 		// waiting for the silence after the burst cost a measured 1.3 s per
-		// exchange on top of the 0.2 s the decode itself needs (see
-		// sterna-turnaround-latency-2026-08-19). So the settled prefix is
-		// offered for decoding as a NOT-settled region: the caller may only
-		// consume frames that actually decode, never the region itself, so
-		// an incomplete tail stays for the next pass and nothing is lost
-		// that the completed-region pass would have found. A failed attempt
-		// is remembered in pendingTried so the growing burst is re-tried at
-		// streamRetryGrowth intervals rather than on every chunk.
+		// exchange on top of the 0.2 s the decode itself needs. So the
+		// settled prefix is offered for decoding as a NOT-settled region: the
+		// caller may only consume frames that actually decode, never the
+		// region itself, so an incomplete tail stays for the next pass and
+		// nothing is lost that the completed-region pass would have found. A
+		// failed attempt is remembered in pendingTried so the growing burst
+		// is re-tried at streamRetryGrowth intervals rather than on every
+		// chunk.
 		ready := n >= r.pendingTried+streamRetryGrowth
 		if r.pendingNeed > 0 {
 			ready = r.base+int64(n) >= r.pendingNeed
