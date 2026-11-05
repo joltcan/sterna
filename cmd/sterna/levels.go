@@ -27,8 +27,10 @@ import (
 //
 //   - With the channel idle, the reading is the receiver's own hiss with the
 //     squelch open. On FM that is loud by design -- muting it is the entire
-//     job of the squelch -- so it sits within a few dB of where a received
-//     signal will sit, and it is a usable stand-in when nobody is talking.
+//     job of the squelch -- so it is a usable stand-in when nobody is
+//     talking, but only a stand-in: where a signal lands against it is set
+//     by how hard the far station drives its transmitter, and it has been
+//     measured both above the hiss and well below it (see hissTarget).
 //   - With a station transmitting, the reading is the signal. FM capture
 //     quiets the hiss, so this is what to set against the clipping point.
 //
@@ -600,6 +602,18 @@ const (
 	// operator there who had set the hiss on the signal's own target saw
 	// signals peak at -0.7 dBFS.
 	//
+	// Those ten decibels are one radio's, not a property of FM. Where a signal
+	// lands against the hiss is set by how hard the far station drives its
+	// transmitter, and the volume knob here scales both together, so no
+	// setting of it changes the gap. Read by this meter, the 2026-09-28
+	// captures in debug/ have it the other way round: at alder
+	// (carrier-sense-frames-at-hiss-level) the hiss read -26.1 to -26.4 dBFS
+	// and birch's frames -28.1 to -30.5; at birch (the two
+	// ofdm-first-keyup-over-hiss captures) the hiss read -19.9 to -20.7 and
+	// alder's ID and CONNECT -40.3 to -43.0. So centring the hiss is where to
+	// start, not where to stop: the verdict for hiss sends the operator on to
+	// a signal, and the signal's own reading is the one that decides.
+	//
 	// From a40d0e6 until 2026-11-05 this read gaugeIdeal - signalOverHiss,
 	// which is -31, though the commit that wrote it, its own comment and the
 	// test covering it all aimed hiss at -25. signalOverHiss is a detection
@@ -684,7 +698,12 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 			return fmt.Sprintf("good — %.0f dBFS", hd)
 		}
 	case pd > -55:
-		return "hiss — signal lands higher"
+		// Hiss is the stand-in, not the thing being set, so approving it
+		// outright would let the operator stop early. This used to say a
+		// signal "lands higher", and on both stations of 2026-09-28 it
+		// landed lower (see hissTarget); either way, the next step is a
+		// signal to centre.
+		return "hiss — key the far station"
 	case pd > -70:
 		return "quiet — squelch closed?"
 	default:

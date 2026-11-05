@@ -344,11 +344,11 @@ func TestGaugeDrawsTheMiddleAsAZone(t *testing.T) {
 	}
 }
 
-// Setting a level against hiss alone is how a station ends up ten decibels too
-// hot. On these radios a received signal is louder than the hiss it replaces —
-// measured, hiss peaking at -13.4 dBFS and a signal at -0.7 on the same
-// receiver — so the number that has to clear the converter is the signal's,
-// and the meter has to say so once it has heard one.
+// Setting a level against hiss alone is how a station once had its signals
+// peaking at -0.7 dBFS: on that radio a received signal was louder than the
+// hiss it replaced. On others it is quieter (see hissTarget). Either way the
+// number that has to clear the converter is the signal's, and the meter has
+// to say so once it has heard one.
 func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
 	// Hiss peaking near -23, so a signal at -15 is clearly above it. A signal
 	// arriving at the same level as the hiss cannot be told from it, and does
@@ -356,11 +356,14 @@ func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
 	sigma := 32768 * math.Pow(10, -35.0/20)
 	peak, rms := measure(noise(48000, sigma, 3))
 
-	// Nothing heard yet: approve the hiss, but say a signal will land higher.
+	// Nothing heard yet: approve the hiss, but send the operator on to a
+	// signal. Not by promising it lands higher, which on two stations it did
+	// not.
 	quiet := verdict(peak, peak, rms, rms, 0)
-	if !strings.Contains(quiet, "lands higher") {
-		t.Errorf("with only hiss seen the verdict was %q; it must not let an "+
-			"operator believe the job is finished", quiet)
+	if faulted(quiet) || !strings.Contains(quiet, "far station") {
+		t.Errorf("with only hiss seen the verdict was %q; it must send the "+
+			"operator on to the far station's signal, not fault the hiss or "+
+			"let them believe the job is finished", quiet)
 	}
 
 	// A signal arrived at -1 dBFS, nearly full scale.
@@ -380,11 +383,12 @@ func TestVerdictJudgesTheLoudestSignalHeardNotTheHiss(t *testing.T) {
 // "Centre the marker" has to be true of whatever the meter is showing.
 //
 // The centre is where a received signal belongs, -15 dBFS. The meter was
-// designed on a radio where a signal landed above the hiss it replaced, so an
-// operator setting levels against hiss there should be aiming at -25, and a
-// line centred on -15 leaves them reading a marker that is correctly
-// off-centre and asking why. That question was asked, which is how this was
-// found. The target moves to whichever of the two is being looked at.
+// designed on a radio where a signal landed above the hiss it replaced (on
+// others it lands below; see hissTarget), so an operator setting levels
+// against hiss there should be aiming at -25, and a line centred on -15
+// leaves them reading a marker that is correctly off-centre and asking why.
+// That question was asked, which is how this was found. The target moves to
+// whichever of the two is being looked at.
 func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
 	centreOf := func(g string) int {
 		body := g[strings.Index(g, "[")+1 : strings.Index(g, "]")]
@@ -413,8 +417,8 @@ func TestGaugeCentresOnHissUntilASignalIsHeard(t *testing.T) {
 		t.Errorf("a signal at its target %.0f dBFS is not centred: %s", gaugeIdeal, sig)
 	}
 	if hissTarget >= gaugeIdeal {
-		t.Errorf("hiss target %.0f is not below the signal target %.0f; a signal "+
-			"arrives above the hiss it replaces", hissTarget, gaugeIdeal)
+		t.Errorf("hiss target %.0f is not below the signal target %.0f, as the "+
+			"meter was designed", hissTarget, gaugeIdeal)
 	}
 }
 
