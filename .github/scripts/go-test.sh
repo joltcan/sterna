@@ -25,8 +25,9 @@ set -uo pipefail
 log=$(mktemp "${TMPDIR:-/tmp}/go-test.XXXXXX") || exit 2
 trap 'rm -f "$log"' EXIT
 
-# A pipeline's status under pipefail is the first failure in it: go test's if
-# it failed, else tee's, so a log that could not be written fails the run too.
+# A pipeline's status under pipefail is that of the last command in it to fail:
+# go test's, unless tee failed too. Either way it is non-zero, and a log that
+# could not be written fails the run as well.
 status=0
 go test -v "$@" 2>&1 | tee "$log" || status=$?
 
