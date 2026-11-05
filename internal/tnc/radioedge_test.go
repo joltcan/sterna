@@ -2,10 +2,13 @@ package tnc
 
 import (
 	"bufio"
+	"bytes"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // startWithServer starts a server and also returns it, for the tests that
@@ -106,5 +109,56 @@ func TestAStalledClientDoesNotStallTheRadio(t *testing.T) {
 	if lastBusy != "BUSY ON" || lastPTT != "PTT OFF" {
 		t.Fatalf("after catching up, the client last heard %q and %q; want BUSY ON and PTT OFF "+
 			"(%d radio lines read)", lastBusy, lastPTT, len(got))
+	}
+}
+
+// A data client that has stopped reading must not hold up PTT OFF on a
+// healthy command client. The edges used to be written by the goroutine that
+// also writes received data, which waits up to dataWait on a stalled data
+// client, and a host that keys its own rig on PTT ON keeps it keyed until it
+// reads the OFF: measured, 2.7 s late with dataWait at 3 s.
+func TestPTTOffIsNotHeldBehindADataWrite(t *testing.T) {
+	sess := newFakeSession()
+	sess.setState(arq.StateConnected)
+	var srv *Server
+	port := startServer(t, sess, nil, func(s *Server) {
+		s.dataWait = 3 * time.Second
+		srv = s
+	})
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "VERSION")
+	readLine(t, r)
+	d := dialData(t, port)
+	defer d.Close()
+	if tcp, ok := d.(*net.TCPConn); ok {
+		_ = tcp.SetReadBuffer(4096)
+	}
+	waitFor(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.dataConn != nil
+	}, "the data connection to be registered")
+
+	// Far more than the two socket buffers hold, so the write parks.
+	sess.emit(arq.Event{Kind: arq.EventData, Data: bytes.Repeat([]byte{'a'}, 32<<20)})
+	time.Sleep(300 * time.Millisecond)
+
+	srv.SetPTT(true)
+	srv.SetPTT(false)
+	t0 := time.Now()
+	_ = c.SetReadDeadline(time.Now().Add(6 * time.Second))
+	for {
+		line, err := r.ReadString('\r')
+		if err != nil {
+			t.Fatalf("PTT OFF never arrived: %v", err)
+		}
+		if strings.TrimSuffix(line, "\r") == "PTT OFF" {
+			break
+		}
+	}
+	if late := time.Since(t0); late > time.Second {
+		t.Errorf("PTT OFF reached a healthy command client %s late, behind a write to a stalled data client",
+			late.Round(time.Millisecond))
 	}
 }

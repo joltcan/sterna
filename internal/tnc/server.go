@@ -181,7 +181,7 @@ type Server struct {
 	// had logged at Info. See logRefusedVerb.
 	refusedVerbs map[string]bool
 
-	// edges carries the radio's BUSY and PTT transitions to pumpEvents, so
+	// edges carries the radio's BUSY and PTT transitions to pumpEdges, so
 	// the radio's goroutines never write to a socket. edgeNow and edgeKnown
 	// are the latest of each kind, and edgesLost says the queue was full
 	// for at least one. See radioEdge.
@@ -400,6 +400,7 @@ func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 	go func() { failed <- s.acceptLoop(ctx, cmdLn, "command", s.serveCommand) }()
 	go func() { failed <- s.acceptLoop(ctx, dataLn, "data", s.serveData) }()
 	go s.pumpEvents(ctx)
+	go s.pumpEdges(ctx)
 
 	select {
 	case <-ctx.Done():
@@ -1656,8 +1657,6 @@ func (s *Server) pumpEvents(ctx context.Context) {
 	// Clients expect a periodic sign of life on an otherwise idle socket.
 	aliveTicker := time.NewTicker(60 * time.Second)
 	defer aliveTicker.Stop()
-	// The last BUSY and PTT lines actually written, for catchUpEdges.
-	var written [edgeKinds]string
 	for {
 		select {
 		case <-ctx.Done():
@@ -1665,14 +1664,6 @@ func (s *Server) pumpEvents(ctx context.Context) {
 
 		case <-aliveTicker.C:
 			s.reply("IAMALIVE")
-
-		case e := <-s.edges:
-			line := e.line()
-			s.reply(line)
-			written[e.kind] = line
-			if len(s.edges) == 0 {
-				s.catchUpEdges(&written)
-			}
 
 		case <-bufTicker.C:
 			s.maybeNotifySN()
@@ -1797,7 +1788,7 @@ const (
 // that is not reading before later ones are dropped in favour of the state.
 const radioEdgeQueue = 64
 
-// radioEdge is a BUSY or PTT transition on its way to pumpEvents.
+// radioEdge is a BUSY or PTT transition on its way to pumpEdges.
 type radioEdge struct {
 	kind int
 	on   bool
@@ -1814,7 +1805,7 @@ func (e radioEdge) line() string {
 	return word + " OFF"
 }
 
-// radioEdge hands a transition to pumpEvents and returns at once.
+// radioEdge hands a transition to pumpEdges and returns at once.
 //
 // SetBusy and SetPTT are called on the radio's own goroutines: busy edges
 // from the capture loop, PTT ON after carrier sense and before the key goes
@@ -1826,14 +1817,14 @@ func (e radioEdge) line() string {
 // The radio's goroutines now never wait on a socket.
 //
 // Edges queue in order, so a client that reads sees every one. If it falls
-// radioEdgeQueue behind, later edges are dropped and pumpEvents sends the
+// radioEdgeQueue behind, later edges are dropped and pumpEdges sends the
 // current state of each once it catches up: a BUSY ON/OFF pair collapsed
 // loses only an advisory notice, since the modem does its own carrier sense,
 // and the latest PTT state is always the true one.
 func (s *Server) radioEdge(kind int, on bool) {
 	e := radioEdge{kind: kind, on: on}
 	// The send is attempted under the lock that guards edgesLost, so a
-	// failed one is recorded before pumpEvents can find the queue empty and
+	// failed one is recorded before pumpEdges can find the queue empty and
 	// decide there is nothing to catch up on.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1845,7 +1836,7 @@ func (s *Server) radioEdge(kind int, on bool) {
 	}
 }
 
-// catchUpEdges, called by pumpEvents once the edge queue is empty, sends the
+// catchUpEdges, called by pumpEdges once the edge queue is empty, sends the
 // current state of each kind whose edges were dropped and whose last line
 // written says otherwise.
 func (s *Server) catchUpEdges(written *[edgeKinds]string) {
@@ -1861,6 +1852,33 @@ func (s *Server) catchUpEdges(written *[edgeKinds]string) {
 		if line := now[k].line(); known[k] && line != written[k] {
 			s.reply(line)
 			written[k] = line
+		}
+	}
+}
+
+// pumpEdges writes the radio's BUSY and PTT edges to the command client.
+//
+// On a goroutine of its own, so that nothing else this server writes can
+// hold an edge up: a write to a data client that has stopped reading waits
+// up to dataWait, and while the edges shared pumpEvents with the data a
+// PTT OFF waited behind it. A host that keys its own rig on PTT ON then
+// holds the transmitter keyed, on dead carrier, until it reads the OFF:
+// measured, 2.7 s late to a healthy command client with dataWait at 3 s, and
+// dataWait is 30. Only the command socket itself can delay an edge now.
+func (s *Server) pumpEdges(ctx context.Context) {
+	// The last BUSY and PTT lines actually written, for catchUpEdges.
+	var written [edgeKinds]string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-s.edges:
+			line := e.line()
+			s.reply(line)
+			written[e.kind] = line
+			if len(s.edges) == 0 {
+				s.catchUpEdges(&written)
+			}
 		}
 	}
 }

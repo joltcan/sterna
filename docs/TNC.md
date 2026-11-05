@@ -480,9 +480,12 @@ nobody answers.
 - **A client that stops reading the command socket does not stall the radio.**
   `BUSY` and `PTT` edges queue for it; if it falls 64 edges behind, later ones
   are dropped, and when it reads again it is sent the current state of each.
-  What it does still hold up is everything else written to that socket, for up
-  to 5 seconds a line, and while a session is receiving data, eventually the
-  link itself, since received data waits behind those lines. Such a client is
+  Nor does a data client that stops reading hold up `BUSY` or `PTT`: they are
+  written on their own, so a `PTT OFF` reaches a healthy command client at once
+  however long a data write is waiting. What a stalled command client does
+  still hold up is everything else written to that socket, for up to 5 seconds
+  a line, and while a session is receiving data, eventually the link itself,
+  since received data waits behind those lines. Such a client is
   **not** disconnected for it: dropping it would close the data socket too, and
   data the link layer has already acknowledged to the far end would be thrown
   away. A client that freezes for long enough is the operator's to restart.
