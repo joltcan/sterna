@@ -1167,10 +1167,11 @@ worked examples in §10.15.
 ## 10.15 Worked examples
 
 Every octet below was produced by the reference implementation; these
-examples double as test vectors. The quoted CRC-16 values are computed over
-the whole PDU exactly as shown, as a checking aid for fresh
-implementations; they are not octets of the PDU, and the sterna-OFDM
-waveform does not transmit them at all (§10.14, §20.8.9).
+examples double as test vectors, and `vectors/main_test.go` holds each dump,
+its length and its quoted CRC-16 to what the encoder emits. The quoted
+CRC-16 values are computed over the whole PDU exactly as shown, as a
+checking aid for fresh implementations; they are not octets of the PDU, and
+the sterna-OFDM waveform does not transmit them at all (§10.14, §20.8.9).
 
 ### 10.15.1 CONNECT with an extension
 
@@ -2193,6 +2194,11 @@ wholesale.
 
 Notation: bit strings run left to right in transmission order; ±1 sequences
 are generator outputs in order.
+
+Every value in this section is held to the reference implementation by
+`phy/ofdm/specvectors_test.go`, which computes each one and also checks that
+this section still prints it, so the document and the code cannot drift
+apart unnoticed.
 
 **CRC-16 (§20.5).**
 
@@ -3682,9 +3688,12 @@ byte-exact PCM vector would falsely fail correct implementations. Publishing
 a bit-exact vector produced by re-implementing the encoder in this generator
 would violate the rule that every byte here comes from the reference
 implementation, so none is published. (The known-answer vectors of §20.10
-do cover these primitives; they were verified by independently
-re-implementing the transmit arithmetic against the reference source, not
-by running it — see Appendix B, Q19.)
+do cover these primitives. They were first verified by independently
+re-implementing the transmit arithmetic against the reference source, and
+are now machine-checked against the reference implementation itself by
+`phy/ofdm/specvectors_test.go`, an in-package test that reaches the
+unexported primitives and also holds the tables of §40.3.1 and §40.3.2 to
+the code — see Appendix B, Q19.)
 
 For byte-exact FEC conformance vectors, the implementation SHOULD export,
 or provide in a small vectors/conformance subpackage:
@@ -4119,9 +4128,12 @@ unexported; the only public path, `Waveform.Modulate`, emits post-IFFT
 floating-point-derived PCM whose exact samples are architecture-sensitive
 (FMA fusing), so a PCM hash would falsely fail correct implementations.
 The generator therefore publishes none. The §20.10 known-answer vectors
-cover the same primitives but were verified by independent
-re-implementation of the transmit arithmetic against the source, not by
-running it. Recommended: export `EncodeBlock(payload, rate34)`,
+cover the same primitives. They were first verified by independent
+re-implementation of the transmit arithmetic against the source, and are now
+machine-checked against the code by `phy/ofdm/specvectors_test.go`, which
+runs inside the package. That keeps this document and the code from drifting
+apart, but does not close this question: an independent implementation
+still has no exported function to check itself against. Recommended: export `EncodeBlock(payload, rate34)`,
 `Scramble(bits, seed)`, the modulator's fixed seeds (0x2ACE fill, 0x7A5F
 grid, 0x1B3D header) and the interleaver geometry, so the vectors can be
 machine-generated.
