@@ -1372,6 +1372,10 @@ type callClaim struct {
 	// hostLeft says abandonCall withdrew the claim because the client had
 	// gone. Guarded by the server's mu.
 	hostLeft bool
+	// returned says the request has come back from the link layer, and what
+	// it came to is known: until then a withdrawn call can still become a
+	// session (see orphaned). Guarded by the server's mu.
+	returned bool
 }
 
 // claimCall takes the one slot for a CONNECT or a PROBE, and reports false
@@ -1421,14 +1425,43 @@ func (s *Server) outcome(line string) {
 // or given way to the called station's own crossed call, after hostGone had
 // looked for a session to end. Unless a new client has taken the port, and
 // with it the session. Called by the claim's goroutine once the call returns.
+//
+// It also settles the callsign restore hostGone left for the call (see
+// hostGone): after the teardown, through queueDisconnect, for a call that
+// became a session; at once for one that came to nothing.
 func (s *Server) orphaned(c *callClaim) {
 	s.mu.Lock()
+	c.returned = true
 	orphan := c.hostLeft && s.cmdConn == nil
 	s.mu.Unlock()
-	if orphan && s.sess.State() == arq.StateConnected {
+	connected := s.sess.State() == arq.StateConnected
+	if orphan && connected {
 		s.log.Warn("an abandoned call became a session after its client had gone; tearing it down")
 		s.queueDisconnect()
+		return
 	}
+	if connected {
+		// A session a new client holds, or one this call did not make:
+		// its teardown, whenever it comes, does any restore still owed.
+		return
+	}
+	s.callMu.Lock()
+	s.mu.Lock()
+	restore := s.restoreOwed && !s.discQueued && !s.calling()
+	if restore {
+		s.restoreOwed = false
+	}
+	s.mu.Unlock()
+	if restore {
+		s.restoreCallsign()
+	}
+	s.callMu.Unlock()
+}
+
+// calling reports a CONNECT with the link layer that has not yet returned,
+// which may still become a session. A probe cannot. Called with mu held.
+func (s *Server) calling() bool {
+	return s.call != nil && !s.call.probe && !s.call.returned
 }
 
 // releaseCall frees the slot when the request that claimed it returns,
@@ -1801,11 +1834,18 @@ func (s *Server) hostGone(stopping bool) {
 	// way, for a client that sent DISCONNECT and left. A new client's MYCALL
 	// in the meantime cancels it, and so does one that came in before this
 	// point: callOverridden set again is a client that has taken the port.
+	//
+	// Nor while a call it made is still coming back from the link layer.
+	// Withdrawn above, it can still have been answered in the moment before
+	// the withdrawal landed, and the session it became was called under the
+	// client's callsign; put back here, that session's DISC and closing
+	// identification went out under the configured one. The call's goroutine
+	// settles it once it knows what the call came to (orphaned).
 	if restore {
 		s.callMu.Lock()
 		s.mu.Lock()
 		taken := s.callOverridden
-		later := !taken && (connected || s.discQueued)
+		later := !taken && (connected || s.discQueued || s.calling())
 		s.restoreOwed = s.restoreOwed || later
 		s.mu.Unlock()
 		if !taken && !later {

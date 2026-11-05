@@ -211,6 +211,54 @@ func TestAnAbandonedCallThatConnectsAnywayIsTornDown(t *testing.T) {
 	waitFor(t, func() bool { d, _ := sess.counts(); return d > 0 }, "the orphaned session to be torn down")
 }
 
+// A client that leaves while its call is still coming back from the link
+// layer keeps its callsign until the call has. Answered in the moment before
+// the withdrawal landed, the call became a session called under the client's
+// callsign, and the configured one used to be put back at once, so that
+// session's DISC and closing identification went out in the name of another
+// station. Put back after that teardown, or as soon as a call that came to
+// nothing returns.
+func TestACallsignOutlastsAWithdrawnCallStillComingBack(t *testing.T) {
+	for _, answered := range []bool{true, false} {
+		name := "answered anyway"
+		if !answered {
+			name = "came to nothing"
+		}
+		t.Run(name, func(t *testing.T) {
+			sess := newQueuedCall()
+			sess.answer = answered
+			hold := make(chan struct{})
+			sess.mu.Lock()
+			sess.discHold = hold
+			sess.mu.Unlock()
+			var srv *Server
+			port := startServer(t, sess, func(cfg *Config) { cfg.MyCall = "W1AW" }, func(s *Server) { srv = s })
+			c, r := dialCmd(t, port)
+			send(t, c, "MYCALL SM0ABC")
+			expectReply(t, r, "OK")
+			send(t, c, "CONNECT SM0ABC K1ABC")
+			expectReply(t, r, "OK")
+			waitFor(t, func() bool { return sess.handedOver() == 1 }, "the call to be handed over")
+
+			c.Close()
+			waitFor(t, func() bool { return callWithdrawn(srv) }, "hostGone to abandon the call")
+			if got := sess.callsign(); got != "SM0ABC" {
+				t.Fatalf("with the call still coming back the station is %s; want the caller's SM0ABC", got)
+			}
+			close(sess.start)
+			if answered {
+				waitFor(t, func() bool { d, _ := sess.counts(); return d == 1 }, "the orphaned session to be torn down")
+				if got := sess.callsign(); got != "SM0ABC" {
+					t.Fatalf("with the teardown still going out the station is %s; want the session's own SM0ABC", got)
+				}
+				close(hold)
+				waitFor(t, func() bool { return teardownReturned(srv) }, "the teardown to return")
+			}
+			waitFor(t, func() bool { return sess.callsign() == "W1AW" }, "the configured W1AW to be put back")
+		})
+	}
+}
+
 // slowTx is a transceiver whose every transmission takes airtime, and which
 // records the type of each frame it sent. Nobody answers.
 type slowTx struct {
