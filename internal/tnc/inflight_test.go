@@ -2,9 +2,12 @@ package tnc
 
 import (
 	"bufio"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // holdCalls makes every CONNECT the fake link layer is given stay in flight
@@ -170,5 +173,86 @@ func TestRepeatedDisconnectsQueueOne(t *testing.T) {
 			t.Fatal("a DISCONNECT after the first was served never reached the link layer")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// failedCall is a link layer whose every call fails at once.
+type failedCall struct{ *fakeSession }
+
+func (failedCall) Connect(string, ...string) error {
+	return errors.New("arq: W1AW did not answer")
+}
+
+// answeredCall is a link layer whose call becomes a session, and returns a
+// moment after it has said so, as the real one does.
+type answeredCall struct{ *fakeSession }
+
+func (f answeredCall) Connect(dst string, _ ...string) error {
+	f.emit(arq.Event{Kind: arq.EventConnected, Peer: dst})
+	time.Sleep(20 * time.Millisecond)
+	return nil
+}
+
+// answeredProbe is a link layer whose probe is answered, and returns a moment
+// after its result event, as the real one does.
+type answeredProbe struct{ *fakeSession }
+
+func (f answeredProbe) Probe(call string) (arq.ProbeOutcome, error) {
+	f.emit(probeResult(call))
+	time.Sleep(20 * time.Millisecond)
+	return arq.ProbeOutcome{Peer: call, Attempts: 1}, nil
+}
+
+// A client that retries a failed call the moment it reads DISCONNECTED must
+// not be told a call is still in flight. The slot used to be released after
+// DISCONNECTED was written, and about one CONNECT in 7000 sent straight
+// after it was answered WRONG.
+func TestACallSentOnDisconnectedIsTaken(t *testing.T) {
+	port := start(t, failedCall{newFakeSession()}, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	for i := range 20000 {
+		send(t, c, "CONNECT N0CALL W1AW")
+		if got := nextReply(t, r); got != "OK" {
+			t.Fatalf("CONNECT %d, sent on reading DISCONNECTED, was answered %q", i, got)
+		}
+		expectReply(t, r, "DISCONNECTED")
+	}
+}
+
+// The same for the two outcomes that arrive through the event stream, which
+// is written before the request that claimed the slot has returned: a client
+// probing a list of stations sends the next PROBE on reading PROBE DONE, and
+// a CONNECT sent on reading CONNECTED is answered as TNC.md's CONNECT row
+// says (OK, then DISCONNECTED for a different station), not WRONG.
+func TestAProbeSentOnProbeDoneIsTaken(t *testing.T) {
+	port := start(t, answeredProbe{newFakeSession()}, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	for i := range 20 {
+		send(t, c, "PROBE W1AW")
+		if got := nextReply(t, r); got != "OK" {
+			t.Fatalf("PROBE %d, sent on reading PROBE DONE, was answered %q", i, got)
+		}
+		expectReply(t, r, "PROBE PENDING W1AW")
+		if got := nextReply(t, r); !strings.HasPrefix(got, "PROBE RESULT W1AW ") {
+			t.Fatalf("after PROBE PENDING: %q", got)
+		}
+		expectReply(t, r, "PROBE DONE W1AW")
+	}
+}
+
+func TestACallSentOnConnectedIsTaken(t *testing.T) {
+	port := startWithMyCall(t, answeredCall{newFakeSession()}, "N0CALL")
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "CONNECT N0CALL W1AW")
+	expectReply(t, r, "OK")
+	if got := nextReply(t, r); !strings.HasPrefix(got, "CONNECTED N0CALL W1AW ") {
+		t.Fatalf("after OK: %q", got)
+	}
+	send(t, c, "CONNECT N0CALL N0PEER")
+	if got := nextReply(t, r); got != "OK" {
+		t.Fatalf("a CONNECT sent on reading CONNECTED was answered %q", got)
 	}
 }

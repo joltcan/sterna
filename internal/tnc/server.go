@@ -173,6 +173,11 @@ type Server struct {
 	// call after its client had gone. One latch for both, because a CONNECT
 	// queued behind a probe has the same problem.
 	callInFlight bool
+	// callGen counts claims of that slot, so a claim's own goroutine can
+	// tell its claim from a later one, and callProbe says the claim is a
+	// PROBE. See releaseCall and endCall.
+	callGen   uint64
+	callProbe bool
 	// discQueued and abortQueued hold at most one DISCONNECT and one ABORT
 	// waiting for the link layer. A second of either asks for nothing the
 	// first does not already do, and each one queued is a goroutine.
@@ -820,15 +825,17 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			}
 		}
 		target := strings.ToUpper(args[1])
-		if !s.claimCall() {
+		gen, ok := s.claimCall(false)
+		if !ok {
 			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
 			s.reply("WRONG")
 			return
 		}
 		s.reply("OK")
 		go func() {
-			defer s.releaseCall()
-			if err := s.sess.Connect(target, via...); err != nil {
+			err := s.sess.Connect(target, via...)
+			s.releaseCall(gen)
+			if err != nil {
 				s.log.Info("connect failed", "target", target, "via", via, "err", err)
 				s.reply("DISCONNECTED")
 			}
@@ -1067,20 +1074,22 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
-		if !s.claimCall() {
+		gen, ok := s.claimCall(true)
+		if !ok {
 			s.log.Info("refused PROBE: a call or a probe is already in flight", "call", call)
 			s.reply("WRONG")
 			return
 		}
 		s.reply("OK")
 		go func() {
-			defer s.releaseCall()
 			s.reply("PROBE PENDING " + call)
 			// The result is delivered from the event stream, not from here:
 			// EventProbeResult is typed, and rendering it in one place is what
 			// keeps a measurement that came off the air from ever reaching this
 			// socket as anything but numbers and closed-set tokens.
-			if _, err := s.sess.Probe(call); err != nil {
+			_, err := s.sess.Probe(call)
+			s.releaseCall(gen)
+			if err != nil {
 				s.log.Info("probe did not complete", "call", call, "err", err)
 				s.reply("PROBE FAILED " + call + " NOANSWER")
 			}
@@ -1226,20 +1235,44 @@ func (s *Server) logRefusedVerb(verb, msg string, attrs ...any) {
 }
 
 // claimCall takes the one slot for a CONNECT or a PROBE, and reports false
-// when one is already in flight. See callInFlight.
-func (s *Server) claimCall() bool {
+// when one is already in flight. See callInFlight. gen names the claim, for
+// releaseCall.
+func (s *Server) claimCall(probe bool) (gen uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.callInFlight {
-		return false
+		return 0, false
 	}
-	s.callInFlight = true
-	return true
+	s.callGen++
+	s.callInFlight, s.callProbe = true, probe
+	return s.callGen, true
 }
 
-func (s *Server) releaseCall() {
+// releaseCall frees the slot when the request that claimed it returns,
+// unless endCall freed it first and another claim has it now.
+//
+// It is called before the outcome is written, never after: a client that
+// retries the moment it reads DISCONNECTED or PROBE FAILED must find the
+// slot free. Released after the reply, as it once was, a CONNECT sent on
+// reading DISCONNECTED was answered WRONG about once in 7000 tries.
+func (s *Server) releaseCall(gen uint64) {
 	s.mu.Lock()
-	s.callInFlight = false
+	if s.callGen == gen {
+		s.callInFlight = false
+	}
+	s.mu.Unlock()
+}
+
+// endCall frees the slot for an outcome that arrives through the event
+// stream, CONNECTED for a call and PROBE DONE for a probe, which is written
+// before the request that claimed the slot has returned. For the reason
+// releaseCall is called before its reply: a client that probes a list of
+// stations sends the next PROBE on reading PROBE DONE.
+func (s *Server) endCall(probe bool) {
+	s.mu.Lock()
+	if s.callInFlight && s.callProbe == probe {
+		s.callInFlight = false
+	}
 	s.mu.Unlock()
 }
 
@@ -1365,6 +1398,9 @@ func (s *Server) replyProbe(ev arq.Event) {
 	if ev.Probe == nil || ev.Peer == "" {
 		return
 	}
+	// The probe is over once its result is written, so the slot is free
+	// before a client can read the DONE it would send its next PROBE on.
+	s.endCall(true)
 	m := ev.Probe.M
 	// The wideband figure, because that is what SN means in this dialect and
 	// what a client displays next to other modems'. The in-band number would
@@ -1683,6 +1719,10 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			}
 			switch ev.Kind {
 			case arq.EventConnected:
+				// A call that has become a session is no longer in flight,
+				// so a CONNECT sent on reading this line is answered as the
+				// CONNECT row of TNC.md says, not WRONG. See endCall.
+				s.endCall(false)
 				s.mu.Lock()
 				bw := s.bandwidth
 				s.mu.Unlock()
