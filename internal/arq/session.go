@@ -717,9 +717,16 @@ func (s *Session) AbandonCall() {
 // Disconnect closes the current session, letting queued data drain first.
 func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
 
-// Abort drops the session immediately: queued data is discarded and nothing is
-// transmitted. The far end is left to time out, which is the point — it is the
+// Abort drops the session immediately: queued data is discarded and no DISC
+// is sent. The far end is left to time out, which is the point — it is the
 // escape hatch for when the channel has become unusable.
+//
+// It identifies first, once and best effort, when anything has gone on the
+// air since this station last identified, exactly as a session that ends
+// because the link was lost does (see identifyIfOwed): identification at the
+// end of a communication is not the host's to switch off, and an abort is
+// the host's way of losing the link. An abort with nothing owed transmits
+// nothing.
 func (s *Session) Abort() error { return s.do("abort", "", nil) }
 
 // Send queues host data for transmission.
@@ -763,7 +770,7 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 	case "disconnect":
 		return s.disconnect(ctx)
 	case "abort":
-		return s.abort()
+		return s.abort(ctx)
 	case "send":
 		return s.sendData(ctx, req.data)
 	case "cq":
@@ -1284,12 +1291,14 @@ func (s *Session) disconnect(ctx context.Context) error {
 	return nil
 }
 
-// abort drops everything without transmitting.
-func (s *Session) abort() error {
+// abort drops the session without a DISC, identifying first if that is owed
+// (see Abort).
+func (s *Session) abort(ctx context.Context) error {
 	peer := s.Peer()
 	if peer == "" {
 		return nil
 	}
+	s.identifyIfOwed(ctx)
 	s.finishSession(peer, wire.ReasonNormal)
 	return nil
 }
@@ -3265,7 +3274,7 @@ const farewellWait = 5 * time.Second
 
 // identifyIfOwed identifies once, at the calling rung, as a session ends
 // without a teardown — a link failure, a send that failed, a peer that has
-// gone — when anything has gone on the air since this station last
+// gone, an abort — when anything has gone on the air since this station last
 // identified.
 //
 // An orderly teardown ends with an identification from each end (disconnect,
