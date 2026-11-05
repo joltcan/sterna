@@ -66,7 +66,7 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 # too, and its transmit audio must be on the left channel.
 #
 #   AIOC     plughw:CARD=AllInOneCable,DEV=0   serial:/dev/ttyACM0:dtr-rts
-#   Digirig  plughw:CARD=digirig_m_dev,DEV=0   serial:/dev/ttyUSB0:rts
+#   Digirig  plughw:CARD=digirig,DEV=0   serial:/dev/ttyUSB0:rts
 DEV_RX=${DEV_RX:-$DEV}
 DEV_TX=${DEV_TX:-$DEV}
 # Single-quoted so the tilde is not expanded here. This path is used on the

@@ -95,7 +95,7 @@ PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
 # must be on the left channel.
 #
 #   DEV=plughw:CARD=AllInOneCable,DEV=0   PTT=serial:/dev/ttyACM0:dtr-rts
-#   DEV=plughw:CARD=digirig_m_dev,DEV=0   PTT=serial:/dev/ttyUSB0:rts
+#   DEV=plughw:CARD=digirig,DEV=0   PTT=serial:/dev/ttyUSB0:rts
 DEV_A=${DEV_A:-$DEV}
 DEV_B=${DEV_B:-$DEV}
 PTT_A=${PTT_A:-$PTT}

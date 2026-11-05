@@ -6,9 +6,11 @@
 #   then unplug and replug the interface
 #
 # HID devices are root-only by default, which is why CM108-style PTT fails with
-# "permission denied" until these rules exist. Serial PTT needs group access to
-# the tty instead: on Debian and Raspberry Pi OS that is the "dialout" group
-# (sudo usermod -aG dialout $USER), on Arch it is "uucp".
+# "permission denied" until these rules exist. The rules give the HID node to
+# the "audio" group, so the user running sterna must be in it too
+# (sudo usermod -aG audio $USER, then log in again). Serial PTT needs group
+# access to the tty instead: on Debian and Raspberry Pi OS that is the
+# "dialout" group (sudo usermod -aG dialout $USER), on Arch it is "uucp".
 
 # C-Media CM108/CM119 family and the many USB sound fobs built on them.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d8c", GROUP="audio", MODE="0660"
@@ -49,7 +51,8 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ENV{ID_MM_D
 #
 #     lsusb | grep 0d8c
 #
-# Digirig's own packaged rule matches 0d8c:0012, an older revision, and will
-# not fire on 013c.
+# Digirig's own packaged rule matches 0d8c:0012, the CM108B that later
+# revisions (1.9 on) carry, and will not fire on 013c, the CM108AH of earlier
+# ones.
 #
 #SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="0d8c", ATTRS{idProduct}=="013c", ATTR{id}="digirig"

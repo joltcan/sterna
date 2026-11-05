@@ -94,7 +94,7 @@ PTT=${PTT:-'serial:/dev/ttyACM0:dtr-rts'}
 # too, and its transmit audio must be on the left channel.
 #
 #   AIOC     plughw:CARD=AllInOneCable,DEV=0   serial:/dev/ttyACM0:dtr-rts
-#   Digirig  plughw:CARD=digirig_m_dev,DEV=0   serial:/dev/ttyUSB0:rts
+#   Digirig  plughw:CARD=digirig,DEV=0   serial:/dev/ttyUSB0:rts
 IN_A=${IN_A:-${DEV_A:-$IN}}
 OUT_A=${OUT_A:-${DEV_A:-$OUT}}
 PTT_A=${PTT_A:-$PTT}

@@ -119,7 +119,7 @@ PTT=${PTT:-serial:/dev/ttyACM0:dtr-rts}
 # dead link. Its audio enumerates under a different card name too.
 #
 #   DEV=plughw:CARD=AllInOneCable,DEV=0   PTT=serial:/dev/ttyACM0:dtr-rts
-#   DEV=plughw:CARD=digirig_m_dev,DEV=0   PTT=serial:/dev/ttyUSB0:rts
+#   DEV=plughw:CARD=digirig,DEV=0   PTT=serial:/dev/ttyUSB0:rts
 DEV_TX=${DEV_TX:-$DEV}
 DEV_RX=${DEV_RX:-$DEV}
 PTT_TX=${PTT_TX:-$PTT}
