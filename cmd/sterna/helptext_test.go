@@ -60,9 +60,13 @@ func TestProfileHelpQuotesTheCarriersSpan(t *testing.T) {
 	}
 }
 
-// Every backend audio.Open accepts is one the -audio help names. coreaudio,
-// the default on a Mac, was missing, so the help a Mac user read pointed away
-// from the one backend that reaches an AIOC's capture there.
+// The -audio help names every backend. coreaudio, the default on a Mac, was
+// missing, so the help a Mac user read pointed away from the one backend that
+// reaches an AIOC's capture there.
+//
+// The list mirrors the switch in audio.Open by hand, because the audio
+// package exports no list of its backends; it cannot notice a backend added
+// there, and has to be updated with that switch.
 func TestAudioHelpNamesEveryBackend(t *testing.T) {
 	help := radioHelp(t, "audio")
 	for _, b := range []string{"alsa", "alsa-exec", "coreaudio", "winmm", "sox", "wav", "null"} {
