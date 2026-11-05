@@ -91,7 +91,8 @@ STERNA_WHERE=1 go test ./internal/link/ -run Where -v
 ### Contracts that wait out real timers
 
 Three tests in `internal/link` are assertions, not sweeps, and are off by
-default only because of how long they take. `LINK_SOAK=1` runs them:
+default only because of how long they take. They are the three that call
+`soakOnly`, and `LINK_SOAK=1` runs them:
 
 | test | what it holds |
 |---|---|
@@ -107,8 +108,12 @@ of the three reports SKIP. A slow machine skips a real-time test rather than
 failing it (see below), and a skip is not a pass.
 
 ```bash
-LINK_SOAK=1 go test -count=1 -v -timeout 15m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
+LINK_SOAK=1 go test -count=1 -v -timeout 30m -run '^(TestCarrierSenseGiveUpTearsTheSessionDown|TestTornDownSessionStopsBeaconing|TestLongFramesSurviveClockWander)$' ./internal/link
 ```
+
+`grep -n 'soakOnly(t' internal/link/*_test.go` lists them. Step 4 of
+[RELEASING.md](RELEASING.md) runs the whole package with the variable set,
+and the same `-timeout 30m`.
 
 ### CI
 
@@ -136,8 +141,10 @@ DCO check the pre-push hook makes locally. The job runs when CI is dispatched
 and, once the triggers are restored, on every pull request, but never on a
 push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
-and why (next section). The release workflow gates a tag on the same race run;
-see [RELEASING.md](RELEASING.md) for the procedure, and for the block that
+and why (next section). The release workflow gates a tag on a race run of its
+own, through the same script with the same timeout, but narrower: Linux only,
+on the newest Go only, not on the 1.23 floor and not on macOS or Windows. See
+[RELEASING.md](RELEASING.md) for the procedure, and for the block that
 restores the push and pull_request triggers when the repository goes public.
 
 **A green CI run proves less than a local run does.** It has none of the
@@ -163,7 +170,8 @@ or, for the bare lines without their reasons,
 `go test -v ./... 2>&1 | grep -- '--- SKIP'`.
 
 On a clone with no recordings, no `-short` and no environment variables,
-33 of the 700 top-level tests skip (measured 2026-11-05):
+33 of the 1021 tests skip, subtests counted (measured 2026-11-05 on
+darwin/arm64):
 
 - **The capture tests: 18** (6 in `internal/radio`, 11 in `phy/ofdm`, 1 in
   `internal/hum`). Every test that reads a recording skips when it is absent,
@@ -589,20 +597,30 @@ Four corollaries, each of which has bitten:
 Stated plainly, because a green suite that is silent about a real failure is
 worse than a red one.
 
-- **Whether the channel model misses something is no longer established.** The
-  simulator calls QAM16-3/4 perfect at 9 dB SNR, and on air the same mode
-  appeared to lose roughly one frame in four at 25 dB. **That measurement was
-  taken over an interface that had failed on its receive side**, carrying 3
-  frames for every 12 the other direction carried, so the size of the real
-  residual is currently unknown and may be nil. One impairment found along the
-  way — a seamless sample excision, `channel.ExcisionsPerMinute` — is modelled
-  and has the right signature, but never accounted for the magnitude. `sterna
-  eval` is green and still says nothing about whatever limits a real link; it
-  is simply no longer clear that anything does. See
-  [ALPHA-READINESS.md](ALPHA-READINESS.md).
-- **`internal/audio` is 17 % covered** and will stay that way. It is
-  overwhelmingly ALSA ioctls, CoreAudio and winmm — code that cannot execute
-  without the hardware it drives. What is testable there (the WAV backend,
-  device-name matching, the recorder) is tested.
+- **What limits a real link is measured on one pair of stations, not
+  modelled.** The loss of roughly one frame in four at QAM16-3/4 and 25 dB
+  SNR, read on the air up to 2026-09-05, was taken over an interface that had
+  failed on its receive side, carrying 3 frames for every 12 the other
+  direction carried. Re-measured once it was replaced (2026-09-08), a
+  4000-byte ARQ transfer at QAM16-3/4 completed with no retries, and the
+  one-way loss that remained spread as widely between rounds as between the
+  directions: channel activity, not the modem. On 2026-11-05, between a
+  station with an AIOC and one with a Digirig Mobile, 21 of 26 ARQ transfers
+  of 2000 bytes passed, every adaptive one among them. The five failures were
+  QAM16-3/4 and QAM64-3/4 pinned above what one direction carried that day,
+  with mains hum under the far carrier in both directions.
+  [ALPHA-READINESS.md](ALPHA-READINESS.md) has the figures and their
+  conditions.
+- **What `sterna eval` cannot show.** `channel` has no hum, and the low-SNR
+  columns measure the receiver's energy gate rather than each mode: its white
+  noise spans the whole 0–24 kHz sample band while the signal sits in
+  1.0–2.7 kHz. So eval cannot show the ladder's low rungs paying off, though
+  frames have decoded on the air at a modem SNR of 7–8 dB. A seamless sample
+  excision, `channel.ExcisionsPerMinute`, is modelled and has the right
+  signature, but never accounted for the old loss.
+- **`internal/audio` is 36.6 % covered** (`go test -cover`, 2026-11-05) and
+  will stay low. It is mostly ALSA ioctls, CoreAudio and winmm — code that
+  cannot execute without the hardware it drives. What is testable there (the
+  WAV backend, device-name matching, the recorder) is tested.
 - **No test keys a transmitter.** Everything above the bench scripts is
   simulated, and the bench rig is two sound cards joined by audio cable.
