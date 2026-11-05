@@ -390,8 +390,11 @@ interface that looks like a radio on macOS and Linux, as for `run`; on Windows
 it is the system default, which with a radio attached is usually not the
 radio.
 
-Set it by **peak**, with the squelch open, and aim for about **−15 dBFS** —
-but do not work at it, because the usable range is enormous. Replaying a real
+Set it by **peak**, with the squelch open, and aim for a *received signal* at
+about **−15 dBFS**. Until the meter has heard one it is showing hiss, which
+sits lower than a signal will, and it centres its scale on where the hiss
+belongs rather than on −15, so centring the marker is the instruction either
+way. Do not work at it, though: the usable range is enormous. Replaying a real
 on-air QAM16-3/4 recording at gains from +12 to −50 dB decoded every frame at
 every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
 all. It first lost a frame at 0 dBFS, where the samples clip, lost three at
