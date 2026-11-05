@@ -401,8 +401,14 @@ func busyByChunk(t *testing.T, air []int16, band bool) []bool {
 	var mu sync.Mutex
 	edges := map[int]bool{}
 	r.SetBusyHandler(func(b bool) {
+		// The radio reports busy while its squelch is still learning, and that
+		// first edge can arrive before the capture loop has taken a chunk. Filed
+		// under chunk -1 it was never read, and the whole opening busy stretch,
+		// far carrier included, read clear: on Linux under Go 1.23 often
+		// enough to fail the on-air recordings test, never on darwin.
+		i := max(int(dev.taken.Load())-1, 0)
 		mu.Lock()
-		edges[int(dev.taken.Load())-1] = b
+		edges[i] = b
 		mu.Unlock()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
