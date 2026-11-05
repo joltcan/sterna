@@ -55,9 +55,9 @@ if [ -n "$unsigned" ]; then
     printf '%s' "$unsigned" >&2
     echo "  the sign-off is the Developer Certificate of Origin — only a human can" >&2
     echo "  add it. Fix with:" >&2
-    echo "    git rebase <base> --exec 'git commit --amend --no-edit -s'" >&2
-    echo "  or, for everything:" >&2
-    echo "    git rebase --root --exec 'git commit --amend --no-edit -s'" >&2
+    echo "    git rebase BASE --exec 'git commit --amend --no-edit -s'" >&2
+    echo "  where BASE is the last commit that is already signed off. Not --root:" >&2
+    echo "  it rewrites every commit and re-stamps every author date." >&2
     exit 1
 fi
 
