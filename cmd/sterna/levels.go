@@ -446,9 +446,10 @@ func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 
 	// "16 dB above the floor" is a bar that ordinary converter noise clears
 	// several times a second. Each crossing flipped the gauge onto its other
 	// scale — the centre means -15 dBFS for a signal and hissTarget for hiss —
-	// so the marker jumped and back while nothing had changed in the room. An
-	// absolute bar fixes it, because a real signal on this path lands near
-	// -21 dBFS and nothing worth calling a signal arrives below -45.
+	// so the whole scale shifted by gaugeIdeal - hissTarget (10 dB now, 16
+	// while the hiss centre was -31) and back while nothing had changed in the
+	// room. An absolute bar fixes it, because a real signal on this path lands
+	// near -21 dBFS and nothing worth calling a signal arrives below -45.
 	if floor > 0 && bandPeak > 0 &&
 		dbfsOf(bandPeak) > signalFloorDBFS &&
 		dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
@@ -603,9 +604,9 @@ const (
 	// operator there who had set the hiss on the signal's own target saw
 	// signals peak at -0.7 dBFS.
 	//
-	// Those ten decibels are one radio's, not a property of FM. Where a signal
-	// lands against the hiss is set by how hard the far station drives its
-	// transmitter, and the volume knob here scales both together, so no
+	// That offset was chosen on one radio; it is not a property of FM. Where a
+	// signal lands against the hiss is set by how hard the far station drives
+	// its transmitter, and the volume knob here scales both together, so no
 	// setting of it changes the gap. Read by this meter, the 2026-09-28
 	// captures in debug/ have it the other way round: at alder
 	// (carrier-sense-frames-at-hiss-level) the hiss read -26.1 to -26.4 dBFS
