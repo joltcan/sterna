@@ -1460,7 +1460,15 @@ func (s *Server) queueDisconnect() {
 			s.discQueued = false
 			s.mu.Unlock()
 		}()
-		if err := s.sess.Disconnect(); err != nil {
+		err := s.sess.Disconnect()
+		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			// The link layer is stopping. It ends a session still up
+			// itself, with an identification and a DISC (arq's Run), so
+			// this is the expected answer at every shutdown with a session
+			// up and not a failure worth an operator's attention.
+			s.log.Debug("disconnect left to the link layer's own shutdown", "err", err)
+		case err != nil:
 			s.log.Info("disconnect failed", "err", err)
 		}
 	}()
@@ -1737,7 +1745,14 @@ func (s *Server) hostGone(stopping bool) {
 	s.abandonCall(true)
 
 	if s.sess.State() == arq.StateConnected {
-		s.log.Warn("host disconnected mid-session; tearing down the radio link")
+		if stopping {
+			// Queued all the same, for a link layer that goes on running;
+			// one stopping with this server ends the session itself (see
+			// serve).
+			s.log.Info("stopping mid-session; the radio link ends with the station's shutdown")
+		} else {
+			s.log.Warn("host disconnected mid-session; tearing down the radio link")
+		}
 		s.queueDisconnect()
 	}
 }

@@ -38,7 +38,10 @@ type fakeSession struct {
 	holdCall bool
 	// discHold, if set, parks Disconnect until it is closed: a link layer
 	// busy with something else.
-	discHold  chan struct{}
+	discHold chan struct{}
+	// discErr is what Disconnect returns, as a link layer that is stopping
+	// answers with its own cancellation.
+	discErr   error
 	callsigns []string
 	sent      [][]byte
 	cqs       []string
@@ -112,12 +115,12 @@ func (f *fakeSession) ConnectContext(ctx context.Context, dst string, via ...str
 func (f *fakeSession) Disconnect() error {
 	f.mu.Lock()
 	f.disconnects++
-	hold := f.discHold
+	hold, err := f.discHold, f.discErr
 	f.mu.Unlock()
 	if hold != nil {
 		<-hold
 	}
-	return nil
+	return err
 }
 func (f *fakeSession) Send(b []byte) error {
 	f.mu.Lock()

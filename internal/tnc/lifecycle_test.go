@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/internal/arq"
 )
 
 // flakyListener fails its first few Accepts the way a process out of file
@@ -128,6 +130,10 @@ func TestAStoppingServerLeavesTheClientsCallsignInPlace(t *testing.T) {
 	cmdLn, dataLn := holdPortPair(t)
 	port := cmdLn.Addr().(*net.TCPAddr).Port
 	sess := newFakeSession()
+	// With a session up, so hostGone queues its teardown, which it does
+	// after the point where it would have put the callsign back: once that
+	// teardown has returned, a restore would have landed.
+	sess.setState(arq.StateConnected)
 	srv := New(Config{CommandPort: port, MyCall: "W1AW"}, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -150,11 +156,63 @@ func TestAStoppingServerLeavesTheClientsCallsignInPlace(t *testing.T) {
 		listens, _, _ := sess.snapshot()
 		return len(listens) == 2 && !listens[1]
 	}, "hostGone to release listening")
+	waitFor(t, func() bool { d, _ := sess.counts(); return d == 1 }, "hostGone to queue the session's teardown")
+	waitFor(t, func() bool { return teardownReturned(srv) }, "the teardown to return")
 	if got := sess.callsign(); got != "SM0ABC" {
 		t.Errorf("the stopping server set the callsign to %q under the link layer's shutdown; "+
 			"want the client's SM0ABC left in place", got)
 	}
 	if _, answering, budgets := sess.probeSnapshot(); len(answering) != 1 || len(budgets) != 0 {
 		t.Errorf("the stopping server put probe answering back: %v %v", answering, budgets)
+	}
+}
+
+// teardownReturned reports that the goroutine carrying a Disconnect to the
+// link layer has finished, and with it whatever it does once the link layer
+// has answered.
+func teardownReturned(srv *Server) bool {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	return !srv.discQueued
+}
+
+// A shutdown with a session up is not reported as a failure. hostGone queues
+// the session's teardown as the client's connection closes, and a link layer
+// stopping on the same context answers it with its own cancellation and ends
+// the session itself; that used to be logged as a client gone mid-session
+// at Warn and a disconnect that failed at Info, at every such shutdown, for
+// an ending that had gone as it should.
+func TestAShutdownMidSessionIsNotLoggedAsAFailure(t *testing.T) {
+	cmdLn, dataLn := holdPortPair(t)
+	port := cmdLn.Addr().(*net.TCPAddr).Port
+	sess := newFakeSession()
+	sess.setState(arq.StateConnected)
+	sess.discErr = context.Canceled
+	logs := &logBuffer{}
+	srv := New(Config{CommandPort: port}, sess,
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.serve(ctx, cmdLn, dataLn) }()
+
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "LISTEN ON")
+	expect(t, r, "OK")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	waitFor(t, func() bool { d, _ := sess.counts(); return d == 1 }, "hostGone to queue the session's teardown")
+	waitFor(t, func() bool { return teardownReturned(srv) }, "the teardown to return")
+	log := logs.String()
+	for _, wrong := range []string{"disconnect failed", "host disconnected mid-session"} {
+		if strings.Contains(log, wrong) {
+			t.Errorf("a shutdown mid-session logged %q:\n%s", wrong, log)
+		}
+	}
+	if !strings.Contains(log, "stopping mid-session") {
+		t.Errorf("the shutdown did not say it ended a session:\n%s", log)
 	}
 }
