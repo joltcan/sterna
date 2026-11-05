@@ -26,14 +26,14 @@ func replyAfter(t *testing.T, r *bufio.Reader) string {
 
 // A CONNECT or PROBE sent while a general call is on the air waits behind
 // it, and a client that leaves, or sends ABORT, while it waits must not have
-// it sent at all. It used to wait in the link layer's queue, which
-// AbandonCall cannot reach, and then run in full: measured with the real
-// link layer, four CONNECT keyups after the client had gone.
+// it sent at all. It used to wait in the link layer's queue, which the link
+// layer's AbandonCall could not then reach, and run in full: measured with
+// the real link layer, four CONNECT keyups after the client had gone.
 func TestACallWaitingBehindACQIsDroppedWhenTheClientLeaves(t *testing.T) {
 	for _, verb := range []string{"CONNECT N0CALL W1AW", "PROBE W1AW"} {
 		sess := newFakeSession()
 		sess.holdCQ(true)
-		port := start(t, sess, false)
+		port, srv := startWithServer(t, sess)
 		c, r := dialCmd(t, port)
 
 		send(t, c, "CQFRAME N0CALL NARROW")
@@ -45,7 +45,7 @@ func TestACallWaitingBehindACQIsDroppedWhenTheClientLeaves(t *testing.T) {
 		}
 
 		c.Close()
-		waitFor(t, func() bool { return sess.abandonCount() > 0 }, "hostGone to abandon the call")
+		waitFor(t, func() bool { return callWithdrawn(srv) }, "hostGone to abandon the call")
 		sess.holdCQ(false)
 		time.Sleep(100 * time.Millisecond)
 		probes, _, _ := sess.probeSnapshot()
@@ -88,10 +88,12 @@ func TestACallWaitingBehindACQIsDroppedOnAbort(t *testing.T) {
 }
 
 // queuedCall is a link layer busy with something of its own when a CONNECT
-// arrives - an identification, a frame being answered - so the call cannot
-// be abandoned until start is closed and the link layer takes it up. Once
-// started, it keys after keyAfter unless abandoned first; with answer set it
-// becomes a session instead, whatever AbandonCall says.
+// arrives - an identification, a frame being answered - so the call waits in
+// its queue until start is closed and the link layer takes it up. As the real
+// one does, it then drops a call already withdrawn without keying, and one
+// withdrawn while it runs stops; otherwise it keys after keyAfter. With answer
+// set the call becomes a session instead, whatever its context says, as a
+// call answered in the moment it is withdrawn does.
 type queuedCall struct {
 	*fakeSession
 	start    chan struct{}
@@ -99,7 +101,6 @@ type queuedCall struct {
 	answer   bool
 
 	qmu       sync.Mutex
-	running   chan struct{}
 	entered   int
 	keyed     int
 	cancelled int
@@ -109,7 +110,7 @@ func newQueuedCall() *queuedCall {
 	return &queuedCall{fakeSession: newFakeSession(), start: make(chan struct{}), keyAfter: 300 * time.Millisecond}
 }
 
-func (q *queuedCall) Connect(dst string, _ ...string) error {
+func (q *queuedCall) ConnectContext(ctx context.Context, dst string, _ ...string) error {
 	q.qmu.Lock()
 	q.entered++
 	q.qmu.Unlock()
@@ -119,33 +120,17 @@ func (q *queuedCall) Connect(dst string, _ ...string) error {
 		q.emit(arq.Event{Kind: arq.EventConnected, Peer: dst})
 		return nil
 	}
-	stop := make(chan struct{})
-	q.qmu.Lock()
-	q.running = stop
-	q.qmu.Unlock()
 	select {
-	case <-stop:
+	case <-ctx.Done():
 		q.qmu.Lock()
 		q.cancelled++
 		q.qmu.Unlock()
-		return context.Canceled
+		return ctx.Err()
 	case <-time.After(q.keyAfter):
 		q.qmu.Lock()
 		q.keyed++
-		q.running = nil
 		q.qmu.Unlock()
 		return errors.New("arq: W1AW did not answer")
-	}
-}
-
-// AbandonCall cancels only a call that has started, as the link layer's does.
-func (q *queuedCall) AbandonCall() {
-	q.fakeSession.AbandonCall()
-	q.qmu.Lock()
-	defer q.qmu.Unlock()
-	if q.running != nil {
-		close(q.running)
-		q.running = nil
 	}
 }
 
@@ -161,18 +146,18 @@ func (q *queuedCall) outcome() (keyed, cancelled int) {
 	return q.keyed, q.cancelled
 }
 
-// A call the link layer takes up only after its client has gone is
-// cancelled as it starts, not run.
+// A call the link layer takes up only after its client has gone is dropped
+// as it starts, not run.
 func TestACallTheLinkLayerTakesUpLateIsStillAbandoned(t *testing.T) {
 	sess := newQueuedCall()
-	port := start(t, sess, false)
+	port, srv := startWithServer(t, sess)
 	c, r := dialCmd(t, port)
 	send(t, c, "CONNECT N0CALL W1AW")
 	expectReply(t, r, "OK")
 	waitFor(t, func() bool { return sess.handedOver() == 1 }, "the call to be handed over")
 
 	c.Close()
-	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "hostGone to abandon the call")
+	waitFor(t, func() bool { return callWithdrawn(srv) }, "hostGone to abandon the call")
 	close(sess.start)
 	waitFor(t, func() bool { k, x := sess.outcome(); return k+x > 0 }, "the late call to end")
 	if keyed, _ := sess.outcome(); keyed != 0 {
@@ -180,8 +165,8 @@ func TestACallTheLinkLayerTakesUpLateIsStillAbandoned(t *testing.T) {
 	}
 }
 
-// Chasing an abandoned call stops with it: the next client's call is its own.
-func TestChasingAnAbandonedCallLeavesTheNextOneAlone(t *testing.T) {
+// Abandoning a call is for that call alone: the next one is its own.
+func TestAnAbandonedCallLeavesTheNextOneAlone(t *testing.T) {
 	sess := newQueuedCall()
 	port := start(t, sess, false)
 	c, r := dialCmd(t, port)
@@ -207,18 +192,18 @@ func TestChasingAnAbandonedCallLeavesTheNextOneAlone(t *testing.T) {
 
 // hostGone tears down a call that has already become a session. One that
 // becomes a session after hostGone has looked, in the moment before the
-// cancel lands, is torn down as well.
+// withdrawal lands, is torn down as well, once the call returns.
 func TestAnAbandonedCallThatConnectsAnywayIsTornDown(t *testing.T) {
 	sess := newQueuedCall()
 	sess.answer = true
-	port := start(t, sess, false)
+	port, srv := startWithServer(t, sess)
 	c, r := dialCmd(t, port)
 	send(t, c, "CONNECT N0CALL W1AW")
 	expectReply(t, r, "OK")
 	waitFor(t, func() bool { return sess.handedOver() == 1 }, "the call to be handed over")
 
 	c.Close()
-	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "hostGone to abandon the call")
+	waitFor(t, func() bool { return callWithdrawn(srv) }, "hostGone to abandon the call")
 	if d, _ := sess.counts(); d != 0 {
 		t.Fatalf("%d disconnects before the call had connected", d)
 	}
@@ -294,5 +279,43 @@ func TestACallBehindACQIsNotSentForAClientThatLeftThroughTheLinkLayer(t *testing
 	time.Sleep(1200 * time.Millisecond)
 	if sent := tx.snapshot(); slices.Contains(sent, "CONNECT") {
 		t.Fatalf("sent %v: the call went out after its client had gone", sent)
+	}
+}
+
+// And a probe the real link layer has started stops on ABORT, before its next
+// PING. It used to run its whole course: a 15 s wait for an answer, a second
+// PING, up to 45 s in all, for a client that had asked to stop.
+func TestAProbeInFlightStopsOnAbortThroughTheLinkLayer(t *testing.T) {
+	tx := &slowTx{frames: make(chan []byte), air: 50 * time.Millisecond}
+	cfg := arq.DefaultConfig()
+	cfg.MyCall = "N0CALL"
+	sess, err := arq.New(cfg, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = sess.Run(ctx) }()
+
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	send(t, c, "PROBE W1AW")
+	expectReply(t, r, "OK")
+	expectReply(t, r, "PROBE PENDING W1AW")
+	waitFor(t, func() bool { return slices.Contains(tx.snapshot(), "PING") }, "the PING to be sent")
+
+	send(t, c, "ABORT")
+	expectReply(t, r, "OK")
+	expectReply(t, r, "PROBE FAILED W1AW NOANSWER")
+	pings := 0
+	for _, f := range tx.snapshot() {
+		if f == "PING" {
+			pings++
+		}
+	}
+	if pings != 1 {
+		t.Fatalf("%d PINGs went out; the probe ABORT stopped must not send another", pings)
 	}
 }

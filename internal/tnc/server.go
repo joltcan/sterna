@@ -105,13 +105,13 @@ func DefaultConfig() Config {
 type Session interface {
 	SetCallsigns(mycall string, aliases ...string) error
 	SetListen(on bool)
-	// Connect opens a session to dst, optionally through a digipeater path.
-	Connect(dst string, via ...string) error
-	// AbandonCall cancels a connection attempt in flight. hostGone calls it so
-	// a client that vanishes mid-CONNECT does not leave the transmitter keying
-	// for the whole retry budget. It reaches only a call the link layer has
-	// started, not one still waiting for it: see abandonCall.
-	AbandonCall()
+	// ConnectContext opens a session to dst, optionally through a digipeater
+	// path. ctx withdraws the call: done before the link layer takes it up,
+	// nothing is transmitted, and done during it, the call stops before its
+	// next transmission. Each CONNECT gets a context of its own, so a client
+	// that leaves or sends ABORT reaches its call wherever it is: see
+	// abandonCall.
+	ConnectContext(ctx context.Context, dst string, via ...string) error
 	Disconnect() error
 	Abort() error
 	Send(data []byte) error
@@ -122,10 +122,11 @@ type Session interface {
 	// Heard reports the stations the receiver has decoded frames from, most
 	// recently heard first. Purely observational — see the HEARD command.
 	Heard() []arq.HeardStation
-	// Probe measures the path to a named station by asking it to measure one.
-	// It blocks for as long as the exchange takes, so the host interface runs
-	// it on its own goroutine and reports the result from the event stream.
-	Probe(call string) (arq.ProbeOutcome, error)
+	// ProbeContext measures the path to a named station by asking it to
+	// measure one. It blocks for as long as the exchange takes, so the host
+	// interface runs it on its own goroutine and reports the result from the
+	// event stream. ctx withdraws it as it withdraws a call.
+	ProbeContext(ctx context.Context, call string) (arq.ProbeOutcome, error)
 	// SetAnswerProbes and SetProbeBudget are the answering station's two
 	// knobs. Answering is off until something turns it on.
 	SetAnswerProbes(on bool)
@@ -180,20 +181,17 @@ type Server struct {
 	// call after its client had gone. One latch for both, because a CONNECT
 	// queued behind a probe has the same problem.
 	callInFlight bool
-	// callGen counts claims of that slot, so a claim's own goroutine can
-	// tell its claim from a later one, callProbe says the claim is a PROBE,
-	// and callAbandoned that abandonCall has given up on it. See releaseCall,
-	// endCall and abandonCall.
-	callGen       uint64
-	callProbe     bool
-	callAbandoned bool
+	// call is the latest claim of that slot, in flight or not; nil before
+	// the first. See claimCall.
+	call *callClaim
 	// txMu hands this server's own transmissions - a general call, a call,
 	// a probe - to the link layer one after another. The link layer serves
 	// requests in turn anyway; what this adds is that a CONNECT or PROBE
-	// waiting behind a CQFRAME waits here, where an abandoned one can still
-	// be dropped, and not in the link layer's queue, where nothing reaches
-	// it: measured, a CONNECT queued behind a CQ by a client that then left
-	// went on to send four CONNECT keyups for nobody.
+	// waiting behind a CQFRAME waits here, and one abandoned meanwhile is
+	// dropped without ever reaching the link layer: measured, before
+	// anything could withdraw a request the link layer was holding, a
+	// CONNECT queued behind a CQ by a client that then left went on to send
+	// four CONNECT keyups for nobody.
 	txMu sync.Mutex
 	// discQueued and abortQueued hold at most one DISCONNECT and one ABORT
 	// waiting for the link layer. A second of either asks for nothing the
@@ -866,7 +864,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			}
 		}
 		target := upperCall(args[1])
-		gen, ok := s.claimCall(false)
+		call, ok := s.claimCall(false)
 		if !ok {
 			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
 			s.reply("WRONG")
@@ -874,13 +872,15 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		}
 		s.reply("OK")
 		go func() {
+			defer call.cancel()
 			s.txMu.Lock()
 			err := errAbandoned
-			if !s.abandoned(gen) {
-				err = s.sess.Connect(target, via...)
+			if call.ctx.Err() == nil {
+				err = s.sess.ConnectContext(call.ctx, target, via...)
 			}
 			s.txMu.Unlock()
-			s.releaseCall(gen)
+			s.releaseCall(call)
+			s.orphaned(call)
 			if err != nil {
 				attrs := []any{"target", target, "via", via, "err", err}
 				// The link layer's error does not say whether the call went
@@ -902,14 +902,16 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		s.queueDisconnect()
 
 	case "ABORT":
-		// A dirty disconnect: drop the queue, transmit nothing, let the far end
-		// time out. That is the documented difference from DISCONNECT.
+		// A dirty disconnect: drop the queue, send no DISC, let the far end
+		// time out. That is the documented difference from DISCONNECT. The
+		// link layer still identifies first if the session's last
+		// transmission named nobody (arq's Abort).
 		//
-		// A call in flight is abandoned first. The link layer serves requests
-		// one at a time, so a queued Abort waited behind the whole retry
-		// budget of the call it was meant to stop: measured, the call went on
-		// from two frames to six and returned 1.5 s later on its own terms.
-		// The operator's stop has to stop the transmitter now.
+		// A call or a probe in flight is abandoned first. The link layer
+		// serves requests one at a time, so a queued Abort waited behind the
+		// whole retry budget of the call it was meant to stop: measured, the
+		// call went on from two frames to six and returned 1.5 s later on its
+		// own terms. The operator's stop has to stop the transmitter now.
 		s.abandonCall(false)
 		s.reply("OK")
 		s.mu.Lock()
@@ -1132,7 +1134,7 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 			s.reply("WRONG")
 			return
 		}
-		gen, ok := s.claimCall(true)
+		claim, ok := s.claimCall(true)
 		if !ok {
 			s.log.Info("refused PROBE: a call or a probe is already in flight", "call", call)
 			s.reply("WRONG")
@@ -1140,19 +1142,20 @@ func (s *Server) handleCommand(_ context.Context, line string) {
 		}
 		s.reply("OK")
 		go func() {
+			defer claim.cancel()
 			s.txMu.Lock()
 			err := errAbandoned
-			if !s.abandoned(gen) {
+			if claim.ctx.Err() == nil {
 				s.reply("PROBE PENDING " + call)
 				// The result is delivered from the event stream, not from
 				// here: EventProbeResult is typed, and rendering it in one
 				// place is what keeps a measurement that came off the air
 				// from ever reaching this socket as anything but numbers and
 				// closed-set tokens.
-				_, err = s.sess.Probe(call)
+				_, err = s.sess.ProbeContext(claim.ctx, call)
 			}
 			s.txMu.Unlock()
-			s.releaseCall(gen)
+			s.releaseCall(claim)
 			if err != nil {
 				s.log.Info("probe did not complete", "call", call, "err", err)
 				s.reply("PROBE FAILED " + call + " NOANSWER")
@@ -1298,88 +1301,74 @@ func (s *Server) logRefusedVerb(verb, msg string, attrs ...any) {
 	s.log.Info(msg, append([]any{"verb", verb}, attrs...)...)
 }
 
+// callClaim is one CONNECT's or PROBE's hold on the slot (see callInFlight),
+// and the context that withdraws it.
+//
+// The context is made with the claim, on the command goroutine, before the
+// request is handed on to anything, so nothing can come between the decision
+// to call and the means of taking it back. The link layer's AbandonCall used
+// to be the means, and it reached only a call the link layer had started: a
+// CONNECT waiting behind anything else it was doing - a general call, an
+// identification, a frame being answered - ran in full for a client that had
+// gone, measured behind a CQ at four CONNECT keyups, and a probe could not be
+// stopped at all. A goroutine repeating AbandonCall every 10 ms until the
+// call ended narrowed that, and on a clear channel could still let a first
+// keyup out.
+type callClaim struct {
+	probe  bool
+	ctx    context.Context
+	cancel context.CancelFunc
+	// hostLeft says abandonCall withdrew the claim because the client had
+	// gone. Guarded by the server's mu.
+	hostLeft bool
+}
+
 // claimCall takes the one slot for a CONNECT or a PROBE, and reports false
-// when one is already in flight. See callInFlight. gen names the claim, for
-// releaseCall.
-func (s *Server) claimCall(probe bool) (gen uint64, ok bool) {
+// when one is already in flight. See callInFlight. The claim's own goroutine
+// passes it to releaseCall when the request returns, and cancels its context.
+func (s *Server) claimCall(probe bool) (*callClaim, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.callInFlight {
-		return 0, false
+		return nil, false
 	}
-	s.callGen++
-	s.callInFlight, s.callProbe, s.callAbandoned = true, probe, false
-	return s.callGen, true
+	ctx, cancel := context.WithCancel(context.Background())
+	s.call = &callClaim{probe: probe, ctx: ctx, cancel: cancel}
+	s.callInFlight = true
+	return s.call, true
 }
 
 // errAbandoned is the outcome of a CONNECT or PROBE given up on before it
 // reached the link layer.
 var errAbandoned = errors.New("tnc: abandoned before it was handed to the link layer")
 
-// abandoned reports that abandonCall has given up on the claim gen.
-func (s *Server) abandoned(gen uint64) bool {
+// abandonCall withdraws the CONNECT or PROBE in flight, for a client that has
+// gone (hostLeft) or has sent ABORT, wherever it is: still waiting on txMu, it
+// is dropped there; waiting in the link layer's queue, it is dropped without
+// transmitting; running, it stops before its next transmission.
+func (s *Server) abandonCall(hostLeft bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.callGen == gen && s.callAbandoned
-}
-
-// abandonPoll is how often chaseCall repeats the link layer's AbandonCall.
-const abandonPoll = 10 * time.Millisecond
-
-// abandonCall gives up on the CONNECT or PROBE in flight, for a client that
-// has gone (hostLeft) or has sent ABORT.
-//
-// The link layer's AbandonCall cancels only a call it has already started.
-// A CONNECT waiting behind anything else it was doing - a general call, an
-// identification, a frame being answered - was untouched, and then ran in
-// full for a client that had gone: measured behind a CQ, four CONNECT
-// keyups. So the claim is marked, and a request still waiting on txMu is
-// dropped when its turn comes; and a call already handed to the link layer
-// is chased by chaseCall until it ends.
-func (s *Server) abandonCall(hostLeft bool) {
-	s.sess.AbandonCall()
-	s.mu.Lock()
-	pending, gen, probe := s.callInFlight, s.callGen, s.callProbe
-	if pending {
-		s.callAbandoned = true
-	}
-	s.mu.Unlock()
-	// A probe the link layer has started cannot be cancelled at all, so
-	// there is nothing to chase: the mark drops one still waiting.
-	if pending && !probe {
-		go s.chaseCall(gen, hostLeft)
-	}
-}
-
-// chaseCall repeats AbandonCall every abandonPoll until the claim gen has
-// ended, so a call the link layer takes up after it was abandoned is
-// cancelled as it starts. That is before its first keyup unless the radio
-// keys within the interval, as it can on a clear channel: the link layer
-// offers no way to withdraw a request it has not taken up, and until it
-// does this is as near as the host side can get. A race lost here costs a
-// later call cancelled as it starts, which is the safe direction.
-//
-// For a client that has gone, a call that became a session regardless -
-// answered in the moment before the cancel landed, after hostGone had looked
-// - is torn down as hostGone would have, unless a new client has taken the
-// port, and with it the session.
-func (s *Server) chaseCall(gen uint64, hostLeft bool) {
-	t := time.NewTicker(abandonPoll)
-	defer t.Stop()
-	for range t.C {
-		s.mu.Lock()
-		still := s.callInFlight && s.callGen == gen
-		alone := s.cmdConn == nil
-		s.mu.Unlock()
-		if still {
-			s.sess.AbandonCall()
-			continue
-		}
-		if hostLeft && alone && s.sess.State() == arq.StateConnected {
-			s.log.Warn("an abandoned call became a session after its client had gone; tearing it down")
-			s.queueDisconnect()
-		}
+	if !s.callInFlight {
 		return
+	}
+	c := s.call
+	c.hostLeft = c.hostLeft || hostLeft
+	c.cancel()
+}
+
+// orphaned tears down the session an abandoned call became regardless, for a
+// client that has gone: answered in the moment before the withdrawal landed,
+// or given way to the called station's own crossed call, after hostGone had
+// looked for a session to end. Unless a new client has taken the port, and
+// with it the session. Called by the claim's goroutine once the call returns.
+func (s *Server) orphaned(c *callClaim) {
+	s.mu.Lock()
+	orphan := c.hostLeft && s.cmdConn == nil
+	s.mu.Unlock()
+	if orphan && s.sess.State() == arq.StateConnected {
+		s.log.Warn("an abandoned call became a session after its client had gone; tearing it down")
+		s.queueDisconnect()
 	}
 }
 
@@ -1390,9 +1379,9 @@ func (s *Server) chaseCall(gen uint64, hostLeft bool) {
 // retries the moment it reads DISCONNECTED or PROBE FAILED must find the
 // slot free. Released after the reply, as it once was, a CONNECT sent on
 // reading DISCONNECTED was answered WRONG about once in 7000 tries.
-func (s *Server) releaseCall(gen uint64) {
+func (s *Server) releaseCall(c *callClaim) {
 	s.mu.Lock()
-	if s.callGen == gen {
+	if s.call == c {
 		s.callInFlight = false
 	}
 	s.mu.Unlock()
@@ -1405,7 +1394,7 @@ func (s *Server) releaseCall(gen uint64) {
 // stations sends the next PROBE on reading PROBE DONE.
 func (s *Server) endCall(probe bool) {
 	s.mu.Lock()
-	if s.callInFlight && s.callProbe == probe {
+	if s.callInFlight && s.call.probe == probe {
 		s.callInFlight = false
 	}
 	s.mu.Unlock()
@@ -1701,9 +1690,10 @@ func (s *Server) hostGone(stopping bool) {
 	// keeps keying the radio for its whole retry budget on behalf of a client
 	// that has gone — the orphaned session this teardown exists to prevent,
 	// in its connecting phase. abandonCall returns the attempt to idle, or
-	// drops one still waiting to start; the state check below then finds
-	// nothing to disconnect. A call that had just reached StateConnected
-	// instead is torn down by that check.
+	// drops one still waiting to start, and stops a probe the same way; the
+	// state check below then finds nothing to disconnect. A call that had
+	// just reached StateConnected instead is torn down by that check, and one
+	// that reaches it after the check by the call's own goroutine (orphaned).
 	s.abandonCall(true)
 
 	if s.sess.State() == arq.StateConnected {

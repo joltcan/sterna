@@ -26,14 +26,16 @@ type fakeSession struct {
 	// paths records the digipeater route each connect asked for, so a test
 	// can prove a VIA clause reached the link layer rather than being parsed
 	// and dropped.
-	paths        [][]string
-	disconnects  int
-	aborts       int
-	abandonCalls int
-	// callCancel, if set, simulates a CONNECT in flight: Connect blocks on it
-	// and AbandonCall closes it, so a test can prove a call the client walked
-	// away from, or ABORTed, is stopped.
-	callCancel chan struct{}
+	paths       [][]string
+	disconnects int
+	aborts      int
+	// withdrawn counts the calls and probes this link layer saw withdrawn
+	// through their context while it held them.
+	withdrawn int
+	// holdCall, if set, simulates a CONNECT in flight: ConnectContext blocks
+	// until its context is withdrawn, so a test can prove a call the client
+	// walked away from, or ABORTed, is stopped.
+	holdCall bool
 	// discHold, if set, parks Disconnect until it is closed: a link layer
 	// busy with something else.
 	discHold  chan struct{}
@@ -91,27 +93,20 @@ func (f *fakeSession) SetListen(on bool) {
 	defer f.mu.Unlock()
 	f.listenCalls = append(f.listenCalls, on)
 }
-func (f *fakeSession) Connect(dst string, via ...string) error {
+func (f *fakeSession) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	f.mu.Lock()
 	f.connects = append(f.connects, dst)
 	f.paths = append(f.paths, append([]string(nil), via...))
-	hold := f.callCancel
+	hold := f.holdCall
 	f.mu.Unlock()
-	if hold != nil {
-		<-hold
-		return context.Canceled
+	if hold {
+		<-ctx.Done()
+		f.mu.Lock()
+		f.withdrawn++
+		f.mu.Unlock()
+		return ctx.Err()
 	}
 	return nil
-}
-func (f *fakeSession) AbandonCall() {
-	f.mu.Lock()
-	f.abandonCalls++
-	cancel := f.callCancel
-	f.callCancel = nil
-	f.mu.Unlock()
-	if cancel != nil {
-		close(cancel)
-	}
 }
 
 func (f *fakeSession) Disconnect() error {
@@ -179,16 +174,24 @@ func (f *fakeSession) holdCQ(on bool) {
 	}
 }
 
-// Probe stands in for the link layer's probe exchange. probeErr makes it fail
-// the way an unanswered probe does, and probeHold parks it so a test can see
-// what the server does while one is still running.
-func (f *fakeSession) Probe(call string) (arq.ProbeOutcome, error) {
+// ProbeContext stands in for the link layer's probe exchange. probeErr makes
+// it fail the way an unanswered probe does, and probeHold parks it so a test
+// can see what the server does while one is still running, until it is
+// released or its context withdrawn.
+func (f *fakeSession) ProbeContext(ctx context.Context, call string) (arq.ProbeOutcome, error) {
 	f.mu.Lock()
 	f.probes = append(f.probes, call)
 	hold, err := f.probeHold, f.probeErr
 	f.mu.Unlock()
 	if hold != nil {
-		<-hold
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.withdrawn++
+			f.mu.Unlock()
+			return arq.ProbeOutcome{Peer: call, Attempts: 1}, ctx.Err()
+		}
 	}
 	return arq.ProbeOutcome{Peer: call, Attempts: 1}, err
 }
@@ -248,10 +251,18 @@ func (f *fakeSession) setState(st arq.State) {
 	defer f.mu.Unlock()
 	f.state = st
 }
-func (f *fakeSession) abandonCount() int {
+func (f *fakeSession) withdrawnCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.abandonCalls
+	return f.withdrawn
+}
+
+// callWithdrawn reports that the server has withdrawn its latest CONNECT or
+// PROBE, whether or not that ever reached the link layer.
+func callWithdrawn(srv *Server) bool {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	return srv.call != nil && srv.call.ctx.Err() != nil
 }
 
 func (f *fakeSession) snapshot() ([]bool, []string, int) {
@@ -942,23 +953,25 @@ func TestConnectWithTooFewArgumentsIsRefusedNotFatal(t *testing.T) {
 // the radio for its whole retry budget on behalf of a client that has gone.
 func TestHostLossAbandonsACallInFlight(t *testing.T) {
 	sess := newFakeSession()
+	sess.holdCalls()
 	port := start(t, sess, false)
 	c, r := dialCmd(t, port)
 
-	send(t, c, "LISTEN ON")
+	send(t, c, "CONNECT N0CALL W1AW")
 	expect(t, r, "OK")
+	waitFor(t, func() bool { return sess.connectCount() == 1 }, "the call to reach the link layer")
 	sess.setState(arq.StateConnecting) // a call is in flight, not yet connected
 
 	c.Close() // the client vanishes mid-call
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if sess.abandonCount() > 0 {
+		if sess.withdrawnCount() > 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("after host loss during StateConnecting, AbandonCall was never called (count=%d)", sess.abandonCount())
+	t.Fatal("after host loss during StateConnecting, the call in flight was never withdrawn")
 }
 
 // Outbound CONNECTED must name this station, never leave the field blank. A

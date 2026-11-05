@@ -2,6 +2,7 @@ package tnc
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,11 +12,11 @@ import (
 )
 
 // holdCalls makes every CONNECT the fake link layer is given stay in flight
-// until AbandonCall, as a call does for its whole retry budget.
+// until it is withdrawn, as a call does for its whole retry budget.
 func (f *fakeSession) holdCalls() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.callCancel = make(chan struct{})
+	f.holdCall = true
 }
 
 func (f *fakeSession) connectCount() int {
@@ -77,7 +78,7 @@ func TestASecondCallWhileOneIsInFlightIsRefused(t *testing.T) {
 
 	// The client leaves with its call in flight.
 	c.Close()
-	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "hostGone to abandon the call")
+	waitFor(t, func() bool { return sess.withdrawnCount() > 0 }, "hostGone to abandon the call")
 	time.Sleep(100 * time.Millisecond)
 	if n := sess.connectCount(); n != 1 {
 		t.Fatalf("%d calls reached the link layer; after the client left, only the abandoned one may have", n)
@@ -128,10 +129,42 @@ func TestAbortStopsACallInFlight(t *testing.T) {
 
 	send(t, c, "ABORT")
 	expectReply(t, r, "OK")
-	waitFor(t, func() bool { return sess.abandonCount() > 0 }, "ABORT to abandon the call in flight")
+	waitFor(t, func() bool { return sess.withdrawnCount() > 0 }, "ABORT to abandon the call in flight")
 	waitFor(t, func() bool { _, a := sess.counts(); return a == 1 }, "the abort to reach the link layer")
 	// The abandoned call reports its end.
 	expectReply(t, r, "DISCONNECTED")
+}
+
+// ABORT stops a probe in flight too, and so does the client's going. A probe
+// the link layer had started used to be out of reach of both: it ran on for
+// up to 45 s, a PING keyed every 15 s, for a client that had asked to stop or
+// was no longer there.
+func TestAbortAndHostLossStopAProbeInFlight(t *testing.T) {
+	for _, leave := range []bool{false, true} {
+		sess := newFakeSession()
+		hold := make(chan struct{})
+		defer close(hold)
+		sess.mu.Lock()
+		sess.probeHold = hold
+		sess.mu.Unlock()
+		port := start(t, sess, false)
+		c, r := dialCmd(t, port)
+
+		send(t, c, "PROBE W1AW")
+		expectReply(t, r, "OK")
+		expectReply(t, r, "PROBE PENDING W1AW")
+		if leave {
+			c.Close()
+		} else {
+			send(t, c, "ABORT")
+			expectReply(t, r, "OK")
+		}
+		waitFor(t, func() bool { return sess.withdrawnCount() == 1 }, "the probe in flight to be stopped")
+		if !leave {
+			expectReply(t, r, "PROBE FAILED W1AW NOANSWER")
+			c.Close()
+		}
+	}
 }
 
 // At most one DISCONNECT waits for the link layer. Each used to start a
@@ -179,7 +212,7 @@ func TestRepeatedDisconnectsQueueOne(t *testing.T) {
 // failedCall is a link layer whose every call fails at once.
 type failedCall struct{ *fakeSession }
 
-func (failedCall) Connect(string, ...string) error {
+func (failedCall) ConnectContext(context.Context, string, ...string) error {
 	return errors.New("arq: W1AW did not answer")
 }
 
@@ -187,7 +220,7 @@ func (failedCall) Connect(string, ...string) error {
 // moment after it has said so, as the real one does.
 type answeredCall struct{ *fakeSession }
 
-func (f answeredCall) Connect(dst string, _ ...string) error {
+func (f answeredCall) ConnectContext(_ context.Context, dst string, _ ...string) error {
 	f.emit(arq.Event{Kind: arq.EventConnected, Peer: dst})
 	time.Sleep(20 * time.Millisecond)
 	return nil
@@ -197,7 +230,7 @@ func (f answeredCall) Connect(dst string, _ ...string) error {
 // after its result event, as the real one does.
 type answeredProbe struct{ *fakeSession }
 
-func (f answeredProbe) Probe(call string) (arq.ProbeOutcome, error) {
+func (f answeredProbe) ProbeContext(_ context.Context, call string) (arq.ProbeOutcome, error) {
 	f.emit(probeResult(call))
 	time.Sleep(20 * time.Millisecond)
 	return arq.ProbeOutcome{Peer: call, Attempts: 1}, nil

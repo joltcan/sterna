@@ -1,6 +1,7 @@
 package tnc
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -11,8 +12,8 @@ import (
 // unansweredSession fails every call as an unanswered one does.
 type unansweredSession struct{ *fakeSession }
 
-func (u unansweredSession) Connect(dst string, via ...string) error {
-	_ = u.fakeSession.Connect(dst, via...)
+func (u unansweredSession) ConnectContext(ctx context.Context, dst string, via ...string) error {
+	_ = u.fakeSession.ConnectContext(ctx, dst, via...)
 	return errors.New("arq: " + dst + " did not answer after 6 attempts")
 }
 
