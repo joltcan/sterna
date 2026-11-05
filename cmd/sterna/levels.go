@@ -448,8 +448,15 @@ func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 
 	// scale — the centre means -15 dBFS for a signal and hissTarget for hiss —
 	// so the whole scale shifted by gaugeIdeal - hissTarget (10 dB now, 16
 	// while the hiss centre was -31) and back while nothing had changed in the
-	// room. An absolute bar fixes it, because a real signal on this path lands
-	// near -21 dBFS and nothing worth calling a signal arrives below -45.
+	// room. An absolute bar fixes it. It was set at -45 against a real signal
+	// at -21 dBFS, alder's frames at cedar on 2026-08-18, which left 24 dB of
+	// room under it. Another path leaves far less: on 2026-09-28 this meter
+	// read alder's frames at birch at -40.3 to -43.0, 2.0 to 4.7 dB clear of
+	// the bar, under hiss at -19.9 to -20.7. Turning birch down to centre that
+	// hiss on hissTarget moves those frames toward the bar, and a frame under
+	// it is no signal to this meter: the gauge goes on showing hiss while the
+	// far station keys. Where real signals land against the bar on both
+	// stations is still to be measured.
 	if floor > 0 && bandPeak > 0 &&
 		dbfsOf(bandPeak) > signalFloorDBFS &&
 		dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
