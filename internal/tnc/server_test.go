@@ -922,8 +922,17 @@ func TestConnectWithTooFewArgumentsIsRefusedNotFatal(t *testing.T) {
 	// is answered, which it could not be if the process had crashed.
 	send(t, c, "CONNECT SM0ABC SM1XYZ")
 	expect(t, r, "OK")
-	time.Sleep(50 * time.Millisecond)
-	if _, connects, _ := sess.snapshot(); len(connects) != 1 {
+	// OK is written before the call is handed to the link layer on its own
+	// goroutine, so wait for it to arrive rather than sleeping for a guess.
+	// The malformed CONNECTs were answered before this one was sent, so
+	// anything they had started would already be counted.
+	var connects []string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if _, connects, _ = sess.snapshot(); len(connects) > 0 {
+			break
+		}
+	}
+	if len(connects) != 1 {
 		t.Errorf("expected exactly the one valid connect to reach the link layer, got %v", connects)
 	}
 }
