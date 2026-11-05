@@ -26,7 +26,15 @@ func TestAbandonCallDropsACallStillWaitingForTheRunLoop(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- s.Connect("W1AW") }()
-	time.Sleep(20 * time.Millisecond) // the request parked, waiting to be handed over
+	// The call has taken the abandonment context once one exists: it is made
+	// on the first request, in the same locked step that hands it over. An
+	// AbandonCall before that would be one the call came after, which is
+	// TestAbandonCallLeavesALaterCallAlone.
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.abandon != nil
+	}, "the call to be requested")
 
 	s.AbandonCall()
 	select {
