@@ -2,6 +2,7 @@ package arq
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,6 +254,73 @@ func TestWhatADeadLinkCosts(t *testing.T) {
 			last, full[1])
 	}
 	t.Logf("dead link costs %d transmissions: %s", got, compress(d.sent()))
+}
+
+// The line that announces the attempt beyond the budget says where it went.
+// It said "at the most robust rung" whatever happened. The drop is made only
+// when rate control has a ladder above the calling rung to drop from: with
+// the mode pinned the attempt goes out where the group already is, and so
+// does one from a walk with nowhere lower to go. The mode beside the sentence
+// was right all along and the sentence was not, and the sentence is what an
+// operator reads.
+func TestTheLastAttemptIsLoggedWhereItWent(t *testing.T) {
+	full := []string{"BPSK-1/2", "QPSK-1/2", "QAM16-1/2", "QAM64-1/2", "QAM64-3/4"}
+	for _, tc := range []struct {
+		name  string
+		rungs []string
+		adapt bool
+		where string
+		mode  string
+	}{
+		{"adapting, from above the calling rung", full, true, "at the calling rung", full[1]},
+		{"adapting, on a ladder of one rung", full[:1], true, "at the rung already held", full[0]},
+		{"with the mode pinned", full, false, "at the rung already held", full[4]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDeafPeer(tc.rungs)
+			cfg := DefaultConfig()
+			cfg.MyCall = "TESTA"
+			cfg.AckTimeout = 20 * time.Millisecond
+			cfg.Retries = 1
+			cfg.Adapt = tc.adapt
+			sess, err := New(cfg, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log logBuf
+			sess.SetLogger(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			runStation(t, sess)
+
+			sess.mu.Lock()
+			sess.state, sess.peer, sess.sessID = StateConnected, "TESTZ", 0x99
+			sess.mu.Unlock()
+
+			mustGiveUp(t, sess, d, "where does the last attempt go?")
+
+			var lines []string
+			for _, l := range strings.Split(log.String(), "\n") {
+				if strings.Contains(l, "one last attempt") {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 1 {
+				t.Fatalf("%d lines announce the last attempt, want 1:\n%s", len(lines), log.String())
+			}
+			if want := `msg="retry budget spent; one last attempt, ` + tc.where + `"`; !strings.Contains(lines[0], want) {
+				t.Errorf("the line does not say %s:\n%s", want, lines[0])
+			}
+			if want := " mode=" + tc.mode; !strings.HasSuffix(lines[0], want) {
+				t.Errorf("the line does not end%s:\n%s", want, lines[0])
+			}
+			// And the line is true of the air: that is the rung the last
+			// frame went out at.
+			sent := d.sent()
+			if last := sent[len(sent)-1]; last != tc.mode {
+				t.Errorf("the last attempt went out at %s, and the line says %s: %s",
+					last, tc.mode, compress(sent))
+			}
+		})
+	}
 }
 
 func contains(xs []string, want string) bool {

@@ -383,11 +383,16 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // silence is a transmission that drew no reply at all. That is the failure
 // that kills sessions — a mode the far end cannot demodulate loses every
 // retry and the link is declared dead having never moved a byte, which is
-// exactly what the first mode sweep measured for every rate-3/4 mode. Each
-// silent attempt steps down once, so the retries walk the ladder instead of
-// burning themselves out on a dead rung. Stepping down when the real cause
-// was our own missed acknowledgement costs airtime on the next group and
-// nothing else; the clean run brings the mode back.
+// exactly what the first mode sweep measured for every rate-3/4 mode. On a
+// cold session, or a rung with no record of working, each silent attempt
+// steps down once, so the retries walk the ladder instead of burning
+// themselves out on a dead rung. With a record it is not one step a silence:
+// a rung that has been carrying its groups is given a second consecutive miss
+// before the ladder moves (strikesAllowed), and a session that has measured a
+// good rung below goes straight to it, over the rungs between (bestBelow).
+// Stepping down when the real cause was our own missed acknowledgement costs
+// airtime on the next group and nothing else; the clean run brings the mode
+// back.
 //
 // The walk is bounded by the group's retry budget rather than by a count of
 // steps, and a group whose budget runs out gets one final attempt whether or

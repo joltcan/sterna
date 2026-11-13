@@ -1105,13 +1105,15 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // somewhere workable inside that one shared budget. From the top of the
 // ladder they did not.
 //
-// Starting the handshake at the bottom removes the search rather than tuning
-// it. A call is a few dozen bytes, so the extra airtime at BPSK-1/2 is a
-// fraction of a second, and in exchange the session opens wherever the
-// waveform works at all. Data then resumes at the rung the ladder held before
-// the handshake, restored when it is done (SPEC §30.9.5), not at the ceiling;
-// rate control carries on from there, which is where the two-sided step-down
-// does its work.
+// Starting the handshake near the bottom removes the search rather than
+// tuning it. The call goes out one rung above the floor, at QPSK-1/2 on the
+// shipping ladder, for the reason given in the body below: the bottom rung is
+// the most robust modulation and not the most robust frame. A call is a few
+// dozen bytes, so the extra airtime is a fraction of a second, and in exchange
+// the session opens wherever the waveform works at all. Data then resumes at
+// the rung the ladder held before the handshake, restored when it is done
+// (SPEC §30.9.5), not at the ceiling; rate control carries on from there,
+// which is where the two-sided step-down does its work.
 //
 // Teardown comes here too, for a reason of its own: nothing in it is
 // retried, so rate control cannot repair it. A DISC goes once and each DISC
@@ -1710,9 +1712,18 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					// the runs that had already walked to the bottom — the
 					// ones needing it most.
 					lastDitch = true
-					s.dropToCallingRung()
-					s.log.Info("retry budget spent; one last attempt at the most robust rung",
-						"from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
+					// Said as it went. The drop is made only when rate
+					// control has a ladder above the calling rung to drop
+					// from; with the mode pinned, or the walk already at
+					// that rung or under it, the attempt goes out where the
+					// group is. The line said "at the most robust rung"
+					// either way, which the calling rung is not: that name
+					// is the bottom rung's everywhere else here.
+					where := "retry budget spent; one last attempt, at the rung already held"
+					if s.dropToCallingRung() {
+						where = "retry budget spent; one last attempt, at the calling rung"
+					}
+					s.log.Info(where, "from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
 				}
 				wait := s.retryBackoff()
 				s.log.Info("no acknowledgement; retransmitting",
