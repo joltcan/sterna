@@ -15,6 +15,7 @@ import (
 
 	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/internal/hum"
+	"github.com/joltcan/sterna/internal/radio"
 	"github.com/joltcan/sterna/phy/ofdm"
 )
 
@@ -22,17 +23,24 @@ import (
 // levels on a radio is a knob-turning job and every other tool here reports
 // too slowly to turn a knob against.
 //
-// It answers the two questions that decide whether a link will work, and it
-// separates them, because on an FM receiver they move in opposite directions:
+// It reads a channel that is in one of three states, and it tells them apart,
+// because on an FM receiver they do not line up by loudness:
 //
-//   - With the channel idle, the reading is the receiver's own hiss with the
-//     squelch open. On FM that is loud by design -- muting it is the entire
-//     job of the squelch -- so it is a usable stand-in when nobody is
-//     talking, but only a stand-in: where a signal lands against it is set
-//     by how hard the far station drives its transmitter, and it has been
-//     measured both above the hiss and well below it (see hissTarget).
-//   - With a station transmitting, the reading is the signal. FM capture
-//     quiets the hiss, so this is what to set against the clipping point.
+//   - Idle, the reading is the receiver's own hiss with the squelch open. On
+//     FM that is loud by design -- muting it is the entire job of the squelch
+//     -- so it is a usable stand-in when nobody is talking, but only a
+//     stand-in: where a signal lands against it is set by how hard the far
+//     station drives its transmitter, and it has been measured both above the
+//     hiss and well below it (see hissTarget).
+//   - With a far carrier and nothing on it, FM capture quiets the hiss and
+//     nothing replaces it. That is not a level to set anything by. The meter
+//     names it and keeps its floor on the hiss, because a floor that follows
+//     the receiver down makes the returning hiss the loudest thing heard and
+//     reports it as the signal (see idleChannel).
+//   - With a frame on that carrier, the reading is the signal, and this is
+//     what to set against the clipping point. It need not be louder than the
+//     hiss it replaced, so a frame is told from hiss by its shape as well as
+//     by its level (see idleChannel.observe).
 //
 // Aim a received signal's PEAK at about -15 dBFS, and until one has been
 // heard, idle hiss's at about -25 (hissTarget says why the two differ); the
@@ -87,16 +95,10 @@ func cmdLevels(args []string) error {
 		return err
 	}
 
-	// The same conditioning the demodulator applies, so the meter reports what
-	// the modem sees rather than what the converter received. Without this the
-	// two disagreed by 33 dB on a handheld: -21 dBFS at the converter, -54 in
-	// the band, the difference being sub-audible rumble that no carrier of
-	// ours occupies. The meter called that healthy and it was not, and the
-	// link failed for an afternoon underneath a reassuring number.
-	band := ofdm.NewReceiveFilter(ofdm.AnyRadio)
-
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dev, err := audio.Open(audio.Config{Backend: *backend, Capture: *in, Logger: quiet})
+	// The chunk is asked for by name although it is the default: the meter
+	// counts its patience in chunks of this length (see levelsChunk).
+	dev, err := audio.Open(audio.Config{Backend: *backend, Capture: *in, ChunkSamples: levelsChunk, Logger: quiet})
 	if err != nil {
 		return err
 	}
@@ -116,41 +118,9 @@ func cmdLevels(args []string) error {
 		"there is nothing to measure between transmissions: key the far station "+
 		"and centre its signal instead. Ctrl-C to stop.\n", dev)
 
-	tick := time.NewTicker(*every)
-	defer tick.Stop()
-
-	// Everything below is accumulated between ticks and reset after each
-	// print, so a reading describes its own interval rather than all of
-	// history — which is the whole point when someone is turning a knob.
-	var peak, sumSq float64
-	var bandPeak, bandSumSq float64
-	var n int
-	// The last couple of seconds of in-band peaks, so a knob mid-turn reads
-	// as a spread on the gauge instead of a number that will not settle. Held
-	// as wall time so a faster -interval does not shrink what it remembers.
-	var recent []float64
-	spanIntervals := max(1, int(gaugeSpanTime / *every))
-	// The signal marker is live. While something is arriving it shows THIS
-	// interval's peak, so it follows the volume knob in both directions at
-	// the tick rate; when the burst ends, the last reading stays on the
-	// gauge for a few seconds so it can be read, then the meter returns to
-	// hiss. This replaces a loudest-in-the-last-minute figure, which sat on
-	// a stale maximum for up to sixty seconds after the knob moved — found
-	// by the first operator to calibrate against it, which is the only
-	// benchmark a meter has.
-	var sig signalTracker
-	// A rolling floor over recent intervals, so the quietest moments stand
-	// out from a channel that is busy part of the time -- and so that a knob
-	// turned mid-session does not leave the meter comparing against a radio
-	// that no longer exists. Windows derived from wall time so the -interval
-	// flag changes resolution, not memory.
-	floors := floorTracker{
-		window:     max(2, int(floorTime / *every)),
-		staleAfter: max(2, int(floorStaleTime / *every)),
-	}
-
-	// perInterval is how many samples make one reading's worth of audio.
-	perInterval := max(1, int(float64(audio.SampleRate)*every.Seconds()))
+	m := newMeter(*every)
+	tick, stopTick := levelsTick(*backend, *every)
+	defer stopTick()
 
 	// Mains hum is diagnosis, not a knob: one line at the end of the audio,
 	// and with -detail a line every humEvery of audio while it lasts, judged
@@ -183,52 +153,14 @@ func cmdLevels(args []string) error {
 		fmt.Println(l)
 	}
 
-	// emit prints one reading and resets the interval. Shared by the wall
-	// clock and the audio-time trigger so the two cannot drift apart.
-	emit := func() {
-		bandRMS := math.Sqrt(bandSumSq / float64(n))
-		floor := floors.observe(bandRMS)
-
-		recent = append(recent, bandPeak)
-		if len(recent) > spanIntervals {
-			recent = recent[1:]
-		}
-		heardPeak := sig.observe(bandPeak, floor, time.Now())
-		spanLo, spanHi := recent[0], recent[0]
-		for _, v := range recent {
-			spanLo, spanHi = math.Min(spanLo, v), math.Max(spanHi, v)
-		}
-
-		// One number, one picture, one instruction. Everything else is
-		// diagnosis and lives behind -detail: an operator turning a knob
-		// needs to know where they are and which way to go, and a line
-		// with five figures on it makes them hunt for that. The figures
-		// that were there — converter peak, floor, crest — matter when
-		// something is wrong, and the verdict says so in words when it is.
-		// Point the gauge at whichever thing is being set. With a signal
-		// heard, the marker is that signal and the centre is where a
-		// signal belongs; with only hiss, the marker is the hiss and the
-		// centre is hissTarget.
-		mark, ideal := smoothed(recent), hissTarget
-		if heardPeak > 0 {
-			mark, ideal = heardPeak, gaugeIdeal
-		}
-		g := gauge(dbfsOf(mark), ideal)
-
-		line := fmt.Sprintf("%s dBFS  %s | %s", meterDB(mark), g,
-			verdict(peak, bandPeak, floor, bandRMS, heardPeak))
-		if *detail {
-			line = fmt.Sprintf("%s dBFS  peak %s  floor %s  crest %s  %s | %s",
-				meterDB(mark), meterDB(peak), meterDB(floor),
-				crestDB(bandPeak, bandRMS), g,
-				verdict(peak, bandPeak, floor, bandRMS, heardPeak))
-		}
+	// show prints one reading. Shared by the wall clock and the audio-time
+	// trigger so the two cannot drift apart.
+	show := func(rd reading) {
 		if *plain {
-			fmt.Println(line)
+			fmt.Println(rd.line(*detail))
 		} else {
-			fmt.Printf("\r\033[K%s", line)
+			fmt.Printf("\r\033[K%s", rd.line(*detail))
 		}
-		peak, sumSq, bandPeak, bandSumSq, n = 0, 0, 0, 0, 0
 	}
 
 	for {
@@ -244,51 +176,302 @@ func cmdLevels(args []string) error {
 				// nothing at all -- which is what it used to do. A capture is
 				// the only evidence a hardware fault leaves behind, and the
 				// tool that reads levels could not read one.
-				if n > 0 {
-					emit()
+				if rd, ok := m.end(); ok {
+					show(rd)
 				}
 				humSummary()
 				fmt.Fprintln(os.Stderr, "\naudio device closed")
 				return nil
 			}
 			for _, s := range chunk {
-				v := math.Abs(float64(s))
-				if v > peak {
-					peak = v
-				}
-				sumSq += v * v
-				// The in-band figure, filtered exactly as the receiver
-				// filters. Judged on separately below, because the two
-				// answer different questions: the converter's level says
-				// whether samples are being destroyed, and this one says
-				// whether there is anything in them worth decoding.
-				b := math.Abs(band.Step(float64(s)))
-				if b > bandPeak {
-					bandPeak = b
-				}
-				bandSumSq += b * b
-				n++
 				mains.Add(s)
 			}
+			// Readings cut on AUDIO time come back from add. Live that and
+			// the wall clock are the same thing; reading a file they are not,
+			// and a file streams through faster than any wall tick, so before
+			// the meter counted audio every reading was lost and the device
+			// simply closed. One reading per interval of audio is what a
+			// recording deserves. The hum line, due on audio time as well,
+			// goes ahead of the reading its chunk closed, as it always has.
+			closed := m.add(chunk)
 			if humSamples += len(chunk); *detail && humSamples >= int(humEvery.Seconds()*audio.SampleRate) {
 				humSamples = 0
 				humLive()
 			}
-			// Tick on AUDIO time, not only on the wall clock. Live they are
-			// the same thing and nothing changes; reading a file they are not,
-			// and a file streams through faster than any wall tick, so every
-			// reading was lost and the device simply closed. One reading per
-			// interval of audio is what a recording deserves.
-			if n >= perInterval {
-				emit()
+			for _, rd := range closed {
+				show(rd)
 			}
-		case <-tick.C:
-			if n == 0 {
-				continue
+		case <-tick:
+			if rd, ok := m.cut(); ok {
+				show(rd)
 			}
-			emit()
 		}
 	}
+}
+
+// levelsTick is the wall clock a live meter prints on as well as on audio
+// time, so that a card delivering late still moves the display; stop releases
+// it. For a recording it is nil, which a select never takes.
+//
+// A recording is cut on audio time alone. It used to share the ticker, and a
+// tick that landed while a long file streamed through split a reading in two:
+// read six times over, one 238 s recording gave 794 readings three times and
+// 795 three times, and every boundary after the split moved with it. A file
+// has to read the same way twice, or a line number in one run means nothing
+// in the next.
+func levelsTick(backend string, every time.Duration) (tick <-chan time.Time, stop func()) {
+	if strings.EqualFold(backend, "wav") {
+		return nil, func() {}
+	}
+	t := time.NewTicker(every)
+	return t.C, t.Stop
+}
+
+// levelsChunk is the piece of audio the meter measures at a time: a tenth of
+// a second, the granularity carrier sense reads the channel at. Two things
+// hang on the length. The click-free peak (radio.HeldPeak) was measured on
+// chunks this long, and the channel's patience is counted in them, so that
+// five seconds is five seconds at any -interval. The meter therefore cuts the
+// stream to this length itself rather than trusting the backend to deliver
+// it: ALSA settles for a smaller period where a driver will not grant the one
+// asked for.
+const levelsChunk = audio.SampleRate / 10
+
+// clipLine and hotLine are the converter levels the two clipping verdicts
+// count samples over, as int16 magnitudes: -1 and -6 dBFS.
+var (
+	clipLine = 32768 * math.Pow(10, -1.0/20)
+	hotLine  = 32768 * math.Pow(10, -6.0/20)
+)
+
+// meter is the level meter without its device, its clock and its terminal:
+// audio in, readings out. cmdLevels owns the rest, and the tests drive this.
+type meter struct {
+	// The same conditioning the demodulator applies, so the meter reports what
+	// the modem sees rather than what the converter received. Without this the
+	// two disagreed by 33 dB on a handheld: -21 dBFS at the converter, -54 in
+	// the band, the difference being sub-audible rumble that no carrier of
+	// ours occupies. The meter called that healthy and it was not, and the
+	// link failed for an afternoon underneath a reassuring number.
+	band *ofdm.ReceiveFilter
+	// The band the default profile leaves empty, which is what tells a frame
+	// from hiss; see idleChannel.
+	noise *radio.NoiseBand
+	ch    idleChannel
+	// The signal marker is live. While something is arriving it shows THIS
+	// interval's peak, so it follows the volume knob in both directions at
+	// the tick rate; when the burst ends, the last reading stays on the
+	// gauge for a few seconds so it can be read, then the meter returns to
+	// hiss. This replaces a loudest-in-the-last-minute figure, which sat on
+	// a stale maximum for up to sixty seconds after the knob moved — found
+	// by the first operator to calibrate against it, which is the only
+	// benchmark a meter has.
+	sig signalTracker
+	// rd is the reading being filled. Everything in it is accumulated since
+	// the last one closed, so a reading describes its own interval rather
+	// than all of history — which is the whole point when someone is turning
+	// a knob.
+	rd reading
+	// The last couple of seconds of in-band peaks, so a knob mid-turn reads
+	// as a spread on the gauge instead of a number that will not settle. Held
+	// as wall time so a faster -interval does not shrink what it remembers.
+	recent        []float64
+	spanIntervals int
+	// perInterval is how many samples make one reading's worth of audio.
+	perInterval int
+	// taken counts the samples measured so far, and is the meter's clock:
+	// see audioTime.
+	taken int64
+	// rumbleBefore is whether the reading before this one showed rumble; see
+	// close.
+	rumbleBefore bool
+	pending      []int16   // audio not yet a whole chunk
+	mag          []float64 // one chunk's in-band magnitudes, reused
+}
+
+func newMeter(every time.Duration) *meter {
+	return &meter{
+		band:          ofdm.NewReceiveFilter(ofdm.AnyRadio),
+		noise:         radio.NoiseBandOf(ofdm.AnyRadio, audio.SampleRate),
+		spanIntervals: max(1, int(gaugeSpanTime/every)),
+		perInterval:   max(1, int(float64(audio.SampleRate)*every.Seconds())),
+		mag:           make([]float64, 0, levelsChunk),
+	}
+}
+
+// add takes captured audio in whatever pieces the backend delivers, measures
+// it a chunk at a time, and returns the readings that closed on audio time:
+// one each time a chunk brings the open reading to an interval's worth.
+func (m *meter) add(samples []int16) []reading {
+	var closed []reading
+	m.pending = append(m.pending, samples...)
+	at := 0
+	for ; len(m.pending)-at >= levelsChunk; at += levelsChunk {
+		m.measure(m.pending[at : at+levelsChunk])
+		if m.rd.n >= m.perInterval {
+			closed = append(closed, m.close())
+		}
+	}
+	m.pending = append(m.pending[:0], m.pending[at:]...)
+	return closed
+}
+
+// cut closes the open reading where it stands, for the wall clock of a live
+// meter; false when there is nothing in it.
+func (m *meter) cut() (reading, bool) {
+	if m.rd.n == 0 {
+		return reading{}, false
+	}
+	return m.close(), true
+}
+
+// end measures what is left of the audio short of a whole chunk and closes
+// the last reading; false when the audio ended on a reading's boundary.
+func (m *meter) end() (reading, bool) {
+	if len(m.pending) > 0 {
+		m.measure(m.pending)
+		m.pending = m.pending[:0]
+	}
+	return m.cut()
+}
+
+// measure folds one chunk into the open reading.
+func (m *meter) measure(chunk []int16) {
+	m.mag = m.mag[:0]
+	var raw, plain, sumSq float64
+	clipped, hot := 0, 0
+	for _, s := range chunk {
+		v := math.Abs(float64(s))
+		raw = math.Max(raw, v)
+		if v > clipLine {
+			clipped++
+		}
+		if v > hotLine {
+			hot++
+		}
+		// The in-band figure, filtered exactly as the receiver filters.
+		// Judged on separately below, because the two answer different
+		// questions: the converter's level says whether samples are being
+		// destroyed, and this one says whether there is anything in them
+		// worth decoding.
+		b := math.Abs(m.band.Step(float64(s)))
+		m.mag = append(m.mag, b)
+		plain = math.Max(plain, b)
+		sumSq += b * b
+	}
+	// After the sums: HeldPeak zeroes the clicks it sets aside, and the RMS
+	// is of the chunk as it arrived.
+	held := radio.HeldPeak(m.mag)
+	ms := sumSq / float64(len(chunk))
+	// Power is against a full scale of 1 and the band against 32768. A chunk
+	// with nothing at all in the noise band has no shape to compare, and an
+	// infinite one is never over the idle shape.
+	shape := math.Inf(1)
+	if nb := m.noise.Power(chunk) * 32768 * 32768; nb > 0 {
+		shape = ms / nb
+	}
+	kind, sigPeak := m.ch.observe(math.Sqrt(ms), held, plain, shape)
+
+	rd := &m.rd
+	rd.n += len(chunk)
+	rd.raw = math.Max(rd.raw, raw)
+	rd.clipped, rd.hot = rd.clipped+clipped, rd.hot+hot
+	rd.plain, rd.held = math.Max(rd.plain, plain), math.Max(rd.held, held)
+	rd.sumSq += sumSq
+	rd.signal = math.Max(rd.signal, sigPeak)
+	rd.last, rd.lastRMS = kind, math.Sqrt(ms)
+	// Rumble is judged where the channel is itself and nothing was set aside
+	// as a click: see rumbleOver.
+	if (kind == chunkIdle || kind == chunkSignal) && held == plain {
+		rd.elRaw, rd.elHeld = math.Max(rd.elRaw, raw), math.Max(rd.elHeld, held)
+	}
+	m.taken += int64(len(chunk))
+}
+
+// close ends the open reading, fills in what is only known at its end, and
+// starts the next.
+func (m *meter) close() reading {
+	rd := m.rd
+	m.rd = reading{}
+	if rd.n > 0 {
+		rd.rms = math.Sqrt(rd.sumSq / float64(rd.n))
+	}
+	rd.floor = m.ch.floor
+
+	m.recent = append(m.recent, rd.held)
+	if len(m.recent) > m.spanIntervals {
+		m.recent = m.recent[1:]
+	}
+	rd.heard = m.sig.observe(rd.signal, audioTime(m.taken))
+
+	// Point the gauge at whichever thing is being set. With a signal
+	// heard, the marker is that signal and the centre is where a
+	// signal belongs; with only hiss, the marker is the hiss and the
+	// centre is hissTarget.
+	rd.mark, rd.ideal = smoothed(m.recent), hissTarget
+	if rd.heard > 0 {
+		rd.mark, rd.ideal = rd.heard, gaugeIdeal
+	}
+
+	// Said from the second reading running that shows it: see rumbleOver.
+	rumble := rd.elHeld > 0 && dbfsOf(rd.elRaw)-dbfsOf(rd.elHeld) > rumbleOver
+	rd.rumble = rumble && m.rumbleBefore
+	m.rumbleBefore = rumble
+	return rd
+}
+
+// audioTime is the meter's clock: how much audio it has measured, as a time.
+// The signal hold runs on it, live and from a file alike. On the wall clock a
+// file's three seconds never passed — it streams through in milliseconds — so
+// a recording held its first signal to the end, and every "good" after it
+// described a burst long gone.
+//
+// Whole seconds and the remainder are converted apart: a sample count times a
+// second's nanoseconds overflows after 53 hours of audio, and a meter can be
+// left running that long.
+func audioTime(samples int64) time.Time {
+	return time.Time{}.
+		Add(time.Duration(samples/audio.SampleRate) * time.Second).
+		Add(time.Duration(samples%audio.SampleRate) * time.Second / audio.SampleRate)
+}
+
+// reading is one line of the meter: what was measured since the last one.
+type reading struct {
+	// Accumulated chunk by chunk.
+	n            int     // samples
+	raw          float64 // largest sample at the converter
+	clipped, hot int     // samples over clipLine and over hotLine
+	plain, held  float64 // in-band peak: every sample, and outside clicks
+	sumSq        float64 // in-band
+	signal       float64 // loudest signal chunk's click-free peak, or zero
+	last         chunkKind
+	lastRMS      float64 // in-band RMS of the last chunk
+	// The converter and in-band peaks over the chunks rumble is judged on.
+	elRaw, elHeld float64
+
+	// Filled in when the reading closes.
+	rms, floor  float64 // in-band RMS of the reading; the idle channel's
+	heard       float64 // the signal to judge: arriving now, or held
+	rumble      bool
+	mark, ideal float64 // where the gauge's marker goes, and what its centre means
+}
+
+// line renders a reading.
+//
+// One number, one picture, one instruction. Everything else is diagnosis and
+// lives behind -detail: an operator turning a knob needs to know where they
+// are and which way to go, and a line with five figures on it makes them hunt
+// for that. The figures that were there — converter peak, floor, crest —
+// matter when something is wrong, and the verdict says so in words when it
+// is.
+func (r reading) line(detail bool) string {
+	g := gauge(dbfsOf(r.mark), r.ideal)
+	if detail {
+		return fmt.Sprintf("%s dBFS  peak %s  floor %s  crest %s  %s | %s",
+			meterDB(r.mark), meterDB(r.raw), meterDB(r.floor),
+			crestDB(r.plain, r.rms), g, r.verdict())
+	}
+	return fmt.Sprintf("%s dBFS  %s | %s", meterDB(r.mark), g, r.verdict())
 }
 
 // levelsInHelp is the -in help, which says what leaving -in off means with
@@ -335,84 +518,243 @@ func meterDB(v float64) string {
 }
 
 const (
-	// floorWindow is how many intervals the rolling floor remembers.
-	floorWindow = 30
 	// stepRatio is how far above the floor counts as "not the floor": 4x in
 	// amplitude, 12 dB, comfortably above hiss's own 10-13 dB crest.
 	stepRatio = 4
-	// staleAfter is how many consecutive elevated intervals mean the level
-	// itself changed rather than a station transmitting.
-	staleAfter = 5
+	// quietRatio is how far under the idle level counts as a quieted
+	// receiver: half the amplitude, 6 dB, the margin carrier sense keeps
+	// (squelchMarginDB, internal/radio). In five recordings of the two bench
+	// stations no chunk of idle hiss fell more than 2.0 dB under the median
+	// of its recording, and a far carrier took the hiss down by 16 dB at the
+	// shallowest and by 22 to 30 in the rest.
+	quietRatio = 2.0
+	// shapeStep is how far over the idle channel's shape a chunk's has to be
+	// to be a modem's signal: 4x in power, 6 dB, the ratio carrier sense
+	// uses on the same band the other way up (squelchBandRatio). In those
+	// recordings the chunks of idle hiss ran 3.8 to 7.3 dB, medians 5.2 to
+	// 5.6, and what a carrier left of the hiss had medians of 4.2 to 5.8.
+	// Chunks that were all frame ran 15.2 to 18.9 dB from a far station
+	// driven as usual, and 11.8 to 13.8 from one driven lightly on
+	// 2026-09-28: 6.1 to 8.1 dB over the idle shape, the thinnest it has
+	// been seen.
+	shapeStep = 4.0
+	// signalChunks is how many chunks running have to look like a signal
+	// before one is. A pop, a thump and a keying edge are each one chunk. The
+	// shortest frame of the default profile is six symbols, 130.5 ms, and
+	// lies across two chunks at least.
+	signalChunks = 2
+	// rumbleOver is how far the converter's peak has to stand over the
+	// band's before the level is called rumble: 12 dB, as it always was.
+	// What changed is where the two are compared. The verdict names a failing
+	// interface input, and that is in every chunk, so the peaks are taken
+	// over chunks that are the channel itself with nothing set aside as a
+	// click, and rumble is said from the second reading running that shows
+	// it. What happens once is thereby left out. At the Digirig bench station
+	// every far unkey is a thump of -8.8 to -8.6 dBFS at the converter over a
+	// band gone quiet, then the radio's dead output with the thump's tail on
+	// it; the old meter read those as 14 to 54 dB of rumble, in 23 of the 128
+	// readings of debug/levels-digirig-keyups-20261105.wav.
+	rumbleOver = 12.0
 )
 
-// lowPercentile is the floor estimate: roughly the tenth percentile of recent
-// interval RMS values, so an occasional transmission does not drag the floor
-// up with it.
-func lowPercentile(recent []float64) float64 {
-	sorted := append([]float64(nil), recent...)
-	sort.Float64s(sorted)
-	return sorted[len(sorted)/10]
-}
+// chunkKind is what one chunk of audio was, measured against the idle channel
+// the meter remembers.
+type chunkKind int
 
-// floorTracker holds the rolling noise floor and, more importantly, decides
-// when to throw it away. A floor is only meaningful while it describes the
-// radio in front of you, and the moment an operator turns the volume knob it
-// stops doing that.
-type floorTracker struct {
-	recent   []float64
-	elevated int
-	// window and staleAfter override floorWindow and staleAfter when set,
-	// so the caller can derive them from wall time and the -interval flag.
-	// Zero values keep the historical defaults, which is what the tests and
-	// any other caller get.
-	window     int
-	staleAfter int
-}
+const (
+	chunkIdle   chunkKind = iota // the channel as remembered, or nothing to say otherwise
+	chunkQuiet                   // more than quietRatio under it: a quieted receiver
+	chunkLoud                    // more than stepRatio over it, and not a signal
+	chunkSignal                  // a modem's frame, or anything that far over the hiss
+)
 
-// observe folds in one interval's RMS and returns the current floor.
+// idleChannel remembers the IDLE channel and says of each chunk of audio what
+// it is against that. It remembers two things: the idle channel's in-band
+// RMS, which is the meter's floor, and its shape — in-band power over the
+// power in the noise band, the 567 to 877 Hz between the receive highpass and
+// the default profile's lowest carrier (radio.NoiseBandOf), which carrier
+// sense already measures.
 //
-// A reading far above the floor is a transmission if it passes and a new
-// level if it persists, and those need opposite responses: report the first
-// as a signal, forget the floor for the second. Telling them apart by how
-// long the elevation lasts is crude but it is the only distinction available
-// from level alone -- crest factor does not separate them, since louder hiss
-// is still hiss and an OFDM burst has much the same peak-to-RMS ratio as
-// noise does.
-func (f *floorTracker) observe(rms float64) float64 {
-	w, stale := f.window, f.staleAfter
-	if w <= 0 {
-		w = floorWindow
-	}
-	if stale <= 0 {
-		stale = staleAfter
-	}
-	f.recent = append(f.recent, rms)
-	if len(f.recent) > w {
-		f.recent = f.recent[1:]
-	}
-	floor := lowPercentile(f.recent)
-
-	if rms > floor*stepRatio {
-		f.elevated++
-	} else {
-		f.elevated = 0
-	}
-	if f.elevated >= stale {
-		f.recent = []float64{rms}
-		f.elevated = 0
-		return rms
-	}
-	return floor
+// Shape is what level cannot give. It is scale-free: hiss has the same shape
+// at any volume, and so has what is left of it under a far carrier, but a
+// frame has not, because the waveform puts nothing in that band. So a frame
+// is recognised under the hiss, at its level or over it — and it has to be,
+// because under the hiss is where the bench stations' frames arrive: 12 dB
+// under in RMS at the Digirig station on 2026-11-05, 22 on 2026-09-28, and 1
+// at the AIOC station.
+//
+// Only chunks that are the idle channel feed the two references: each is the
+// median of the last floorStaleTime of them. A chunk that is quieter, louder
+// or a signal is judged against them and kept out. Otherwise they move only
+// by adoption, when the channel has stayed somewhere else for floorStaleTime:
+// a volume that was turned, not a station that keyed.
+//
+// The predecessor was a rolling tenth percentile of every reading's RMS, and
+// a percentile of everything follows a quieted receiver down. Reading the
+// Digirig station's recording of eight far keyups
+// (debug/levels-digirig-keyups-20261105.wav) it went from -25.5 dBFS to
+// -90.7, past the carrier to the radio's own receive mute, and from then on
+// the hiss coming back was the loudest thing heard: 47 of the 128 readings
+// said "signal N dB over floor", and 38 of those held no frame at all.
+type idleChannel struct {
+	recent, shapes []float64 // the last idle chunks' RMS and shape
+	floor, shape   float64   // their medians: the idle channel
+	up, down       int       // chunks running that were louder; quieter
+	run            int       // chunks running that looked like a signal
+	prevPeak       float64   // the chunk before's click-free peak
+	// The reference a downward adoption left behind, and how many chunks ago.
+	left, leftShape float64
+	leftAge         int
+	// stale and memory override floorStaleTime and floorTime, in chunks, when
+	// set; zero is what cmdLevels and nearly every test use.
+	stale, memory int
 }
 
-// crestDB is the peak-to-RMS ratio, in dB. It is scale-free, which is the
-// point: it says what kind of waveform this is regardless of how loud it is,
-// and so it catches the case where the level is right but the source is wrong.
+// rebase starts the references again from one chunk.
+func (c *idleChannel) rebase(rms, shape float64) {
+	c.recent, c.shapes = []float64{rms}, []float64{shape}
+	c.floor, c.shape = rms, shape
+	c.up, c.down = 0, 0
+}
+
+// observe takes one chunk — its in-band RMS, its in-band peak outside clicks
+// and over every sample, and its shape — and returns what the chunk was and,
+// for a signal, the peak to show for it.
+func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float64) {
+	stale, memory := c.stale, c.memory
+	if stale <= 0 {
+		stale = int(floorStaleTime * audio.SampleRate / time.Second / levelsChunk)
+	}
+	if memory <= 0 {
+		memory = int(floorTime * audio.SampleRate / time.Second / levelsChunk)
+	}
+	// The first chunk is all there is to go on, and so is the first after
+	// digital silence.
+	if len(c.recent) == 0 || c.floor <= 0 {
+		c.rebase(rms, shape)
+		return chunkIdle, 0
+	}
+
+	// A chunk the click-free peak set something aside in holds a pop, and a
+	// pop is broadband: it fills the band and not the noise band, which is a
+	// frame's shape. Such a chunk is judged by level alone.
+	clicky := held < plain
+	shaped := !clicky && shape > c.shape*shapeStep
+	louder := rms > c.floor*stepRatio
+	quieter := rms < c.floor/quietRatio
+	// The other way to be a signal is the one the meter has always had: a
+	// peak signalOverHiss over the floor. It asks for the RMS to have stepped
+	// as well, because a peak alone is also hiss over a floor a little low.
+	// The old meter asked only for the peak, and hiss turned up 8 dB read
+	// "good" for as long as it lasted.
+	over := louder && dbfsOf(held)-dbfsOf(c.floor) > signalOverHiss
+	// Either way it has to clear an absolute bar. A ratio alone is not
+	// enough: with the radio's squelch closed the floor collapses toward
+	// digital silence, and then "16 dB above the floor" is a bar that
+	// ordinary converter noise clears several times a second. Each crossing
+	// flipped the gauge onto its other scale — the centre means -15 dBFS for
+	// a signal and hissTarget for hiss — so the whole scale shifted by
+	// gaugeIdeal - hissTarget (10 dB now, 16 while the hiss centre was -31)
+	// and back while nothing had changed in the room. The bar was set at -45
+	// against a real signal at -21 dBFS, alder's frames at cedar on
+	// 2026-08-18, which left 24 dB of room under it. Another path leaves far
+	// less: on 2026-09-28 alder's frames peaked at -40.7 to -42.8 dBFS at
+	// birch, chunk by chunk, 2.2 dB clear of the bar at the least, under hiss
+	// peaking at -20. Turning birch down to centre that hiss on hissTarget
+	// moves those frames toward the bar, and a frame under it is no signal
+	// to this meter: it names the carrier and no more. On 2026-11-05 the
+	// frames stood well clear at both stations: -27.3 to -29.9 at birch, and
+	// -21.7 to -22.9 on alder's meter.
+	cand := dbfsOf(held) > signalFloorDBFS && (over || shaped)
+	if cand {
+		c.run++
+	} else {
+		c.run = 0
+	}
+	sig := c.run >= signalChunks
+	// The chunk that makes it a signal answers for the one before it too,
+	// which may have been the louder.
+	peak := held
+	if sig && c.run == signalChunks {
+		peak = math.Max(held, c.prevPeak)
+	}
+	c.prevPeak = held
+
+	// The hiss coming back after a carrier that outlasted the patience below
+	// and was adopted. Without this it is 12 dB and more over the adopted
+	// floor, and reads as a signal for the five seconds an upward adoption
+	// takes and the hold after. So the reference an adoption leaves is
+	// remembered for floorTime, and a chunk back within quietRatio of its
+	// level and a factor of two of its shape, with no click in it, restores
+	// it at once. The shape is asked for because the level is not enough:
+	// the AIOC station's frames arrive within 6 dB of its hiss.
+	if c.left > 0 {
+		if c.leftAge++; c.leftAge > memory {
+			c.left = 0
+		}
+	}
+	if c.left > 0 && !clicky && rms > c.left/quietRatio && rms < c.left*quietRatio &&
+		shape > c.leftShape/2 && shape < c.leftShape*2 {
+		c.rebase(c.left, c.leftShape)
+		c.left, c.run = 0, 0
+		return chunkIdle, 0
+	}
+
+	// A chunk far from the floor is a transmission if it passes and a new
+	// level if it stays, and those need opposite responses: judge the first
+	// against the floor, move the floor for the second. Telling them apart by
+	// how long it lasts is crude, but from level alone it is the only
+	// distinction there is — louder hiss is still hiss, and what is left of
+	// the hiss under a carrier has hiss's shape. A frame's shape is the one
+	// thing that is known not to be a new level, so chunks that have it do
+	// not count upward, and a signal does not count downward.
+	if louder && !shaped {
+		c.up++
+	} else {
+		c.up = 0
+	}
+	if quieter && !sig {
+		c.down++
+	} else {
+		c.down = 0
+	}
+	if c.up >= stale {
+		c.left = 0
+		c.rebase(rms, shape)
+		c.run = 0
+		return chunkIdle, 0
+	}
+	if c.down >= stale {
+		c.left, c.leftShape, c.leftAge = c.floor, c.shape, 0
+		c.rebase(rms, shape)
+		c.run = 0
+		return chunkIdle, 0
+	}
+
+	switch {
+	case sig:
+		return chunkSignal, peak
+	case quieter:
+		return chunkQuiet, 0
+	case louder:
+		return chunkLoud, 0
+	case cand:
+		// Perhaps a signal's first chunk, so not the idle channel either.
+		return chunkIdle, 0
+	}
+	c.recent, c.shapes = append(c.recent, rms), append(c.shapes, shape)
+	if len(c.recent) > stale {
+		c.recent, c.shapes = c.recent[1:], c.shapes[1:]
+	}
+	c.floor, c.shape = smoothed(c.recent), smoothed(c.shapes)
+	return chunkIdle, 0
+}
+
 // smoothed is the median of the last few readings, so the marker settles
 // rather than twitching. The reading itself is honest to its own interval;
 // what is smoothed is only where the marker is drawn, because a display that
 // jumps while a knob is being turned is harder to aim than one that lags
-// slightly.
+// slightly. The channel takes its idle level and shape the same way.
 func smoothed(recent []float64) float64 {
 	if len(recent) == 0 {
 		return 0
@@ -433,35 +775,18 @@ func smoothed(recent []float64) float64 {
 // meant a knob turned down read as its old maximum for up to a minute. That
 // is the opposite of what a level meter is for.
 type signalTracker struct {
-	val float64   // the last qualifying in-band peak
-	at  time.Time // when it qualified
+	val float64   // the last signal's in-band peak
+	at  time.Time // when it arrived, on the meter's audio clock
 }
 
-// observe folds in one interval and returns the signal level the gauge should
-// mark, or zero when there is no signal to mark and the meter should show
-// hiss.
-func (t *signalTracker) observe(bandPeak, floor float64, now time.Time) float64 {
-	// Both tests have to pass. The ratio alone is not enough: with the radio's
-	// squelch closed the floor collapses toward digital silence, and then
-	// "16 dB above the floor" is a bar that ordinary converter noise clears
-	// several times a second. Each crossing flipped the gauge onto its other
-	// scale — the centre means -15 dBFS for a signal and hissTarget for hiss —
-	// so the whole scale shifted by gaugeIdeal - hissTarget (10 dB now, 16
-	// while the hiss centre was -31) and back while nothing had changed in the
-	// room. An absolute bar fixes it. It was set at -45 against a real signal
-	// at -21 dBFS, alder's frames at cedar on 2026-08-18, which left 24 dB of
-	// room under it. Another path leaves far less: on 2026-09-28 this meter
-	// read alder's frames at birch at -40.3 to -43.0, 2.0 to 4.7 dB clear of
-	// the bar, under hiss at -19.9 to -20.7. Turning birch down to centre that
-	// hiss on hissTarget moves those frames toward the bar, and a frame under
-	// it is no signal to this meter: the gauge goes on showing hiss while the
-	// far station keys. Where real signals land against the bar on both
-	// stations is still to be measured.
-	if floor > 0 && bandPeak > 0 &&
-		dbfsOf(bandPeak) > signalFloorDBFS &&
-		dbfsOf(bandPeak)-dbfsOf(floor) > signalOverHiss {
-		t.val, t.at = bandPeak, now
-		return bandPeak
+// observe folds in one reading — the peak of the signal that arrived in it,
+// or zero for none — and returns the signal level the gauge should mark, or
+// zero when there is no signal to mark and the meter should show hiss. What
+// counts as a signal is idleChannel.observe's to say; this only holds it.
+func (t *signalTracker) observe(peak float64, now time.Time) float64 {
+	if peak > 0 {
+		t.val, t.at = peak, now
+		return peak
 	}
 	if t.val > 0 && now.Sub(t.at) <= signalHold {
 		return t.val
@@ -486,9 +811,12 @@ const (
 // settles within a couple of seconds regardless of the tick rate.
 const gaugeSpanTime = 2 * time.Second
 
-// floorTime and floorStaleTime are the floor tracker's memory and its
-// rebaseline patience, in wall time. They used to be interval counts, which
-// silently changed meaning with the -interval flag.
+// floorStaleTime is the channel's patience, both ways: how long the level has
+// to stay away from the floor before it is the new floor, and how much idle
+// channel the floor is the median of. floorTime is how long a floor that was
+// left behind on the way down is remembered. Both are audio time, counted in
+// chunks. They used to be interval counts, which silently changed meaning
+// with the -interval flag.
 const (
 	floorTime      = 30 * time.Second
 	floorStaleTime = 5 * time.Second
@@ -505,7 +833,7 @@ const (
 const signalOverHiss = 16.0
 
 // signalFloorDBFS is the absolute level below which nothing counts as a
-// signal, however far above the noise floor it sits. See signalTracker.observe.
+// signal, however far above the noise floor it sits. See idleChannel.observe.
 const signalFloorDBFS = -45.0
 
 // dbfsOf is the plain number, for callers that do their own formatting.
@@ -516,6 +844,9 @@ func dbfsOf(v float64) float64 {
 	return 20 * math.Log10(v/32768)
 }
 
+// crestDB is the peak-to-RMS ratio, in dB. It is scale-free, which is the
+// point: it says what kind of waveform this is regardless of how loud it is,
+// and so it catches the case where the level is right but the source is wrong.
 func crestDB(peak, rms float64) string {
 	if peak <= 0 || rms <= 0 {
 		return "  n/a"
@@ -616,10 +947,10 @@ const (
 	// its transmitter, and the volume knob here scales both together, so no
 	// setting of it changes the gap. Read by this meter, the 2026-09-28
 	// captures in debug/ have it the other way round: at alder
-	// (carrier-sense-frames-at-hiss-level) the hiss read -26.1 to -26.4 dBFS
-	// and birch's frames -28.1 to -30.5; at birch (the two
-	// ofdm-first-keyup-over-hiss captures) the hiss read -19.9 to -20.7 and
-	// alder's ID and CONNECT -40.3 to -43.0. So centring the hiss is where to
+	// (carrier-sense-frames-at-hiss-level) the hiss reads -25.4 to -26.1 dBFS
+	// and birch's frames -28.1 to -28.6; at birch (the two
+	// ofdm-first-keyup-over-hiss captures) the hiss reads -19.9 to -20.4 and
+	// alder's ID and CONNECT -40.3 to -41.5. So centring the hiss is where to
 	// start, not where to stop: the verdict for hiss sends the operator on to
 	// a signal, and the signal's own reading is the one that decides.
 	//
@@ -649,36 +980,33 @@ const (
 // the noise floor means anything -- reporting a tone's level as a well-set
 // floor is the one wrong answer this tool must not give.
 //
+// Clipping is a count, not a sample: a millisecond of the reading's samples
+// over the line (radio.ClickSamples), the same test the click-free peak puts
+// to a chunk's loudest ones. One sample used to do, and one sample is what
+// the Digirig bench station's radio ends its receive mute on, 0.84 to 0.91 s
+// after every far unkey. All eight "CLIPPING — turn down" readings of
+// debug/levels-digirig-keyups-20261105.wav were that, over frames peaking at
+// -28 dBFS; no tenth of a second of that recording holds more than 2 samples
+// over -1 dBFS, or 6 over -6.
+//
 // Everything is judged on PEAK, not on the noise floor. The floor is reported
 // because it is interesting, but it is not a target: see the note above on why
 // the audio gain cannot change signal-to-noise. Judging on peak also keeps the
 // advice honest about the only two things the knob can actually break, which
 // are clipping at the top and lost resolution at the bottom.
-func verdict(raw, peak, floor, rms, heardPeak float64) string {
-	pd, fd, rawd := -99.0, -99.0, -99.0
-	if peak > 0 {
-		pd = 20 * math.Log10(peak/32768)
-	}
-	if raw > 0 {
-		rawd = 20 * math.Log10(raw/32768)
-	}
-	if floor > 0 {
-		fd = 20 * math.Log10(floor/32768)
-	}
+func (r reading) verdict() string {
+	// The in-band peak outside clicks, the idle channel and the signal.
+	pd, fd, hd := dbfsOf(r.held), dbfsOf(r.floor), dbfsOf(r.heard)
 	crest := 0.0
-	if peak > 0 && rms > 0 {
-		crest = 20 * math.Log10(peak/rms)
-	}
-	hd := -99.0
-	if heardPeak > 0 {
-		hd = 20 * math.Log10(heardPeak/32768)
+	if r.plain > 0 && r.rms > 0 {
+		crest = 20 * math.Log10(r.plain/r.rms)
 	}
 	switch {
-	case raw <= 0:
+	case r.raw <= 0:
 		return "silence — wrong device?"
-	case rawd > -1:
+	case r.clipped >= radio.ClickSamples:
 		return "CLIPPING — turn down"
-	case rawd > -6:
+	case r.hot >= radio.ClickSamples:
 		// Judged on the converter, not the band, and ahead of the rumble note:
 		// clipping happens at the converter before any filtering, so an
 		// in-band figure cannot see it, and destroyed samples outrank an
@@ -686,26 +1014,37 @@ func verdict(raw, peak, floor, rms, heardPeak float64) string {
 		// in-band -8.1 was called "good" until this used the right one of the
 		// two.
 		return "near clipping — back off"
-	case rawd-pd > 12:
-		return fmt.Sprintf("rumble below band %.0f dB", rawd-pd)
-	case peak <= 0:
+	case r.rumble:
+		return fmt.Sprintf("rumble below band %.0f dB", dbfsOf(r.elRaw)-dbfsOf(r.elHeld))
+	case r.plain <= 0:
 		return "nothing in the band"
 	case crest < 6:
 		return "a tone — open the squelch"
-	case pd-fd > 20:
-		return fmt.Sprintf("signal %.0f dB over floor", pd-fd)
-	case hd > -90:
+	case r.heard > 0 && hd > -6:
 		// A signal is arriving now, or ended moments ago and is still held on
 		// the gauge. Either way it is the level that has to clear the
-		// converter, so it is the level to judge.
-		switch {
-		case hd > -6:
-			return fmt.Sprintf("%.0f dBFS — turn down %.0f dB", hd, hd-gaugeIdeal)
-		case hd < -45:
-			return fmt.Sprintf("%.0f dBFS — turn up %.0f dB", hd, gaugeIdeal-hd)
-		default:
-			return fmt.Sprintf("good — %.0f dBFS", hd)
-		}
+		// converter, so it is the level to judge — and a hot one is said
+		// ahead of how far it stands over the floor, because the count above
+		// does not catch it yet. One 179 ms frame of the Digirig station's
+		// recording, amplified, first put a millisecond of samples over
+		// -6 dBFS when it peaked at -3.6, and over -1 dBFS when its peak
+		// would have stood 1.4 dB past full scale.
+		return fmt.Sprintf("%.0f dBFS — turn down %.0f dB", hd, hd-gaugeIdeal)
+	case r.signal > 0 && pd-fd > 20:
+		return fmt.Sprintf("signal %.0f dB over floor", pd-fd)
+	case r.heard > 0 && hd < -45:
+		return fmt.Sprintf("%.0f dBFS — turn up %.0f dB", hd, gaugeIdeal-hd)
+	case r.heard > 0:
+		return fmt.Sprintf("good — %.0f dBFS", hd)
+	case r.last == chunkQuiet:
+		// The receiver has gone quiet and nothing has been made out on what
+		// quieted it. That is a far carrier, and it is also a volume just
+		// turned down or a squelch just closed, which is why it is a question;
+		// idleChannel.observe settles it after floorStaleTime. How far down is
+		// taken from the reading's last chunk, which is all carrier, where the
+		// reading as a whole may be half hiss. Two digits at most, or the
+		// line is 81 columns.
+		return fmt.Sprintf("hiss down %.0f dB — carrier?", math.Min(99, fd-dbfsOf(r.lastRMS)))
 	case pd > -55:
 		// Hiss is the stand-in, not the thing being set, so approving it
 		// outright would let the operator stop early. This used to say a
