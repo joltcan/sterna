@@ -2875,9 +2875,10 @@ retry count (5 at the default) times the first attempt's measured
 duration — its transmission and its wait for a reply together — which
 holds about five attempts on a link that is not descending
 **[guidance]**), and then makes
-exactly one final attempt at the calling rung after dropping to it, about
-six in all — so a group gets one guaranteed try at the most robust rung
-before the link is declared lost. The call path, by contrast, is a fixed
+exactly one final attempt, at the calling rung when rate control has a rung
+above it to drop from and otherwise at the rung already held, about six in
+all — so a group gets one guaranteed try before the link is declared lost.
+The call path, by contrast, is a fixed
 count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
 
@@ -3448,7 +3449,7 @@ Receiving — a CQ is information and nothing else:
 | Acknowledgement timeout        | 4 s                | must comfortably exceed the longest reply plus two radio turnarounds — for a call, the accepting CONNACK with the identification sharing its transmission (§30.7) |
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
-| Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one attempt at the calling rung (§30.5.7) | finite; silence at the end, no error frame |
+| Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
 | Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
