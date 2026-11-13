@@ -324,8 +324,12 @@ func (p *stopping) wait(t *testing.T) error {
 func (p *stopping) output() string { return p.all.String() }
 
 // freePortPair finds a loopback port whose successor is free too, for run's
-// command and data ports. Free when checked, which is as much as any test
-// that hands a port to another process can say.
+// command and data ports. Both are released before it returns, because the
+// run under test has to bind them itself, so they are free when checked and
+// no longer: anything else on the machine may take either in between. Its
+// callers retry on that, five attempts in all. startOnFreePorts starts its
+// process again on a new pair when it exits saying a port is already in use,
+// and TestRunWiringEndsCleanlyAtTheEndOfItsAudio does the same around cmdRun.
 func freePortPair(t *testing.T) int {
 	t.Helper()
 	for i := 0; i < 50; i++ {
