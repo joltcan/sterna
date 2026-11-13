@@ -200,18 +200,21 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // supposed to notice a collision, and the acknowledgement machinery is
 // supposed to carry both stations out of it.
 //
-// B is given a longer acknowledgement timeout than A, and that is the finding
-// this test carries rather than a convenience. There is no randomised backoff
-// after a failed ARQ attempt — only p-persistent carrier sense, whose 20 ms
-// slot here (100 ms in the shipping default) cannot separate two stations by a
-// frame's airtime. Two stations with the same retry clock therefore collide,
-// wait the same timeout, and collide again: measured on this cable at five
-// attempts, 40-70 ms apart every time, both sessions torn down with not one
-// byte delivered. Differing timers are what a real pair has and what breaks
-// the tie here — the first station to retry does so while the other is still
-// listening. Whether the protocol should provide that tie-break itself, rather
-// than inheriting it from two operators' configurations, is a maintainer's
-// call and is deliberately not asserted either way.
+// Both stations run the identical configuration, newStation's with nothing
+// changed, and that is the finding this test carries rather than a
+// convenience. There was once no randomised backoff after a failed ARQ
+// attempt — only p-persistent carrier sense, whose 20 ms slot here (100 ms in
+// the shipping default) cannot separate two stations by a frame's airtime. Two
+// stations with the same retry clock therefore collided, waited the same
+// timeout, and collided again: measured on this cable at five attempts,
+// 40-70 ms apart every time, both sessions torn down with not one byte
+// delivered. An earlier version of this test gave B a longer acknowledgement
+// timeout than A and passed, which showed only that differing timers break
+// the tie: the first station to retry does so while the other is still
+// listening. The protocol breaks it itself now. arq's retryBackoff waits a
+// random part of half an acknowledgement timeout before every retransmission
+// of a data group, which SPEC §30.5.7 requires of a sender, so the pair
+// recovers without two operators' configurations having to differ.
 func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
@@ -267,11 +270,13 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	began := time.Now()
 	close(release)
 
-	// A stall detector, not a performance bound. B carries the long retry
-	// budget — five attempts at six frame airtimes apiece — and it fits inside
-	// this with room to spare, so the deadline can only fire on a wedge; where
-	// the link genuinely gives up, the session's own error is the better
-	// failure message and it has to arrive first.
+	// A stall detector, not a performance bound. The two stations carry the
+	// same retry budget: four times what a frame's first attempt cost (Retries
+	// is 4 here), which is about three frame airtimes, one on the air and an
+	// acknowledgement timeout of two more, and then one last attempt. That
+	// fits inside this with room to spare, so the deadline can only fire on a
+	// wedge; where the link genuinely gives up, the session's own error is the
+	// better failure message and it has to arrive first.
 	budget := 60 * a.modem.FrameDuration(a.modem.MaxPayload())
 	for i := 0; i < 2; i++ {
 		select {
