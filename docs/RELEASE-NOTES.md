@@ -23,8 +23,9 @@ The figures below were taken on 2026-11-05, all from one commit, and those
 from the air on one pair of stations. It is an alpha's evidence: one bench,
 one day. The release is that commit with later ones on it, which change
 comments, tests and documentation and, where a user sees it, `sterna levels`
-(its hiss centre, its verdicts and what it counts as clipping) and the
-`-profile` help, all under What changed.
+(its hiss centre, its verdicts and what it counts as clipping), the
+`-profile` help, the time `sterna connect -send` reports and one line of the
+modem's log, all under What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -219,6 +220,21 @@ what bears on transmitting safely:
   stops on `WRONG`; `-recv` writes each later session to FILE.2, FILE.3 and on
   rather than over the first; and the far station's control characters are
   kept off the terminal.
+- `sterna connect -send` stops its clock when the modem's `BUFFER 0` arrives,
+  and prints the time to a tenth of a second. It looked for that 0 every
+  three seconds, so the time it printed was rounded up to a multiple of 3 s
+  and its bytes/s came out low: on the air on 2026-11-13, a 2000-byte
+  transfer that the modem's log put at 6.2 s from the CONNACK to the last ACK
+  was reported as "9s (222 bytes/s)". The time still carries the modem's own
+  tick: the modem looks for a changed `BUFFER` every 500 ms, so the 0 can
+  arrive that long after the acknowledgement. The new line has not been taken
+  on the air; the tests print it against a stub modem.
+- When a group's retry budget is spent, the modem's log says where the one
+  last attempt goes: "retry budget spent; one last attempt, at the calling
+  rung" when the ladder was dropped to that rung, and "… at the rung already
+  held" when the mode is pinned or the ladder was already at the calling rung
+  or under it. The line read "one last attempt at the most robust rung" in
+  both cases, and the calling rung is one rung above the most robust mode.
 
 #### Audio and hardware
 
