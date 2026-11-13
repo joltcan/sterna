@@ -248,6 +248,13 @@ type tncClient struct {
 	// for a zero that arrived *after* the write is the difference between
 	// timing the radio and timing a memcpy.
 	bufSeq atomic.Int64
+	// bufWake is closed at each BUFFER notification, and made again for the
+	// next waiter to ask. It is what lets waitDrained end on the notification
+	// itself; polling the two fields above from a timer is what rounded every
+	// reported transfer time up to that timer. bufMu guards the channel: the
+	// command reader closes it, a waiter asks for it.
+	bufMu   sync.Mutex
+	bufWake chan struct{}
 
 	// recvSessions counts the sessions that have opened a -recv file, and
 	// nextRecv is the number the next later one tries first. Only the
@@ -360,8 +367,7 @@ func (c *tncClient) readCommands() {
 			c.finish()
 		case "BUFFER":
 			if n, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil {
-				c.buffered.Store(n)
-				c.bufSeq.Add(1)
+				c.noteBuffer(n)
 			}
 		case "IAMALIVE":
 			// Keepalive on an idle socket; nothing to do, and noisy to print.
@@ -371,6 +377,31 @@ func (c *tncClient) readCommands() {
 			fmt.Fprintf(os.Stderr, "  < %s\n", terminalSafe(line))
 		}
 	}
+}
+
+// noteBuffer records a BUFFER notification and wakes whoever waits on one.
+// The value goes in before the count moves. The other way round, a waiter
+// could see a count newer than its snapshot beside the value from before it,
+// and the modem's idle BUFFER 0 would pass for the transfer's.
+func (c *tncClient) noteBuffer(n int64) {
+	c.buffered.Store(n)
+	c.bufSeq.Add(1)
+	c.bufMu.Lock()
+	if c.bufWake != nil {
+		close(c.bufWake)
+		c.bufWake = nil
+	}
+	c.bufMu.Unlock()
+}
+
+// bufferChange is a channel closed at the next BUFFER notification.
+func (c *tncClient) bufferChange() <-chan struct{} {
+	c.bufMu.Lock()
+	defer c.bufMu.Unlock()
+	if c.bufWake == nil {
+		c.bufWake = make(chan struct{})
+	}
+	return c.bufWake
 }
 
 func (c *tncClient) finish() {
@@ -428,8 +459,12 @@ func (c *tncClient) sendFile(data net.Conn, path string) error {
 		return err
 	}
 	elapsed := time.Since(started)
-	fmt.Printf("Sent %d bytes in %s (%.0f bytes/s). Hanging up.\n",
-		info.Size(), elapsed.Round(time.Second), float64(info.Size())/elapsed.Seconds())
+	// To a tenth of a second, and the tenth always printed. That tells this
+	// line from the ones printed while the wait was polled: those were whole
+	// seconds rounded up to a multiple of three, and a bytes/s figure taken
+	// from one of them is a lower bound.
+	fmt.Printf("Sent %d bytes in %.1fs (%.0f bytes/s). Hanging up.\n",
+		info.Size(), elapsed.Seconds(), float64(info.Size())/elapsed.Seconds())
 
 	c.send("DISCONNECT")
 	select {
@@ -448,10 +483,23 @@ func (c *tncClient) sendFile(data net.Conn, path string) error {
 // for the radio: disconnecting straight after a write discards precisely the
 // traffic that was just handed over. Chat found this the hard way — two typed
 // lines vanished because end-of-input hung up while they were still queued.
+//
+// It returns on the BUFFER 0 notification itself. The check used to run only
+// when the 3-second ticker fired, so every time sendFile reported was rounded
+// up to a multiple of 3 s: a 2000-byte transfer over the air that the modem's
+// log put at 6.2 s was reported as "9s (222 bytes/s)" (2026-11-13). The ticker
+// now paces the progress lines and nothing else. What remains is the modem's
+// own tick: sterna's looks for a changed BUFFER every 500 ms (pumpEvents in
+// internal/tnc), so the zero arrives up to about half a second after the
+// acknowledgement that caused it.
 func (c *tncClient) waitDrained(before int64, progress bool) error {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
+		// Asked for before the check, so a notification that lands between
+		// the check and the select has closed this channel and is not slept
+		// through until the next one.
+		changed := c.bufferChange()
 		if c.bufSeq.Load() > before && c.buffered.Load() == 0 {
 			return nil
 		}
@@ -461,6 +509,7 @@ func (c *tncClient) waitDrained(before int64, progress bool) error {
 				return fmt.Errorf("the session dropped with %d bytes unacknowledged", n)
 			}
 			return nil
+		case <-changed:
 		case <-tick.C:
 			if n := c.buffered.Load(); progress && n > 0 {
 				fmt.Printf("  %d bytes still unacknowledged\n", n)

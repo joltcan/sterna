@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -216,5 +220,236 @@ func TestListenerExitsWhenTheModemConnectionDies(t *testing.T) {
 
 	if _, err := os.Stat(recv); err != nil {
 		t.Fatalf("the receive file was never created: %v", err)
+	}
+}
+
+// bufferReport is one BUFFER line from a stub modem: the value, and how long
+// after the whole file reached its data socket the line is sent.
+type bufferReport struct {
+	after time.Duration
+	value int
+}
+
+// sendingModem is a stub modem for one `connect -send` of size bytes. It
+// answers CONNECT with a session, and once the whole file is on its data
+// socket it sends reports, each timed from that moment. hungUpEarly says
+// whether DISCONNECT arrived before the last of them went out, which on a
+// modem discards whatever was still queued.
+//
+// The idle BUFFER 0 goes out ahead of CONNECTED, as sterna's own does: it
+// tells a new client its figure within half a second, long before a call can
+// be answered. The client reads that zero before it writes a byte, so a wait
+// that took it for the transfer's would report no time at all.
+func sendingModem(t *testing.T, size int, reports []bufferReport) (port int, hungUpEarly func() bool) {
+	t.Helper()
+	cmdLn, dataLn, port := stubTNC(t)
+	t.Cleanup(func() { cmdLn.Close(); dataLn.Close() })
+	var reported, early atomic.Bool
+	go func() {
+		cmd, err := cmdLn.Accept()
+		if err != nil {
+			return
+		}
+		defer cmd.Close()
+		data, err := dataLn.Accept()
+		if err != nil {
+			return
+		}
+		defer data.Close()
+		go func() {
+			if _, err := io.ReadFull(data, make([]byte, size)); err != nil {
+				return
+			}
+			arrived := time.Now()
+			for i, r := range reports {
+				time.Sleep(time.Until(arrived.Add(r.after)))
+				// Marked before the line is written: the client hangs up
+				// on reading the last one, and that is not early.
+				reported.Store(i == len(reports)-1)
+				fmt.Fprintf(cmd, "BUFFER %d\r", r.value)
+			}
+		}()
+		rd := bufio.NewReader(cmd)
+		for {
+			line, err := rd.ReadString('\r')
+			if err != nil {
+				return
+			}
+			verb, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(line)), " ")
+			switch verb {
+			case "CONNECT":
+				fmt.Fprint(cmd, "OK\rBUFFER 0\rCONNECTED N0CALL N0XYZ\r")
+			case "DISCONNECT":
+				if !reported.Load() {
+					early.Store(true)
+				}
+				fmt.Fprint(cmd, "OK\rDISCONNECTED\r")
+			default:
+				fmt.Fprint(cmd, "OK\r")
+			}
+		}
+	}()
+	return port, early.Load
+}
+
+// printed runs fn and returns what it wrote to standard output, which is
+// where connect reports a transfer. The swap is of a global, and safe only
+// because no test in this package runs in parallel.
+func printed(t *testing.T, fn func()) (out string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		read <- string(b)
+	}()
+	saved := os.Stdout
+	os.Stdout = w
+	defer func() {
+		os.Stdout = saved
+		_ = w.Close()
+		out = <-read
+		_ = r.Close()
+		if t.Failed() {
+			t.Logf("standard output:\n%s", out)
+		}
+	}()
+	fn()
+	return out
+}
+
+// sendPrinted sends a file of size bytes through the modem on port and
+// returns what the client printed.
+func sendPrinted(t *testing.T, port, size int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "report.bin")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{'s'}, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	out := printed(t, func() {
+		err = connectWithin(t, 20*time.Second, "-host", "127.0.0.1", "-port", fmt.Sprint(port),
+			"-mycall", "N0CALL", "-target", "N0XYZ", "-send", path)
+	})
+	if err != nil {
+		t.Fatalf("connect -send: %v\n%s", err, out)
+	}
+	return out
+}
+
+// sentLine is the line that ends a send, with its time to a tenth of a
+// second: the tenth is always printed, which is what tells it from the whole
+// seconds the polled wait reported.
+var sentLine = regexp.MustCompile(`(?m)^Sent (\d+) bytes in (\d+\.\d)s \(\d+ bytes/s\)\. Hanging up\.$`)
+
+// reportedSeconds reads the transfer time off what a send printed.
+func reportedSeconds(t *testing.T, out string, size int) float64 {
+	t.Helper()
+	m := sentLine.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no line reporting the transfer and its time to a tenth of a second:\n%s", out)
+	}
+	if m[1] != strconv.Itoa(size) {
+		t.Errorf("reported %s bytes sent, want %d:\n%s", m[1], size, out)
+	}
+	secs, err := strconv.ParseFloat(m[2], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return secs
+}
+
+// The time a send reports is the time the far end took to acknowledge it. It
+// was not: the wait for BUFFER 0 looked only when a 3-second ticker fired, so
+// every reported time was rounded up to a multiple of 3 s. Measured over the
+// air on 2026-11-13: a 2000-byte transfer the modem's log put at 6.2 s was
+// reported as "9s (222 bytes/s)", where 2000 bytes in 6.2 s is 323. Here the
+// modem reports the last byte acknowledged 1.2 s after it has the file, which
+// the polled wait reported as 3 s.
+func TestSendReportsTheTimeTheLastByteWasAcknowledged(t *testing.T) {
+	const size = 2000
+	port, _ := sendingModem(t, size, []bufferReport{
+		{300 * time.Millisecond, size},
+		{1200 * time.Millisecond, 0},
+	})
+	out := sendPrinted(t, port, size)
+	if secs := reportedSeconds(t, out, size); secs >= 2 {
+		t.Errorf("reported %.1f s for a transfer acknowledged 1.2 s after it was written: "+
+			"the clock is not stopping on the BUFFER 0 notification\n%s", secs, out)
+	}
+}
+
+// A BUFFER that is not zero is progress, not the end. The wait wakes on every
+// notification now, and has to go back to waiting on all but the last: ending
+// on the first would report a time with bytes still unacknowledged and then
+// hang up on them, which is the loss waitDrained exists to prevent. The
+// progress line still comes from the 3-second ticker, and says what was
+// outstanding when it fired.
+func TestSendClockRunsThroughABufferThatIsNotZero(t *testing.T) {
+	const size = 2000
+	const acknowledged = 4 * time.Second
+	port, hungUpEarly := sendingModem(t, size, []bufferReport{
+		{300 * time.Millisecond, size},
+		{time.Second, 1000},
+		{acknowledged, 0},
+	})
+	out := sendPrinted(t, port, size)
+	if secs := reportedSeconds(t, out, size); secs < acknowledged.Seconds() {
+		t.Errorf("reported %.1f s, and the last byte was acknowledged %v after the file was "+
+			"written: the clock stopped before the BUFFER 0 that ends the transfer\n%s",
+			secs, acknowledged, out)
+	}
+	if hungUpEarly() {
+		t.Errorf("DISCONNECT was sent with bytes still unacknowledged\n%s", out)
+	}
+	if want := "  1000 bytes still unacknowledged\n"; !strings.Contains(out, want) {
+		t.Errorf("no progress line %q from the 3-second tick:\n%s", want, out)
+	}
+}
+
+// A session that drops ends the wait, and whether that is a failure depends
+// on what was outstanding: bytes the far end never acknowledged are lost, and
+// the caller is told. Until then the wait holds, on a BUFFER that is not zero
+// and on a zero from before the caller's snapshot alike. The second is the
+// modem's idle report, which says nothing about what has been written since.
+func TestWaitDrainedEndsWithTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending int64 // what BUFFER reports after the snapshot; 0 for no report
+		want    string
+	}{
+		{"with bytes unacknowledged", 700, "700 bytes unacknowledged"},
+		{"with nothing reported since the snapshot", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &tncClient{disconnected: make(chan struct{})}
+			c.noteBuffer(0)
+			before := c.bufSeq.Load()
+			if tc.pending > 0 {
+				c.noteBuffer(tc.pending)
+			}
+			done := make(chan error, 1)
+			go func() { done <- c.waitDrained(before, false) }()
+			select {
+			case err := <-done:
+				t.Fatalf("returned %v with the session up and no BUFFER 0 since the snapshot", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			c.finish()
+			select {
+			case err := <-done:
+				switch {
+				case tc.want == "" && err != nil:
+					t.Errorf("got %v, want no error: nothing was outstanding", err)
+				case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+					t.Errorf("got %v, want an error naming the %s", err, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting 5 s after the session ended")
+			}
+		})
 	}
 }
