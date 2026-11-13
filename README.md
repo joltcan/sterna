@@ -397,7 +397,10 @@ marker is the instruction either way. Hiss is only a starting point, though:
 where a signal lands against it depends on how hard the far station drives
 its transmitter: on the two stations here, in recordings of 2026-09-28,
 signals read below their hiss. Once the hiss is centred, have the far
-station key up and centre its signal. Do not work at it, though: the usable
+station key up and centre its signal. While its carrier holds the receiver
+quiet and nothing has been sent on it, the meter says `hiss down N dB —
+carrier?`; a frame of the default profile then reads as the signal, under the
+hiss or over it. Do not work at it, though: the usable
 range is enormous. Replaying a real on-air QAM16-3/4
 recording at gains from +12 to −50 dB decoded every frame at
 every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at

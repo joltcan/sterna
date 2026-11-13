@@ -22,9 +22,9 @@ Winlink gateway running VARA FM. Run the same release at both ends of a link.
 The figures below were taken on 2026-11-05, all from one commit, and those
 from the air on one pair of stations. It is an alpha's evidence: one bench,
 one day. The release is that commit with later ones on it, which change
-comments, tests and documentation and, where a user sees it, the hiss centre
-and the verdict for hiss in `sterna levels` and the `-profile` help, all under
-What changed.
+comments, tests and documentation and, where a user sees it, `sterna levels`
+(its hiss centre, its verdicts and what it counts as clipping) and the
+`-profile` help, all under What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -251,6 +251,29 @@ what bears on transmitting safely:
   README and step 7 of `docs/FIELD-TEST.md` now say a signal can land below
   the hiss, and that the far station's signal, not the hiss, is the level to
   centre.
+- `sterna levels` reads the channel a tenth of a second at a time and keeps
+  its floor on the idle hiss. A far carrier that quiets the receiver reads
+  "hiss down N dB — carrier?"; a frame of the default profile is judged as
+  the signal whether it lands under the hiss or over it; and a volume turned
+  down by more than 6 dB reads the same "hiss down" for five seconds and is
+  then the new hiss. "CLIPPING — turn down" and "near clipping — back off"
+  take a millisecond of samples over the line in one reading, where one
+  sample used to do, and "rumble below band" is said from the second reading
+  running that shows it. A signal that has ended is held for three seconds of
+  audio, so a recording lets go of it as a live meter does, and a recording
+  is cut into readings on audio time alone, so the same file reads the same
+  way every time. On the Digirig bench station's recording of eight keyups of
+  the far station on 2026-11-05, 128 readings, the meter as it was gave 8
+  "CLIPPING — turn down", 23 "rumble below band" and 47 "signal N dB over
+  floor", 38 of those where no frame was, and its floor went from −25.5 to
+  −90.7 dBFS. Each CLIPPING was one or two samples at the rail as the radio's
+  receive mute ended, under a second after the far station unkeyed. On the
+  same recording the meter now gives none of the three: its floor stays
+  between −25.7 and −25.4, the first carrier reads "hiss down 30 dB —
+  carrier?", and 79 readings judge the far station's frames "good — -28 dBFS"
+  or "good — -27 dBFS", under hiss reading −15. All of this is from
+  recordings and synthesised audio; the meter has not been run live since
+  the change.
 
 #### Profiles and modes
 
@@ -352,9 +375,46 @@ what bears on transmitting safely:
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
   close it to operate.
-- At the Digirig bench station, with the squelch open, each keyup of the far
-  station read once in `sterna levels` as "CLIPPING — turn down", at about
-  0 dBFS in-band, before the readings that report its signal.
+- `sterna levels` tells a frame from hiss by the band between 567 and 877 Hz,
+  which the default profile leaves empty, and that has been measured on
+  speaker audio only, at two stations with one pair of radios. It has not
+  been measured on a radio's data port, whose audio is flat and whose hiss is
+  shaped otherwise. Frames of the data-port profiles, whose carriers fill
+  that band, and other waveforms are seen by their level alone: on a
+  recording of six keyups of a station sending on `dataport` (2026-10-07)
+  the meter named the carrier, "hiss down N dB — carrier?", and judged no
+  frame.
+- A far carrier with nothing on it for longer than five seconds is taken by
+  `sterna levels` for a volume turned down. For the rest of it the meter
+  reads as it does an idle channel ("hiss — key the far station", on a
+  recording of 2026-10-06) while the far station is keyed; the first tenth of
+  a second of hiss afterwards gives it the hiss back.
+- `sterna levels` started in the middle of a far keyup learns the quieted
+  receiver as its idle level and reads the hiss between keyups as a signal.
+  On the recording of 2026-11-05 cut to start inside a carrier, it did so for
+  as long as the keyups went on, and was back on the hiss eight seconds after
+  the last: five of unbroken hiss, and the three a signal is held.
+- A far station driven so lightly that its frames stand barely apart from
+  the hiss is judged by `sterna levels` only where a frame fills two tenths
+  of a second. In the recordings of 2026-09-28 the frames peaked at −41 dBFS,
+  22 dB under the hiss, were 310 ms long and were all judged. Synthesised
+  shorter at those levels, a 180 ms frame was judged at 74 of 100 placements
+  and a 130.5 ms one at 29; the rest read as the carrier alone.
+- Where a radio mutes its receiver after a far carrier drops, as the Digirig
+  bench station's does for under a second, the reading in which the mute
+  ends can say "too quiet — squelch?" once when no frame is being held: 1 of
+  186 readings on the recording of 2026-10-07.
+- There is no recording of a converter clipping to test `sterna levels` on.
+  That it still says "CLIPPING — turn down" in the reading it happens in was
+  tested on synthesised audio and on the 2026-11-05 recording amplified into
+  the rail. One 179 ms frame of that recording, amplified, put a millisecond
+  of samples over −6 dBFS once it peaked at −3.6 dBFS and over −1 dBFS once
+  its peak would have stood 1.4 dB past full scale; a signal that arrives
+  peaking over −6 dBFS and has reached neither count draws "N dBFS — turn
+  down M dB". That recording's idle hiss, amplified until its readings
+  peaked at −5.6 to −3.3 dBFS, drew "near clipping — back off" in 22 of 40
+  readings, where one sample over −6 dBFS used to draw it and did in all 40;
+  1.2 dB hotter, every reading drew it.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.

@@ -101,7 +101,8 @@ minutes.
    near −15 dBFS. The meter will tell you when it has heard one; until then it
    is showing you hiss, and a signal can land above or below the hiss (on the
    two stations here, in recordings of 2026-09-28, it landed below), so centre
-   the signal, not the hiss.
+   the signal, not the hiss. A far carrier with nothing on it reads `hiss
+   down N dB — carrier?`.
 8. **Same profile and mode ceiling at both ends.** A profile is not negotiated:
    a receiver cannot decode a foreign profile at all, so a mismatch is a dead
    link rather than a slow one.
@@ -117,10 +118,14 @@ minutes.
    the default until then. `-txdelay` is accepted from 0 to 2 s.
 10. **Prove each direction carries *modulation*, not just carrier — and
     re-prove it whenever results change character.** Transmit from each end
-    while watching the far end's level line: a healthy transmission arrives
-    *loud*, near −15 dBFS; a keyed transmitter with a dead audio path arrives
-    as the opposite — the far radio's hiss goes *quiet* (FM capture effect),
-    which reads as a dip toward −60 dBFS and below. On a Kenwood-style
+    while watching the far end's level line: a healthy transmission reads as a
+    signal with its level (`good — -28 dBFS` on the Digirig bench station's
+    recording of 2026-11-05, under hiss at −15); with the squelch open, a
+    keyed transmitter with a dead audio path reads `hiss down N dB —
+    carrier?` and no signal follows — the far radio's hiss goes *quiet* (FM
+    capture effect) and nothing takes its place. Key for less than five
+    seconds: a carrier held longer is taken for a volume turned down, and
+    reads as an idle channel for the rest of it. On a Kenwood-style
     K-connector this failure keeps PTT working, because PTT is DC on the very
     same mic line the audio rides on, so "it keys, therefore the cable is
     fine" proves nothing about audio. This cost four measurement arms in one

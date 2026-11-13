@@ -5,8 +5,9 @@ plan: what exists, what is measured, and what stands between here and a public
 release. The measurements of 2026-11-05 were all taken on one commit, "tnc:
 keep a departed client's callsign until its withdrawn call returns". The
 release candidate is that commit with later ones on it, whose only changes a
-user sees are the hiss centre and the verdict for hiss in `sterna levels` and
-the `-profile` help ([RELEASE-NOTES.md](RELEASE-NOTES.md)). The figures will
+user sees are in `sterna levels` (its hiss centre, its verdicts and what it
+counts as clipping) and the `-profile` help
+([RELEASE-NOTES.md](RELEASE-NOTES.md)). The figures will
 drift, so each comes with the conditions it was taken under and, where the
 repository can retake it, the command that does. It replaces the snapshot of
 2026-09-04, which is in this file's history.*
