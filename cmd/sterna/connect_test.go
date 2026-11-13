@@ -453,3 +453,50 @@ func TestWaitDrainedEndsWithTheSession(t *testing.T) {
 		})
 	}
 }
+
+// A wait asked to be quiet prints nothing. The end of a chat's typing waits
+// that way (readTyping): standard output there is the conversation, and a
+// "bytes still unacknowledged" line would land in it as one more of its
+// lines. The 3-second ticker is the only thing in the wait that prints, so
+// the quiet wait is held across one tick with bytes outstanding.
+//
+// A second wait runs beside it with progress on and another count
+// outstanding. Its line is what says a tick was crossed: without it, a wait
+// that ended short of its tick would pass here for having had no chance to
+// print.
+func TestWaitDrainedPrintsNothingWithProgressOff(t *testing.T) {
+	waiting := func(outstanding int64, progress bool) (*tncClient, chan error) {
+		c := &tncClient{disconnected: make(chan struct{})}
+		c.noteBuffer(0)
+		before := c.bufSeq.Load()
+		c.noteBuffer(outstanding)
+		done := make(chan error, 1)
+		go func() { done <- c.waitDrained(before, progress) }()
+		return c, done
+	}
+	out := printed(t, func() {
+		quiet, quietDone := waiting(321, false)
+		loud, loudDone := waiting(654, true)
+		time.Sleep(3*time.Second + 500*time.Millisecond)
+		quiet.noteBuffer(0)
+		loud.noteBuffer(0)
+		for _, done := range []chan error{quietDone, loudDone} {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("got %v from a wait that ended on BUFFER 0", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting 5 s after BUFFER 0")
+			}
+		}
+	})
+	const tick = "  654 bytes still unacknowledged\n"
+	switch {
+	case strings.Contains(out, "321"):
+		t.Errorf("the wait with progress off printed what it had outstanding: %q", out)
+	case out != tick:
+		t.Errorf("printed %q, want only %q from the wait with progress on: "+
+			"without that line no tick is known to have been crossed", out, tick)
+	}
+}
