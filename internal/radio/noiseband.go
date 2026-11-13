@@ -22,7 +22,21 @@ type noiseBand struct {
 	st         [2]struct{ x1, x2, y1, y2 float64 }
 }
 
+// NoiseBand is noiseBand for the receive level meter (sterna levels), which
+// tells a modem's frame from hiss by the same band carrier sense does.
+type NoiseBand = noiseBand
+
 // noiseBandFor builds the meter for a receiver, or nil where there is no band
+// to measure.
+func noiseBandFor(rx phy.Receiver, sampleRate int) *noiseBand {
+	pr, ok := rx.(interface{ Profile() *ofdm.Profile })
+	if !ok {
+		return nil
+	}
+	return NoiseBandOf(pr.Profile(), sampleRate)
+}
+
+// NoiseBandOf builds the meter for a profile, or nil where there is no band
 // to measure.
 //
 // The band is the gap between the profile's receive highpass and its lowest
@@ -32,12 +46,7 @@ type noiseBand struct {
 // 375 Hz, and under that is where subaudible tones sit; above their top
 // carrier a band would depend on a radio's audio response there, and no
 // data-port radio has been measured. Those profiles have the level alone.
-func noiseBandFor(rx phy.Receiver, sampleRate int) *noiseBand {
-	pr, ok := rx.(interface{ Profile() *ofdm.Profile })
-	if !ok {
-		return nil
-	}
-	p := pr.Profile()
+func NoiseBandOf(p *ofdm.Profile, sampleRate int) *NoiseBand {
 	corner := ofdm.HighpassCornerFor(p)
 	if corner <= 0 {
 		return nil
@@ -73,3 +82,7 @@ func (n *noiseBand) power(chunk []int16) float64 {
 	}
 	return acc / float64(len(chunk))
 }
+
+// Power is power for a caller outside this package: negative, never zero,
+// where there was nothing to measure.
+func (n *noiseBand) Power(chunk []int16) float64 { return n.power(chunk) }

@@ -27,6 +27,12 @@ import (
 // and sample peaks were identical.
 const clickSamples = audio.SampleRate / 1000
 
+// ClickSamples is clickSamples for the receive level meter (sterna levels),
+// which asks the same question of a reading's samples over the clipping line
+// that the hold asks of a chunk's loudest ones: a millisecond of them, or a
+// click.
+const ClickSamples = clickSamples
+
 // peakMeter measures, for the peak hold, the loudest level a chunk HELD
 // rather than the loudest sample in it.
 //
@@ -116,12 +122,7 @@ func (h *meterHighpass) Step(x float64) float64 {
 }
 
 // held returns the loudest level of chunk outside its clicks, normalised to
-// full scale like Level. A click is a loudest group of samples with fewer
-// than clickSamples within 6 dB of its peak; it is set aside together with a
-// millisecond either side, which is where the receive filter rings it, and
-// the question is asked again of what is left. A chunk whose loudest samples
-// are not a click — any signal, any channel — returns its sample peak on the
-// first pass, untouched.
+// full scale like Level; see HeldPeak for the rule.
 func (m *peakMeter) held(chunk []int16) float64 {
 	if cap(m.mag) < len(chunk) {
 		m.mag = make([]float64, len(chunk))
@@ -130,10 +131,27 @@ func (m *peakMeter) held(chunk []int16) float64 {
 	for i, s := range chunk {
 		mag[i] = math.Abs(m.filter.Step(float64(s)))
 	}
+	return HeldPeak(mag) / 32768
+}
+
+// HeldPeak returns the loudest of mag outside its clicks, in mag's own units,
+// where mag is one chunk's sample magnitudes after whatever filter the caller
+// measures through. A click is a loudest group of samples with fewer than
+// clickSamples within 6 dB of its peak; it is set aside together with a
+// millisecond either side, which is where the receive filter rings it, and
+// the question is asked again of what is left. A chunk whose loudest samples
+// are not a click — any signal, any channel — returns its sample peak on the
+// first pass, untouched.
+//
+// It overwrites mag: what it sets aside reads zero afterwards. Exported for
+// the receive level meter (sterna levels), which must not call a pop a level
+// either, and is the hold's own rule rather than a copy of it so the two
+// cannot come to disagree about what a click is.
+func HeldPeak(mag []float64) float64 {
 	// A chunk too short to hold a millisecond cannot tell a click from a
 	// signal, and is not what any backend here delivers.
 	if len(mag) < clickSamples {
-		return peakOf(mag) / 32768
+		return peakOf(mag)
 	}
 	for {
 		pk := peakOf(mag)
@@ -144,7 +162,7 @@ func (m *peakMeter) held(chunk []int16) float64 {
 			}
 		}
 		if near >= clickSamples || pk == 0 {
-			return pk / 32768
+			return pk
 		}
 		// Set-aside samples read as zero, which no later pass can mistake for
 		// a peak. Blanking by value first and then by position keeps a ring
