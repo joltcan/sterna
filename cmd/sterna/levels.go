@@ -94,10 +94,18 @@ func cmdLevels(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	// Refused by name, before anything is opened. Zero used to end in a
+	// panic, newMeter dividing by it, which is no way to be told about a
+	// mistyped flag.
+	if *every <= 0 {
+		return fmt.Errorf("-interval %s: the time between readings must be a positive duration", *every)
+	}
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// The chunk is asked for by name although it is the default: the meter
-	// counts its patience in chunks of this length (see levelsChunk).
+	// The chunk is asked for by name although it is the default, so the
+	// backend hands audio over in the pieces the meter measures. The meter
+	// does not rely on getting them: it cuts the stream to this length
+	// itself (see levelsChunk).
 	dev, err := audio.Open(audio.Config{Backend: *backend, Capture: *in, ChunkSamples: levelsChunk, Logger: quiet})
 	if err != nil {
 		return err
@@ -325,14 +333,41 @@ func (m *meter) cut() (reading, bool) {
 	return m.close(), true
 }
 
-// end measures what is left of the audio short of a whole chunk and closes
-// the last reading; false when the audio ended on a reading's boundary.
+// end closes the last reading; false when there is none open.
+//
+// Audio left over short of a whole chunk is not measured as one. The
+// click-free peak and the channel's rules were measured on tenths of a
+// second, and a few samples are not a tenth of a second to either: hiss that
+// ran 54 samples past its last reading closed on a reading of its own that
+// said "a tone — open the squelch", and one sample past a chunk turned an
+// open reading of hiss into "hiss down N dB — carrier?". So the reading that
+// is open takes from the tail what is true of any sample — the count, the
+// converter's peak and the two clipping counts — and nothing else, and with
+// no reading open the tail is dropped. Audio that never reached one chunk is
+// measured as it is, since it is all there is.
 func (m *meter) end() (reading, bool) {
-	if len(m.pending) > 0 {
-		m.measure(m.pending)
-		m.pending = m.pending[:0]
+	tail := m.pending
+	m.pending = m.pending[:0]
+	if len(tail) > 0 && m.taken == 0 {
+		m.measure(tail)
+		tail = nil
 	}
-	return m.cut()
+	rd, ok := m.cut()
+	if !ok {
+		return reading{}, false
+	}
+	for _, s := range tail {
+		v := math.Abs(float64(s))
+		rd.raw = math.Max(rd.raw, v)
+		if v > clipLine {
+			rd.clipped++
+		}
+		if v > hotLine {
+			rd.hot++
+		}
+	}
+	rd.n += len(tail)
+	return rd, true
 }
 
 // measure folds one chunk into the open reading.
@@ -364,8 +399,8 @@ func (m *meter) measure(chunk []int16) {
 	held := radio.HeldPeak(m.mag)
 	ms := sumSq / float64(len(chunk))
 	// Power is against a full scale of 1 and the band against 32768. A chunk
-	// with nothing at all in the noise band has no shape to compare, and an
-	// infinite one is never over the idle shape.
+	// with nothing at all in the noise band has no shape to compare; observe
+	// does not take an infinite one for a frame's.
 	shape := math.Inf(1)
 	if nb := m.noise.Power(chunk) * 32768 * 32768; nb > 0 {
 		shape = ms / nb
@@ -414,7 +449,12 @@ func (m *meter) close() reading {
 	}
 
 	// Said from the second reading running that shows it: see rumbleOver.
-	rumble := rd.elHeld > 0 && dbfsOf(rd.elRaw)-dbfsOf(rd.elHeld) > rumbleOver
+	// Both peaks have to be there to be compared. Digital silence that has
+	// lasted floorStaleTime is the idle channel, and its chunks leave a
+	// converter peak of zero over a band peak that is the receive filter
+	// dying away: not zero, but too small to survive the division in dbfsOf.
+	// A reading of such chunks and a pop said "rumble below band +Inf dB".
+	rumble := rd.elRaw > 0 && rd.elHeld > 0 && dbfsOf(rd.elRaw)-dbfsOf(rd.elHeld) > rumbleOver
 	rd.rumble = rumble && m.rumbleBefore
 	m.rumbleBefore = rumble
 	return rd
@@ -535,8 +575,12 @@ const (
 	// 5.6, and what a carrier left of the hiss had medians of 4.2 to 5.8.
 	// Chunks that were all frame ran 15.2 to 18.9 dB from a far station
 	// driven as usual, and 11.8 to 13.8 from one driven lightly on
-	// 2026-09-28: 6.1 to 8.1 dB over the idle shape, the thinnest it has
-	// been seen.
+	// 2026-09-28: 6.1 to 8.1 dB over the idle shape, the thinnest the meter
+	// has made out. Thinner has been seen, and is not made out. On
+	// 2026-11-02, with mains hum on the path into the Digirig station, the
+	// chunks of two transfers that stood at their frames' level ran 7.1 to
+	// 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: all 540 read as the
+	// carrier or as hiss, and eleven of those frames decoded.
 	shapeStep = 4.0
 	// signalChunks is how many chunks running have to look like a signal
 	// before one is. A pop, a thump and a keying edge are each one chunk. The
@@ -581,7 +625,9 @@ const (
 // is recognised under the hiss, at its level or over it — and it has to be,
 // because under the hiss is where the bench stations' frames arrive: 12 dB
 // under in RMS at the Digirig station on 2026-11-05, 22 on 2026-09-28, and 1
-// at the AIOC station.
+// at the AIOC station. But only where its shape stands shapeStep clear of
+// the hiss's. On a weak path or one with hum on it a frame's does not, and
+// the frame reads as its carrier (see shapeStep).
 //
 // Only chunks that are the idle channel feed the two references: each is the
 // median of the last floorStaleTime of them. A chunk that is quieter, louder
@@ -605,10 +651,16 @@ type idleChannel struct {
 	// The reference a downward adoption left behind, and how many chunks ago.
 	left, leftShape float64
 	leftAge         int
-	// stale and memory override floorStaleTime and floorTime, in chunks, when
-	// set; zero is what cmdLevels and nearly every test use.
-	stale, memory int
+	// first is set while the references rest on one chunk taken from nothing:
+	// the meter's first, or the first after digital silence. See observe.
+	first bool
 }
+
+// floorStaleTime and floorTime in the chunks the channel counts them in.
+const (
+	staleChunks  = int(floorStaleTime * audio.SampleRate / time.Second / levelsChunk)
+	memoryChunks = int(floorTime * audio.SampleRate / time.Second / levelsChunk)
+)
 
 // rebase starts the references again from one chunk.
 func (c *idleChannel) rebase(rms, shape float64) {
@@ -621,27 +673,42 @@ func (c *idleChannel) rebase(rms, shape float64) {
 // and over every sample, and its shape — and returns what the chunk was and,
 // for a signal, the peak to show for it.
 func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float64) {
-	stale, memory := c.stale, c.memory
-	if stale <= 0 {
-		stale = int(floorStaleTime * audio.SampleRate / time.Second / levelsChunk)
-	}
-	if memory <= 0 {
-		memory = int(floorTime * audio.SampleRate / time.Second / levelsChunk)
-	}
 	// The first chunk is all there is to go on, and so is the first after
 	// digital silence.
 	if len(c.recent) == 0 || c.floor <= 0 {
 		c.rebase(rms, shape)
+		c.first = true
 		return chunkIdle, 0
 	}
 
 	// A chunk the click-free peak set something aside in holds a pop, and a
 	// pop is broadband: it fills the band and not the noise band, which is a
-	// frame's shape. Such a chunk is judged by level alone.
+	// frame's shape. Such a chunk is judged by level alone. So is one with
+	// nothing at all in the noise band, which has no shape to compare.
 	clicky := held < plain
-	shaped := !clicky && shape > c.shape*shapeStep
+	shaped := !clicky && !math.IsInf(shape, 1) && shape > c.shape*shapeStep
 	louder := rms > c.floor*stepRatio
 	quieter := rms < c.floor/quietRatio
+	// One chunk is not a channel. Where the first is louder than what follows
+	// it, the second is taken in its place and nothing is said of the first.
+	// The first tenth of a second is where a recording's oddities are: the
+	// bench recordings of August 2026 sit on a DC offset of about 250
+	// counts, which rings the receive highpass from the first sample, and a
+	// pop does the same. With that chunk as the idle channel for the five
+	// seconds an adoption takes, the session of 2026-08-07 read "hiss down N
+	// dB — carrier?" for its first sixteen readings, and the rumble that its
+	// offset is was first said in the eighteenth. The price is a far keyup
+	// that arrives within the meter's first tenth of a second: its quieted
+	// receiver is learned as the idle channel, as it is by a meter started
+	// inside a keyup.
+	if c.first {
+		c.first = false
+		if quieter {
+			c.rebase(rms, shape)
+			c.run, c.prevPeak = 0, held
+			return chunkIdle, 0
+		}
+	}
 	// The other way to be a signal is the one the meter has always had: a
 	// peak signalOverHiss over the floor. It asks for the RMS to have stepped
 	// as well, because a peak alone is also hiss over a floor a little low.
@@ -689,7 +756,7 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// it at once. The shape is asked for because the level is not enough:
 	// the AIOC station's frames arrive within 6 dB of its hiss.
 	if c.left > 0 {
-		if c.leftAge++; c.leftAge > memory {
+		if c.leftAge++; c.leftAge > memoryChunks {
 			c.left = 0
 		}
 	}
@@ -718,13 +785,13 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	} else {
 		c.down = 0
 	}
-	if c.up >= stale {
+	if c.up >= staleChunks {
 		c.left = 0
 		c.rebase(rms, shape)
 		c.run = 0
 		return chunkIdle, 0
 	}
-	if c.down >= stale {
+	if c.down >= staleChunks {
 		c.left, c.leftShape, c.leftAge = c.floor, c.shape, 0
 		c.rebase(rms, shape)
 		c.run = 0
@@ -743,7 +810,7 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 		return chunkIdle, 0
 	}
 	c.recent, c.shapes = append(c.recent, rms), append(c.shapes, shape)
-	if len(c.recent) > stale {
+	if len(c.recent) > staleChunks {
 		c.recent, c.shapes = c.recent[1:], c.shapes[1:]
 	}
 	c.floor, c.shape = smoothed(c.recent), smoothed(c.shapes)

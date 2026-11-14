@@ -784,8 +784,9 @@ const (
 // -30.2 dBFS, the carrier taking it down the same 30 dB, and frames at -51.9
 // — 21.7 dB under the hiss and only 9 over what the carrier leaves of it,
 // peaking at -41 dBFS, 4 dB clear of the meter's absolute bar. It is the
-// thinnest a frame has stood from hiss in any recording: 6.1 to 8.1 dB over
-// the idle shape, where the meter asks for 6.
+// thinnest a frame the meter makes out has stood from hiss: 6.1 to 8.1 dB
+// over the idle shape, where the meter asks for 6. The frames of 2026-11-02
+// stood 1.5 to 4.2 dB over it and are not made out (see shapeStep).
 const (
 	weakHissDB  = -30.2
 	weakFrameDB = -51.9
@@ -1147,6 +1148,10 @@ func TestClippingTakesAMillisecondNotASample(t *testing.T) {
 		{radio.ClickSamples, 30000, "CLIPPING — turn down"},
 		{radio.ClickSamples - 1, 17000, ""},
 		{radio.ClickSamples, 17000, "near clipping — back off"},
+		// ...and where the two lines are: a millisecond at -2 dBFS is over
+		// the lower and not the upper, and at -7 over neither.
+		{radio.ClickSamples, amplitude(-2), "near clipping — back off"},
+		{radio.ClickSamples, amplitude(-7), ""},
 	} {
 		a := newAir(3).hiss(3, hissDB)
 		at := len(a.x)
@@ -1494,7 +1499,9 @@ func TestTheMeterReadsTheSameAudioInAnyPieces(t *testing.T) {
 			out = append(out, r.line(true))
 			measured += r.n
 		}
-		if measured != len(pcm) {
+		// All of it, but for a tail short of a chunk where no reading was
+		// open to take it; see TestATailShortOfAChunkIsNotMeasuredAsOne.
+		if short := len(pcm) - measured; short < 0 || short >= levelsChunk {
 			t.Errorf("in pieces of %d samples the meter's readings hold %d of %d samples: "+
 				"the end of a recording is audio like the rest of it", piece, measured, len(pcm))
 		}
@@ -1537,6 +1544,220 @@ func TestTheAudioClockOutlastsAMeterLeftRunning(t *testing.T) {
 	const week = 7 * 24 * 3600 * audio.SampleRate
 	if got := audioTime(week + audio.SampleRate/2).Sub(audioTime(0)); got != 7*24*time.Hour+500*time.Millisecond {
 		t.Errorf("a week and half a second of audio is %v on the meter's clock", got)
+	}
+}
+
+// What is left of a recording short of a whole chunk is not measured as a
+// chunk. It was, and a few samples are nothing the meter's rules were
+// measured on: hiss that ran 1, 48 or 54 samples past its last reading closed
+// on a reading of its own that said "a tone — open the squelch", and one
+// sample past a chunk turned an open reading of hiss into "hiss down N dB —
+// carrier?".
+func TestATailShortOfAChunkIsNotMeasuredAsOne(t *testing.T) {
+	const every = 250 * time.Millisecond // three chunks to a reading
+	all := newAir(8).hiss(10, hissDB).samples()
+	last := func(rs []reading) reading { return rs[len(rs)-1] }
+
+	// No reading open: the tail is dropped, and the recording ends on the
+	// last whole reading of its hiss.
+	rs := readAll(all[:27*levelsChunk+54], every)
+	if len(rs) != 9 || last(rs).n != 3*levelsChunk || last(rs).verdict() != "hiss — key the far station" {
+		t.Errorf("27 chunks of hiss and 54 samples: %d readings, the last of %d samples saying %q",
+			len(rs), last(rs).n, last(rs).verdict())
+	}
+	// A reading open: it counts the tail's samples and is otherwise what it
+	// was.
+	rs = readAll(all[:28*levelsChunk+1], every)
+	if len(rs) != 10 || last(rs).n != levelsChunk+1 || last(rs).verdict() != "hiss — key the far station" {
+		t.Errorf("28 chunks of hiss and one sample: %d readings, the last of %d samples saying %q",
+			len(rs), last(rs).n, last(rs).verdict())
+	}
+	// ...but for the converter's figures, which are true of any sample:
+	// clipping in the tail is still clipping.
+	hot := slices.Clone(all[:28*levelsChunk+2400])
+	for i := range radio.ClickSamples {
+		hot[28*levelsChunk+100+20*i] = 32767
+	}
+	if v := last(readAll(hot, every)).verdict(); v != "CLIPPING — turn down" {
+		t.Errorf("a millisecond of samples at the rail in a recording's last twentieth of a second: %q", v)
+	}
+	// Audio that never made one chunk is all there is, and is a reading.
+	rs = readAll(all[:levelsChunk/2], every)
+	if len(rs) != 1 || rs[0].n != levelsChunk/2 {
+		t.Errorf("a twentieth of a second of hiss and nothing else: %d readings", len(rs))
+	}
+}
+
+// One chunk is not a channel. The meter's first tenth of a second was its
+// whole idea of the idle channel for the five seconds an adoption takes, and
+// where that chunk was louder than what followed it, everything after read
+// "hiss down N dB — carrier?" and rumble was not judged. A DC offset does it,
+// by ringing the receive highpass from the first sample, and so does a pop.
+func TestTheFirstChunkIsNotTheChannel(t *testing.T) {
+	// A closed squelch behind a converter with an offset of 256 counts: the
+	// same dead output in every reading, and rumble from the second on.
+	dc := newAir(29).mute(12)
+	for i := range dc.x {
+		dc.x[i] += 256
+	}
+	// A closed squelch that opens on a pop.
+	popped := newAir(31).mute(0.02).pop().mute(12)
+	for _, every := range []time.Duration{250 * time.Millisecond, time.Second} {
+		for i, r := range readAll(dc.samples(), every) {
+			v := r.verdict()
+			if strings.Contains(v, "carrier?") {
+				t.Errorf("-interval %v, reading %d of a closed squelch on a DC offset: %q", every, i, v)
+			}
+			if got := strings.HasPrefix(v, "rumble below band "); got != (i > 0) {
+				t.Errorf("-interval %v, reading %d of a closed squelch on a DC offset: %q; "+
+					"the offset is in every reading, and rumble is said from the second", every, i, v)
+			}
+		}
+		for i, r := range readAll(popped.samples(), every) {
+			if v := r.verdict(); v != "too quiet — squelch?" {
+				t.Errorf("-interval %v, reading %d of a closed squelch that began on a pop: %q", every, i, v)
+			}
+		}
+	}
+}
+
+// Rumble is one peak against another, and both have to be there. Digital
+// silence that has lasted five seconds is the idle channel, and its chunks
+// leave a converter peak of zero over a band peak that is the receive filter
+// dying away: too small to survive a division, but not zero. A reading that
+// held such a chunk and a pop said "rumble below band +Inf dB". It takes the
+// silence to end inside a reading, so every placement is tried.
+func TestDigitalSilenceIsNotRumble(t *testing.T) {
+	for ms := 0; ms < 300; ms += 10 {
+		a := newAir(51).hiss(3, hissDB)
+		for range (6000 + ms) * audio.SampleRate / 1000 {
+			a.x = append(a.x, 0)
+		}
+		a.pop().hiss(0.8, hissDB-carrierDB).frame(0.18, frameDB, hissDB-carrierDB).hiss(0.3, hissDB-carrierDB).hiss(3, hissDB)
+		for i, r := range readAll(a.samples(), 250*time.Millisecond) {
+			if v := r.verdict(); strings.Contains(v, "rumble") || strings.Contains(v, "Inf") {
+				t.Errorf("%d ms of digital silence, then a pop and a keyup: reading %d says %q", 6000+ms, i, v)
+				break
+			}
+		}
+	}
+}
+
+// A signal does not count toward a new, lower floor. The Digirig station's
+// frames arrive 12 dB under its hiss, which is quiet enough to be a volume
+// turned down, and a transfer's frame can outlast the five seconds an
+// adoption takes: twenty seconds of one stays the signal, over a floor that
+// stays on the hiss.
+func TestALongFrameUnderTheHissIsNotANewFloor(t *testing.T) {
+	a := newAir(21).hiss(6, hissDB).hiss(0.4, hissDB-carrierDB)
+	start := float64(len(a.x)) / audio.SampleRate
+	a.frame(20, frameDB, hissDB-carrierDB)
+	end := float64(len(a.x)) / audio.SampleRate
+	rs := readAll(a.hiss(0.3, hissDB-carrierDB).hiss(6, hissDB).samples(), 250*time.Millisecond)
+	for i, r := range rs {
+		if d := dbfsOf(r.floor) - hissDB; math.Abs(d) > 1 {
+			t.Errorf("reading %d: floor %.1f dBFS, %.1f dB from the hiss", i, dbfsOf(r.floor), d)
+		}
+	}
+	for i := covering(rs, start+0.35); i <= covering(rs, end-0.05); i++ {
+		if v := rs[i].verdict(); !strings.HasPrefix(v, "good — ") {
+			t.Errorf("reading %d, %.1f s into a frame of 20 s: %q", i, float64(i)*0.3-start, v)
+		}
+	}
+}
+
+// How far down the hiss has to go to be a carrier: 6 dB, quietRatio. The
+// shallowest far carrier in the debug/ recordings took it down 16 dB, and
+// one with mains hum on its path 13 (2026-11-02), while no chunk of idle
+// hiss fell more than 2 dB under its median. So 8 dB down is named, and 4 dB
+// down is hiss a little lower.
+func TestHissEightDecibelsDownIsACarrierAndFourIsNot(t *testing.T) {
+	rs := readAll(newAir(22).hiss(6, hissDB).hiss(2, hissDB-8).hiss(4, hissDB).samples(), 250*time.Millisecond)
+	down := regexp.MustCompile(`^hiss down (7|8|9) dB — carrier\?$`)
+	for i := covering(rs, 6.05); i <= covering(rs, 7.75); i++ {
+		if v := rs[i].verdict(); !down.MatchString(v) {
+			t.Errorf("reading %d, hiss 8 dB down for two seconds: %q", i, v)
+		}
+	}
+	for i, r := range readAll(newAir(23).hiss(6, hissDB).hiss(6, hissDB-4).hiss(4, hissDB).samples(), 250*time.Millisecond) {
+		if v := r.verdict(); v != "hiss — key the far station" {
+			t.Errorf("reading %d, hiss 4 dB down for six seconds: %q", i, v)
+		}
+	}
+}
+
+// The hiss a long carrier was adopted over is remembered for half a minute,
+// floorTime, and no longer. Within it the hiss coming back is the hiss at
+// once. After it the meter has only the adopted floor to go by, and the hiss
+// is 30 dB over that: it reads as a signal until five seconds of it have been
+// adopted in their turn, and is held for three more.
+func TestTheHissLeftBehindIsRememberedHalfAMinute(t *testing.T) {
+	rs := readAll(newAir(24).hiss(6, hissDB).hiss(20, hissDB-carrierDB).hiss(6, hissDB).samples(), 250*time.Millisecond)
+	for i, r := range rs {
+		if r.heard > 0 {
+			t.Errorf("a 20 s carrier, reading %d: heard a signal at %.1f dBFS; nothing was sent", i, dbfsOf(r.heard))
+		}
+	}
+	for i := covering(rs, 26.05); i < len(rs); i++ {
+		if v := rs[i].verdict(); v != "hiss — key the far station" {
+			t.Errorf("reading %d, hiss after a 20 s carrier: %q", i, v)
+		}
+	}
+
+	// Forty seconds: 35 into the carrier the hiss has been forgotten. This is
+	// the Known issue in docs/RELEASE-NOTES.md, pinned so the two agree.
+	rs = readAll(newAir(25).hiss(6, hissDB).hiss(40, hissDB-carrierDB).hiss(12, hissDB).samples(), 250*time.Millisecond)
+	for i := covering(rs, 46.05); i <= covering(rs, 53.65); i++ {
+		if v := rs[i].verdict(); !strings.HasPrefix(v, "signal ") && !strings.HasPrefix(v, "good — ") {
+			t.Errorf("reading %d, %.1f s of hiss after a 40 s carrier: %q; the hiss was forgotten "+
+				"and is read against the carrier's floor", i, float64(i+1)*0.3-46, v)
+		}
+	}
+	for i := covering(rs, 54.35); i < len(rs); i++ {
+		if v := rs[i].verdict(); v != "hiss — key the far station" {
+			t.Errorf("reading %d, more than eight seconds of hiss after a 40 s carrier: %q", i, v)
+		}
+	}
+}
+
+// A meter that starts on digital silence — a sound card not yet delivering —
+// has no channel to measure the first hiss against, and takes that hiss for
+// the channel. A floor of zero is not a floor: anything at all is infinitely
+// far over it.
+func TestHissAfterDigitalSilenceIsTheChannel(t *testing.T) {
+	a := newAir(26)
+	for range audio.SampleRate / 5 {
+		a.x = append(a.x, 0)
+	}
+	for i, r := range readAll(a.hiss(6, hissDB).samples(), 250*time.Millisecond) {
+		if v := r.verdict(); v != "hiss — key the far station" {
+			t.Errorf("reading %d of hiss after a fifth of a second of digital silence: %q", i, v)
+		}
+	}
+}
+
+// A chunk with nothing at all in the noise band has no shape to compare, and
+// is not a frame for it: the meter hands such a chunk an infinite shape, and
+// an infinite shape is over any idle shape there is.
+func TestAChunkWithNoShapeIsNotAFrame(t *testing.T) {
+	var c idleChannel
+	hissChunks(&c, 20, 1000)
+	for i := range 3 {
+		if kind, _ := c.observe(1000, 3200, 3200, math.Inf(1)); kind == chunkSignal {
+			t.Fatalf("chunk %d at the hiss's own level, with no power in the noise band, was a signal", i)
+		}
+	}
+}
+
+// An -interval of no time is refused by name before anything is opened. Zero
+// used to panic, dividing by it.
+func TestLevelsRefusesAnIntervalOfNoTime(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent.wav")
+	for _, interval := range []string{"0", "0s", "-250ms"} {
+		err := cmdLevels([]string{"-audio", "wav", "-in", absent, "-interval=" + interval})
+		if err == nil || !strings.Contains(err.Error(), "-interval") || !strings.Contains(err.Error(), "positive duration") {
+			t.Errorf("-interval=%s: %v; want it refused as not a positive duration", interval, err)
+		}
 	}
 }
 
@@ -1748,6 +1969,39 @@ func TestLevelsAtTheDigirigStationHearsAWeakFrame(t *testing.T) {
 		}
 		if !good {
 			t.Errorf("%s: no reading judges the far station's frames, at -40 to -43 dBFS:\n%s", f, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// A bench session of 2026-08-07 on the dataport profile, recorded through a
+// converter that sits 253 counts off zero. To the meter that offset is
+// rumble, 21 to 26 dB of it, in 680 of the recording's 709 readings. It also
+// rings the receive highpass from the first sample: the first tenth of a
+// second reads -71.2 dBFS in the band, where the channel after it reads
+// -79.7. With that chunk for the idle channel, the first sixteen readings
+// said "hiss down N dB — carrier?" of a channel nobody had keyed, and rumble
+// was first said in the eighteenth.
+func TestLevelsDoesNotTakeARecordingsFirstChunkForItsChannel(t *testing.T) {
+	const fixture = "ofdm-ack-undecodable-session-20260807.wav"
+	read := levelsOn(t, fixture)
+	lines := read(fixture)
+	if len(lines) != 709 {
+		t.Fatalf("%d readings of a 212.6 s recording, want 709", len(lines))
+	}
+	for i, l := range lines {
+		if strings.Contains(l, "carrier?") {
+			t.Errorf("reading %d: %s", i+1, l)
+		}
+	}
+	rumble := regexp.MustCompile(`^rumble below band \d+ dB$`)
+	for i := 2; i <= 17; i++ {
+		if v := verdictOf(lines[i-1]); !rumble.MatchString(v) {
+			t.Errorf("reading %d: %q; the offset is in every reading, and rumble is said from the second", i, v)
+		}
+	}
+	for i, l := range read(fixture, "-interval", "1s") {
+		if strings.Contains(l, "carrier?") {
+			t.Errorf("-interval 1s, reading %d: %s", i+1, l)
 		}
 	}
 }
