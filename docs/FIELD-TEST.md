@@ -128,15 +128,15 @@ minutes.
     reads as an idle channel for the rest of it. `hiss down N dB — carrier?`
     with no signal after it does not by itself prove a dead audio path,
     though. The meter reads a weak link the same way, and hum on the audio,
-    and the data-port profiles (`docs/RELEASE-NOTES.md`, Known issues and
-    limitations), so confirm with a decode at the far end before blaming the
-    cable. On a Kenwood-style K-connector this failure keeps PTT working,
-    because PTT is DC on the very same mic line the audio rides on, so "it
-    keys, therefore the cable is fine" proves nothing about audio. This cost
-    four measurement arms in one night: the fault arrived spontaneously
-    mid-session, every call was "answered" by a silent carrier, and it looked
-    exactly like a protocol regression until the far meter showed quieting
-    instead of signal.
+    and frames that peak under −45 dBFS in the band, and the data-port
+    profiles (`docs/RELEASE-NOTES.md`, Known issues and limitations), so
+    confirm with a decode at the far end before blaming the cable. On a
+    Kenwood-style K-connector this failure keeps PTT working, because PTT is
+    DC on the very same mic line the audio rides on, so "it keys, therefore
+    the cable is fine" proves nothing about audio. This cost four measurement
+    arms in one night: the fault arrived spontaneously mid-session, every call
+    was "answered" by a silent carrier, and it looked exactly like a protocol
+    regression until the far meter showed quieting instead of signal.
 
     **And prove the RECEIVE side too, which this step does not.** The
     transmit-side twin of that fault happened on 2026-09-05 and is invisible

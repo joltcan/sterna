@@ -171,7 +171,7 @@ or, for the bare lines without their reasons,
 `go test -v ./... 2>&1 | grep -- '--- SKIP'`.
 
 On a clone with no recordings, no `-short` and no environment variables,
-39 of the 1060 tests skip, subtests counted (measured 2026-11-14 on
+39 of the 1070 tests skip, subtests counted (measured 2026-11-14 on
 darwin/arm64):
 
 - **The capture tests: 23** (6 in `internal/radio`, 11 in `phy/ofdm`, 5 in
@@ -387,9 +387,9 @@ file streamed past and closed the device before the first reading. Every
 verdict it needed was already written and simply unreachable from the one
 artefact a fault leaves behind.
 
-What it says, on the recordings that produced each. The rumble and CLIPPING
-rows describe recordings of 2026-09-05 that are not in the archive, so the
-meter as it now is has not read them:
+What it says, on the recordings that produced each. The rumble, CLIPPING and
+`good — -26 dBFS` rows describe recordings of 2026-09-05 that are not in the
+archive, so the meter as it now is has not read them:
 
 | reading | fault |
 |---|---|

@@ -20,12 +20,14 @@ Winlink gateway running VARA FM. Run the same release at both ends of a link.
 ### What has been measured
 
 The figures below were taken on 2026-11-05, all from one commit, and those
-from the air on one pair of stations. It is an alpha's evidence: one bench,
-one day. The release is that commit with later ones on it, which change
-comments, tests and documentation and, where a user sees it, `sterna levels`
-(its hiss centre, its verdicts and what it counts as clipping), the
-`-profile` help, the time `sterna connect -send` reports and one line of the
-modem's log, all under What changed.
+from the air on one pair of stations; the one exception, dated where it
+stands, is a set of on-air transfers from 2026-11-14. It is an alpha's
+evidence: one bench, two days. The release is that commit with later ones on
+it, which change comments, tests and documentation and, where a user sees
+it, `sterna levels` (its hiss centre, its floor, its verdicts, what it counts
+as clipping, how it reads a recording and its answer to an `-interval` of
+zero), the `-profile` help, when `sterna connect` hangs up and the time its
+`-send` reports, and one line of the modem's log, all under What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -57,10 +59,35 @@ finished. Every failed run ended cleanly, with "did not answer after 6
 attempts" or a session dropped with its data unacknowledged; nothing was
 delivered wrong.
 
-The channel: in every run the receiving modem warned of mains hum under the
-far carrier, at a fundamental of 49.96-50.04 Hz and 15.4-22.3 dB over the
-noise, in both directions. The median data SNR of a run was 24.3-28.0 dB, and
-the median reply SNR 24.2-26.9 dB.
+The channel on 2026-11-05: in every run the receiving modem warned of mains
+hum under the far carrier, at a fundamental of 49.96-50.04 Hz and 15.4-22.3
+dB over the noise, in both directions. The median data SNR of a run was
+24.3-28.0 dB, and the median reply SNR 24.2-26.9 dB.
+
+**On the air again, 2026-11-14.** On a later commit, the same two hosts and
+interfaces and the same harness ran the adaptive transfers at two ceilings,
+two of each in each direction, at 2000 and at 8000 bytes: 16 transfers, 16
+passed. Times are the harness's, from the start of the call, as in the table
+above. The client in these runs hangs up as soon as the last byte is
+acknowledged, where the client of 2026-11-05 waited for its next 3 s check,
+so the same transfer reads up to 3 s longer in the table above.
+
+| ceiling | bytes | AIOC → Digirig | Digirig → AIOC |
+|---|---|---|---|
+| QAM16-3/4, the default | 2000 | 19, 20 s | 20, 21 s |
+| QAM64-3/4 | 2000 | 18, 15 s | 40, 56 s |
+| QAM16-3/4, the default | 8000 | 46, 47 s | 52, 55 s |
+| QAM64-3/4 | 8000 | 36, 37 s | 108, 89 s |
+
+The eight runs at the default ceiling had no group timeout. From the Digirig
+station the four at the QAM64-3/4 ceiling each sent their first data
+transmission at QAM64-3/4 and their second at QAM64-1/2, the last frame of
+each one rung lower, and had one to three group timeouts; the AIOC station
+decoded none of the 25 QAM64 frames sent to it (0 of 10 at QAM64-3/4, 0 of
+15 at QAM64-1/2). From the AIOC station the higher ceiling was the faster
+at 8000 bytes. The adaptive runs of 2026-11-05 above were at the QAM64-3/4
+ceiling, so their Digirig → AIOC times are what that ceiling costs on this
+path and not what the default does.
 
 **CPU.** `sterna bench -save=false`, five repeats per payload size with the
 fastest kept. Each figure is the worst case over payload sizes, in times
@@ -220,15 +247,18 @@ what bears on transmitting safely:
   stops on `WRONG`; `-recv` writes each later session to FILE.2, FILE.3 and on
   rather than over the first; and the far station's control characters are
   kept off the terminal.
-- `sterna connect -send` stops its clock when the modem's `BUFFER 0` arrives,
-  and prints the time to a tenth of a second. It looked for that 0 every
-  three seconds, so the time it printed was rounded up to a multiple of 3 s
-  and its bytes/s came out low: on the air on 2026-11-13, a 2000-byte
-  transfer that the modem's log put at 6.2 s from the CONNACK to the last ACK
-  was reported as "9s (222 bytes/s)". The time still carries the modem's own
-  tick: the modem looks for a changed `BUFFER` every 500 ms, so the 0 can
-  arrive that long after the acknowledgement. The new line has not been taken
-  on the air; the tests print it against a stub modem.
+- `sterna connect` hangs up, and `-send` stops its clock, when the modem's
+  `BUFFER 0` arrives, and `-send` prints the time to a tenth of a second. It
+  looked for that 0 every three seconds, so it hung up as much as 3 s after
+  the 0, the time it printed was rounded up to a multiple of 3 s and its
+  bytes/s came out low: on the air on 2026-11-13, a 2000-byte transfer that
+  the modem's log put at 6.2 s from the CONNACK to the last ACK was reported
+  as "9s (222 bytes/s)". The time still carries the modem's own tick: the
+  modem looks for a changed `BUFFER` every 500 ms, so the 0 can arrive that
+  long after the acknowledgement. On the air on 2026-11-14 the new line read
+  "Sent 2000 bytes in 6.5s (310 bytes/s)" for a transfer the modem's log put
+  at 6.2 s, and over four transfers it stood 0.1 to 0.5 s over the modem's
+  own time.
 - When a group's retry budget is spent, the modem's log says where the one
   last attempt goes: "retry budget spent; one last attempt, at the calling
   rung" when the ladder was dropped to that rung, and "… at the rung already
@@ -289,9 +319,17 @@ what bears on transmitting safely:
   same recording the meter now gives none of the three: its floor stays
   between −25.7 and −25.4, the first carrier reads "hiss down 30 dB —
   carrier?", and 79 readings judge the far station's frames "good — -28 dBFS"
-  or "good — -27 dBFS", under hiss reading −15. All of this is from
-  recordings and synthesised audio; the meter has not been run live since
-  the change.
+  or "good — -27 dBFS", under hiss reading −15. That much is from
+  recordings and synthesised audio. Run live on 2026-11-14 at both bench
+  stations, squelch open, while the far station sent eight test frames, the
+  meter read hiss, named the first carrier and read "good" through all eight
+  keyups. At the Digirig station 94 of 175 readings were "good — -28 dBFS",
+  the floor stayed between −25.6 and −25.4 dBFS, and none of the eight
+  readings whose converter peak passed −1 dBFS was called clipping or
+  rumble; at the AIOC station 94 of 178 were "good" at −22 to −24 dBFS. It
+  has not been run live with a squelch closed or on a weak path.
+- An `-interval` of zero or less is refused by `sterna levels`, naming it. It
+  used to end in a panic.
 
 #### Profiles and modes
 
@@ -404,13 +442,17 @@ what bears on transmitting safely:
   frame.
 - `sterna levels` makes a frame out only where it stands clear of what its
   carrier leaves of the hiss. On a weak path, or one with hum on the audio,
-  it does not, and the frame reads as its carrier: "hiss down N dB —
-  carrier?". Two transfers into the Digirig bench station were recorded on
-  2026-11-02 while its radio was charging: the meter's own hum line has a
-  50 Hz comb 18 and 14 dB over the noise, and the frames' median in-band SNR
-  was 8.5 and 7.3 dB, against 29 with the charger out. The modem decoded 5
+  it may not, and the frame then reads as its carrier: "hiss down N dB —
+  carrier?". Two of the six transfers into the Digirig bench station that
+  were recorded on 2026-11-02 while its radio was charging show it: the
+  meter's own hum line has a 50 Hz comb 18 and 14 dB over the noise, and the
+  link report's median in-band SNR over the frames whose headers decoded was
+  8.5 and 7.3 dB (it takes the lower of two middle frames; 8.55 and 7.5 by
+  the usual median), against 29 with the charger out. The modem decoded 5
   and 6 frames, and the meter judged none: of 499 and 564 readings, 103 and
-  101 said "hiss down N dB — carrier?" and none named a signal. A keyup held
+  101 said "hiss down N dB — carrier?" and none named a signal. In a third
+  the meter judged none either; in the other three, whose best frames
+  arrived at 15 to 25 dB, 14, 135 and 98 readings said "good". A keyup held
   over five seconds is then read as an idle channel while its frames arrive:
   in the first transfer eleven readings running said "hiss — key the far
   station", over a floor adopted at −35.2 dBFS, while a 631-byte frame the
@@ -419,36 +461,46 @@ what bears on transmitting safely:
   `sterna levels` for a volume turned down. For the rest of it the meter
   reads as it does an idle channel ("hiss — key the far station", on a
   recording of 2026-10-06) while the far station is keyed. The hiss it left
-  is remembered for half a minute more, and a carrier that drops within
-  that gives the hiss back in its first tenth of a second. After a carrier,
-  a closed squelch or a volume turned down by more than 12 dB that is held
+  is remembered for half a minute more, and a carrier that drops within that
+  gives the hiss back in its first tenth of a second. After a carrier, a
+  closed squelch or a volume turned down by 13 dB or more that is held
   longer, the returning hiss reads "signal N dB over floor" and then "good"
   for about eight seconds: synthesised, a carrier of 34 s gave the hiss
-  straight back, and one of 40 s drew 16 readings of the first and 11 of
-  the second.
-- Idle hiss that steps up by more than 12 dB in one move, as when a volume
-  is turned up or a squelch is opened, reads as a signal for the same eight
+  straight back, and one of 40 s drew 16 readings of the first and 11 of the
+  second. A volume turned down by 12 to 13 dB sits on the meter's line, and
+  its hiss coming back can read so for longer: 12 to 33 s at 12.5 dB,
+  synthesised.
+- Idle hiss that steps up by 13 dB or more in one move, as when a volume is
+  turned up or a squelch is opened, reads as a signal for the same eight
   seconds. Synthesised hiss turned up 13 or 14 dB, and a squelch opened
   after ten seconds closed, each drew 16 readings of "signal N dB over
-  floor" and 11 of "good"; turned up 11 dB, it read as hiss throughout.
+  floor" and 11 of "good"; turned up 11 dB, it read as hiss throughout. A
+  step of 12 to 13 dB sits on the meter's line and can read as a signal for
+  longer: 8 to 27 s at 12.5 dB.
 - `sterna levels` started in the middle of a far keyup, or less than a tenth
   of a second before one, learns the quieted receiver as its idle level and
   reads the hiss between keyups as a signal. On the recording of 2026-11-05
-  cut to start inside a carrier, it did so for as long as the keyups went
-  on, and was back on the hiss eight seconds after the last: five of
-  unbroken hiss, and the three a signal is held. The tenth of a second is
-  what it costs not to take the meter's first tenth of a second for the
-  channel when the next is quieter, which is how a recording that sits on a
-  DC offset, or begins on a pop, read "hiss down N dB — carrier?" for its
-  first five seconds. Synthesised, a keyup that began 10 to 100 ms after
-  the meter started was learned as idle, and one that began 110 ms after it
-  or later was read as a keyup.
+  cut to start inside a carrier, with twelve seconds of its own opening hiss
+  put after it, it did so for as long as the keyups went on, and was back on
+  the hiss eight seconds after the last: five of unbroken hiss, and the
+  three a signal is held. The tenth of a second is what it costs not to take
+  the meter's first tenth of a second for the channel when the next is
+  quieter, which is how a recording that sits on a DC offset, or begins on a
+  pop, read "hiss down N dB — carrier?" for its first five seconds.
+  Synthesised, a keyup that began 10 to 100 ms after the meter started was
+  learned as idle, and one that began 110 ms after it or later was read as a
+  keyup.
 - A far station driven so lightly that its frames stand barely apart from
-  the hiss is judged by `sterna levels` only where a frame fills two tenths
-  of a second. In the recordings of 2026-09-28 the frames peaked at −41 dBFS,
-  22 dB under the hiss, were 310 ms long and were all judged. Synthesised
-  shorter at those levels, a 180 ms frame was judged at 74 of 100 placements
-  and a 130.5 ms one at 29; the rest read as the carrier alone.
+  the hiss is judged by `sterna levels` only where a frame takes up enough
+  of each of two of the meter's tenth-of-a-second chunks running: about half
+  of a chunk at the least, synthesised. In the recordings of 2026-09-28 the
+  frames peaked at −41 dBFS, 22 dB under the hiss, were 310 ms long and were
+  all judged. Synthesised shorter at those levels, a 180 ms frame was judged
+  at 74 of 100 placements and a 130.5 ms one at 29; the rest read as the
+  carrier alone. And a frame that peaks under −45 dBFS in the band is not
+  judged at any length: those recordings turned down 5 dB, which puts their
+  hiss on the −25 dBFS the meter centres it on, read "hiss down N dB —
+  carrier?" through every frame.
 - Where a radio mutes its receiver after a far carrier drops, as the Digirig
   bench station's does for under a second, the reading in which the mute
   ends can say "too quiet — squelch?" once when no frame is being held: 1 of

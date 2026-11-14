@@ -5,9 +5,10 @@ plan: what exists, what is measured, and what stands between here and a public
 release. The measurements of 2026-11-05 were all taken on one commit, "tnc:
 keep a departed client's callsign until its withdrawn call returns". The
 release candidate is that commit with later ones on it, whose only changes a
-user sees are in `sterna levels` (its hiss centre, its verdicts and what it
-counts as clipping), the `-profile` help, the time `sterna connect -send`
-reports and one line of the modem's log
+user sees are in `sterna levels` (its hiss centre, its floor, its verdicts,
+what it counts as clipping, how it reads a recording and its answer to an
+`-interval` of zero), the `-profile` help, when `sterna connect` hangs up and
+the time its `-send` reports, and one line of the modem's log
 ([RELEASE-NOTES.md](RELEASE-NOTES.md)). The figures will
 drift, so each comes with the conditions it was taken under and, where the
 repository can retake it, the command that does. It replaces the snapshot of

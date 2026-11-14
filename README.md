@@ -400,17 +400,18 @@ signals read below their hiss. Once the hiss is centred, have the far
 station key up and centre its signal. While its carrier holds the receiver
 quiet and nothing has been sent on it, the meter says `hiss down N dB —
 carrier?`; a frame of the default profile then reads as the signal, under the
-hiss or over it, where it stands clear of what the carrier leaves of the
-hiss. On a weak path, or one with hum on the audio, it may not, and the
-meter goes on naming the carrier (`docs/RELEASE-NOTES.md`, Known issues and
-limitations). Do not work at it, though: the usable
-range is enormous. Replaying a real on-air QAM16-3/4
-recording at gains from +12 to −50 dB decoded every frame at
-every level from **−1 down to −63 dBFS peak**: 62 dB with no degradation at
-all. It first lost a frame at 0 dBFS, where the samples clip, lost three at
-−72, and decoded nothing by −78. The clean range's two ends, −1 and −63 dBFS,
-are the guard rails, and the replay measured them; the −15 dBFS to aim for
-was chosen, to sit well inside them.
+hiss or over it, where it peaks over −45 dBFS in the band and stands clear of
+what the carrier leaves of the hiss. On a weak path, or one with hum on the
+audio, or from a far station driven so lightly that its frames peak under
+−45 dBFS, it may not, and the meter goes on naming the carrier
+(`docs/RELEASE-NOTES.md`, Known issues and limitations). Do not work at it,
+though: the usable range is enormous. Replaying a real on-air QAM16-3/4
+recording at gains from +12 to −50 dB decoded every frame at every level from
+**−1 down to −63 dBFS peak**: 62 dB with no degradation at all. It first lost
+a frame at 0 dBFS, where the samples clip, lost three at −72, and decoded
+nothing by −78. The clean range's two ends, −1 and −63 dBFS, are the guard
+rails, and the replay measured them; the −15 dBFS to aim for was chosen, to
+sit well inside them.
 
 That window is wide on purpose, because **the audio gain cannot change your
 signal-to-noise ratio.** Hiss and signal leave the receiver through the same
