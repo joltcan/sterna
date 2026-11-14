@@ -284,7 +284,7 @@ func TestVerdictNamesDigitalSilence(t *testing.T) {
 //
 // What counts as clipping is a millisecond of samples over the line, so the
 // reading is handed the square wave's count of them and not only its peak:
-// one sample at the rail is what a radio's receive mute ends on (see
+// one or two samples at the rail are what a radio's receive mute ends on (see
 // TestAPopIsNotClipping).
 func TestVerdictReportsClippingFirst(t *testing.T) {
 	sq := make([]float64, 48000)
@@ -548,9 +548,10 @@ func TestABurstStaysReadableThenReleases(t *testing.T) {
 
 // A signal near the rail is told to turn down in the reading it arrives in.
 // How far it stands over the floor is true as well and helps nobody: with
-// clipping now a count, a signal peaking between -6 dBFS and the rail puts a
-// millisecond of samples over neither line, and "signal 37 dB over floor" was
-// all it drew until it had ended and was held.
+// clipping now a count, a signal peaking a little over -6 dBFS puts a
+// millisecond of samples over neither line (the frames of 2026-11-05,
+// amplified, first put one over -6 dBFS at peaks of -4.5 to -3.3), and
+// "signal 37 dB over floor" was all it drew until it had ended and was held.
 func TestAHotSignalIsToldToTurnDownAtOnce(t *testing.T) {
 	db := func(d float64) float64 { return 32768 * math.Pow(10, d/20) }
 	arriving := steady(db(-3), db(-3), db(-40), db(-13), db(-3))
@@ -588,7 +589,7 @@ func TestTheMeterLineFitsAnEightyColumnTerminal(t *testing.T) {
 	// Every verdict the switch can produce, driven through the real renderer,
 	// at the widest its numbers get. Each case names the verdict it is there
 	// for: a case that falls into another branch measures the wrong line, and
-	// three of the eleven here once did.
+	// three of the eleven that were here once did.
 	floor := db(-60)
 	for _, c := range []struct {
 		name string
@@ -771,8 +772,9 @@ func TestLevelsInHelpSaysWhatEachPlatformTakes(t *testing.T) {
 // The Digirig bench station on 2026-11-05, as this meter measures
 // debug/levels-digirig-keyups-20261105.wav chunk by chunk: idle hiss at an
 // in-band RMS of -25.5 dBFS (median of 245 chunks), a far carrier taking it
-// down by 29.7 dB (median of 41), and the far station's frames at -37.6 where
-// a chunk is all frame — 12 dB UNDER the hiss they replace.
+// down by 29.7 dB (median of 41), and the far station's frames at -37.7 over
+// a frame's length (-37.8 where a chunk is all frame, the median of eight) —
+// 12 dB UNDER the hiss they replace.
 const (
 	hissDB    = -25.5
 	carrierDB = 30.0
@@ -1029,14 +1031,16 @@ func TestTheSyntheticAirIsShapedLikeARadios(t *testing.T) {
 	if _, med, _ := shapes(newAir(2).hiss(30, hissDB-carrierDB).samples()); med < 4.0 || med > 6.0 {
 		t.Errorf("the synthetic carrier's residue has a median shape of %.1f dB; a radio's is 4.2 to 5.8", med)
 	}
-	// Chunks that are all frame: 16.9 to 18.9 dB at the Digirig station on
-	// 2026-11-05, 15.2 to 16.0 at the AIOC one on 2026-09-28. The synthetic
+	// Chunks that are all frame: 17.8 to 18.9 dB at the Digirig station on
+	// 2026-11-05 (16.9 where a frame fills half the chunk), 15.2 to 16.0 at
+	// the AIOC one on 2026-09-28. The synthetic
 	// frame is a decibel cleaner than the cleanest of those, and is let be:
 	// what would move it is a guess at what else a transmitter sends.
 	if lo, med, hi := shapes(newAir(3).frame(3, frameDB, hissDB-carrierDB).samples()); lo < 15 || hi > 20.5 {
 		t.Errorf("a synthetic frame has a shape of %.1f to %.1f dB, median %.1f; the recorded ones 15.2 to 18.9", lo, hi, med)
 	}
-	// The weakly driven frames of 2026-09-28: 11.8 to 13.8 dB.
+	// The weakly driven frames of 2026-09-28: 13.1 to 13.8 dB where they fill a
+	// chunk, 11.8 at the least in a chunk the meter made out.
 	if lo, med, hi := shapes(newAir(4).frame(3, weakFrameDB, weakHissDB-carrierDB).samples()); lo < 11.5 || hi > 15 {
 		t.Errorf("a weak synthetic frame has a shape of %.1f to %.1f dB, median %.1f; the recorded ones 11.8 to 13.8", lo, hi, med)
 	}
@@ -1059,8 +1063,8 @@ func keyups(seed int64, n int) *air {
 // turn down", with the marker at 0 dBFS.
 //
 // The samples are real, and they are not the signal. That radio mutes its
-// receiver for 0.84 to 0.91 s after a far carrier drops and comes back on a
-// single sample at the rail; the far station's frames peaked at -28 dBFS.
+// receiver for 0.84 to 0.91 s after a far carrier drops and comes back on one
+// or two samples at the rail; the far station's frames peaked at -28 dBFS.
 // One sample over -1 dBFS was the whole test for clipping, and the loudest
 // in-band sample was the marker, so the meter told the operator to turn down
 // a signal 27 dB clear of the converter.

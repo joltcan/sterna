@@ -566,7 +566,7 @@ const (
 	// (squelchMarginDB, internal/radio). In five recordings of the two bench
 	// stations no chunk of idle hiss fell more than 2.0 dB under the median
 	// of its recording, and a far carrier took the hiss down by 16 dB at the
-	// shallowest and by 22 to 30 in the rest.
+	// shallowest and by 22 to 31 in the rest.
 	quietRatio = 2.0
 	// shapeStep is how far over the idle channel's shape a chunk's has to be
 	// to be a modem's signal: 4x in power, 6 dB, the ratio carrier sense
@@ -574,9 +574,11 @@ const (
 	// recordings the chunks of idle hiss ran 3.8 to 7.3 dB, medians 5.2 to
 	// 5.6, and what a carrier left of the hiss had medians of 4.2 to 5.8.
 	// Chunks that were all frame ran 15.2 to 18.9 dB from a far station
-	// driven as usual, and 11.8 to 13.8 from one driven lightly on
-	// 2026-09-28: 6.1 to 8.1 dB over the idle shape, the thinnest the meter
-	// has made out. Thinner has been seen, and is not made out. On
+	// driven as usual, and 13.1 to 13.8 from one driven lightly on
+	// 2026-09-28. The chunks of those weak frames that the meter made out
+	// ran 11.8 to 13.8, the lowest of them 58 ms of frame and the gap before
+	// it: 6.1 to 8.1 dB over the idle shape, the thinnest the meter has made
+	// out. Thinner has been seen, and is not made out. On
 	// 2026-11-02, with mains hum on the path into the Digirig station, the
 	// chunks of two transfers that stood at their frames' level ran 7.1 to
 	// 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: all 540 read as the
@@ -626,8 +628,8 @@ const (
 // because under the hiss is where the bench stations' frames arrive: 12 dB
 // under in RMS at the Digirig station on 2026-11-05, 22 on 2026-09-28, and 1
 // at the AIOC station. But only where its shape stands shapeStep clear of
-// the hiss's. On a weak path or one with hum on it a frame's does not, and
-// the frame reads as its carrier (see shapeStep).
+// the hiss's. On a weak path or one with hum on it a frame's may not, and
+// the frame then reads as its carrier (see shapeStep).
 //
 // Only chunks that are the idle channel feed the two references: each is the
 // median of the last floorStaleTime of them. A chunk that is quieter, louder
@@ -691,10 +693,11 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	quieter := rms < c.floor/quietRatio
 	// One chunk is not a channel. Where the first is louder than what follows
 	// it, the second is taken in its place and nothing is said of the first.
-	// The first tenth of a second is where a recording's oddities are: the
-	// bench recordings of August 2026 sit on a DC offset of about 250
-	// counts, which rings the receive highpass from the first sample, and a
-	// pop does the same. With that chunk as the idle channel for the five
+	// The first tenth of a second is where a recording's oddities are: three
+	// of the bench recordings of August 2026 (the two ofdm-ack cuts and the
+	// session of 2026-08-07) sit on a DC offset of about 250 counts, which
+	// rings the receive highpass from the first sample, and a pop does the
+	// same. With that chunk as the idle channel for the five
 	// seconds an adoption takes, the session of 2026-08-07 read "hiss down N
 	// dB — carrier?" for its first sixteen readings, and the rumble that its
 	// offset is was first said in the eighteenth. The price is a far keyup
@@ -713,7 +716,7 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// peak signalOverHiss over the floor. It asks for the RMS to have stepped
 	// as well, because a peak alone is also hiss over a floor a little low.
 	// The old meter asked only for the peak, and hiss turned up 8 dB read
-	// "good" for as long as it lasted.
+	// "good" for the half minute its floor took to follow.
 	over := louder && dbfsOf(held)-dbfsOf(c.floor) > signalOverHiss
 	// Either way it has to clear an absolute bar. A ratio alone is not
 	// enough: with the radio's squelch closed the floor collapses toward
@@ -725,8 +728,8 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// and back while nothing had changed in the room. The bar was set at -45
 	// against a real signal at -21 dBFS, alder's frames at cedar on
 	// 2026-08-18, which left 24 dB of room under it. Another path leaves far
-	// less: on 2026-09-28 alder's frames peaked at -40.7 to -42.8 dBFS at
-	// birch, chunk by chunk, 2.2 dB clear of the bar at the least, under hiss
+	// less: on 2026-09-28 alder's frames peaked at -40.3 to -43.0 dBFS at
+	// birch, chunk by chunk, 2.0 dB clear of the bar at the least, under hiss
 	// peaking at -20. Turning birch down to centre that hiss on hissTarget
 	// moves those frames toward the bar, and a frame under it is no signal
 	// to this meter: it names the carrier and no more. On 2026-11-05 the
@@ -1049,7 +1052,7 @@ const (
 //
 // Clipping is a count, not a sample: a millisecond of the reading's samples
 // over the line (radio.ClickSamples), the same test the click-free peak puts
-// to a chunk's loudest ones. One sample used to do, and one sample is what
+// to a chunk's loudest ones. One sample used to do, and one or two are what
 // the Digirig bench station's radio ends its receive mute on, 0.84 to 0.91 s
 // after every far unkey. All eight "CLIPPING — turn down" readings of
 // debug/levels-digirig-keyups-20261105.wav were that, over frames peaking at
