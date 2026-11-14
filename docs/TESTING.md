@@ -171,16 +171,17 @@ or, for the bare lines without their reasons,
 `go test -v ./... 2>&1 | grep -- '--- SKIP'`.
 
 On a clone with no recordings, no `-short` and no environment variables,
-38 of the 1050 tests skip, subtests counted (measured 2026-11-13 on
+39 of the 1060 tests skip, subtests counted (measured 2026-11-14 on
 darwin/arm64):
 
-- **The capture tests: 22** (6 in `internal/radio`, 11 in `phy/ofdm`, 4 in
+- **The capture tests: 23** (6 in `internal/radio`, 11 in `phy/ofdm`, 5 in
   `cmd/sterna`, 1 in `internal/hum`). Every test that reads a recording skips
   when it is absent, with the reason `recording not in this checkout`. They
   are the on-air regressions: the 2026-09-25 scan losses, carrier sense at
   hiss level, a foreign profile's header being named, the held-peak level,
   the clock wander measured on the bench, the hum comb, and what `sterna
-  levels` reads at a far station's keyup. See [Recordings](#recordings).
+  levels` reads at a far station's keyup and at the start of a recording
+  that sits on a DC offset. See [Recordings](#recordings).
   `TestHumMeterOnRecordings` skips when it finds none of its six; it used to
   pass having read nothing.
 - **The opt-in ones: 15** (11 in `internal/link`, 4 in `phy/ofdm`): the
@@ -367,7 +368,7 @@ The recordings, by what they pin:
 | `phy/ofdm` | the 2026-08-04 acknowledgement pair (one decodes, one never does); the August 2026 bench sessions (a long frame through clock wander, a 1000 ppm pacing, an acknowledgement session that would not decode); the 2026-09-25 and 09-26 scan, receive-step and post-keyup losses; the first keyup over hiss, 2026-09-28 |
 | `internal/radio` | carrier sense at hiss level (2026-09-28); the held peak and the keyup transients a dataport station hears; a foreign profile's short keyups, named from their header (2026-10-07) |
 | `internal/hum` | six cuts: four from the stations that had the 50 Hz comb in their keyups, two from August with none |
-| `cmd/sterna` | `sterna levels` on the air: the Digirig bench station hearing eight keyups of the far station (2026-11-05), the AIOC one hearing a five-second carrier with nothing on it (2026-10-06), and, from the rows above, carrier sense at hiss level and the two first keyups over hiss (2026-09-28) |
+| `cmd/sterna` | `sterna levels` on the air: the Digirig bench station hearing eight keyups of the far station (2026-11-05), the AIOC one hearing a five-second carrier with nothing on it (2026-10-06), and, from the rows above, carrier sense at hiss level and the two first keyups over hiss (2026-09-28); and, off the air, the August acknowledgement session from the first row (2026-08-07), which sits on a DC offset that the meter has to read as rumble from its second reading |
 
 ### Diagnosing a hardware fault from a capture
 
@@ -386,14 +387,16 @@ file streamed past and closed the device before the first reading. Every
 verdict it needed was already written and simply unreachable from the one
 artefact a fault leaves behind.
 
-What it says, on the recordings that produced each:
+What it says, on the recordings that produced each. The rumble and CLIPPING
+rows describe recordings of 2026-09-05 that are not in the archive, so the
+meter as it now is has not read them:
 
 | reading | fault |
 |---|---|
 | `rumble below band N dB` | a failing interface input: the radio's audio arriving as sub-audible wander, 89 % of it below 100 Hz where no carrier of ours sits. Said from the second reading running that shows it |
 | `CLIPPING — turn down` | an interface overdriven by the radio's volume, samples pinned at full scale, preamble destroyed. It takes a millisecond of samples over −1 dBFS in one reading: one sample at the rail is what a radio's receive mute can end on |
 | `good — -26 dBFS` | the station that decoded everything |
-| `hiss down N dB — carrier?` | not a fault by itself: the far station keyed and nothing on its carrier yet, or at all — or, for five seconds, a volume turned down |
+| `hiss down N dB — carrier?` | not a fault by itself: the far station keyed and nothing the meter made out on its carrier — or, for five seconds, a volume turned down |
 | `hum: a 49.92 Hz mains comb (50 Hz grid) stands 27 dB over the noise …` | a 50 Hz comb under every far carrier, 2026-09-25 to 10-07: field pickup on one station's interface lead, plus a ground loop through its radio charger while it charged; the frames' in-band SNR 6.7-9.5 dB lower while it charged |
 
 The hum line comes once at the end of the audio — a recording's end, or

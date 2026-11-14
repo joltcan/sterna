@@ -125,13 +125,18 @@ minutes.
     carrier?` and no signal follows — the far radio's hiss goes *quiet* (FM
     capture effect) and nothing takes its place. Key for less than five
     seconds: a carrier held longer is taken for a volume turned down, and
-    reads as an idle channel for the rest of it. On a Kenwood-style
-    K-connector this failure keeps PTT working, because PTT is DC on the very
-    same mic line the audio rides on, so "it keys, therefore the cable is
-    fine" proves nothing about audio. This cost four measurement arms in one
-    night: the fault arrived spontaneously mid-session, every call was
-    "answered" by a silent carrier, and it looked exactly like a protocol
-    regression until the far meter showed quieting instead of signal.
+    reads as an idle channel for the rest of it. `hiss down N dB — carrier?`
+    with no signal after it does not by itself prove a dead audio path,
+    though. The meter reads a weak link the same way, and hum on the audio,
+    and the data-port profiles (`docs/RELEASE-NOTES.md`, Known issues and
+    limitations), so confirm with a decode at the far end before blaming the
+    cable. On a Kenwood-style K-connector this failure keeps PTT working,
+    because PTT is DC on the very same mic line the audio rides on, so "it
+    keys, therefore the cable is fine" proves nothing about audio. This cost
+    four measurement arms in one night: the fault arrived spontaneously
+    mid-session, every call was "answered" by a silent carrier, and it looked
+    exactly like a protocol regression until the far meter showed quieting
+    instead of signal.
 
     **And prove the RECEIVE side too, which this step does not.** The
     transmit-side twin of that fault happened on 2026-09-05 and is invisible
@@ -146,15 +151,16 @@ minutes.
     sterna levels -audio wav -in capture.wav -plain -detail -interval 1s
     ```
 
-    It says `rumble below band` or `CLIPPING — turn down` outright, and it
-    would have found both of that day's faults in seconds. It also names a
-    hum comb (`hum: … comb`) heard under the far carrier: a ground loop or
-    pickup at either station, which on 2026-10-07 was one radio's charger
-    while it charged, on top of field pickup on that station's interface
-    lead; or, on neither mains grid, a generator's. A one-sided
-    measurement cannot see an asymmetry, so decode **both** ends' captures of
-    the same exchange — that comparison is what finally caught it, after hours
-    spent on modem explanations.
+    It says `rumble below band` or `CLIPPING — turn down` outright, which
+    is how it read that day's two faults once it could read a file. Those
+    recordings are not in the archive, so the meter as it now is has not
+    read them. It also names a hum comb (`hum: … comb`) heard under the far
+    carrier: a ground loop or pickup at either station, which on 2026-10-07
+    was one radio's charger while it charged, on top of field pickup on that
+    station's interface lead; or, on neither mains grid, a generator's. A
+    one-sided measurement cannot see an asymmetry, so decode **both** ends'
+    captures of the same exchange — that comparison is what finally caught
+    it, after hours spent on modem explanations.
 11. **Close the squelch on every radio that has one.** This is the single
     cheapest robustness setting on the bench, and it was learned the
     expensive way. With the squelch open, the receiver idles on hiss and

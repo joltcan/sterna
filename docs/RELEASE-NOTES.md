@@ -254,9 +254,11 @@ what bears on transmitting safely:
 - `sterna levels` reads the channel a tenth of a second at a time and keeps
   its floor on the idle hiss. A far carrier that quiets the receiver reads
   "hiss down N dB — carrier?"; a frame of the default profile is judged as
-  the signal whether it lands under the hiss or over it; and a volume turned
-  down by more than 6 dB reads the same "hiss down" for five seconds and is
-  then the new hiss. "CLIPPING — turn down" and "near clipping — back off"
+  the signal whether it lands under the hiss or over it, where it stands
+  clear of what the carrier leaves of the hiss (on a weak path or one with
+  hum on it, it may not: see the known issues); and a volume turned down by
+  more than 6 dB reads the same "hiss down" for five seconds and is then the
+  new hiss. "CLIPPING — turn down" and "near clipping — back off"
   take a millisecond of samples over the line in one reading, where one
   sample used to do, and "rumble below band" is said from the second reading
   running that shows it. A signal that has ended is held for three seconds of
@@ -384,16 +386,47 @@ what bears on transmitting safely:
   recording of six keyups of a station sending on `dataport` (2026-10-07)
   the meter named the carrier, "hiss down N dB — carrier?", and judged no
   frame.
+- `sterna levels` makes a frame out only where it stands clear of what its
+  carrier leaves of the hiss. On a weak path, or one with hum on the audio,
+  it does not, and the frame reads as its carrier: "hiss down N dB —
+  carrier?". Two transfers into the Digirig bench station were recorded on
+  2026-11-02 while its radio was charging: the meter's own hum line has a
+  50 Hz comb 18 and 14 dB over the noise, and the frames' median in-band SNR
+  was 8.5 and 7.3 dB, against 29 with the charger out. The modem decoded 5
+  and 6 frames, and the meter judged none: of 499 and 564 readings, 103 and
+  101 said "hiss down N dB — carrier?" and none named a signal. A keyup held
+  over five seconds is then read as an idle channel while its frames arrive:
+  in the first transfer eleven readings running said "hiss — key the far
+  station", over a floor adopted at −35.2 dBFS, while a 631-byte frame the
+  modem decoded was arriving.
 - A far carrier with nothing on it for longer than five seconds is taken by
   `sterna levels` for a volume turned down. For the rest of it the meter
   reads as it does an idle channel ("hiss — key the far station", on a
-  recording of 2026-10-06) while the far station is keyed; the first tenth of
-  a second of hiss afterwards gives it the hiss back.
-- `sterna levels` started in the middle of a far keyup learns the quieted
-  receiver as its idle level and reads the hiss between keyups as a signal.
-  On the recording of 2026-11-05 cut to start inside a carrier, it did so for
-  as long as the keyups went on, and was back on the hiss eight seconds after
-  the last: five of unbroken hiss, and the three a signal is held.
+  recording of 2026-10-06) while the far station is keyed. The hiss it left
+  is remembered for half a minute more, and a carrier that drops within
+  that gives the hiss back in its first tenth of a second. After a carrier,
+  a closed squelch or a volume turned down by more than 12 dB that is held
+  longer, the returning hiss reads "signal N dB over floor" and then "good"
+  for about eight seconds: synthesised, a carrier of 34 s gave the hiss
+  straight back, and one of 40 s drew 16 readings of the first and 11 of
+  the second.
+- Idle hiss that steps up by more than 12 dB in one move, as when a volume
+  is turned up or a squelch is opened, reads as a signal for the same eight
+  seconds. Synthesised hiss turned up 13 or 14 dB, and a squelch opened
+  after ten seconds closed, each drew 16 readings of "signal N dB over
+  floor" and 11 of "good"; turned up 11 dB, it read as hiss throughout.
+- `sterna levels` started in the middle of a far keyup, or less than a tenth
+  of a second before one, learns the quieted receiver as its idle level and
+  reads the hiss between keyups as a signal. On the recording of 2026-11-05
+  cut to start inside a carrier, it did so for as long as the keyups went
+  on, and was back on the hiss eight seconds after the last: five of
+  unbroken hiss, and the three a signal is held. The tenth of a second is
+  what it costs not to take the meter's first tenth of a second for the
+  channel when the next is quieter, which is how a recording that sits on a
+  DC offset, or begins on a pop, read "hiss down N dB — carrier?" for its
+  first five seconds. Synthesised, a keyup that began 10 to 100 ms after
+  the meter started was learned as idle, and one that began 110 ms after it
+  or later was read as a keyup.
 - A far station driven so lightly that its frames stand barely apart from
   the hiss is judged by `sterna levels` only where a frame fills two tenths
   of a second. In the recordings of 2026-09-28 the frames peaked at −41 dBFS,
@@ -404,6 +437,13 @@ what bears on transmitting safely:
   bench station's does for under a second, the reading in which the mute
   ends can say "too quiet — squelch?" once when no frame is being held: 1 of
   186 readings on the recording of 2026-10-07.
+- That radio also thumps as the far carrier drops. Where the meter's floor
+  is on silence, the thump's tail can draw "rumble below band N dB" in place
+  of the "good" being held for the frame before it: two or three readings
+  after each of three synthesised keyups over a closed squelch, and one
+  reading, of 21 dB, in that station's own capture of a transfer on
+  2026-11-05, where the floor had gone to −85.8 dBFS. It has not been looked
+  for live with the squelch closed.
 - There is no recording of a converter clipping to test `sterna levels` on.
   That it still says "CLIPPING — turn down" in the reading it happens in was
   tested on synthesised audio and on the 2026-11-05 recording amplified into
