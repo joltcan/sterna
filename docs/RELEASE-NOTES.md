@@ -26,8 +26,10 @@ evidence: one bench, two days. The release is that commit with later ones on
 it, which change comments, tests and documentation and, where a user sees
 it, `sterna levels` (its hiss centre, its floor, its verdicts, what it counts
 as clipping, how it reads a recording and its answer to an `-interval` of
-zero), the `-profile` help, when `sterna connect` hangs up and the time its
-`-send` reports, and one line of the modem's log, all under What changed.
+zero), the `-profile` help, when `sterna connect` hangs up, the time its
+`-send` reports and what it says when a session drops before the modem has
+reported anything acknowledged, and one line of the modem's log, all under
+What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -259,6 +261,13 @@ what bears on transmitting safely:
   "Sent 2000 bytes in 6.5s (310 bytes/s)" for a transfer the modem's log put
   at 6.2 s, and over four transfers it stood 0.1 to 0.5 s over the modem's
   own time.
+- `sterna connect -send` no longer reports a file as sent when the session
+  drops before the modem has sent a single `BUFFER` about it: it says the
+  session dropped before the modem reported any of the bytes acknowledged, and
+  exits with an error. On the air on 2026-12-09, driving VARA FM, a session
+  that connected and then carried nothing until the modem's own timeout 157
+  minutes later ended in "Sent 2000 bytes in 9465.9s (0 bytes/s)", with 0
+  bytes at the other station.
 - When a group's retry budget is spent, the modem's log says where the one
   last attempt goes: "retry budget spent; one last attempt, at the calling
   rung" when the ladder was dropped to that rung, and "… at the rung already

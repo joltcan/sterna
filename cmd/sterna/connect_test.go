@@ -410,19 +410,85 @@ func TestSendClockRunsThroughABufferThatIsNotZero(t *testing.T) {
 	}
 }
 
+// A send the modem never acknowledged a byte of is not reported as sent. On
+// 2026-12-09 a VARA FM session connected, carried nothing, and was dropped by
+// the modem's own timeout 157 minutes later without one BUFFER line; the
+// client printed "Sent 2000 bytes in 9465.9s (0 bytes/s)" while the other
+// station had 0 bytes. The stub here drops the session as soon as the file is
+// on its data socket, and reports nothing about it.
+func TestSendFailsWhenTheSessionDropsWithNothingAcknowledged(t *testing.T) {
+	const size = 2000
+	cmdLn, dataLn, port := stubTNC(t)
+	t.Cleanup(func() { cmdLn.Close(); dataLn.Close() })
+	go func() {
+		cmd, err := cmdLn.Accept()
+		if err != nil {
+			return
+		}
+		defer cmd.Close()
+		data, err := dataLn.Accept()
+		if err != nil {
+			return
+		}
+		defer data.Close()
+		go func() {
+			if _, err := io.ReadFull(data, make([]byte, size)); err != nil {
+				return
+			}
+			fmt.Fprint(cmd, "DISCONNECTED\r")
+		}()
+		rd := bufio.NewReader(cmd)
+		for {
+			line, err := rd.ReadString('\r')
+			if err != nil {
+				return
+			}
+			verb, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(line)), " ")
+			if verb == "CONNECT" {
+				fmt.Fprint(cmd, "OK\rBUFFER 0\rCONNECTED N0CALL N0XYZ\r")
+				continue
+			}
+			fmt.Fprint(cmd, "OK\r")
+		}
+	}()
+
+	path := filepath.Join(t.TempDir(), "dropped.bin")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{'d'}, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	out := printed(t, func() {
+		err = connectWithin(t, 20*time.Second, "-host", "127.0.0.1", "-port", fmt.Sprint(port),
+			"-mycall", "N0CALL", "-target", "N0XYZ", "-send", path)
+	})
+	if sentLine.MatchString(out) {
+		t.Errorf("reported as sent a file the modem never acknowledged a byte of:\n%s", out)
+	}
+	if want := fmt.Sprintf("any of the %d bytes", size); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want an error saying the session dropped before %s were acknowledged", err, want)
+	}
+}
+
 // A session that drops ends the wait, and whether that is a failure depends
 // on what was outstanding: bytes the far end never acknowledged are lost, and
 // the caller is told. Until then the wait holds, on a BUFFER that is not zero
 // and on a zero from before the caller's snapshot alike. The second is the
 // modem's idle report, which says nothing about what has been written since.
+//
+// Bytes written with no report at all since the snapshot are outstanding too:
+// the modem never said it had them. Only a wait with nothing written, the end
+// of a chat in which nothing was typed, ends clean on a drop like that.
 func TestWaitDrainedEndsWithTheSession(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		wrote   int64 // what the caller wrote after the snapshot
 		pending int64 // what BUFFER reports after the snapshot; 0 for no report
 		want    string
 	}{
-		{"with bytes unacknowledged", 700, "700 bytes unacknowledged"},
-		{"with nothing reported since the snapshot", 0, ""},
+		{"with bytes unacknowledged", 1000, 700, "700 bytes unacknowledged"},
+		{"with bytes written and nothing reported since the snapshot", 2000, 0,
+			"before the modem reported any of the 2000 bytes"},
+		{"with nothing written or reported since the snapshot", 0, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &tncClient{disconnected: make(chan struct{})}
@@ -432,7 +498,7 @@ func TestWaitDrainedEndsWithTheSession(t *testing.T) {
 				c.noteBuffer(tc.pending)
 			}
 			done := make(chan error, 1)
-			go func() { done <- c.waitDrained(before, false) }()
+			go func() { done <- c.waitDrained(before, tc.wrote, false) }()
 			select {
 			case err := <-done:
 				t.Fatalf("returned %v with the session up and no BUFFER 0 since the snapshot", err)
@@ -445,7 +511,7 @@ func TestWaitDrainedEndsWithTheSession(t *testing.T) {
 				case tc.want == "" && err != nil:
 					t.Errorf("got %v, want no error: nothing was outstanding", err)
 				case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-					t.Errorf("got %v, want an error naming the %s", err, tc.want)
+					t.Errorf("got %v, want an error saying %q", err, tc.want)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("still waiting 5 s after the session ended")
@@ -471,7 +537,7 @@ func TestWaitDrainedPrintsNothingWithProgressOff(t *testing.T) {
 		before := c.bufSeq.Load()
 		c.noteBuffer(outstanding)
 		done := make(chan error, 1)
-		go func() { done <- c.waitDrained(before, progress) }()
+		go func() { done <- c.waitDrained(before, outstanding, progress) }()
 		return c, done
 	}
 	out := printed(t, func() {

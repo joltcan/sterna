@@ -451,11 +451,12 @@ func (c *tncClient) sendFile(data net.Conn, path string) error {
 
 	before := c.bufSeq.Load()
 	started := time.Now()
-	if _, err := io.Copy(data, f); err != nil {
+	wrote, err := io.Copy(data, f)
+	if err != nil {
 		return fmt.Errorf("sending: %w", err)
 	}
 
-	if err := c.waitDrained(before, true); err != nil {
+	if err := c.waitDrained(before, wrote, true); err != nil {
 		return err
 	}
 	elapsed := time.Since(started)
@@ -492,7 +493,15 @@ func (c *tncClient) sendFile(data net.Conn, path string) error {
 // own tick: sterna's looks for a changed BUFFER every 500 ms (pumpEvents in
 // internal/tnc), so the zero arrives up to about half a second after the
 // acknowledgement that caused it.
-func (c *tncClient) waitDrained(before int64, progress bool) error {
+//
+// wrote is what the caller handed to the data socket after its snapshot. A
+// session that drops with no BUFFER report since then has not delivered those
+// bytes as far as anyone can tell: the modem never said it had them, let alone
+// that the far end did. That drop used to count as nothing outstanding, and on
+// 2026-12-09 a VARA FM link that connected and then carried nothing for 157
+// minutes ended in "Sent 2000 bytes in 9465.9s": not one BUFFER line in the
+// whole session, and 0 bytes at the other station.
+func (c *tncClient) waitDrained(before, wrote int64, progress bool) error {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
@@ -507,6 +516,9 @@ func (c *tncClient) waitDrained(before int64, progress bool) error {
 		case <-c.disconnected:
 			if n := c.buffered.Load(); n > 0 {
 				return fmt.Errorf("the session dropped with %d bytes unacknowledged", n)
+			}
+			if wrote > 0 && c.bufSeq.Load() == before {
+				return fmt.Errorf("the session dropped before the modem reported any of the %d bytes acknowledged", wrote)
 			}
 			return nil
 		case <-changed:
@@ -615,12 +627,15 @@ func (c *tncClient) readData(data net.Conn) {
 func (c *tncClient) readTyping(data net.Conn) error {
 	in := bufio.NewScanner(os.Stdin)
 	before := c.bufSeq.Load()
+	var wrote int64
 	for in.Scan() {
 		before = c.bufSeq.Load()
 		text := in.Text()
-		if _, err := data.Write([]byte(text + "\n")); err != nil {
+		n, err := data.Write([]byte(text + "\n"))
+		if err != nil {
 			return err
 		}
+		wrote = int64(n)
 		if log, _ := c.chat.Load().(*chatLog); log != nil {
 			log.Sent(text)
 		}
@@ -628,7 +643,7 @@ func (c *tncClient) readTyping(data net.Conn) error {
 	// Standard input ended, so the operator is done talking — but the
 	// last line is still somewhere between here and the other station's
 	// screen, and DISCONNECT does not wait for it.
-	_ = c.waitDrained(before, false)
+	_ = c.waitDrained(before, wrote, false)
 	c.send("DISCONNECT")
 	return nil
 }
