@@ -951,6 +951,11 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.mu.Unlock()
 	s.setState(StateConnecting, dst)
 	s.beginLead(dst)
+	// Before the first CONNECT, so an unanswered one counts against the rung
+	// data will open at, as it counted against the held rung before.
+	if s.rate != nil {
+		s.rate.begin(s.log, s.rungIndex())
+	}
 
 	// From here the call transmits, and it must stop the moment the host that
 	// asked for it goes away (stop) — not after the whole retry budget has
@@ -1112,8 +1117,12 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // dozen bytes, so the extra airtime is a fraction of a second, and in exchange
 // the session opens wherever the waveform works at all. Data then resumes at
 // the rung the ladder held before the handshake, restored when it is done
-// (SPEC §30.9.5), not at the ceiling; rate control carries on from there,
-// which is where the two-sided step-down does its work.
+// (SPEC §30.9.5), and rate control carries on from there, which is where the
+// two-sided step-down does its work. Above a QAM16-3/4 ceiling rater.begin
+// puts the ladder on the opening rung: the calling station before its first
+// CONNECT, so that is the rung restored here, and the answering station just
+// after its accepting CONNACK has gone, so its data opens there and not at
+// the rung this restored.
 //
 // Teardown comes here too, for a reason of its own: nothing in it is
 // retried, so rate control cannot repair it. A DISC goes once and each DISC
@@ -1189,8 +1198,19 @@ func (s *Session) dropToCallingRung() bool {
 	if steps == 0 {
 		return false // already there, so there is nothing more robust to try
 	}
-	s.rate.reset()
+	s.rate.dropped()
 	return true
+}
+
+// rungIndex is the transceiver's absolute transmit-rung index (RungReporter),
+// or nil without one — in which case a session never opens below its ceiling
+// (rater.begin), because a miscounted rung is the failure that rule exists to
+// avoid.
+func (s *Session) rungIndex() func() (int, bool) {
+	if rr, ok := s.tx.(RungReporter); ok {
+		return rr.TxRungIndex
+	}
+	return nil
 }
 
 // txMode is the rung being transmitted at, for logging. Empty when there is no
@@ -1202,27 +1222,19 @@ func (s *Session) txMode() string {
 	return ""
 }
 
-// Why a session does NOT begin at the bottom rung, though climbing is cheaper
-// than descending and it was tried.
+// Why a session's data does NOT open at the bottom rung, though climbing is
+// cheaper than descending and it was tried.
 //
-// The mode ladder changes bits per cell; it does not change the block count,
-// which phy/ofdm fixes when the waveform is built (Mode.BlocksFor, sized so a
-// frame at the *constructed* mode lasts about a second). MaxPayload is
-// blocks*blockBytes and therefore constant down the ladder, so a step down
-// keeps the frame the same size in bytes and multiplies its airtime by the
-// ratio of bits per cell — from QAM64-3/4 to BPSK-1/2 that is nine times, and
-// a one-second frame becomes a nine-second one.
-//
-// Measured: opening at the bottom rung moved 2048 bytes in 21 s, the same at
-// -3 dB and at 3 dB, because the transfer was two enormous slow frames and two
-// groups is no room to climb at all. Starting at the ceiling and descending
-// keeps frames near the length they were sized for.
-//
-// Making frames follow the ladder means resizing blocks on every step, and
-// MaxPayload is fixed in the session's config at startup, so the two would
-// have to change together. That is worth doing and is not a rate-control
-// change. Until then the ceiling start is correct, and slow start earns its
-// keep on the way back up after a step-down rather than on the way out.
+// In August the mode ladder changed bits per cell and not the block count, so
+// a step down kept a frame's bytes and multiplied its airtime: opening at the
+// bottom moved 2048 bytes in 21 s, the same at -3 dB and at 3 dB, as two
+// enormous slow frames with no room to climb. Frames follow the ladder now
+// (PayloadHint), but a Send is still cut once, at the rung current when it
+// arrives (chunkLimit), so a bottom start would cut the first 4096 bytes of a
+// transfer into the smallest chunks the ladder has and carry them up the
+// climb. Above a QAM16-3/4 ceiling data opens at QAM16-3/4 and climbs by the
+// group (rater.begin); at or below it, at the rung the ladder held. See the
+// note above rater in rate.go and docs/DEAD-ENDS.md.
 
 // cqDestination is the pseudo-callsign a general call is addressed to.
 //
@@ -1453,6 +1465,12 @@ func (s *Session) retryBackoff() time.Duration {
 }
 
 func (s *Session) finishSession(peer string, reason wire.Reason) {
+	// A rung the opening climb reached and never judged is not where the
+	// ladder should rest between sessions (rater.settle). Outside the lock:
+	// it steps the transceiver, which takes the radio's own.
+	if s.rate != nil {
+		s.rate.settle()
+	}
 	s.mu.Lock()
 	s.lastID = s.sessID
 	s.sessID = 0
@@ -1483,7 +1501,9 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 		// but it is worth one line on the way out. Which rungs actually
 		// carried traffic to this peer is the measurement any future rung
 		// selection has to be designed against, and it is otherwise thrown
-		// away at the end of every session.
+		// away at the end of every session. The rung itself stays where the
+		// session left it; above a QAM16-3/4 ceiling the next session's
+		// begin moves it.
 		rungs = s.rate.record()
 		s.rate.forget()
 	}
@@ -2044,6 +2064,18 @@ func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []boo
 // message — could then never be measured. Nothing goes below the calling
 // rung, where this session's own handshake was demonstrably heard (see
 // atTheCallingRung), and nothing goes above the current rung.
+//
+// After a step up in a session's opening climb (rater.begin), until the new
+// rung has earned its polls, the poll goes at the rung climbed from if that
+// rung has earned its own, and one below it if not; and while that climb is
+// unjudged a lone frame goes at the rung climbed from. The opening climbs on
+// one group, so the rung below has seldom earned its eight frames by then,
+// and a poll one under the new rung would ride a rung this session has not
+// yet seen answered: on 2026-11-14 that was QAM64-1/2, dead in one direction,
+// and every such group drew silence. Here a probe the path cannot carry comes
+// back as an SREJ. The cost is a lone frame that cannot judge the climb, so a
+// session sending only lone frames after it ends with it unjudged
+// (rater.settle).
 func (s *Session) groupRungs(idx []int, missed []bool, sentAt []string) []string {
 	if s.rate == nil {
 		return nil
@@ -2066,6 +2098,16 @@ func (s *Session) groupRungs(idx []int, missed []bool, sentAt []string) []string
 		return nil
 	}
 	floor := min(callingRungIndex, len(names)-1)
+	// base is the rung the opening climb stepped up from while the rung it
+	// reached has not earned its polls; otherwise the current rung, and then
+	// every line below is the rule that was here before.
+	base := ci
+	if !s.rate.proven(cur) {
+		if b := at(s.rate.climbedFrom()); b >= 0 && b < ci {
+			base = b
+		}
+	}
+	trial := base < ci && s.rate.onOpeningTrial()
 	var modes []string
 	for n, i := range idx {
 		r := ci
@@ -2075,8 +2117,19 @@ func (s *Session) groupRungs(idx []int, missed []bool, sentAt []string) []string
 				r = min(r, max(floor, li-1))
 			}
 		}
-		if n == len(idx)-1 && len(idx) > 1 && !s.rate.proven(cur) {
-			r = min(r, max(floor, ci-1))
+		if n == len(idx)-1 && !s.rate.proven(cur) {
+			if len(idx) > 1 {
+				pr := ci - 1
+				if base < ci {
+					pr = base
+					if !s.rate.proven(names[base]) {
+						pr = base - 1
+					}
+				}
+				r = min(r, max(floor, pr))
+			} else if trial {
+				r = min(r, max(floor, base))
+			}
 		}
 		if r < ci {
 			if modes == nil {
@@ -2842,6 +2895,15 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 		s.replied(heard)
+		// After the CONNACK and not before: a send that fails leaves no
+		// session, and the ladder untouched. Before the state changes, so the
+		// first acknowledgement already goes from the opening rung (capped,
+		// as every acknowledgement is, at the rung the caller's data decoded
+		// at). Not on a repeated call's re-answer above, which is the same
+		// session continuing.
+		if s.rate != nil {
+			s.rate.begin(s.log, s.rungIndex())
+		}
 		s.setState(StateConnected, f.Src)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
 			CalledAs: called, Via: s.route()})

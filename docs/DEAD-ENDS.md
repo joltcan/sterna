@@ -53,6 +53,18 @@ where it could not be used.
 made every frame nine times longer, because block count is fixed when the
 waveform is built and does not follow the mode. See `PayloadHint`.
 
+**Revisited 2026-12-10.** Frames follow the ladder since `PayloadHint`
+(48d7420), and a group's poll goes one rung down until the rung has earned it
+since 402474e, so a probe that fails comes back as an SREJ rather than a
+silence. Above a QAM16-3/4 ceiling a session's data now opens at QAM16-3/4 and
+climbs by the group while the session is young (`rater.begin` in
+`internal/arq/rate.go`), after a QAM64-3/4 ceiling cost one direction one to
+three unanswered transmissions per transfer on the air on 2026-11-14. It opens
+at QAM16-3/4 and not at the bottom: a Send is still cut once, at the rung
+current when it arrives, so a bottom start would cut the first 4096 bytes into
+the smallest chunks the ladder has. At or below a QAM16-3/4 ceiling nothing
+changed.
+
 ## Neither interlock experiment survived the channel it was designed for
 
 **Tried** as two answers to the same fault, in August 2026, when transfers

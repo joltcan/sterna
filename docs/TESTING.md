@@ -268,9 +268,9 @@ does not decode indicts the waveform or the levels.
 perfect wire, so a test that asks for 0 dB gets no added noise and every mode
 carries outright. The rate-control tests that claim to walk down from a ceiling
 the channel cannot carry sat on exactly that, passing or skipping having walked
-nowhere. They now run where the ceiling cannot be carried (-3 dB for a
-QAM16-3/4 ceiling, 1 to 3 dB for QAM64-3/4) and **fail** if the caller never
-left it. For a channel that really is at about 0 dB, ask for a small non-zero
+nowhere. They now run where the rung data opens at cannot be carried (-3 dB
+for a QAM16-3/4 ceiling, 1 dB for QAM64-3/4, whose data opens at QAM16-3/4
+since 2026-12-10) and **fail** if the caller never went below it. For a channel that really is at about 0 dB, ask for a small non-zero
 value.
 
 ## The bench: two machines, two sound cards

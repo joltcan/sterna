@@ -28,8 +28,9 @@ it, `sterna levels` (its hiss centre, its floor, its verdicts, what it counts
 as clipping, how it reads a recording and its answer to an `-interval` of
 zero), the `-profile` help, when `sterna connect` hangs up, the time its
 `-send` reports and what it says when a session drops before the modem has
-reported anything acknowledged, and one line of the modem's log, all under
-What changed.
+reported anything acknowledged, one line of the modem's log, and where a
+session's data opens under a `-mode` above `QAM16-3/4`, all under What
+changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -359,6 +360,13 @@ what bears on transmitting safely:
   mean of the four ceilings tried in every run. The 592 and 1350 bit/s it
   quoted before came from a run whose 0 dB point added no noise. The default
   is unchanged.
+- With a `-mode` above `QAM16-3/4` and `-adapt` on, each session's data opens
+  at `QAM16-3/4` at both ends and climbs toward the ceiling one clean group at
+  a time, where it used to resume at the rung the station held before the
+  call: the ceiling, unless something had stepped it down. On 2026-11-14, at a
+  `QAM64-3/4` ceiling, one direction decoded none of its QAM64 frames, and
+  every transfer opened there and paid one to three unanswered transmissions
+  for it. At the default `QAM16-3/4` ceiling, or below it, nothing changes.
 
 #### Tooling and release
 

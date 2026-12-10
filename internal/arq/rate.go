@@ -64,7 +64,28 @@ const (
 	rateMinSample = 8
 	// rateProbeAfter is the clean run that earns an attempt at the next rung
 	// up, and the value the requirement returns to after a probe succeeds.
+	// While a session is opening below its ceiling one clean group earns it
+	// instead (rateOpenGroup).
 	rateProbeAfter = 16
+	// rateOpenGroup is how many frames at the current rung one group's first
+	// transmission must put on the air, all confirmed by its reply, to earn
+	// the next rung while the session is opening (see begin). Two, because
+	// the shipped window is four and the poll goes one rung down until the
+	// rung has earned it, which leaves three at the rung; a lone frame earns
+	// nothing, or a run of short stop-and-wait replies would climb on frames
+	// that say little about a full one.
+	//
+	// Why a group and not today's sixteen frames: 2000 bytes is about five
+	// 448-byte frames and 8000 bytes about eighteen, so a session opening
+	// below its ceiling with the ordinary cadence would end before it had
+	// earned one probe, and the opening would cost every transfer the ceiling
+	// it was configured for.
+	rateOpenGroup = 2
+	// rateOpenJudge is how many frames at a rung reached by the opening climb
+	// decide it. One lost frame is not a verdict on a rung that the far end
+	// may decode most of the time, and two is the fewest that can say "under
+	// half".
+	rateOpenJudge = 2
 	// rateProbeAfterSilence is the clean run that earns a probe when the step
 	// down was caused by silence rather than by a rung failing.
 	//
@@ -134,24 +155,28 @@ const (
 // control exactly what the note at the top of this file says it is -- each
 // station observing its own outcomes, never being commanded by the other.
 
-// Slow start was tried here and removed, which is worth a note so it is not
-// tried again the same way.
+// Where a session's data opens, and why it is QAM16-3/4 and not the bottom.
 //
-// The two directions genuinely do not cost the same: a rung too high is only
-// found by a group that fails, costing its retries and their timeouts, while a
-// rung too low costs the rate difference over a few frames. That argues for
-// opening a session low and climbing fast. It does not work yet, for a reason
-// outside rate control: the block count is fixed when the waveform is built,
-// so a step down keeps the frame's size in bytes and multiplies its airtime by
-// the ratio of bits per cell. Opening at the bottom made every frame nine
-// times longer, and 2048 bytes became two enormous slow frames — 21 s at both
-// -3 dB and 3 dB, identical, because there was nothing left to climb with.
+// The two directions do not cost the same: a rung too high is only found by a
+// group that fails, and a group whose poll dies draws no reply and costs its
+// whole timeout, while a rung too low costs the rate difference over a few
+// frames. Measured on the air 2026-11-14 at a QAM64-3/4 ceiling: one direction
+// decoded 0 of 25 QAM64 frames, every session opened there, and each
+// unanswered transmission cost 6-24 s from its keyup to its repeat (23-24 s
+// for a group of four), one to three of them per transfer. The poll one
+// rung down (groupRungs) did not save it, because that rung was QAM64-1/2 and
+// dead too. So above a QAM16-3/4 ceiling a session opens at QAM16-3/4 and
+// climbs by the group while it is young (begin, climb).
 //
-// With sessions therefore opening at the ceiling, StepUp refuses at once and
-// the climb path is unreachable: an aggressive initial cadence was measurably
-// nothing, which is the only honest reason to take code back out. Frames have
-// to follow the ladder first — resizing blocks on each step, which also moves
-// MaxPayload and so is a session-config change, not a rate-control one.
+// Not at the bottom. Slow start from the bottom was tried in August and taken
+// out (docs/DEAD-ENDS.md): frames did not follow the ladder then, so 2048
+// bytes became two enormous BPSK-1/2 frames, and even now that chunks follow
+// the rung (PayloadHint) a Send is cut once at the rung current when it
+// arrives, so a bottom start cuts the first 4096 bytes into the smallest
+// chunks the ladder has. QAM16-3/4 is the shipped -mode: the rung every
+// default station already opens at, with its poll one rung down, and so a rung
+// no station can be worse off opening at than it is today. At or below that
+// ceiling nothing here changes anything — see begin.
 
 // rater walks the mode ladder on retry statistics alone.
 type rater struct {
@@ -162,6 +187,19 @@ type rater struct {
 	need    int  // clean run required before the next upward probe
 	probing bool // the current rung is an upward probe on trial
 	quiet   int  // consecutive unanswered transmissions; see silence
+	// opening is set by begin when a session opens below its ceiling, and
+	// lasts until the session's first first-try loss, first silence, first
+	// ordinary probe, or the ceiling: while it lasts one clean group climbs.
+	opening bool
+	// trial is a rung the opening climb has stepped up to and not yet judged
+	// (rateOpenJudge). It implies probing; an ordinary probe never sets it.
+	trial bool
+	// from is the rung the last opening climb stepped up from: where a trial
+	// that fails goes back to, and the rung the poll stays at, or under, until
+	// the rung above has earned its own (groupRungs). Empty whenever no
+	// opening climb is in effect, which is always at or below a QAM16-3/4
+	// ceiling, and then every rule here is the one that was here before.
+	from string
 	// names is the ladder bottom-first, enumerated once. See ladderNames.
 	names []string
 	// seen is what each rung has done for us on this path, which the counters
@@ -172,9 +210,8 @@ type rater struct {
 	// this project's prior-art review recommends adopting — is built on
 	// exactly this: a success probability per rate, from which it picks the
 	// best-throughput rate, the next best, and the best-probability rate,
-	// instead of walking the ladder one rung at a time. Nothing chooses a
-	// rung from this table yet; that is the behaviour change and it needs
-	// bench time and the maintainer.
+	// instead of walking the ladder one rung at a time. Only a silent group's
+	// retreat (bestBelow) chooses a rung from this table so far.
 	//
 	// Bounded by the ladder, so eight entries at most.
 	seen map[string]modeStat
@@ -243,9 +280,140 @@ func (r *rater) note(mode string, sent, ok int) {
 // controller would act confidently on a measurement of somebody else's
 // radio. Per-peer tables are the right answer eventually and belong with the
 // heard-list and path-sounding work, which already keys on callsign.
+//
+// begin calls it too, as a session opens below a ceiling above QAM16-3/4.
 func (r *rater) forget() {
 	clear(r.seen)
 	clear(r.earned)
+}
+
+// openingRungIndex is where a session's data opens when the ceiling is above
+// it: QAM16-3/4, counted from the most robust rung as RungReporter counts
+// (0 = BPSK-1/2). An absolute index and not a position on the ladder this
+// station can reach, because a short -max-transmit takes the bottom rungs off
+// that ladder, and a position would then name a higher rung — QAM64-1/2, the
+// rung that drew the silences this exists to avoid. Why this rung is in the
+// note above rater.
+const openingRungIndex = 4
+
+// begin is called as a session starts — by the calling station before its
+// first CONNECT, by the answering station once its accepting CONNACK has gone
+// — and puts data on the opening rung when the ceiling is above it.
+//
+// abs reports the absolute index of the current transmit rung (RungReporter).
+// Without it, or at a ceiling at or below the opening rung, begin does
+// nothing at all: the session opens where the last one ended, with the
+// counters it left, exactly as before begin existed. That is deliberate. The
+// shipped ceiling is QAM16-3/4, and a reset between sessions there is a
+// behaviour change for every station with no measurement behind it yet.
+//
+// Above it the session's record starts empty — the last session's rung and
+// counters described somebody else's radio. On the calling station the
+// handshake that follows borrows the calling rung and gives back this one
+// (atTheCallingRung); on the answering station the CONNACK has already gone.
+//
+// Where -max-transmit has taken every rung up to the opening one off the
+// ladder, the session opens at the most robust rung that is left.
+func (r *rater) begin(log *slog.Logger, abs func() (int, bool)) {
+	if abs == nil {
+		return
+	}
+	at, ok := abs()
+	if !ok {
+		return
+	}
+	names := r.ladderNames()
+	cur, pos := r.st.TxMode(), -1
+	for i, n := range names {
+		if n == cur {
+			pos = i
+		}
+	}
+	if pos < 0 {
+		return
+	}
+	bottom := at - pos // the absolute index of the lowest rung this station can reach
+	if bottom+len(names)-1 <= openingRungIndex {
+		return // the ceiling is at or below the opening rung
+	}
+	r.forget()
+	r.reset()
+	r.need = rateProbeAfter
+	r.probing, r.trial, r.from = false, false, ""
+	r.quiet = 0
+	// A ladder whose reachable bottom is above the opening rung opens at that
+	// bottom: as robust as this station can transmit.
+	target := names[max(0, openingRungIndex-bottom)]
+	if !r.jumpTo(target) {
+		r.opening = false
+		log.Warn("rate control: could not reach the opening rung", "mode", r.st.TxMode(), "want", target)
+		return
+	}
+	// Nothing to climb on a ladder -max-transmit has cut to its ceiling.
+	r.opening = target != names[len(names)-1]
+	log.Info("rate control: session opens", "mode", target, "ceiling", names[len(names)-1])
+}
+
+// climb steps up one rung during the opening and puts it on trial. A refusal
+// is the ceiling, and ends the opening.
+func (r *rater) climb(log *slog.Logger) {
+	prev := r.st.TxMode()
+	if !r.st.StepUp() {
+		r.opening = false
+		return
+	}
+	r.from = prev
+	r.probing, r.trial = true, true
+	r.reset()
+	log.Info("rate control: opening, probing up", "mode", r.st.TxMode(), "from", prev)
+}
+
+// retreat ends an opening trial that failed, on its frames or by silence:
+// back to the rung it left, and the next probe has to earn twice the run, as
+// an ordinary probe that fails does. Not the one-rung StepDown an ordinary
+// probe takes, because the ladder may have been carried up past the rung by
+// nothing at all, and the rung it left is the one this session has evidence
+// for.
+func (r *rater) retreat(log *slog.Logger, why string) {
+	back := r.from
+	if r.jumpTo(back) {
+		log.Info("rate control: opening probe failed, going back", "mode", back, "why", why)
+	}
+	r.need = min(r.need*2, rateProbeCap)
+	r.probing, r.trial, r.opening, r.from = false, false, false, ""
+	r.reset()
+}
+
+// climbedFrom is the rung the opening climb last stepped up from, or "".
+func (r *rater) climbedFrom() string { return r.from }
+
+// onOpeningTrial reports a rung reached by the opening climb not yet judged.
+func (r *rater) onOpeningTrial() bool { return r.trial }
+
+// dropped is a group's last attempt taking the ladder to the calling rung
+// (dropToCallingRung): whatever the opening was doing is over. probing is
+// cleared only for an opening trial, so an ordinary probe keeps the flag it
+// had before this existed.
+func (r *rater) dropped() {
+	r.reset()
+	if r.trial {
+		r.probing = false
+	}
+	r.trial, r.opening, r.from = false, false, ""
+}
+
+// settle runs as a session ends. A rung the opening climb reached and never
+// judged has no evidence behind it, and the ladder rests where the session
+// left it — the rung a CQ or a relayed frame goes at until the next session
+// begins — so it goes back to the rung it was climbed from. Otherwise nothing
+// moves, as before.
+func (r *rater) settle() {
+	if r.trial {
+		r.jumpTo(r.from)
+		r.probing = false
+		r.reset()
+	}
+	r.trial, r.opening, r.from = false, false, ""
 }
 
 // proven reports whether a rung has earned its own polls with this peer.
@@ -337,6 +505,41 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 		r.clean += sent
 	} else {
 		r.clean = 0
+		// Ahead of every branch below, each of which returns: the first loss
+		// ends the opening however it is judged.
+		r.opening = false
+	}
+
+	if r.trial {
+		// A rung the opening climb reached, judged on every frame sent at it
+		// since the step. Not on today's any-loss rule: alder->birch carried
+		// QAM64-3/4 at about 0.7-0.8 first-try on 2026-11-14 and still won, so
+		// a rung the path mostly carries is kept and the step-down rule below
+		// judges it from here.
+		switch {
+		case r.sent < rateOpenJudge:
+			return
+		case 2*r.ok < r.sent:
+			r.retreat(log, "under half confirmed")
+			return
+		case r.ok == r.sent:
+			r.probing, r.trial = false, false
+			r.need = rateProbeAfter
+			log.Info("rate control: probe confirmed", "mode", r.st.TxMode())
+			if r.opening {
+				r.climb(log)
+			}
+			return
+		default:
+			// Carried in part. Keep it, and the counters, so the step-down
+			// rule judges the rung on what it has done; from stays, so the
+			// poll does not ride a rung that has not earned it.
+			r.probing, r.trial, r.opening = false, false, false
+			r.need = rateProbeAfter
+			log.Info("rate control: probe carried in part, keeping the rung", "mode", r.st.TxMode(),
+				"first_try_ok", r.ok, "of", r.sent)
+			return
+		}
 	}
 
 	if r.probing {
@@ -368,12 +571,23 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 			log.Info("rate control: stepping down",
 				"mode", r.st.TxMode(), "first_try_ok", r.ok, "of", r.sent)
 		}
+		r.opening, r.from = false, ""
 		r.reset()
+		return
+	}
+
+	if r.opening && sent >= rateOpenGroup && ok == sent {
+		// This group's own frames at the rung, not the run: a run of lone
+		// frames adds up without any of them saying what a full group does.
+		r.climb(log)
 		return
 	}
 
 	if r.clean >= r.need && r.st.StepUp() {
 		r.probing = true
+		// An ordinary probe carries nothing of the opening: its poll, its
+		// lone frames and its verdict are the rules that were here before.
+		r.opening, r.from = false, ""
 		log.Info("rate control: probing up", "mode", r.st.TxMode(),
 			"after_clean", r.clean)
 		r.reset()
@@ -422,6 +636,15 @@ func (r *rater) silence(log *slog.Logger) {
 	//
 	// 802.11's ARF and AARF both require two consecutive failures before
 	// falling back, for this exact reason. So do we.
+	//
+	// Except on a rung the opening climb has just reached: it has no record to
+	// defend, and the rung it left was answered a group ago. One strike.
+	r.opening = false
+	if r.trial {
+		r.quiet = 0
+		r.retreat(log, "no reply")
+		return
+	}
 	r.quiet++
 	if r.quiet < r.strikesAllowed() {
 		log.Debug("rate control: unanswered, holding the rung",
@@ -450,6 +673,7 @@ func (r *rater) silence(log *slog.Logger) {
 			log.Info("rate control: no reply, retreating to the measured rung",
 				"from", from, "mode", target)
 			r.probing = false
+			r.from = ""
 			r.reset()
 			return
 		}
@@ -458,6 +682,7 @@ func (r *rater) silence(log *slog.Logger) {
 		log.Info("rate control: no reply, stepping down", "mode", r.st.TxMode())
 	}
 	r.probing = false
+	r.from = ""
 	// Silence said nothing about this rung, so make it cheap to undo. A
 	// quality step-down keeps the full clean run, and a probe that then fails
 	// still doubles its way back up to rateProbeCap, so a channel genuinely

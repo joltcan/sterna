@@ -792,6 +792,7 @@ func abShort(rung string) string {
 	return map[string]string{
 		"BPSK-1/2": "b12", "QPSK-1/2": "q12", "QPSK-3/4": "q34",
 		"QAM16-1/2": "16h", "QAM16-3/4": "16t", "QAM64-1/2": "64h",
+		"QAM64-3/4": "64t", "QAM256-3/4": "256",
 	}[rung]
 }
 

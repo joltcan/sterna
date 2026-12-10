@@ -281,7 +281,9 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&r.waveform, "waveform", "ofdm",
 		"waveform: ofdm (the real one) or fsk1200 (bring-up, ~1200 baud)")
 	// A ceiling, not a promise: -adapt walks down from here and back up, and
-	// this is the highest rung a station will ever transmit at.
+	// this is the highest rung a station will ever transmit at. Above
+	// QAM16-3/4 a session's data opens at QAM16-3/4 and climbs toward it
+	// while its groups arrive clean (internal/arq's rater.begin).
 	//
 	// It was QPSK-1/2, which capped a link at 1592 bit/s on dataport and 1111
 	// on anyradio however good the channel (SPEC.md's capacity tables) — six
@@ -312,7 +314,8 @@ func (r *radioFlags) register(fs *flag.FlagSet) {
 	// way down when a path turns bad. A station that wants the top of the
 	// ladder can still ask for it.
 	fs.StringVar(&r.ofdmMode, "mode", "QAM16-3/4",
-		"OFDM mode when -waveform ofdm, as a ceiling that -adapt walks down from: "+
+		"OFDM mode when -waveform ofdm, as a ceiling: -adapt walks down from it and back up, "+
+			"and above QAM16-3/4 opens each session at QAM16-3/4 and climbs: "+
 			strings.Join(ofdmModeNames(), ", "))
 	// The microphone profile, because a profile is not negotiated and a
 	// mismatch costs the whole link rather than some throughput: a receiver

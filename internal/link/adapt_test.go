@@ -60,15 +60,21 @@ type transferResult struct {
 	// from one that merely ran out of deadline, and the difference was
 	// invisible until this was recorded.
 	gaveUp error
-	// walkedDown says the caller's transmit mode was seen below the ceiling it
-	// started at, at any poll of the run, and answererWalkedDown says the same
-	// of the answering station. They are for the tests whose claim is that a
+	// walkedDown says the caller's transmit mode was seen below the rung its
+	// data opened at, at any poll of the run, and answererWalkedDown says the
+	// same of the answering station. That rung is the ceiling up to
+	// QAM16-3/4 and QAM16-3/4 above it (arq's rater.begin), so a ceiling the
+	// channel cannot carry is still walked down from, not merely opened
+	// under. They are for the tests whose claim is that a
 	// ceiling the channel cannot carry is walked down from. Judged over the
 	// run rather than from finalMode, because rate control probes back up: a
 	// session that descended, climbed to test the rung above and was found
 	// there at the instant the transfer ended has still walked down, and
 	// reading only the last mode would call that run vacuous.
 	walkedDown, answererWalkedDown bool
+	// openMode is the rung the caller's data opened at, which walkedDown is
+	// measured from.
+	openMode string
 }
 
 func (r transferResult) goodput() float64 {
@@ -275,6 +281,19 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 
 	res := transferResult{snrDB: snrDB, adapt: adapt, startMode: modeA, bytes: payload}
 
+	// Where a walk-down is measured from: the rung each station's data opens
+	// at before anything has been heard, the ceiling or QAM16-3/4 if that is
+	// lower (arq's openingRungIndex, unexported, hence the copy). Taken before
+	// Connect so a CONNECT that goes unanswered and steps the ladder down
+	// still counts, as it did when this compared the mode with the ceiling,
+	// and by index, because above QAM16-3/4 the ladder also climbs from there
+	// and a climb is not a walk-down.
+	const openingRung = 4
+	ceilA, _ := a.radio.TxRungIndex()
+	ceilB, _ := b.radio.TxRungIndex()
+	openA, openB := min(ceilA, openingRung), min(ceilB, openingRung)
+	res.openMode = ofdm.Modes[openA].Name
+
 	b.sess.SetListen(true)
 	if err := a.sess.Connect("TESTB"); err != nil {
 		res.finalMode = a.radio.TxMode()
@@ -315,12 +334,12 @@ func transferOver(t *testing.T, wires func(*Config), snrDB float64, adapt bool,
 	const pollEvery = 50 * time.Millisecond
 	var gaveUp error
 	for time.Since(started) < deadline {
-		// radio.TxMode takes the ladder lock; the waveform's own accessor
+		// radio.TxRungIndex takes the ladder lock; the waveform's own accessor
 		// would race the station that is stepping it.
-		if a.radio.TxMode() != modeA {
+		if i, ok := a.radio.TxRungIndex(); ok && i < openA {
 			res.walkedDown = true
 		}
-		if b.radio.TxMode() != modeB {
+		if i, ok := b.radio.TxRungIndex(); ok && i < openB {
 			res.answererWalkedDown = true
 		}
 		if len(b.events.received()) >= payload {
@@ -424,9 +443,10 @@ func TestAdaptFallsBackAndStillDelivers(t *testing.T) {
 func requireWalkedDown(t *testing.T, res transferResult) {
 	t.Helper()
 	if !res.walkedDown {
-		t.Fatalf("the caller never left its %s ceiling, so the walk-down this test "+
-			"exists to check never happened: %s. The channel must be one that ceiling "+
-			"cannot carry — lower its SNR", res.startMode, res)
+		t.Fatalf("the caller never went below %s, the rung its data opened at under a %s "+
+			"ceiling, so the walk-down this test exists to check never happened: %s. "+
+			"The channel must be one that rung cannot carry — lower its SNR",
+			res.openMode, res.startMode, res)
 	}
 }
 
@@ -442,7 +462,9 @@ func requireWalkedDown(t *testing.T, res transferResult) {
 // and did not fix it either. Both ends were then descending one rung per
 // attempt inside a single shared budget of five, which from index 6 does not
 // reach the bottom. So the search was removed rather than tuned: the handshake
-// goes out at the bottom rung and data resumes at the ceiling.
+// goes out at the bottom rung and data resumes at the ceiling. (Since
+// 2026-12-10, at QAM16-3/4 when the ceiling is above it; see arq's
+// rater.begin.)
 //
 // The channel is chosen to be one the ceiling cannot carry by a wide margin,
 // not one that happens to defeat it on a good day. The first version ran at
@@ -456,6 +478,12 @@ func requireWalkedDown(t *testing.T, res transferResult) {
 // (2026-11-04) while the test skipped as void. At 1 dB the ceiling is far
 // out of reach and the bottom rungs are not near their own cliff, so the
 // walk-down is the only way to finish.
+//
+// Since 2026-12-10 data under a QAM64-3/4 ceiling opens at QAM16-3/4 (arq's
+// rater.begin), so the walk-down this checks is from there, and it rests on
+// 1 dB being out of QAM16-3/4's reach as well. Measured that day on the same
+// transfer (TestTheAnswererStepsDownSoItsAcknowledgementsArrive's, at 1 dB):
+// the caller went below QAM16-3/4 in five runs of five.
 func TestConnectWalksDownFromATooHighCeiling(t *testing.T) {
 	requireRealtime(t, "QAM64-3/4", 0)
 
@@ -468,8 +496,8 @@ func TestConnectWalksDownFromATooHighCeiling(t *testing.T) {
 			"on a 1 dB channel that its lower rungs carry: %s", res)
 	}
 	// A void run is a failure, not a skip: the claim is that a ceiling the
-	// channel cannot carry still opens a session, and a run that never met such
-	// a ceiling has not tested it.
+	// channel cannot carry still opens a session and walks down, and a run
+	// that never met a rung the channel cannot carry has not tested it.
 	requireWalkedDown(t, res)
 }
 
@@ -566,24 +594,34 @@ func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
 	// chunk is a hole in the audio that costs retries. Seen once at 2048
 	// bytes: 256 delivered in 150 s, where the same test alone finishes in 20.
 	// Shortening it keeps the claim and takes the machine out of it.
-	res := transfer(t, 3, true, "QAM64-3/4", 1024, 240*time.Second)
+	//
+	// 1 dB, not the 3 dB it ran at until 2026-12-10. Data above a QAM16-3/4
+	// ceiling now opens at QAM16-3/4 at both ends (arq's rater.begin), which
+	// 3 dB carries: the transfer finished in 10 s at 842 bit/s and neither
+	// station walked anywhere, so the run tested nothing. At 1 dB the opening
+	// rung is out of reach too. Measured 2026-12-10, five runs per build
+	// alternating: both stations walked down in every run, on b0e0543 (470-526
+	// bit/s, 16-17 s) and with the opening (834-947 bit/s, 9-10 s).
+	res := transfer(t, 1, true, "QAM64-3/4", 1024, 240*time.Second)
 	t.Log(res)
 	voidIfStarved(t, res)
 
 	if !res.completed {
 		t.Fatalf("still losing the acknowledgements: %s", res)
 	}
-	// The claim is about a ceiling the channel cannot carry. At 3 dB the
-	// caller left QAM64-3/4 in five runs of five (2026-11-04), so a run that
-	// did not is a fault, not a pass.
+	// The claim is about a rung the channel cannot carry. The caller left
+	// QAM64-3/4 at 3 dB in five runs of five (2026-11-04) and left the rung it
+	// opened at at 1 dB in ten of ten (2026-12-10), so a run that did not is
+	// a fault, not a pass.
 	requireWalkedDown(t, res)
-	// And the claim in the name: the answering station left its own ceiling
-	// too. Delivery alone cannot show it, because the same transfer can
-	// complete through retries with the acknowledgements still going out at
-	// the ceiling. Measured 2026-11-04, the answering station left QAM64-3/4
-	// in three runs of three.
+	// And the claim in the name: the answering station left the rung it
+	// opened at too. Delivery alone cannot show it, because the same transfer
+	// can complete through retries with the acknowledgements still going out
+	// at that rung. Measured 2026-11-04, the answering station left QAM64-3/4
+	// in three runs of three at 3 dB; 2026-12-10, it left the rung it opened
+	// at in ten of ten at 1 dB.
 	if !res.answererWalkedDown {
-		t.Errorf("the answering station never left its QAM64-3/4 ceiling, so its "+
+		t.Errorf("the answering station never left the rung it opened at, so its "+
 			"acknowledgements were sent at a mode the channel cannot carry and "+
 			"arrived by luck: %s", res)
 	}
@@ -599,7 +637,8 @@ func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
 // descend costs a failed group and its retries before rate control learns.
 // Measured at -3 dB, a QAM64-3/4 ceiling moved 419 bit/s where a pinned
 // QPSK-1/2 moved 920 — the ladder arrived at the right rung having spent more
-// than it saved.
+// than it saved. (Measured before 2026-12-10, when data above a QAM16-3/4
+// ceiling began opening at QAM16-3/4 and climbing; a sweep now measures that.)
 //
 // So the default is chosen by measurement, over the SNRs a station actually
 // meets rather than the ones that make a point.

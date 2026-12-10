@@ -2420,8 +2420,8 @@ CONNECT, and the identification that accompanies an accepting or a
 refusing CONNACK MUST be transmitted at the **calling rung**: one rung
 above the most robust mode of the ladder, or the most robust mode when the
 ladder has only one rung — or at the station's current rung, where that
-is already below it. The previous mode is restored afterwards for data.
-The frames of an orderly teardown go at the calling rung too
+is already below it. The previous mode is restored afterwards; where data
+opens is the station's own choice (§30.9.5). The frames of an orderly teardown go at the calling rung too
 (§30.10.1), and so does every identification a connected station
 makes, on its interval or as the session ends (§30.7). When adaptation
 is disabled the operator has pinned a mode, and calls and teardowns go
@@ -3156,8 +3156,8 @@ configured with. Consequently:
   station observes the outcomes of its own transmissions and steps
   its own transmit mode. Neither station ever instructs the other.
 - **The configured mode is a ceiling, not a promise.** An adapting
-  station walks down from it and probes back up to it; it MUST NOT
-  transmit above it. With adaptation disabled the mode is pinned:
+  station may open below it and climb toward it, walks down from it and
+  probes back up to it; it MUST NOT transmit above it. With adaptation disabled the mode is pinned:
   the operator meant it.
 - **The payload maximum does not move with the mode** (§30.5.2).
   Chunks already numbered MUST remain transmittable after any step.
@@ -3179,6 +3179,37 @@ not protocol]**
 
 ### 30.9.3 The reference controller **[guidance]**
 
+- **Open no higher than QAM16-3/4.** With a ceiling above QAM16-3/4 the
+  reference sets its transmit rung to QAM16-3/4 (or, where its transmit-time
+  limit leaves no rung that robust, to the most robust rung it has) as each
+  session begins — the
+  calling station before its first CONNECT, the answering station once its
+  accepting CONNACK has been transmitted — and clears the controller's record
+  and counters. With a ceiling at or below QAM16-3/4 it does neither, and data
+  resumes at the rung the station held before the exchange. On the calling
+  side each CONNECT that then drew no reply counts as a silence against that
+  rung (§30.4.2), so data may open lower. Why: a first group at a rung the far
+  end cannot decode draws no reply and costs the whole group's timeout.
+  Measured on the air at a QAM64-3/4 ceiling, one direction decoded 0 of 25
+  QAM64 frames and each unanswered transmission cost 6-24 s from its keyup
+  to its repeat (23-24 s for a group of four), one to three of them per
+  transfer; the poll one rung down did not help, because that rung
+  was QAM64-1/2 and dead too. QAM16-3/4 is the reference's default ceiling, so
+  no default station opens anywhere it did not open before.
+- **Climb by the group while the session is young.** Until the session's
+  first first-try loss, its first silence (an unanswered CONNECT included), an
+  opening probe not carried in full, or its first ordinary probe, a group whose
+  first transmission put at least two frames at the current rung, all
+  confirmed, probes the next rung at once. With the poll one rung down that
+  takes a window of three frames or more. Such a probe is judged when two
+  frames have gone at the new rung: under half confirmed returns to the rung
+  it left and the next probe needs 32; all confirmed makes the rung the new
+  normal and, below the ceiling, probes again; otherwise the rung is kept and
+  the step-down rule judges it. A lone frame neither earns such a probe nor
+  judges one. A session that ends with such a probe unjudged returns to the
+  rung it left. Why: at 16 frames a probe, a 2000-octet transfer (about five
+  frames at QAM16-3/4) or an 8000-octet one (about eighteen) would end before
+  it had earned one.
 - **Step down** one rung when first-try success falls below 0.85 over
   a sample of at least 8 frames (the measured goodput crossover
   between adjacent rungs sits at 83–93%), resetting the statistics
@@ -3193,8 +3224,10 @@ not protocol]**
   step, it retreats not one rung but straight to the highest rung below it
   whose measured first-try success clears 0.85 — the ladder already knows
   which rungs worked, so it need not re-walk them; with no such rung
-  measured, it steps one.
-- **Probe up** one rung after 16 consecutive first-try successes. A
+  measured, it steps one. A rung on trial in the opening climb returns to
+  the rung it left on the first silence, and the next probe needs 32.
+- **Probe up** one rung after 16 consecutive first-try successes (while the
+  session is young, after one clean group; see above). A
   probe that fails (any first-try loss) steps back down and doubles
   the clean run required for the next probe, capped at 128, so a
   channel sitting just under a boundary is not hammered forever; a
@@ -3210,7 +3243,11 @@ not protocol]**
   is what measures them. The run ends at a first-try loss at that rung, at a
   transmission whose poll went at that rung and drew no reply, and at the end
   of the session. A lone frame is not lowered, or a rung carrying only lone
-  frames could never be measured. Why: a lost poll draws no reply and costs
+  frames could never be measured. After a step up in the opening climb, until
+  the new rung has earned its polls, the poll goes at the rung stepped up from
+  if that rung has earned its own and one rung below it if not, and while that
+  probe is unjudged a lone frame goes at the rung stepped up from; a probe the
+  path cannot carry then comes back as an SREJ. Why: a lost poll draws no reply and costs
   the whole group's timeout, where a lost unpolled frame costs one SREJ entry
   — measured on the air, sixteen 2000-octet transfers opening at a rung with no
   margin took 39-54 s when a group's poll died and 19-26 s when none did.
@@ -3248,17 +3285,23 @@ header a lower acknowledgement rung costs the far end nothing. A station that
 is only receiving therefore answers at the rung the data actually arrived on,
 rather than at an operator ceiling it may have had no reason to leave. The
 frame decoded last before a reply is the poll, so where a reference sender
-lowered its poll (§30.9.3) the acknowledgement follows it down a rung.
+lowered its poll (§30.9.3) the acknowledgement follows it down a rung. Where
+the reference answering station has opened below its ceiling (§30.9.3), its
+acknowledgements go no higher than its opening rung until its own data has
+climbed.
 
 ### 30.9.5 Establishment and teardown (normative)
 
 The calling-rung rule of §30.4.1 is part of adaptation and MUST be
 followed when adapting: calls and their answers, every frame of a
 teardown (§30.10.1), and every identification a connected station makes
-(§30.7) go out no higher than the calling rung. Data then resumes at
-the rung the station held before the exchange (§30.4.1), not
-at the ceiling; on the calling side each CONNECT that drew no reply has
-counted as a silence against that rung (§30.4.2, §30.9.3).
+(§30.7) go out no higher than the calling rung. The rung these frames
+borrow is given back when they have been sent: the exchange itself does
+not choose where data goes.
+
+The rung a session's data opens at is the sending station's own choice
+(§30.9.1) and MUST NOT be above the ceiling. How the reference chooses it
+is guidance (§30.9.3).
 
 ---
 
@@ -3457,7 +3500,7 @@ Receiving — a CQ is information and nothing else:
 | Timer tick                     | 30 s               | liveness floor uses the real beacon rate |
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
 | DISCACK wait                   | timeout × (1 + relays) | teardown proceeds regardless (§30.10.1) |
-| Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls (see §30.9.3) | contract of §30.9.1 only |
+| Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
 | TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
 ---
