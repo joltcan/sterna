@@ -89,8 +89,9 @@ each one rung lower, and had one to three group timeouts; the AIOC station
 decoded none of the 25 QAM64 frames sent to it (0 of 10 at QAM64-3/4, 0 of
 15 at QAM64-1/2). From the AIOC station the higher ceiling was the faster
 at 8000 bytes. The adaptive runs of 2026-11-05 above were at the QAM64-3/4
-ceiling, so their Digirig → AIOC times are what that ceiling costs on this
-path and not what the default does.
+ceiling, so their Digirig → AIOC times are what that ceiling cost on this
+path while a session's data opened at the ceiling, and not what the default
+does.
 
 **CPU.** `sterna bench -save=false`, five repeats per payload size with the
 fastest kept. Each figure is the worst case over payload sizes, in times
@@ -367,6 +368,14 @@ what bears on transmitting safely:
   `QAM64-3/4` ceiling, one direction decoded none of its QAM64 frames, and
   every transfer opened there and paid one to three unanswered transmissions
   for it. At the default `QAM16-3/4` ceiling, or below it, nothing changes.
+  On the air on 2026-12-10, interleaved with the build before it on the same
+  two stations, at a `QAM64-3/4` ceiling: Digirig → AIOC had no unanswered
+  group in 12 transfers, where the build before it had 7 in 4, and 8000 bytes
+  took 49.1 s instead of 94.8 s on the sending client's clock (means); AIOC →
+  Digirig gave back some of what the higher ceiling buys, 2000 bytes taking
+  11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
+  Against the default ceiling the higher one was still slower Digirig → AIOC
+  at 8000 bytes, so the default stays `QAM16-3/4`.
 
 #### Tooling and release
 
