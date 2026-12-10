@@ -261,11 +261,49 @@ grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null || die "the receiving 
 # acknowledged everything, and it fails loudly when the link drops. A fixed
 # timeout here is precisely the mistake that scored a running transfer as a
 # total failure.
+#
+# But "no timeout" must not mean "no bound". A link that connects and then
+# carries nothing leaves the sender waiting for the far end and the receiver
+# waiting by rule, and both radios keep keying for as long as the modems'
+# own timers allow: on 2026-12-09 a link in a sister harness keyed two
+# stations in turn for 157 minutes with nothing delivered. So the transfer is
+# stopped on a condition, not a clock: when the receiver's file has not grown
+# for STALL seconds (counted from the start of the call, so a first byte
+# later than that is cut too). The run is then reported as STALLED, never as
+# a time. Both clients get SIGINT, and then both modems get ABORT on their
+# freed command port, which drops the link at once instead of leaving it to
+# the retry budget.
+#
+# The sender runs in the background so the guard can watch, and writes its
+# own exit time: a guard that polls every 5 s would otherwise make "from the
+# start of the call" up to 5 s late.
 START=$(date +%s)
-rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
-  </dev/null > "$WORK/tx-connect.log" 2>&1
-TX_RC=$?
-ELAPSED=$(($(date +%s) - START))
+rm -f "$WORK/tx.end"
+{
+  rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
+    </dev/null > "$WORK/tx-connect.log" 2>&1
+  rc=$?; date +%s > "$WORK/tx.end"; exit $rc
+} &
+TXC=$!
+STALL=${STALL:-120}; STALLED=; last=0; lastt=$START
+while kill -0 $TXC 2>/dev/null; do
+  sleep 5
+  n=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null || echo 0' </dev/null); now=$(date +%s)
+  if [ "${n:-0}" -gt "$last" ]; then last=$n; lastt=$now; continue; fi
+  [ $((now - lastt)) -ge "$STALL" ] || continue
+  STALLED="no new byte at $RX_HOST for $((now - lastt)) s, $last of $BYTES received, $((now - START)) s after the call started"
+  echo "STALLED: $STALLED; stopping both clients and aborting both modems" >&2
+  for h in "$TX_HOST" "$RX_HOST"; do
+    rsh "$h" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
+  done
+  for _ in $(seq 1 20); do kill -0 $TXC 2>/dev/null || break; sleep 1; done
+  for h in "$TX_HOST" "$RX_HOST"; do
+    rsh "$h" "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8300 && printf \"ABORT\\r\" >&3 && sleep 3; exec 3>&-'" </dev/null >/dev/null 2>&1
+  done
+  break
+done
+wait $TXC; TX_RC=$?
+ELAPSED=$(( $(cat "$WORK/tx.end" 2>/dev/null || date +%s) - START ))
 
 # The receiving client does not exit when the session ends: a listening
 # connect re-arms for the next caller (and would write a second session to
@@ -296,9 +334,14 @@ GOT=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut 
 SIZE=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
 
 echo
-echo "received ${SIZE:-0}/$BYTES bytes in ${ELAPSED}s"
-[ -n "${SIZE:-}" ] && [ "${SIZE:-0}" -gt 0 ] && [ "$ELAPSED" -gt 0 ] &&
-  echo "throughput $((SIZE / ELAPSED)) bytes/s"
+if [ -n "$STALLED" ]; then
+  echo "STALLED: $STALLED"
+  echo "received ${SIZE:-0}/$BYTES bytes before the transfer was stopped"
+else
+  echo "received ${SIZE:-0}/$BYTES bytes in ${ELAPSED}s"
+  [ -n "${SIZE:-}" ] && [ "${SIZE:-0}" -gt 0 ] && [ "$ELAPSED" -gt 0 ] &&
+    echo "throughput $((SIZE / ELAPSED)) bytes/s"
+fi
 
 # Retries are the measurement the stall needed and nobody had: a transfer can
 # complete and still be one retry from failing.
