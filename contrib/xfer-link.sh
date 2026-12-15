@@ -248,7 +248,14 @@ rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/
 
 # The receiving client first: it sends LISTEN ON, and a CONNECT that arrives
 # before it is listening is simply not answered.
-rsh "$RX_HOST" "$BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
+#
+# The last run's file goes first. The client writes it only once a session
+# opens, so after a call that never opened the old one was still there, and
+# its size and checksum were read as this run's: on 2026-12-16 a dataport run
+# that decoded nothing printed "received 8000/2000 bytes" and a throughput of
+# 250 bytes/s, both from an earlier run's file. The verdict was right, because
+# it compares checksums, and the numbers beside it were not.
+rsh "$RX_HOST" "rm -f /tmp/xfer-dst.bin /tmp/xfer-dst.bin.2 && $BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
   </dev/null > "$WORK/rx-connect.log" 2>&1 &
 RXC_SSH=$!
 for _ in $(seq 1 30); do
