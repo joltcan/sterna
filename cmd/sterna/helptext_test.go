@@ -109,6 +109,12 @@ func TestPTTTestRefusesALineItCannotKey(t *testing.T) {
 // which with a radio attached is usually the speakers. The README said so and
 // the help, which is what an operator at a prompt reads, said "playback
 // device" and nothing else.
+//
+// This holds the wording, not the backends: each sentence was read against
+// the backend it describes (the wav one against openWAV, which refuses a run
+// with neither file named), and nothing here opens a device. A change to how
+// a backend picks its device leaves this test passing and the help wrong, so
+// the sentence in deviceDefault changes with it.
 func TestDeviceHelpSaysWhatLeavingItOffMeans(t *testing.T) {
 	for _, c := range []struct {
 		backend string
@@ -129,6 +135,7 @@ func TestDeviceHelpSaysWhatLeavingItOffMeans(t *testing.T) {
 		{"sox", false, "this machine's default output", false},
 		{"wav", true, "nothing to read", false},
 		{"wav", false, "discards", false},
+		{"wav", false, "with -in off too, refuses to start", false},
 		{"winmm", true, "Windows' default recording device", false},
 		{"winmm", false, "Windows' default playback device", false},
 	} {

@@ -221,7 +221,7 @@ func deviceDefault(backend string, capture bool) string {
 			", which is usually not the radio; name it"
 	case "wav":
 		return pick("wav has nothing to read and cannot receive",
-			"wav discards what is sent")
+			"wav discards what is sent (and with -in off too, refuses to start)")
 	case "winmm":
 		return "winmm takes Windows' default " + pick("recording", "playback") +
 			" device, which with a radio attached is usually not the radio; name it"
