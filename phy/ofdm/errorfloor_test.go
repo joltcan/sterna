@@ -32,6 +32,7 @@ import (
 // the three, 5.0% (2.0 to 8.0), the same at 40 dB as at 18, which is what a
 // floor looks like; 40 or 41 of the 50 seeds were perfect, so the median
 // reads 1.00, and the ratchet's own five seeds lost one frame of twenty.
+// The 11% itself was not reproduced on any of the three paths.
 //
 // It is a sweep for a person to read, off unless STERNA_ERRORFLOOR is set,
 // and it asserts nothing: the ratchet's rule is that nothing gets worse
@@ -105,7 +106,7 @@ func TestErrorFloorAtTwoHundredFrames(t *testing.T) {
 					lo, hi = 0, 1-math.Pow(0.05, 1/n)
 				}
 				median := "1.00"
-				if perfect*2 <= seeds {
+				if perfect*2 < seeds {
 					median = "under 1.00"
 				}
 				t.Logf("%-22s %-9s %2.0f dB: %3d of %d frames lost, %4.1f%% (95%%: %.1f to %.1f); the ratchet's own 20 lost %d; "+

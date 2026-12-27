@@ -123,8 +123,12 @@ with a microphone path's 300 and 3000 Hz edges, the anyradio profile lost no
 frame of 200 at any of the three modes, which puts each floor under 1.5 %. The
 dataport profile through that microphone path lost 10 of 200 at QAM64-3/4 at
 all three signal-to-noise ratios, 5 % (2 to 8), with 40 or 41 of the 50 seeds
-perfect: a floor the ratchet reads as 1.00. Zero lost of 200 is still only
-"under 1.5 %"; a floor of one in a thousand needs three thousand frames.
+perfect: a floor the ratchet would read as 1.00 if it measured that path,
+which it does not (its channel has no band edges, and there nothing was lost).
+The 11 % of 2026-08-07 was not reproduced on any of the three paths; that
+note of that screen does not say which arm it was. Zero lost of 200 is
+still only "under 1.5 %"; a floor of one in a thousand needs three thousand
+frames.
 
 ### Contracts that wait out real timers
 
