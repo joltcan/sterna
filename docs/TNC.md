@@ -369,12 +369,14 @@ it decoded. Carrier sense now reads that quiet as a busy channel too.
 Replayed over the open-squelch recordings of 2026-09-25 to 28, made between
 two stations, a relay that had decoded a frame with more of the same
 transmission to come would have waited it out in 76 of 76 cases, against 2
-before. One limit remains, on the data-port profiles: a far station whose
-frames arrive as loud as the hiss reads clear while they play, because those
-profiles leave no band under the lowest carrier to hear the quiet in, as
-`anyradio` does, and a data port has no squelch to close (`docs/FIELD-TEST.md`
-step 11). The relay itself has not been tried on the air — it needs a third
-station.
+before. Two limits remain. On the data-port profiles a far station whose
+frames arrive as loud as the hiss reads clear while they play: those profiles
+leave no band under the lowest carrier to hear the quiet in, which `anyradio`
+has, and a data port has no squelch to close (`docs/FIELD-TEST.md` step 11).
+And on a path where the far carrier quiets the hiss only a little, carrier
+sense can still read clear: in the one run of 2026-09-28 flagged as a
+degraded path, 4 of 6 requests made over the far carrier still keyed. The
+relay itself has not been tried on the air — it needs a third station.
 
 Every routed frame names the station that first sent it, so a station hearing
 its own traffic come back off a relay recognises it and does not act on it —

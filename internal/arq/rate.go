@@ -613,9 +613,10 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 // not the walk has reached the bottom: at the calling rung from above it, and
 // otherwise at the rung already held, the calling rung or the bottom, because
 // dropToCallingRung never leaves the ladder higher than it found it. See
-// sendChunks, which is where the two halves meet. A session with the mode
-// pinned (Adapt off) has no rater, so none of this runs for it: its groups
-// get the same budget and the same final attempt, all at the pinned mode.
+// sendChunks, which is where the two halves meet. A session with no rater
+// (Adapt off, or a modem with no mode ladder) runs none of this: its groups
+// get the same budget and the same final attempt, all at the one mode it
+// has.
 //
 // It walks all the way to the bottom rung, and an attempt to stop it one above
 // was tried and refuted — see docs/DEAD-ENDS.md. The reasoning was good: the

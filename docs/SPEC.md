@@ -923,10 +923,13 @@ the one carrying the poll (§30.5.7), or the CONNACK a caller is waiting for.
 > over the rest. The reference's did, until its carrier sense took quieting
 > as occupancy too, as its receiver's gate does (§20.9.2): replayed over
 > two-station open-squelch recordings, a relay holding one decoded frame
-> with more of the same transmission to come waited it out in 76 of 76
-> cases, against 2 before. It still reads clear where frames arrive as loud
-> as the hiss on a profile that leaves no band under its lowest carrier to
-> hear the quieting in.
+> with more of the same transmission to come would have waited it out in
+> 76 of 76 cases, against 2 before. Two limits remain. It still reads clear
+> where frames arrive as loud as the hiss on a profile that leaves no band
+> under its lowest carrier to hear the quieting in. And where the far
+> carrier quiets the hiss only a little it can still read clear: in the one
+> run flagged as a degraded path, 4 of 6 requests made over the far carrier
+> still keyed.
 
 **Obligations of a relaying station.** Repeating another station's traffic is
 a transmission by the relay, made under its operator's licence. Carrier sense,

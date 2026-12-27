@@ -125,10 +125,13 @@ func (s *Session) repeatOf(f *wire.Frame) (r *repeat, mine bool) {
 // keyed after the first frame it decoded, as it had frame by frame. The
 // radio now reads that quiet as busy too (internal/radio/squelch.go):
 // replayed over the two-station open-squelch recordings of 2026-09-25 to 28,
-// a relay holding a decoded frame with more of the same keyup to come waited
-// it out in 76 of 76 cases, against 2. What is left is the data-port
-// profiles, which have no band under the lowest carrier to hear the quiet
-// in: there, frames that arrive as loud as the hiss still read clear.
+// a relay holding a decoded frame with more of the same keyup to come would
+// have waited it out in 76 of 76 cases, against 2. Two limits are left. The
+// data-port profiles have no band under the lowest carrier to hear the quiet
+// in: there, frames that arrive as loud as the hiss still read clear. And a
+// far carrier that quiets the hiss only a little can still read clear: in
+// the one run flagged as a degraded path (2026-09-28), 4 of 6 requests made
+// over the far carrier still keyed.
 //
 // The identification goes at the front, so the transmission ends on a frame
 // the far station is waiting for. Where a transmit-time limit will not let it
