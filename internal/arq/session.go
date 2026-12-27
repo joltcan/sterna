@@ -2468,8 +2468,10 @@ func (s *Session) noteSent(seq uint16) {
 // count of violations that ends it sooner. That would be a new way for a
 // third party to take a session down, where today it has to forge a DISC.
 //
-// Only the frames whose Ack is read are judged: ACK, SREJ and DATA. Every
-// session frame carries the field, and a DISC is a DISC whatever its Ack says.
+// Only the frames whose Ack is read are judged: ACK, SREJ and DATA. NAK and
+// MODE carry the field and are not acted on at all, and the frames of a
+// teardown are addressed frames, which have no Ack: nothing here stands in the
+// way of a DISC.
 func (s *Session) acksUnsent(f *wire.Frame) bool {
 	switch f.Type {
 	case wire.TypeAck, wire.TypeSREJ, wire.TypeData:

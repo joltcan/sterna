@@ -344,10 +344,11 @@ func TestAheadIsDecidedInSerialNumberArithmetic(t *testing.T) {
 					typ, tc.ack, tc.sent, got, tc.ahead)
 			}
 		}
-		// The field is on every session frame, and only where it is read is
-		// it judged: a teardown is not refused for what its Ack says.
+		// Only where the field is read is it judged. A DISC is an addressed
+		// frame and has no Ack on the wire; whatever the decoded struct
+		// holds there must not stand in the way of a teardown.
 		if s.acksUnsent(&wire.Frame{Type: wire.TypeDisc, Ack: tc.ack}) {
-			t.Errorf("a DISC with Ack %d, highest sent %d, was refused", tc.ack, tc.sent)
+			t.Errorf("a DISC with Ack %d in the struct, highest sent %d, was refused", tc.ack, tc.sent)
 		}
 	}
 }

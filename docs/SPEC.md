@@ -2843,9 +2843,10 @@ and SREJ.
 violation, and the frame carrying it MUST be ignored.** A station MUST keep
 the highest DATA sequence number it has transmitted in the session (0 before
 its first DATA frame; numbers reserved for data not yet on the air do not
-count), and MUST compare the Ack of every ACK, SREJ and DATA frame it
-receives against it, in the half-space arithmetic of §30.5.1. A frame whose
-Ack is above that number:
+count), and MUST compare the Ack of every ACK and SREJ it receives against
+it, in the half-space arithmetic of §30.5.1. A station that uses the Ack of
+DATA frames MUST compare that one likewise; one that does not SHOULD, and
+the reference does. A frame whose Ack is above that number:
 
 - MUST NOT confirm any frame, neither the ones that were sent nor the ones
   that were not. It is not to be read as an acknowledgement "up to the
@@ -2857,15 +2858,19 @@ Ack is above that number:
   keeps the highest Ack it has heard would otherwise hold the value until its
   own transmissions caught up with it, and confirm those frames then.
 - if it is a DATA frame, is ignored whole: its payload is not delivered or
-  held, and its poll is not answered.
+  held, and its poll is not answered. The obligation to answer every polled
+  DATA frame (§30.2) is to frames that are acted on; this one is dropped
+  before that, as a frame bearing an unknown critical extension is
+  (§10.10.2).
 - draws no transmission, and MUST NOT by itself end the session, however many
   arrive.
 
 An Ack at or below the number is conforming whatever its age: a stale
 acknowledgement confirms nothing new and is otherwise acted on as before.
-The rule covers the frames whose Ack is read. The reference does not examine
-the Ack of any other session frame, and a DISC is acted on whatever its Ack
-says.
+The rule covers the frames whose Ack is read. NAK and MODE carry the field
+too (§10.8.2) and are ignored without effect whatever it says (§30.13); the
+frames of a teardown are addressed frames and carry no Ack (§10.8.1), so
+nothing here stands in the way of a DISC.
 
 > **Why ignore, and not acknowledge up to what was sent:** no conforming
 > receiver can produce such a frame, so it comes from a faulty
@@ -4117,9 +4122,10 @@ Data transfer, both roles:
     Ack has arrived (§10.9, §30.5.4). Keep the highest DATA sequence
     number you have actually transmitted in the session, and ignore
     whole — no frame confirmed, no reply to a poll taken from it, nothing
-    remembered, no payload delivered, the session left up — any ACK, SREJ
-    or DATA whose Ack is serially above it, the Ack piggybacked on DATA
-    included (§30.5.4).
+    remembered, the session left up — any ACK or SREJ whose Ack is
+    serially above it. If you use the Ack piggybacked on DATA, the same
+    for a DATA frame, its payload undelivered and its poll unanswered
+    (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
     bit k%8 **LSB-first**, set = missing, clear = received; bound your
     reading by the highest sequence you actually sent in the session,
