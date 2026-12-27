@@ -195,9 +195,8 @@ type Config struct {
 	// They also overlap, at the carriers that decide the rate ladder, so a
 	// result taken with both set has to say which of them is doing the work.
 	// Recorded in the mode screen of 2026-08-07 and not re-measured since: a
-	// 300 Hz lower edge cost the 375 Hz carrier 9.85 dB of MER on a path with
-	// no tilt, and 4.95 dB on a path with PassbandTiltDB 6. The tilt had
-	// already taken its share from that carrier, so the same microphone path
+	// microphone path cost the 375 Hz carrier 9.85 dB of MER with no tilt set
+	// and 4.95 dB with PassbandTiltDB 6, so with the tilt on, the same path
 	// read as half the effect. To measure what a band edge costs, leave the
 	// tilt at zero; to model a path that has both, set both and name each
 	// one's share by running it alone as well.

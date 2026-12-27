@@ -311,15 +311,14 @@ since 2026-12-10) and **fail** if the caller never went below it. For a channel 
 value.
 
 **`PassbandTiltDB` and `PassbandLowHz` overlap, so say which one is doing the
-work.** Both take signal from the bottom carriers, which are the ones that
+work.** Both cost the bottom carriers MER, and those are the carriers that
 decide how far up the rate ladder a path goes. In the mode screen of
-2026-08-07 (not re-measured since) a 300 Hz lower edge cost the 375 Hz carrier
-9.85 dB of MER on a path with no tilt and 4.95 dB on a path with
-`PassbandTiltDB: 6`: the tilt had already taken its share, and the same
-microphone path read as half the effect. To measure what a band edge costs,
-leave the tilt at zero. To model a path that has both, set both, and run each
-alone as well so the result can name each one's share. The comment on
-`PassbandLowHz` in `channel/channel.go` has the rest.
+2026-08-07 (not re-measured since) a microphone path cost the 375 Hz carrier
+9.85 dB of MER with no tilt set and 4.95 dB with `PassbandTiltDB: 6`: with
+the tilt on, the same path read as half the effect. To measure what a band
+edge costs, leave the tilt at zero. To model a path that has both, set both,
+and run each alone as well so the result can name each one's share. The
+comment on `PassbandLowHz` in `channel/channel.go` has the rest.
 
 ## The bench: two machines, two sound cards
 
