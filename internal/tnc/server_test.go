@@ -366,9 +366,10 @@ func holdPortPair(t *testing.T) (cmdLn, dataLn net.Listener) {
 	// budget failed to help: a listener that is going to bind binds, and
 	// fifteen seconds of "connection refused" is not slowness.
 	//
-	// The next version bound both ports and RELEASED them, then let Run bind
-	// them again, and the window between was still there: on 2026-10-07 a
-	// loaded full gate failed with "data port: bind: address already in use".
+	// The next version bound both ports and RELEASED them, then let the
+	// server's Run (since removed) bind them again, and the window between
+	// was still there: on 2026-10-07 a loaded full gate failed with
+	// "data port: bind: address already in use".
 	// Six copies of this package's tests run at once failed all six, 25 binds
 	// lost, and in 14 of them the lost port was the COMMAND port — taken by
 	// another copy's server, which this test then dialled and talked to,

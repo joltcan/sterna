@@ -342,12 +342,12 @@ type Listeners struct {
 // Listen binds the command and data ports cfg names.
 //
 // cmd/sterna calls it before it opens the radio, and that order is the point.
-// The ports used to be bound by Run on a goroutine after the sound card and
-// the PTT device were open, so a second instance on the default port first
-// opened the serial port of the one already running (which drops RTS and DTR
-// on open), then logged an error and exited 0 with "modem running" as likely
-// as not its last line. A port somebody else holds is now the first thing the
-// operator hears about, and nothing has been touched.
+// The ports used to be bound by Run (since removed) on a goroutine after the
+// sound card and the PTT device were open, so a second instance on the default
+// port first opened the serial port of the one already running (which drops
+// RTS and DTR on open), then logged an error and exited 0 with "modem running"
+// as likely as not its last line. A port somebody else holds is now the first
+// thing the operator hears about, and nothing has been touched.
 func Listen(cfg Config) (*Listeners, error) {
 	cfg = cfg.withDefaults()
 	cmd, err := listen(cfg.Bind, cfg.CommandPort, "command")
@@ -1631,7 +1631,7 @@ func (s *Server) replyHum() {
 // the callsign is the one this station was asked to probe, the profile names
 // come from its own catalogue by comparing carrier indices, the mode name is
 // rendered from two integers, and the verdict is a compiled-in switch. No
-// event carries free text for this socket to write raw — see
+// event carries unvalidated text for this socket to write raw — see
 // EventProbeResult.
 func (s *Server) replyProbe(ev arq.Event) {
 	if ev.Probe == nil || ev.Peer == "" {

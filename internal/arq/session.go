@@ -145,11 +145,13 @@ const (
 	// discovery half of the chat applications: until it is surfaced a client
 	// has no way of learning that anybody is out there at all.
 	EventCQ
-	// EventProbeResult reports a completed probe. It is a typed event, and no
-	// event carries free text at all: the host interface writes to a
-	// line-delimited socket, a probe result is built from octets a stranger
-	// transmitted, and a field that could carry air-sourced text to a client
-	// is the one thing it must not have. See Event.Probe.
+	// EventProbeResult reports a completed probe. It is a typed event: the
+	// host interface writes to a line-delimited socket, a probe result is
+	// built from octets a stranger transmitted, and the only air-sourced
+	// strings an event carries are validated callsigns (Peer, CalledAs, Via:
+	// wire.ValidCallsign on decode) and a validated bandwidth token
+	// (Bandwidth: validCQBandwidth). Free text must not be added. See
+	// Event.Probe.
 	EventProbeResult
 )
 
