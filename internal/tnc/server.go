@@ -54,11 +54,10 @@ type PathSource interface {
 
 // Config configures the host interface.
 type Config struct {
-	// MyCall and Aliases are the station's own identity, as the operator
-	// configured it. A client may override it with MYCALL for as long as it
-	// is connected; this is what the station returns to when it goes.
-	MyCall  string
-	Aliases []string
+	// MyCall is the station's own identity, as the operator configured it. A
+	// client may override it with MYCALL for as long as it is connected; this
+	// is what the station returns to when it goes.
+	MyCall string
 	// AnswerProbes and ProbeBudget are the operator's probe-answering
 	// settings, as -answer-probes and -probe-budget gave them. A client may
 	// change both with PROBERESPOND and PROBEBUDGET for as long as it is
@@ -247,7 +246,7 @@ type Server struct {
 }
 
 // SetPathSource wires the diagnostic queries to the radio. Called once at
-// startup, before Run; without it SN, BITRATE and PATH answer WRONG.
+// startup, before Serve; without it SN, BITRATE and PATH answer WRONG.
 func (s *Server) SetPathSource(p PathSource) { s.pathSrc = p }
 
 // withDefaults fills in what a Config leaves unset.
@@ -396,15 +395,6 @@ func addrInUse(err error) bool {
 	return errno == syscall.EADDRINUSE || (runtime.GOOS == "windows" && errno == 10048)
 }
 
-// Run binds the configured ports and serves until ctx is cancelled.
-func (s *Server) Run(ctx context.Context) error {
-	l, err := Listen(s.cfg)
-	if err != nil {
-		return err
-	}
-	return s.Serve(ctx, l)
-}
-
 // Serve serves on ports Listen bound, until ctx is cancelled, and closes them.
 func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 	return s.serve(ctx, l.cmd, l.data)
@@ -524,7 +514,7 @@ func formatAge(d time.Duration) string {
 }
 
 // tuneKeepAlive asks the kernel to notice a peer that vanished without closing
-// the connection — a crashed client, a pulled cable, a dropped Wi-Fi arq.
+// the connection — a crashed client, a pulled cable, a dropped Wi-Fi link.
 //
 // This matters more than it looks. Without it, such a connection stays open
 // forever from our side, and on the modem this dialect was modelled on that is
@@ -690,14 +680,14 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	}()
 
 	if first != "" {
-		s.handleCommand(ctx, first)
+		s.handleCommand(first)
 	}
 	for {
 		cmd, err := s.readCommand(r, conn)
 		if err != nil {
 			return
 		}
-		s.handleCommand(ctx, cmd)
+		s.handleCommand(cmd)
 	}
 }
 
@@ -712,8 +702,7 @@ func (s *Server) firstCommand(r *bufio.Reader, conn net.Conn) (cmd string, ok bo
 	_, err := r.Peek(1)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
-		var ne net.Error
-		return "", errors.As(err, &ne) && ne.Timeout()
+		return "", isTimeout(err)
 	}
 	cmd, err = s.readCommand(r, conn)
 	return cmd, err == nil
@@ -781,7 +770,7 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-func (s *Server) handleCommand(_ context.Context, line string) {
+func (s *Server) handleCommand(line string) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return
@@ -1545,7 +1534,7 @@ func (s *Server) queueDisconnect() {
 // restoreCallsign puts the configured callsign back, for a client that has
 // gone. Called with callMu held.
 func (s *Server) restoreCallsign() {
-	if err := s.sess.SetCallsigns(s.cfg.MyCall, s.cfg.Aliases...); err != nil {
+	if err := s.sess.SetCallsigns(s.cfg.MyCall); err != nil {
 		s.log.Warn("could not restore the configured callsign", "err", err)
 		return
 	}
