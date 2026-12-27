@@ -348,6 +348,10 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now}
 }
 
+// cqNotSent tells the host that a general call it was answered OK for did
+// not go on the air. See the CQFRAME handler.
+const cqNotSent = "CQ NOTSENT"
+
 // cqMinInterval is the shortest time between the end of one general call and
 // the acceptance of the next, whoever asks: the bound belongs to the station,
 // so a client that reconnects does not start it again.
@@ -1173,6 +1177,17 @@ func (s *Server) handleCommand(line string) {
 			defer s.txMu.Unlock()
 			if err := s.sess.SendCQ(bw); err != nil {
 				s.log.Info("CQ was not transmitted", "err", err)
+				// The client has had its OK, and PENDING and CANCELPENDING
+				// bracket a call that failed exactly as they do one that
+				// went, so without this line it cannot tell the two apart.
+				// A sterna extension. The published dialect has no line for
+				// it, so this one starts with a word that is not in the
+				// dialect: a client that does not know it drops the whole
+				// line, where a "CQFRAME ..." line would be read as a call
+				// heard from a station of that name. A fixed string for the
+				// same reason the probe result is typed: nothing of the
+				// error's text goes to the socket.
+				s.reply(cqNotSent)
 			}
 		}()
 

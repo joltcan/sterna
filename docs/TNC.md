@@ -135,6 +135,18 @@ directions.
   transmitted, neither can the call.
 - **A general call is a transmission.** It waits for a clear channel like
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
+- **A call that could not be transmitted is reported: `CQ NOTSENT`, a sterna
+  extension.** `OK` is answered before anything is transmitted, and `PENDING`
+  and `CANCELPENDING` bracket a call that failed exactly as they bracket one
+  that went, so without this line a client cannot tell the two apart. It is
+  sent once, after the `OK`, when the link layer gives the call back
+  untransmitted: most often because the channel did not clear within the 30
+  seconds carrier sense waits. It may arrive on either side of
+  `CANCELPENDING`. The published command document has no such line, so it
+  begins with a word the dialect does not use and a client that does not know
+  it can drop it. A call that was transmitted is followed by nothing: there
+  is no line for success. The 30-second interval above runs from a failed
+  call too.
 
 Hearing another station's call produces the `CQFRAME` notification below.
 
@@ -477,6 +489,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `CANCELPENDING` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
+| `CQ NOTSENT` | A **sterna extension**: the general call this client was answered `OK` for was not transmitted. See [the general call](#the-general-call). |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
@@ -526,7 +539,8 @@ nobody answers.
 
 **Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
 `PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
-(bare, no callsign). Another station's call arrives unsolicited as `CQFRAME <their call>
+(bare, no callsign). If the call could not be transmitted, `CQ NOTSENT`
+follows the `OK`. Another station's call arrives unsolicited as `CQFRAME <their call>
 <their bandwidth>`.
 
 ## Robustness

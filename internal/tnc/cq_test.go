@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -407,5 +408,71 @@ func TestCQFrameNamingDigipeatersIsRefusedAndSaidWhy(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "digipeater") {
 		t.Errorf("the refusal was not logged with its reason at Info:\n%s", logs)
+	}
+}
+
+// readUntil reads command-socket lines up to and including the one equal to
+// last, and returns them all.
+func readUntil(t *testing.T, c net.Conn, r *bufio.Reader, last string) []string {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer c.SetReadDeadline(time.Time{})
+	var got []string
+	for {
+		line, err := r.ReadString('\r')
+		if err != nil {
+			t.Fatalf("waiting for %q: %v (read so far: %q)", last, err, got)
+		}
+		got = append(got, strings.TrimSuffix(line, "\r"))
+		if got[len(got)-1] == last {
+			return got
+		}
+	}
+}
+
+// CQFRAME answers OK before anything is transmitted, so a call the channel
+// never let out used to look, to the client, exactly like one that went: OK,
+// PENDING, CANCELPENDING, and a line in the station's log nobody at the
+// client reads.
+func TestAGeneralCallThatWasNotTransmittedIsReportedToTheHost(t *testing.T) {
+	sess := newFakeSession()
+	sess.mu.Lock()
+	sess.cqErr = errors.New("radio: the channel did not clear")
+	sess.mu.Unlock()
+	port, srv, _, _ := startOnClock(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "CQFRAME SM0ABC")
+	expect(t, r, "OK")
+	got := readUntil(t, c, r, "CQ NOTSENT")
+	cqEnded(t, sess, srv, 1)
+
+	// Once, and nothing of the link layer's error text on the socket: the
+	// line is a fixed string, so a client that does not know it drops it
+	// whole, and one that does has nothing to parse.
+	send(t, c, "VERSION")
+	for _, line := range append(got[:len(got)-1], readUntil(t, c, r, "VERSION "+DefaultConfig().Version)...) {
+		if strings.HasPrefix(line, "CQ ") || strings.Contains(line, "channel") {
+			t.Errorf("unexpected line %q around the report", line)
+		}
+	}
+}
+
+// A call that went out is not followed by the line.
+func TestAGeneralCallThatWasTransmittedIsNotReportedAsFailed(t *testing.T) {
+	sess := newFakeSession()
+	port, srv, _, _ := startOnClock(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "CQFRAME SM0ABC")
+	expect(t, r, "OK")
+	cqEnded(t, sess, srv, 1)
+	send(t, c, "VERSION")
+	for _, line := range readUntil(t, c, r, "VERSION "+DefaultConfig().Version) {
+		if strings.HasPrefix(line, "CQ ") {
+			t.Errorf("a general call that was transmitted was followed by %q", line)
+		}
 	}
 }

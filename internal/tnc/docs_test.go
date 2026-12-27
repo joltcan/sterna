@@ -147,6 +147,7 @@ func TestDocumentedNotificationsMatchTheCode(t *testing.T) {
 		// tolerates that. It was the only notification in the dialect with no
 		// drift guard, which is exactly the one a typo would reach.
 		"CQFRAME",
+		cqNotSent,
 	} {
 		if !strings.Contains(doc, n) {
 			t.Errorf("docs/TNC.md does not document the %q notification", n)
