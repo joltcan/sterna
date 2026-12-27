@@ -70,6 +70,10 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		// Lines of the published command document that this station never
 		// sends, named in the table of published chat commands to say so.
 		"REGISTERED": true, "LINK": true,
+		// The opening words of a sentence in the report `sterna run -probe`
+		// prints on the terminal, quoted where the document describes that
+		// report. Nothing sends it over the host interface.
+		"LEVELS": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
