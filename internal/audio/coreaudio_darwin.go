@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -406,7 +407,7 @@ func (d *coreAudioDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		d.stopCapture()
 	}()
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		n := d.cfg.ChunkSamples
@@ -435,6 +436,21 @@ func (d *coreAudioDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		}
 	}()
 	return out, nil
+}
+
+// CaptureBacklog implements CaptureBacklogger. Known from the start: the ring
+// and the queue buffers are sized from the chunk, in coreaudio_darwin.c, and
+// that file is asked for the count so the two cannot disagree.
+//
+// This is the deepest path of any backend, and unlike ALSA's the bound is one
+// the audio really reaches: a full ring drops its oldest chunk and keeps
+// running, so the oldest audio it hands over is always a full ring old.
+func (d *coreAudioDevice) CaptureBacklog() (time.Duration, bool) {
+	chunk := d.cfg.ChunkSamples
+	if chunk <= 0 {
+		chunk = 4800 // what ca_capture_open assumes for a chunk it is not given
+	}
+	return samplesAsDuration((int(C.ca_capture_depth_chunks()) + queuedChunks) * chunk), true
 }
 
 func (d *coreAudioDevice) stopCapture() {

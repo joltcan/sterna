@@ -121,7 +121,7 @@ func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	d.captured = cmd
 	d.mu.Unlock()
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		defer func() {

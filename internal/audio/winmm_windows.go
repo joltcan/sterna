@@ -62,13 +62,6 @@ var (
 const (
 	callbackEvent = 0x00050000 // CALLBACK_EVENT: signal an event handle, no callback thread
 	whdrDone      = 0x00000001 // WHDR_DONE: the driver is finished with this buffer
-
-	// waveInBuffers is how many capture buffers circulate. Each holds
-	// ChunkSamples (100 ms by default), so this is 800 ms of slack before
-	// audio is lost to a stalled reader — far more than the frame channel
-	// needs, and still under a tenth of a megabyte. Running out of it is
-	// logged: see ringRanDry.
-	waveInBuffers = 8
 )
 
 // The C declarations of these structs are byte-packed, but every field sits
@@ -247,7 +240,7 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		return nil, fail(len(hdrs), err)
 	}
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		defer func() {
@@ -397,6 +390,12 @@ func (d *winmmDevice) Close() error {
 }
 
 func (d *winmmDevice) logger() *slog.Logger { return d.cfg.Logger }
+
+// CaptureBacklog implements CaptureBacklogger. Known from the start: the ring
+// is this file's own, not something the driver sizes.
+func (d *winmmDevice) CaptureBacklog() (time.Duration, bool) {
+	return winmmCaptureBacklog(d.cfg.ChunkSamples), true
+}
 
 func (d *winmmDevice) String() string {
 	in, out := d.cfg.Capture, d.cfg.Playback
