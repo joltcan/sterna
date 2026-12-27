@@ -273,6 +273,17 @@ for a QAM16-3/4 ceiling, 1 dB for QAM64-3/4, whose data opens at QAM16-3/4
 since 2026-12-10) and **fail** if the caller never went below it. For a channel that really is at about 0 dB, ask for a small non-zero
 value.
 
+**`PassbandTiltDB` and `PassbandLowHz` overlap, so say which one is doing the
+work.** Both take signal from the bottom carriers, which are the ones that
+decide how far up the rate ladder a path goes. In the mode screen of
+2026-08-07 (not re-measured since) a 300 Hz lower edge cost the 375 Hz carrier
+9.85 dB of MER on a path with no tilt and 4.95 dB on a path with
+`PassbandTiltDB: 6`: the tilt had already taken its share, and the same
+microphone path read as half the effect. To measure what a band edge costs,
+leave the tilt at zero. To model a path that has both, set both, and run each
+alone as well so the result can name each one's share. The comment on
+`PassbandLowHz` in `channel/channel.go` has the rest.
+
 ## The bench: two machines, two sound cards
 
 Five scripts, in the order you should reach for them. They carry no hosts or
