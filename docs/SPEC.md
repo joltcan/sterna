@@ -2079,8 +2079,12 @@ The reference chain, in order, with the reason each stage exists:
    magnitude is offset-independent, its angle at the peak is the coarse
    offset (unambiguous to ±46.9 Hz). Real-valued correlation first loses
    13 dB at 20 Hz offset. Candidate lags must carry real energy — within
-   13 dB of the loudest window (an energy floor of ×0.05) — and a
-   plausible correlation coefficient: the normalised metric cannot
+   13 dB of the loudest level the audio holds for a preamble's length (an
+   energy floor of ×0.05 of it; measured from the loudest single window
+   until 2026-12-27, a click 25 dB over a frame and 70 ms ahead of it took
+   the frame's lags out of this search, nothing was removed, and a frame
+   20 Hz off was lost in some slicings of the audio and not in others) —
+   and a plausible correlation coefficient: the normalised metric cannot
    legitimately exceed 1, so lags scoring above 1.01 (a 1 % numerical
    tolerance) are disbelieved outright. A normalised metric over
    near-silence otherwise manufactures peaks — measured, a lag in the

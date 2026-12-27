@@ -310,6 +310,16 @@ what bears on transmitting safely:
 - The `-in` and `-out` help says which device an unnamed flag stands for
   with the default backend of the system it is read on. What leaving one off
   means was in the README only.
+- A frame 20 Hz off frequency is no longer lost beside something short and
+  loud. The search that removes a carrier offset before timing looked only
+  at audio within 13 dB of the loudest moment in what it was handed, so a
+  radio's receive audio returning as a step ahead of a frame, or the first
+  of the hiss coming back after one, left the offset in. Synthesised with a
+  click 25 dB over the frames and 70 ms ahead of them, anything from none
+  to all of 40 frames were lost at 20 Hz, depending on how the audio was
+  sliced (20 of 40 in 100 ms chunks behind a click of 40 ms), and none on
+  frequency or 10 Hz off; none is lost now
+  (`TestSomethingShortAndLoudBesideAFrameOffFrequency` in `phy/ofdm`).
 - Linux: a named `-in` or `-out` is opened once at startup, so a card held by
   another program, or one that cannot carry the waveform, is refused before
   the PTT device is opened. It used to be found at the first transmission,
