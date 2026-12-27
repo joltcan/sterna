@@ -26,10 +26,16 @@ jobs:
           go-version: '1.23'
           check-latest: true
 
-      # CONTRIBUTING.md asks for `gofmt -l .` to print nothing. Cheap, no tools.
+      # CONTRIBUTING.md asks for gofmt to print nothing over the tracked
+      # files, which is what .githooks/pre-push and `make check` run. Cheap,
+      # no tools. gofmt's own failure fails the step, as it does there: a
+      # tracked file that does not parse must not read as formatted.
       - name: gofmt
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 gofmt -l) || {
+            echo "gofmt failed on a tracked .go file, named above (it does not parse)" >&2
+            exit 1
+          }
           if [ -n "$unformatted" ]; then
             echo "These files need gofmt:"
             echo "$unformatted"
