@@ -1680,7 +1680,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 
 		// A group is given a span of time, not a number of tries, and then one
-		// last attempt no higher than the rung a call is made on.
+		// last attempt: no higher than the rung a call is made on where rate
+		// control has a ladder to move, and at the pinned mode where it does
+		// not.
 		//
 		// Counting attempts is the obvious thing and it is what this used to
 		// do. It is also the wrong currency, because an attempt is not a fixed
@@ -1705,11 +1707,15 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// constant to justify, and follows the mode automatically, since an
 		// attempt at a slower rung genuinely costs more of it.
 		//
-		// And then, whatever the budget did, one final attempt at the calling
-		// rung, or at the bottom if the walk has already gone there. That is
-		// Minstrel's fourth stage, whose rationale is the one that applies here
-		// too: that rate carries the frames the link is set up with, so if it
-		// is not working the link is going away regardless.
+		// And then, whatever the budget did, one final attempt. From above the
+		// calling rung it drops there (dropToCallingRung). Otherwise it goes
+		// out at the rung already held: the calling rung or the bottom, if the
+		// walk has gone that far, or the mode the operator pinned, since with
+		// Adapt off there is no ladder to drop along and the session has not
+		// moved from that mode at any point. Dropping is Minstrel's fourth
+		// stage, whose rationale is the one that applies here too: that rate
+		// carries the frames the link is set up with, so if it is not working
+		// the link is going away regardless.
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {
