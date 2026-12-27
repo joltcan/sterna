@@ -189,8 +189,18 @@ type station struct {
 func newStation(t *testing.T, call, mode string, dev audio.Device,
 	mut func(*radio.Config, *arq.Config, *ofdm.Waveform), measured bool) *station {
 	t.Helper()
+	return newStationOn(t, call, mode, nil, dev, mut, measured)
+}
 
-	modem, err := ofdm.NewWaveform(mode)
+// newStationOn is newStation on a named carrier profile; nil is the library
+// default, DataPort, which is what every session test ran on before a profile
+// could be named here. The cable has to be told the same profile
+// (Config.Profile) or its monitor taps cannot hear the stations.
+func newStationOn(t *testing.T, call, mode string, prof *ofdm.Profile, dev audio.Device,
+	mut func(*radio.Config, *arq.Config, *ofdm.Waveform), measured bool) *station {
+	t.Helper()
+
+	modem, err := ofdm.NewWaveformProfile(mode, prof)
 	if err != nil {
 		t.Fatalf("%s: %v", call, err)
 	}

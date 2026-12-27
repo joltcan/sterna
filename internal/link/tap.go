@@ -51,14 +51,23 @@ type tapChunk struct {
 	samples []int16
 }
 
-// newTapReceiver builds the monitor demodulator. The mode names only the
-// unused transmit half of the waveform: every frame's header names its own
-// mode, so one OFDM receiver monitors a session wherever the rate ladder
-// goes. Receivers are independent and race-safe by contract
+// newTapReceiver builds the monitor demodulator on the profile the stations
+// run; nil is DataPort, as it is for ofdm.NewWaveformProfile.
+//
+// The profile has to be told, and the mode does not. A receiver of the wrong
+// profile cannot acquire a burst at all, so a tap built on DataPort for
+// stations on anything else hears nothing — which is what this did, on the
+// narrow profile only, until Config.Profile existed, and "the tap heard
+// nothing at all" reads exactly like two stations that never transmitted.
+// The mode names only the unused transmit half of the waveform: every
+// frame's header names its own mode, so one OFDM receiver monitors a session
+// wherever the rate ladder goes.
+//
+// Receivers are independent and race-safe by contract
 // (TestConcurrentReceiversDoNotRace), so the tap cannot disturb the
 // stations' own demodulators.
-func newTapReceiver() (phy.Receiver, error) {
-	w, err := ofdm.NewWaveform("QPSK-3/4")
+func newTapReceiver(p *ofdm.Profile) (phy.Receiver, error) {
+	w, err := ofdm.NewWaveformProfile("QPSK-3/4", p)
 	if err != nil {
 		return nil, err
 	}

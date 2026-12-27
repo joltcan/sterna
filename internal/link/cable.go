@@ -11,6 +11,7 @@ import (
 
 	"github.com/joltcan/sterna/channel"
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // Dir names one direction of the cable.
@@ -105,6 +106,12 @@ type Config struct {
 	// Seed seeds the floor and interference generators; channel seeds stay
 	// in the channel configs.
 	Seed int64
+	// Profile is the carrier profile the two stations run, which the monitor
+	// taps must be built on to hear them: a receiver of another profile does
+	// not acquire the burst. Nil is ofdm.DataPort, the library default the
+	// stations get from ofdm.NewWaveform. It configures the taps and nothing
+	// else — the cable itself carries any audio.
+	Profile *ofdm.Profile
 }
 
 // Stats is a snapshot of the cable's health counters.
@@ -222,11 +229,11 @@ func New(cfg Config) (*Cable, error) {
 		specs[e] = s
 	}
 
-	rxA, err := newTapReceiver()
+	rxA, err := newTapReceiver(cfg.Profile)
 	if err != nil {
 		return nil, err
 	}
-	rxB, err := newTapReceiver()
+	rxB, err := newTapReceiver(cfg.Profile)
 	if err != nil {
 		return nil, err
 	}
