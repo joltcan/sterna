@@ -3,6 +3,7 @@ package tnc
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -308,8 +309,10 @@ func TestGeneralCallsAreHeldToAMinimumInterval(t *testing.T) {
 }
 
 // The interval is the station's, not the client's: a client that reconnects
-// has not earned another call. Nor has one whose call was not transmitted,
-// since the identification in front of it may have been.
+// has not earned another call. Nor has one whose call failed in a way that
+// does not say nothing was transmitted, since the identification in front of
+// it may have been: only a call known to have keyed nothing is let off, and
+// TestAGeneralCallThatKeyedNothingDoesNotStartTheInterval has that one.
 func TestTheGeneralCallIntervalOutlivesTheClientAndAFailedCall(t *testing.T) {
 	sess := newFakeSession()
 	sess.mu.Lock()
@@ -332,6 +335,101 @@ func TestTheGeneralCallIntervalOutlivesTheClientAndAFailedCall(t *testing.T) {
 
 	clock.advance(cqMinInterval / 2)
 	send(t, c2, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+}
+
+// cqCameBack waits until n general calls have been handed to the link layer
+// and the last of them has come back, whether or not it started the interval.
+func cqCameBack(t *testing.T, sess *fakeSession, srv *Server, n int) {
+	t.Helper()
+	waitForCQs(t, sess, n)
+	waitFor(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return !srv.cqInFlight
+	}, "the general call to come back from the link layer")
+}
+
+func (f *fakeSession) failCQ(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cqErr = err
+}
+
+// The interval bounds airtime, so a call that used none does not start it.
+//
+// It was counted from every call the link layer gave back. A client whose
+// call was refused by carrier sense was told CQ NOTSENT and then answered
+// WRONG for thirty seconds, though the station had transmitted nothing: the
+// channel it was waiting for could clear a second later and it still could
+// not call.
+func TestAGeneralCallThatKeyedNothingDoesNotStartTheInterval(t *testing.T) {
+	sess := newFakeSession()
+	silent := fmt.Errorf("radio: channel busy for 30s, giving up on this transmission%w", notKeyedMark{})
+	sess.failCQ(silent)
+	port, srv, clock, logs := startOnClock(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	cmds := &lines{t: t, r: r}
+
+	// Refused before anything was keyed, three times running: each may be
+	// followed by another at once.
+	for n := 1; n <= 3; n++ {
+		send(t, c, "CQFRAME SM0ABC")
+		cmds.expectReply("OK")
+		cqCameBack(t, sess, srv, n)
+	}
+	// The same reason is in the log once, not once per attempt.
+	if n := strings.Count(logs.String(), "CQ was not transmitted"); n != 1 {
+		t.Errorf("three calls refused for one reason were logged %d times, want once:\n%s", n, logs)
+	}
+
+	// One that goes out starts the interval, as before.
+	sess.failCQ(nil)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqEnded(t, sess, srv, 4)
+	clock.advance(cqMinInterval / 2)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("WRONG")
+
+	// And a call that keys nothing does not end an interval already running
+	// or start a new one: the next is taken thirty seconds after the call
+	// that went out, not after this one.
+	clock.advance(cqMinInterval / 2)
+	sess.failCQ(silent)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqCameBack(t, sess, srv, 5)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqCameBack(t, sess, srv, 6)
+}
+
+// notKeyedMark makes an error the link layer's "nothing was transmitted".
+type notKeyedMark struct{}
+
+func (notKeyedMark) Error() string        { return "" }
+func (notKeyedMark) Is(target error) bool { return target == arq.ErrNotKeyed }
+
+// A call that failed after the transmitter was keyed starts the interval: the
+// identification in front of it went out.
+func TestAGeneralCallThatFailedAfterKeyingStartsTheInterval(t *testing.T) {
+	sess := newFakeSession()
+	sess.failCQ(errors.New("radio: keying transmitter: the device has gone"))
+	port, srv, clock, _ := startOnClock(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	cmds := &lines{t: t, r: r}
+
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqEnded(t, sess, srv, 1)
+	clock.advance(cqMinInterval - time.Millisecond)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("WRONG")
+	clock.advance(time.Millisecond)
+	send(t, c, "CQFRAME SM0ABC")
 	cmds.expectReply("OK")
 }
 

@@ -118,8 +118,8 @@ directions.
   `WRONG`, with the reason logged once per call. It is refused, not held back
   and sent later, so nothing goes out at a moment the client did not choose.
   The interval is the station's: it carries over from one client to the next,
-  it is counted from a call that could not be transmitted as from one that
-  was (the identification in front of it may have gone out), and no command
+  it runs from a call that keyed the transmitter and not from one that keyed
+  nothing (see "A call that keyed nothing" below), and no command
   changes it. Without it a client that called again each time the last call
   finished kept the transmitter keyed for as long as the channel allowed. An
   identification and a general call in one transmission keep the transmitter
@@ -159,6 +159,16 @@ directions.
   case that needs it most, since a general call is typically the first thing an
   otherwise silent station puts on the air. If the identification cannot be
   transmitted, neither can the call.
+- **A call that keyed nothing does not start the interval.** The 30 seconds
+  bound airtime, so they run from a call that used some. A call for which
+  this station transmitted nothing may be made again at once: one the channel
+  never cleared for, or one given back because the station was stopping or
+  busy with something else. A call that failed after the transmitter was
+  keyed does start the interval, since the identification in front of it may
+  have gone out; so does one whose radio cannot say whether it keyed. Whether
+  anything was keyed is read from the radio's own count of its keyups, not
+  from the error. A failed call that keyed nothing leaves an interval already
+  running as it was.
 - **A general call is a transmission.** It waits for a clear channel like
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
 - **A call that could not be transmitted is reported: `CQ NOTSENT`, a sterna
@@ -171,8 +181,10 @@ directions.
   `CANCELPENDING`. It is not among the modem-to-host lines the published
   command document lists, so it begins with a word none of those lines
   begins with, and a client that does not know it can drop it. A call that was transmitted is followed by nothing: there
-  is no line for success. The 30-second interval above runs from a failed
-  call too.
+  is no line for success. Whether the 30-second interval above runs from a
+  call reported this way depends on whether it keyed the transmitter; the
+  line does not say which, and a client that wants to call again finds out
+  by asking.
 
 Hearing another station's call produces the `CQFRAME` notification below.
 

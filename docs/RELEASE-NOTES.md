@@ -242,8 +242,9 @@ what bears on transmitting safely:
   route on the air.
 - General calls are held to one every 30 seconds: a `CQFRAME` sooner than
   that after the last one came back answers `WRONG`. The interval is the
-  station's, carries over from one client to the next, runs from a call that
-  could not be transmitted as well, and no command changes it.
+  station's, carries over from one client to the next, and no command
+  changes it. It runs from a call that keyed the transmitter: one the channel
+  never cleared for transmitted nothing and may be made again at once.
 - `CQ NOTSENT`, a sterna extension, follows a `CQFRAME` that was answered
   `OK` and then could not be transmitted. A call that was transmitted has no
   line of its own: `PENDING` and `CANCELPENDING` bracket it, as they do a

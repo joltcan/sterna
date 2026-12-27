@@ -183,13 +183,20 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
-	// cqEndedAt is when the last general call handed to the link layer came
-	// back, sent or not; zero before the first. cqInterval is how long after
-	// it the next is refused, and cqRefusalLogged keeps that refusal to one
-	// log line per call. See cqMinInterval.
+	// cqEndedAt is when the last general call that may have transmitted
+	// anything came back from the link layer; zero before the first. One the
+	// link layer gave back having keyed nothing (arq.ErrNotKeyed) does not
+	// move it. cqInterval is how long after it the next is refused, and
+	// cqRefusalLogged keeps that refusal to one log line per call. See
+	// cqMinInterval.
 	cqEndedAt       time.Time
 	cqInterval      time.Duration
 	cqRefusalLogged bool
+	// cqNotKeyedLogged is the reason last logged for a general call that
+	// keyed nothing. Such a call does not start the interval, so a client
+	// may ask again at once and for as long as it likes; the same reason is
+	// logged once at the default level, until a call gets further.
+	cqNotKeyedLogged string
 	// now is time.Now, except in a test that has to move the clock past
 	// cqInterval without sleeping through it.
 	now func() time.Time
@@ -356,6 +363,15 @@ const cqNotSent = "CQ NOTSENT"
 // cqMinInterval is the shortest time between the end of one general call and
 // the acceptance of the next, whoever asks: the bound belongs to the station,
 // so a client that reconnects does not start it again.
+//
+// It runs from a call that keyed the transmitter, or may have. It exists to
+// bound airtime, and a call the link layer gave back with nothing
+// transmitted (arq.ErrNotKeyed: the channel never cleared, or the station was
+// stopping) used none: counted, as it was at first, it left a client told
+// CQ NOTSENT unable to try again for thirty seconds though the channel had
+// heard nothing from this station. A call that failed any other way is
+// counted, since its identification may have gone out, and so is one the
+// link layer cannot vouch for either way.
 //
 // One call at a time (cqInFlight) bounds how many are queued and nothing
 // else: a client that sends CQFRAME each time the last one finishes keeps the
@@ -1203,16 +1219,39 @@ func (s *Server) handleCommand(line string) {
 		}
 		s.reply("OK")
 		go func() {
+			// Set where the call is known to have keyed nothing; anything
+			// else, a panic included, leaves the interval running.
+			silent := false
 			defer func() {
 				s.mu.Lock()
 				s.cqInFlight = false
-				s.cqEndedAt = s.now()
+				if !silent {
+					s.cqEndedAt = s.now()
+				}
 				s.mu.Unlock()
 			}()
 			s.txMu.Lock()
 			defer s.txMu.Unlock()
-			if err := s.sess.SendCQ(bw); err != nil {
-				s.log.Info("CQ was not transmitted", "err", err)
+			err := s.sess.SendCQ(bw)
+			silent = err != nil && errors.Is(err, arq.ErrNotKeyed)
+			s.mu.Lock()
+			repeat := silent && s.cqNotKeyedLogged == err.Error()
+			if silent {
+				s.cqNotKeyedLogged = err.Error()
+			} else {
+				s.cqNotKeyedLogged = ""
+			}
+			s.mu.Unlock()
+			if err != nil {
+				// A call that keyed nothing does not start the interval, so
+				// a client asking in a loop gets here as fast as the link
+				// layer refuses it: the same reason twice running is said
+				// once at the default level.
+				say := s.log.Info
+				if repeat {
+					say = s.log.Debug
+				}
+				say("CQ was not transmitted", "err", err, "nothing_keyed", silent)
 				// The client has had its OK, and PENDING and CANCELPENDING
 				// bracket a call that failed exactly as they do one that
 				// went, so without this line it cannot tell the two apart.
