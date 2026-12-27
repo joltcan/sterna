@@ -606,6 +606,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			if r.busy.Load() {
 				busySamples += len(chunk)
 			}
+			// Carrier sense reads the sample peak, pops and all, and the hold
+			// below reads the click-free one. Feeding carrier sense the held
+			// peak was measured (TestBusyLevelReplay, 316 kept recordings,
+			// 3.5 hours): it spares 0.1 to 0.4 of a busy reading per
+			// turnover, and hears 30 of 1,718 transmissions one reading
+			// later, because a keyup that begins in the last millisecond of
+			// a chunk is a click to it. Carrier sense errs busy.
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
 			if r.meter != nil {
