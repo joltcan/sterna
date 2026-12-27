@@ -657,6 +657,13 @@ correspondingly bounded well below 32768 outstanding frames.
   acknowledgement confirms a run of frames, and an acknowledgement rides
   along on any session frame flowing the other way — every session frame
   carries the sender's current cumulative Ack, whatever its type.
+* **Ack never cites a frame that was not transmitted.** A conforming station
+  stamps the field from its contiguous delivery point, which only a frame
+  that was sent to it can advance, so Ack is never serially above the highest
+  DATA sequence number the other station has transmitted in the session (0
+  before the first). A station that reads the field MUST check it against
+  that number, and MUST ignore a frame that fails the check; the session
+  layer's rule is §30.5.4.
 
 > **Note.** Ack is cumulative and inclusive: *everything up to and including*
 > Ack has arrived, and the SREJ bitmap (below) begins at Ack + 1. The reference
@@ -677,7 +684,8 @@ payload bitmap describing the frames *above* Ack:
   **least-significant bit first within each octet**) refers to sequence
   number `Ack + 1 + i`.
 * A **set** bit means that frame is missing and must be retransmitted.
-* A **clear** bit means that frame has arrived and MUST NOT be sent again —
+* A **clear** bit, where the sender reads it (below: not above the poll the
+  SREJ answers), means that frame has arrived and MUST NOT be sent again —
   a SREJ acknowledges the holes' neighbours as firmly as the cumulative Ack
   acknowledges the run below it.
 * The bitmap covers sequence numbers `Ack + 1` through the highest sequence
@@ -685,11 +693,18 @@ payload bitmap describing the frames *above* Ack:
   final octet is padded with **zero** bits.
 
 **Pad bits MUST NOT be trusted.** A zero bit means "arrived", so a sender
-interpreting a SREJ MUST bound the bitmap by the highest sequence number it
-actually transmitted, and disregard bits beyond that. Trusting pad bits
-marks frames that were never sent as delivered, and the transfer then stops
-early believing itself finished. (Found by a conformance test that hung
-rather than failing loudly.)
+interpreting a SREJ MUST bound the bitmap by the sequence number of the poll
+the SREJ answers — the last frame of the transmission it has just made — and
+disregard bits beyond that. Trusting pad bits marks frames that were never
+sent as delivered, and the transfer then stops early believing itself
+finished. (Found by a conformance test that hung rather than failing loudly.)
+
+A retransmission can be a single old frame, and the SREJ answering it can
+have its Ack above that frame. The sender then reads **no** bit of the bitmap:
+the Ack still acknowledges everything up to it, and "poll − Ack", which
+wraps there, MUST NOT be taken for the bitmap's length (§30.5.5). The Ack of
+a SREJ is checked as any Ack is (§10.9), against the highest sequence number
+transmitted in the session, before the bitmap is read.
 
 ---
 
@@ -2339,7 +2354,8 @@ reinterpreted by any conforming implementation:
   up to and including N, in wraparound order, has been received
   (§30.5.4).
 - **SREJ is cumulative plus a bitmap of holes.** Anything covered by
-  the bitmap and *not* flagged has been received and MUST NOT be
+  the bitmap as far as the sender reads it — up to the poll the SREJ
+  answers — and *not* flagged has been received and MUST NOT be
   retransmitted (§30.5.5).
 - **FlagPoll marks the frame after which exactly one reply is
   expected.** A receiver MUST answer every DATA frame carrying
@@ -2821,9 +2837,63 @@ receive point in its Ack field (the piggyback slot the frame format
 provides).
 
 The reference now consumes the piggybacked Ack: it records the highest peer
-Ack seen on any frame and, when a group's own ACK is lost, confirms the group
-from it rather than retransmitting blind. Senders MUST populate it; receivers
-MAY use it; it remains an optimisation — nothing in v1 depends on it.
+Ack seen on a DATA frame and, when a group's own ACK is lost, confirms the
+group from it rather than retransmitting blind. Senders MUST populate it;
+receivers MAY use it; it remains an optimisation — nothing in v1 depends on
+it. A receiver that does use it is bound by the rule below, as it is for ACK
+and SREJ.
+
+**An acknowledgement of a frame that was never transmitted is a protocol
+violation, and the frame carrying it MUST be ignored.** A station MUST keep
+the highest DATA sequence number it has transmitted in the session (0 before
+its first DATA frame; numbers reserved for data not yet on the air do not
+count), and MUST compare the Ack of every ACK and SREJ it receives against
+it, in the half-space arithmetic of §30.5.1. A station that uses the Ack of
+DATA frames MUST compare that one likewise; one that does not SHOULD, and
+the reference does. A frame whose Ack is above that number:
+
+- MUST NOT confirm any frame, neither the ones that were sent nor the ones
+  that were not. It is not to be read as an acknowledgement "up to the
+  highest frame sent".
+- MUST NOT be taken as the reply to a poll. The wait it arrived in continues
+  to its deadline, and a conforming reply that follows it is acted on as if
+  the violating frame had not been heard.
+- MUST NOT be remembered as a piggybacked acknowledgement. A station that
+  keeps the highest Ack it has heard would otherwise hold the value until its
+  own transmissions caught up with it, and confirm those frames then.
+- if it is a DATA frame, is ignored whole: its payload is not delivered or
+  held, and its poll is not answered. The obligation to answer every polled
+  DATA frame (§30.2) is to frames that are acted on; this one is dropped
+  before that, as a frame bearing an unknown critical extension is
+  (§10.10.2).
+- draws no transmission, and MUST NOT by itself end the session, however many
+  arrive.
+
+An Ack at or below the number is conforming whatever its age: a stale
+acknowledgement confirms nothing new and is otherwise acted on as before.
+The rule covers the frames whose Ack is read. NAK and MODE carry the field
+too (§10.8.2) and are ignored without effect whatever it says (§30.13); the
+frames of a teardown are addressed frames and carry no Ack (§10.8.1), so
+nothing here stands in the way of a DISC.
+
+> **Why ignore, and not acknowledge up to what was sent:** no conforming
+> receiver can produce such a frame, so it comes from a faulty
+> implementation or from a third party that knows the session identifier,
+> and either way it has shown that what it says about the sender's frames is
+> not knowledge of them. Counting it as an acknowledgement of everything
+> sent gives the one frame known to be wrong the most credit a frame can
+> have, and the host is told data arrived that nobody has said arrived.
+> Before this rule the reference went further and confirmed the frames not
+> yet sent: a far end that answered the first poll of a six-frame message
+> with an Ack four above it ended the transfer as delivered with two frames
+> on the air.
+>
+> **Why no count of violations ends the session:** a far end that sends
+> nothing else is, to the sender, a far end that never answers, and the
+> retry budget already ends that session with an error (§30.5.8). A count
+> would end it sooner on frames a third party can send, where today that
+> party has to send a DISC citing the session (§30.10.1), which is no
+> harder. The rule is meant to give it nothing it did not have.
 
 ### 30.5.5 SREJ — selective reject
 
@@ -2848,12 +2918,39 @@ carries Ack = 5 and a one-octet bitmap 0x01 (bit 0 set, for sequence
 advanced it, so the first bit of every SREJ is set.
 
 On receiving a SREJ the sender MUST mark received: everything at or
-before Ack, and everything covered by a **clear** bit. It MUST
-retransmit only what a set bit names. The sender MUST bound its
-reading of the bitmap by the highest sequence number it actually
-transmitted: pad bits beyond that point are zeros, and a zero means
-"received" — trusting pads would mark frames never sent as delivered
-and end the transfer early, believing itself finished.
+before Ack, and everything covered by a **clear** bit that it reads.
+Of the frames whose bits it reads, it MUST retransmit only what a set
+bit names. The sender MUST bound its reading of the bitmap by the
+poll the SREJ answers, the sequence number of the last frame of the
+group it has just transmitted: bits beyond that point are padding or
+may be, padding is zeros, and a zero means "received" — trusting pads
+would mark frames never sent as delivered and end the transfer early,
+believing itself finished.
+
+The Ack can be above that poll, whenever a group ends below a frame
+sent before it — a group cut short by the transmit-time limit
+(§30.5.3), most simply. Frames 1–7 sent, 1 and 6 outstanding, and
+frame 1 retransmitted alone: the conforming answer is SREJ Ack = 5
+with the one octet 0x01, naming 6. "poll − Ack" taken as the bitmap's
+length is then 1 − 5 in 16 bits, 65532, which bounds nothing: the
+octet's six pad bits confirm frames 8–13. The reference did exactly
+that. When Ack is above the poll the sender MUST read no bit at all:
+here it marks 1–5 received from the Ack and leaves 6 and 7 as they
+were. Frame 7, which the receiver holds, is transmitted once more
+unless an earlier reply confirmed it. That is the price: one frame the
+receiver already has, which it delivers once all the same (§30.5.6).
+
+The bound is not the highest sequence number transmitted in the
+session, although that also keeps the subtraction from wrapping. A
+reply is not always the answer to the group just sent. In the same
+exchange, the answer to the first group, frames 1–4, was SREJ Ack = 0
+with the octet 0x01; let a second copy of it arrive after frame 1 has
+been retransmitted alone. Read as far as frame 7, its pad bits mark 5,
+6 and 7 received, and frame 6 was lost. Read as far as the poll, a
+late or repeated SREJ can confirm nothing above the frames the sender
+has just asked about. The Ack itself is checked against the highest
+sequence number transmitted in the session, and a SREJ whose Ack is
+above it is ignored whole (§30.5.4).
 
 A receiver with no held out-of-order frames MUST answer with ACK, not
 a SREJ with an empty bitmap.
@@ -4040,12 +4137,20 @@ Data transfer, both roles:
     compared only in serial-number (half-space) arithmetic (§10.9,
     §30.5.1). A retransmission is never renumbered (§30.5.7).
 17. Ack is cumulative and **inclusive**: everything up to and including
-    Ack has arrived (§10.9, §30.5.4).
+    Ack has arrived (§10.9, §30.5.4). Keep the highest DATA sequence
+    number you have actually transmitted in the session, and ignore
+    whole — no frame confirmed, no reply to a poll taken from it, nothing
+    remembered, the session left up — any ACK or SREJ whose Ack is
+    serially above it. If you use the Ack piggybacked on DATA, the same
+    for a DATA frame, its payload undelivered and its poll unanswered
+    (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
-    bit k%8 **LSB-first**, set = missing, clear = received; bound your
-    reading by the highest sequence you actually sent — never trust pad
-    bits (§10.9.2, §30.5.5). With no frames held out of order, answer a
-    poll with ACK, never with a SREJ whose bitmap is empty (§30.5.5).
+    bit k%8 **LSB-first**, set = missing, clear = received; read the
+    bitmap only as far as the poll being answered, and not at all when
+    Ack is above that poll (a trimmed group; poll − Ack wraps there) —
+    never trust pad bits (§10.9.2, §30.5.5). With no frames held out of
+    order, answer a poll with ACK, never with a SREJ whose bitmap is
+    empty (§30.5.5).
 19. Carry FlagPoll on the last frame of each group actually transmitted,
     and FlagHasData on the others; a sender that trims a group MUST move
     the poll to the new last frame (§30.5.3).
@@ -4279,7 +4384,8 @@ that for retransmission, and clears it at every session boundary.
 **Q18 — Piggybacked Ack (§30.5.4). Closed.** The reference now consumes it:
 it tracks the highest peer Ack seen and confirms a group from it when the
 group's own ACK is lost. Still MUST-populate / MAY-consume — it is an
-optimisation.
+optimisation. A consumer MUST ignore a DATA frame whose Ack cites a sequence
+number it has not transmitted, as it must an ACK or a SREJ (§30.5.4).
 
 **Q25 — Degenerate CONNECTs (§30.4.3). Closed.** Both are now refused before
 the accepting path: a Session-0 CONNECT with a CONNACK bearing

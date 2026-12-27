@@ -155,8 +155,9 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 	}
 }
 
-// Cumulative acknowledgements only ever go stale, never wrong, so the highest
-// one heard is the truth. Frames can be reordered by a retransmission arriving
+// A conforming station's cumulative acknowledgements only ever go stale, never
+// wrong, so the highest one heard is the truth (one that is ahead of what was
+// sent never gets this far: ackahead_test.go). Frames can be reordered by a retransmission arriving
 // after the frame that replaced it, and taking the last one heard rather than
 // the highest would walk the sender's knowledge backwards and resend what is
 // known to have arrived.
