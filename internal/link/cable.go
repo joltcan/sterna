@@ -79,12 +79,15 @@ type EndpointSpec struct {
 	// This is the knob that puts audio recorded during Play into the chunks
 	// that arrive after unkey.
 	//
-	// No latency at all cannot be asked for, and deliberately: there is no
-	// such cable. Delivery is in whole chunks and a chunk is not handed over
-	// before its last sample is recorded, so the least there is is one chunk,
-	// and every positive value up to one chunk gives exactly that. At the
-	// default 100 ms chunk the default is already the least; on a finer
-	// cable, ask for one chunk. TestCaptureLatencyFloorIsOneChunk measures
+	// The zero value being the default, no latency at all is written as any
+	// positive value under half a sample, 1 ns for one: it rounds to no
+	// samples, and deliver then hands a chunk over as soon as a whole one
+	// stands. With equal clocks that is one tick after the tick that
+	// assembled it, because the resampler's first chunk is one sample short
+	// (see deliver); with this end's clock fast against the far end's it is
+	// the assembling tick itself. One chunk of latency is a different
+	// setting: one tick after assembly with the clocks equal or this end's
+	// fast, two with this end's slow. TestLeastCaptureLatency measures all of
 	// it in mixer ticks.
 	CaptureLatency time.Duration
 	// DeafAfterTX models a radio slow to return to receive after it unkeys:
