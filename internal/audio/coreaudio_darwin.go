@@ -277,14 +277,22 @@ func DeviceVolumes(name string) (in, out float64, ok bool) {
 	return in, out, ok
 }
 
-// everyDeviceName lists each device's name once per device, whatever its
-// direction, so that two devices sharing a name show as two. ListDevices
-// cannot show that: it files an AIOC's two devices under one direction each.
-func everyDeviceName() (names []string, ok bool) {
+// soxDeviceLists is what the sox name check needs, from one enumeration:
+// each direction's devices, and in all each device's name once per device
+// whatever its direction, so that two devices sharing a name show as two.
+// The two directions alone cannot show that: an AIOC's two devices are filed
+// under one direction each.
+func soxDeviceLists() (capture, playback, all []string, ok bool) {
 	for _, d := range caDevices() {
-		names = append(names, d.Name)
+		if d.In > 0 {
+			capture = append(capture, d.Name)
+		}
+		if d.Out > 0 {
+			playback = append(playback, d.Name)
+		}
+		all = append(all, d.Name)
 	}
-	return names, true
+	return capture, playback, all, true
 }
 
 func ListDevices() (capture, playback []string, ok bool) {

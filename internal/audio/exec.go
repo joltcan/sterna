@@ -234,12 +234,14 @@ func reportAudioToolLine(log *slog.Logger, stream, line string) {
 // all is every device on the machine, one entry each whatever its direction.
 //
 // Exact, because that is how sox compares: see the test for what was
-// measured. And counted over every device, because sox takes the first
-// device of that name without asking which way it faces. An AIOC is two
-// devices with one name, one for each direction, so each direction's own
-// list shows the name once and only the whole list shows the clash — the
-// arrangement that made sox unable to capture from an AIOC at all (see
-// coreaudio_darwin_test.go).
+// measured. And counted over every device, because sox is given a name and
+// nothing else, and cannot be told which of two devices that share it to
+// open. An AIOC is two devices with one name, one for each direction, so each
+// direction's own list shows the name once and only the whole list shows the
+// clash. What is known of sox's choice is that one case: it resolved "AIOC
+// Audio" to the output device in both directions, so it could not capture
+// from an AIOC at all (see coreaudio_darwin_test.go). Which device it takes
+// in general was not measured.
 func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names, all []string) {
 	if want == "" {
 		return
@@ -261,8 +263,9 @@ func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names, all []s
 		return
 	}
 	if n := count(all); n > 1 {
-		log.Warn(fmt.Sprintf("audio: %d devices share that name — sox opens the first it finds, whatever "+
-			"its direction, and cannot be told which; a build with the coreaudio backend selects a device by its UID", n),
+		log.Warn(fmt.Sprintf("audio: %d devices share that name — sox cannot be told which one to open "+
+			"(an AIOC's shared name resolved to its output device in both directions); "+
+			"a build with the coreaudio backend selects a device by its UID", n),
 			"flag", flag, "given", want, "wanted_for", kind)
 	}
 }

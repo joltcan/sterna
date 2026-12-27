@@ -15,16 +15,15 @@ package audio
 // one that opens the device, and a station that sox could have opened must
 // not be stopped by a listing that was merely incomplete.
 //
-// It costs a device listing at startup, and only when a device is named. In
-// a build without cgo that listing is a run of system_profiler, a second or
-// two on a busy machine.
+// It costs one device listing at startup, and only when a device is named.
+// In a build without cgo that listing is one run of system_profiler, which
+// can take a second or two on a busy machine and is cut off at ten.
 func checkSoxDeviceNames(cfg Config) {
 	if cfg.Capture == "" && cfg.Playback == "" {
 		return
 	}
-	capture, playback, ok := ListDevices()
-	all, okAll := everyDeviceName()
-	if !ok || !okAll {
+	capture, playback, all, ok := soxDeviceLists()
+	if !ok {
 		return
 	}
 	warnSoxDeviceName(cfg.Logger, "capture", "-in", cfg.Capture, capture, all)

@@ -64,8 +64,8 @@ func TestASoxDeviceNameTheMachineDoesNotHaveIsSaid(t *testing.T) {
 		{"blackhole 2ch", "no capture device has exactly that name"},
 		// A playback-only device is not a capture device, whatever its name.
 		{"Mac mini Speakers", "no capture device has exactly that name"},
-		// The case that cost a bring-up session: sox takes the first device
-		// called that, which for an AIOC is the one that cannot capture.
+		// The case that cost a bring-up session: sox resolved the AIOC's
+		// shared name to the device that cannot capture.
 		{"AIOC Audio", "2 devices share that name"},
 	} {
 		log, out := logAt()
