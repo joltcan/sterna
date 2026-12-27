@@ -150,8 +150,7 @@ func TestChatOnDoesNotOutliveItsClient(t *testing.T) {
 // asked for a line per block either. Found in review: the first client's
 // CHAT ON was cleared only when it closed, so a second client that sent
 // nothing but MYCALL was sent an SN line for every block. The answering is
-// another matter and stays, as LISTEN ON's does: a client reconnecting over
-// its own dead connection must not leave the station deaf.
+// another matter and stays, as LISTEN ON's does at a takeover.
 func TestChatOnDoesNotPassToTheClientThatDisplacesIt(t *testing.T) {
 	sess := newFakeSession()
 	port := start(t, sess, false)

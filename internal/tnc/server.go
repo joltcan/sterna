@@ -704,8 +704,9 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// Nor has it asked for a line per block. hostGone clears this for a
 	// client that closes; one that is displaced never reaches hostGone, so
 	// it is cleared here. The answering that CHAT ON turned on is left as it
-	// is, as LISTEN ON's is: a client that reconnects over its own dead
-	// connection must not find the station deaf to calls.
+	// is, as LISTEN ON's is and as everything else hostGone would put back
+	// is: the newer connection has taken the state over (see the deferred
+	// function below).
 	s.chat = false
 	s.mu.Unlock()
 
@@ -1079,8 +1080,7 @@ func (s *Server) handleCommand(line string) {
 		// taken as a bandwidth; anything else there, and any third argument,
 		// is a digipeater. The wire allows a station to be named all digits
 		// or NARROW or WIDE (wire.ValidCallsign); a digipeater so named is
-		// read as a bandwidth and the call is sent direct, the one case left
-		// where this command does other than what was asked. No amateur
+		// read as a bandwidth and the call is sent direct. No amateur
 		// callsign has that form.
 		// A general call carries no route on the air (SPEC, the CQ frame), so
 		// the digipeater form cannot be honoured, and it is refused rather
@@ -1934,8 +1934,10 @@ func (s *Server) hostGone(stopping bool) {
 	s.callOverridden = false
 	restoreProbes := s.probeOverridden && !stopping
 	s.probeOverridden = false
-	// CHAT ON goes with the listening it implies: the next client has not
-	// asked for a line per block.
+	// CHAT ON's line per block ends here with the listening it implied: the
+	// next client has not asked for a line per block. For a client that is
+	// displaced the line ends in serveCommand's takeover and the listening
+	// carries over.
 	s.chat = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
