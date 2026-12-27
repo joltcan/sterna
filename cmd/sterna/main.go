@@ -1877,6 +1877,15 @@ func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time
 		}
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
+			// A key that failed may have keyed (rigctld obeying "T 1" with
+			// its reply lost), and this keyer has no guard around it to
+			// release it. The caller's deferred Close would, but without
+			// saying which way it went.
+			if uerr := key.Unkey(); uerr != nil {
+				return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w; and the release "+
+					"that followed failed (CHECK YOUR RADIO — it may be transmitting): %w",
+					i, cycles, time.Since(started).Round(time.Second), err, uerr)
+			}
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
 				i, cycles, time.Since(started).Round(time.Second), err)
 		}

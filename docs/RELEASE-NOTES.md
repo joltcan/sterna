@@ -185,6 +185,16 @@ what bears on transmitting safely:
 - `ptt-test` unkeys on Ctrl-C, SIGTERM or a hangup, refuses a `-hold` longer
   than 60 s and `-ptt none`, and says it is for a dummy load only: it keys a
   bare carrier, with no identification and no carrier sense.
+- A key that fails is released at once, as though it had worked. An error
+  from keying does not say the transmitter is unkeyed: rigctld can obey `T 1`
+  and its reply be lost, and the rig then stayed keyed until the next
+  complete transmission or shutdown, because the release that followed was
+  dropped as unneeded. `-ptt rig` now sends `T 0` on a fresh connection
+  itself, the transmit guard releases whatever keyer it wraps, with the four
+  attempts and the refusal to key again that any failed release gets, and
+  `ptt-test` releases and says whether that went through. A release that
+  fails at the end of a transmission is logged as an error and returned to
+  the sender; it used to be discarded. Shown with stand-ins, not on a radio.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the
@@ -494,17 +504,27 @@ what bears on transmitting safely:
 - Version 1 authenticates nothing, so a station that can hear a session can
   inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
   "Known limitations").
-- An interface that drops off USB while keyed is released only if it comes
-  back under the same device name within the four attempts, half a second
-  apart, that a failed PTT release gets. One that comes back under another
-  name (`ttyACM1`, a new `hidraw` node) is not looked for, and `cm108:auto`
-  does not search again: the release fails and the station refuses to key
-  until it is restarted. Unplug the interface and confirm the radio has
-  stopped transmitting. A serial name that follows the device,
+- An interface that drops off USB while keyed is released, with the station
+  carrying on, only if it comes back under the same device name within the
+  four attempts, half a second apart, that a failed PTT release gets. One
+  that comes back under another name (`ttyACM1`, a new `hidraw` node) is not
+  looked for, and `cm108:auto` does not search again: the release fails and
+  the station refuses to key until it is restarted. Each later send attempt,
+  and shutdown, tries the release once more, so a device that returns under
+  its name after the four attempts is still released, but the station stays
+  stopped. Unplug the interface and confirm the radio has stopped
+  transmitting. A serial name that follows the device,
   `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
   on the reopened device, nothing yet tells the operator that the interface
   dropped. No release has yet been seen to succeed by reopening on a real
   interface, on any system (`SECURITY.md`, "Known limitations").
+- A key attempted while rigctld or the PTT interface cannot be reached stops
+  the station until it is restarted, if the release that follows a failed key
+  still cannot get through in its four attempts: a key that fails is
+  treated as a transmitter that may be keyed. Nothing may have been keyed.
+  With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
+  the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
+  "Known limitations").
 - On the data-port profiles, with no squelch to close, a far station arriving
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,

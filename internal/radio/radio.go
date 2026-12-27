@@ -1358,7 +1358,7 @@ func (r *Radio) AckRungIndex() (int, bool) {
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
-func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) error {
+func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) (err error) {
 	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {
 		return err
@@ -1387,7 +1387,26 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 
 	defer func() {
 		time.Sleep(r.cfg.TXTail)
-		_ = r.key.Unkey()
+		// Whatever happened above, including a key or a playback that
+		// failed: a key that returned an error may still have keyed.
+		//
+		// The release's own error used to be discarded here, so a radio that
+		// may still be transmitting showed in the log as an ordinary
+		// transmission and the send returned nil. The guard's latch refuses
+		// the next key, but that is the next transmission's news.
+		if uerr := r.key.Unkey(); uerr != nil {
+			r.log.Error("the transmitter could not be released after this transmission: "+
+				"check the radio, it may still be keyed",
+				"ptt", r.key.String(), "err", uerr)
+			switch {
+			case err == nil:
+				err = fmt.Errorf("radio: releasing transmitter: %w", uerr)
+			case !errors.Is(err, ptt.ErrTransmitterLost):
+				// A key that failed and could not be released has already
+				// said so through the guard; once is enough.
+				err = fmt.Errorf("%w; and releasing transmitter: %w", err, uerr)
+			}
+		}
 		r.mu.Lock()
 		r.transmitting = false
 		// A release that went through only after the keyer reopened its

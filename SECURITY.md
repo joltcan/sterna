@@ -73,6 +73,22 @@ that it exists is not news.
   a real interface, on any system: in the one case on record of an interface
   dropping while keyed, a Digirig on Windows on 2026-08-04, the device was
   not back in time and the radio stayed keyed until the cable was unplugged.
+  After that refusal each later release (the one every further send attempt
+  ends with, and the one at shutdown) is tried once more on the device, and
+  one that goes through releases the transmitter; the station stays stopped
+  until it is restarted all the same.
+- **A key that fails is treated as a transmitter that may be keyed.** An
+  error from keying does not say the line is down: rigctld can obey `T 1` and
+  its reply be lost. So a failed key gets the same release at once, with the
+  same four attempts, and a release that fails ends the same way, with the
+  station refusing to key again until it is restarted. The cost is that a
+  key attempted while rigctld or the interface cannot be reached, and still
+  cannot be by the fourth attempt, stops the station although nothing may
+  have been keyed; before, a rigctld that came back was picked up at the
+  next transmission. With `-ptt rig` one case is not covered: a rigctld that
+  acts on the `T 1` only after the `T 0` sent on the new connection has been
+  answered. Shown with stand-ins for the keyers and for rigctld, not on a
+  radio.
 
 ## Reporting
 
