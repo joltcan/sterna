@@ -297,6 +297,12 @@ what bears on transmitting safely:
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on
   every other backend, and serial PTT releases the line that keys the radio
   first.
+- A PTT release that fails is retried on a fresh open of the same device
+  name by the serial backend on Linux and macOS and by Linux's CM108 one, as
+  the Windows serial backend already did. They used to retry on the handle
+  that had died, which cannot reach a device that has come back. On Linux a
+  name that a device attached somewhere else now answers to is not opened.
+  See the known issues for what is still not reached.
 - The `-ptt` help pairs each example with the interface it keys, and a serial
   port that will not open says whether it is missing, busy or not permitted.
 - `sterna levels` centres idle hiss on −25 dBFS, where the meter was designed
@@ -444,11 +450,18 @@ what bears on transmitting safely:
 - Version 1 authenticates nothing, so a station that can hear a session can
   inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
   "Known limitations").
-- With serial PTT on Linux or macOS, or CM108 PTT on Linux, an interface that
-  drops off USB and comes back while keyed leaves a release that fails and is
-  not retried on a fresh device, and the station refuses to key until it is
-  restarted: unplug the interface and confirm the radio has stopped
-  transmitting.
+- An interface that drops off USB while keyed is released only if it comes
+  back under the same device name within the four attempts, half a second
+  apart, that a failed PTT release gets. One that comes back under another
+  name (`ttyACM1`, a new `hidraw` node) is not looked for, and `cm108:auto`
+  does not search again: the release fails and the station refuses to key
+  until it is restarted. Unplug the interface and confirm the radio has
+  stopped transmitting. A serial name that follows the device,
+  `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
+  on the reopened device, nothing yet tells the operator that the interface
+  dropped. On Linux and macOS the reopening has not been tried on an
+  interface that really dropped off USB while keyed (`SECURITY.md`, "Known
+  limitations").
 - On the data-port profiles, with no squelch to close, a far station arriving
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
