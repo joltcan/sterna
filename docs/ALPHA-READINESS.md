@@ -242,8 +242,8 @@ sits in 1.0–2.7 kHz, and below the cliff no burst is ever gated: BPSK-1/2
 opens at about 10 dB and QAM64-3/4 at about 7–8. That is why BPSK-1/2 reads
 0.00 at 9 dB where QAM64-3/4 reads 1.00. On the air, frames have decoded at a
 modem SNR of 7–8 dB (2026-11-02). So the simulator cannot yet show the
-ladder's low rungs paying off. The `dataport` table was recorded too, but has
-no baseline to compare with.
+ladder's low rungs paying off. The `dataport` table is held by
+`eval/baselines-dataport.json` (`sterna eval -profile dataport -check`).
 
 Retake with `sterna eval -check` from a checkout; see
 [TESTING.md](TESTING.md#the-waveform-ratchet).
@@ -383,8 +383,16 @@ That is why the runs above quote the channel check of the evening before.
   characters that are not format characters, such as the combining grapheme
   joiner U+034F and the variation selectors; and unassigned code points,
   default-ignorable ones included.
-- **`run`'s `-in` and `-out` help** does not say what leaving them off means
-  on each system; the README does.
+- **Frames 1 to 3 ms apart can cost a batch its last frame or two.** Through
+  a flat path, 6 of 100 batches of four full-size BPSK-1/2 frames came out
+  short when fed in 100 ms chunks: twenty seeds in each of five cells,
+  `dataport-wide` at 1, 2 and 3 ms and `anyradio` at 2 and 3 ms, of which
+  three cells lost any. None was short at 0 or at 10 ms. A sterna sender
+  leaves 50 ms by default, so two sterna stations do not meet it, but
+  `SPEC.md` §20.8.8 has a receiver take anything from 0 to 250 ms, so
+  another implementation's frames could. Left failing and off by default:
+  `STERNA_SHORTGAP=1` runs `TestShortGapsOnAFlatPathLoseTheLastFrames` in
+  `phy/ofdm`, whose comment has the counts and the trace.
 - **`D_step` is provisional** at 6 dB, and `TestDStepCalibration` skips until
   the maintainer decides it.
 - **A station with no client on its data port answers calls**, and the
