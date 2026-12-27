@@ -215,7 +215,6 @@ STARTED=1
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV_RX -out $DEV_RX -ptt $PTT_RX -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
-RX_SSH=$!
 # Record at BOTH ends. In a session every station is a receiver — the sending
 # station has to decode the acknowledgements — so recording only the nominal
 # receiver leaves the more likely failure with no audio to examine. That cost a
@@ -224,7 +223,6 @@ RX_SSH=$!
 rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV_TX -out $DEV_TX -ptt $PTT_TX -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
-TX_SSH=$!
 
 # The squelch treats an unmeasured floor as busy — the safe direction — so a
 # station that transmits before it has settled is blocked by its own carrier
@@ -378,8 +376,7 @@ cp "$WORK/link-report.txt" "$KEEP/" 2>/dev/null
 # means the receiver lost frames the air delivered; the same means the air did
 # not deliver them. Only on a bad run, because the decode costs about a third
 # of the recording's length on each host.
-GOT_EARLY=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
-if grep -q '^VERDICT:' "$WORK/link-report.txt" || [ "$(cut -d' ' -f1 < "$WORK/src.sha")" != "${GOT_EARLY:-}" ]; then
+if grep -q '^VERDICT:' "$WORK/link-report.txt" || [ "$WANT" != "${GOT:-}" ]; then
   echo "live vs offline, per receiving station:"
   for spec in "rx:$RX_HOST:$RXWAV" "tx:$TX_HOST:$TXWAV"; do
     who=${spec%%:*}; rest=${spec#*:}; host=${rest%%:*}; wav=${rest#*:}

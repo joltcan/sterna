@@ -39,11 +39,6 @@
 #   60-byte frame:         500 ms in 1494 ms                         -- 67%
 #
 # Dropping 500 ms to 150 ms is worth about +44% of throughput on full frames.
-# So the default is worth measuring rather than guessing, and it has been a
-# guess: the flag ships 500 ms sized for "a receiver in battery-save asleep
-# until its next wake", while docs/FIELD-TEST.md's first precondition is that
-# battery save is OFF on every radio. The library default alongside it is
-# 150 ms. Three numbers, no measurement.
 #
 # WHAT FAILURE LOOKS LIKE, and why this must be measured rather than reasoned
 # about: too little TXDelay takes the front off the burst, and the
@@ -106,9 +101,8 @@ case $N in
   ''|*[!0-9]*) die "frames wants a number, not '$N'" ;;
 esac
 [ "$N" -ge 1 ] || die "frames must be at least 1"
-# Frames scored per cell: all of them. tx puts its identification behind the
-# test frame, so none of the N is sheltered from the clipped front.
-K=$N
+# Every one of the N frames is scored. tx puts its identification behind the
+# test frame, so none of them is sheltered from the clipped front.
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
@@ -206,13 +200,13 @@ for r in $(seq 1 "$ROUNDS"); do
     rx_stop
     n=$((after - before))
     GOT[$d]="${GOT[$d]} $n"
-    line="$line  ${d}=${n}/${K}"
+    line="$line  ${d}=${n}/${N}"
   done
   echo "$line"
 done
 
 echo
-tot=$((K * ROUNDS))
+tot=$((N * ROUNDS))
 for d in $DELAYS; do
   s=0; for v in ${GOT[$d]}; do s=$((s+v)); done
   printf '%-8s %2d/%d  (%3d%%)   per round:%s\n' "$d" "$s" "$tot" $((100*s/tot)) "${GOT[$d]}"
