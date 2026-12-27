@@ -48,7 +48,10 @@ type fakeSession struct {
 	state     arq.State
 	events    chan arq.Event
 	cqHold    chan struct{}
-	heard     []arq.HeardStation
+	// cqErr is what SendCQ returns: a general call the link layer took and
+	// could not transmit.
+	cqErr error
+	heard []arq.HeardStation
 
 	probes       []string
 	answerProbes []bool
@@ -157,7 +160,9 @@ func (f *fakeSession) SendCQ(bandwidth string) error {
 		<-hold
 	}
 	f.events <- arq.Event{Kind: arq.EventCancelPending}
-	return nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cqErr
 }
 
 // holdCQ parks every SendCQ between its PENDING and its CANCELPENDING until

@@ -111,6 +111,20 @@ directions.
 - **Only one call at a time.** A second `CQFRAME` while one is still being
   transmitted answers `WRONG`. Without that a host can queue transmissions
   faster than the radio can make them, and none of them can be called back.
+- **At most one call every 30 seconds.** A `CQFRAME` sent less than 30
+  seconds after the last general call came back from the link layer answers
+  `WRONG`, with the reason logged once per call. It is refused, not held back
+  and sent later, so nothing goes out at a moment the client did not choose.
+  The interval is the station's: it carries over from one client to the next,
+  it is counted from a call that could not be transmitted as from one that
+  was (the identification in front of it may have gone out), and no command
+  changes it. Without it a client that called again each time the last call
+  finished kept the transmitter keyed for as long as the channel allowed. An
+  identification and a general call in one transmission keep the transmitter
+  keyed for at most 1.52 s (the `anyradio` profile at its slowest mode, with
+  the default 500 ms PTT lead), so a client calling as often as it is allowed
+  keys at most 4.8% of the time. This is a sterna rule: the published command
+  document gives no rate for general calls.
 - **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
   goes out under `MYCALL`; a client cannot pick a different callsign to
   transmit under by naming one in an argument.

@@ -183,6 +183,16 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
+	// cqEndedAt is when the last general call handed to the link layer came
+	// back, sent or not; zero before the first. cqInterval is how long after
+	// it the next is refused, and cqRefusalLogged keeps that refusal to one
+	// log line per call. See cqMinInterval.
+	cqEndedAt       time.Time
+	cqInterval      time.Duration
+	cqRefusalLogged bool
+	// now is time.Now, except in a test that has to move the clock past
+	// cqInterval without sleeping through it.
+	now func() time.Time
 	// callInFlight is true while a CONNECT or a PROBE is with the link
 	// layer, which serves requests one at a time. A second one used to queue
 	// behind the first, and a queue of calls is transmissions nobody can
@@ -335,8 +345,35 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
-		dataWait: 30 * time.Second}
+		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now}
 }
+
+// cqMinInterval is the shortest time between the end of one general call and
+// the acceptance of the next, whoever asks: the bound belongs to the station,
+// so a client that reconnects does not start it again.
+//
+// One call at a time (cqInFlight) bounds how many are queued and nothing
+// else: a client that sends CQFRAME each time the last one finishes keeps the
+// transmitter keyed for as long as the channel lets it, every call with an
+// identification in front. A general call is addressed to everyone on the
+// channel, so that is everyone's problem, and a program calling on a timer is
+// the ordinary way to use it, not an attack.
+//
+// What the figure costs, computed from the waveform's own frame durations for
+// an identification and a general call in one transmission with the default
+// 500 ms of PTT lead: 1.52 s keyed on anyradio at BPSK-1/2, the slowest case
+// in the catalogue (1.30 s on dataport, 0.99 s on dataport-wide; 0.78 to
+// 0.86 s at QAM16-3/4). A client calling as often as it is allowed therefore
+// keys at most 4.8% of the time at 30 s, where 10 s would allow 13.2% and
+// 60 s would hold it to 2.5%. Thirty seconds is also about the least a caller
+// can usefully listen for: an answer needs a person at the far end to see the
+// call and decide to connect.
+//
+// Fixed, not a setting, unlike the probe budget it is modelled on. That one
+// is the operator's bound on what strangers can make the station transmit,
+// and a host command adjusts it; this one bounds the host itself, and a limit
+// the limited party can lower is not one.
+const cqMinInterval = 30 * time.Second
 
 // Listeners are the host interface's two ports, bound and not yet served.
 type Listeners struct {
@@ -1082,8 +1119,21 @@ func (s *Server) handleCommand(line string) {
 		s.mu.Lock()
 		bw := s.bandwidth
 		busy := s.cqInFlight
-		if !busy {
+		// How long the last call has still to stand alone; see
+		// cqMinInterval. Refused rather than held back and sent later: a
+		// call delayed by the modem goes out when nobody is expecting it,
+		// perhaps after the client that asked has gone.
+		var wait time.Duration
+		if !busy && !s.cqEndedAt.IsZero() {
+			wait = s.cqInterval - s.now().Sub(s.cqEndedAt)
+		}
+		sayWait := wait > 0 && !s.cqRefusalLogged
+		if wait > 0 {
+			s.cqRefusalLogged = true
+		}
+		if !busy && wait <= 0 {
 			s.cqInFlight = true
+			s.cqRefusalLogged = false
 		}
 		s.mu.Unlock()
 		// One at a time. The send runs on its own goroutine so the command
@@ -1097,6 +1147,16 @@ func (s *Server) handleCommand(line string) {
 			s.reply("WRONG")
 			return
 		}
+		if wait > 0 {
+			// Once per call, not once per refusal: a client that asks again
+			// every second would otherwise write thirty lines per call.
+			if sayWait {
+				s.log.Info("refused CQFRAME: too soon after the last general call",
+					"interval", s.cqInterval, "wait", wait.Round(time.Second))
+			}
+			s.reply("WRONG")
+			return
+		}
 		if asked != bw {
 			s.log.Info("CQFRAME asked for a bandwidth this station does not run; "+
 				"transmitting its own", "asked", asked, "transmitting", bw)
@@ -1106,6 +1166,7 @@ func (s *Server) handleCommand(line string) {
 			defer func() {
 				s.mu.Lock()
 				s.cqInFlight = false
+				s.cqEndedAt = s.now()
 				s.mu.Unlock()
 			}()
 			s.txMu.Lock()

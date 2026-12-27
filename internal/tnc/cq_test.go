@@ -1,7 +1,11 @@
 package tnc
 
 import (
+	"bufio"
+	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,7 +196,9 @@ func TestHeardCQWithNoCallsignIsNotReported(t *testing.T) {
 func TestOnlyOneCQAtATime(t *testing.T) {
 	sess := newFakeSession()
 	sess.holdCQ(true)
-	port := start(t, sess, false)
+	// No interval between calls here: this test is about the call in flight,
+	// and the interval has tests of its own below.
+	port := startServer(t, sess, nil, func(srv *Server) { srv.cqInterval = 0 })
 	c, r := dialCmd(t, port)
 	send(t, c, "MYCALL SM0ABC")
 	expect(t, r, "OK")
@@ -205,9 +211,149 @@ func TestOnlyOneCQAtATime(t *testing.T) {
 
 	sess.holdCQ(false)
 	expect(t, r, "CANCELPENDING")
-	// And the guard releases: a later call is accepted again.
-	send(t, c, "CQFRAME SM0ABC NARROW")
-	expect(t, r, "OK")
+	// And the guard releases: a later call is accepted again. The line above
+	// is written before the call's goroutine lets go, so ask until it has.
+	waitFor(t, func() bool {
+		send(t, c, "CQFRAME SM0ABC NARROW")
+		line, err := r.ReadString('\r')
+		return err == nil && line == "OK\r"
+	}, "a general call to be accepted once the first had finished")
+}
+
+// testClock is a clock a test moves by hand.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// startOnClock starts a server on a clock the test owns, with the shipped
+// interval between general calls.
+func startOnClock(t *testing.T, sess Session) (int, *Server, *testClock, *logBuffer) {
+	t.Helper()
+	clock := &testClock{t: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)}
+	logs := &logBuffer{}
+	var srv *Server
+	port := startServer(t, sess, nil, func(s *Server) {
+		s.now = clock.now
+		s.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		srv = s
+	})
+	return port, srv, clock, logs
+}
+
+// cqEnded waits until n general calls have come back from the link layer.
+func cqEnded(t *testing.T, sess *fakeSession, srv *Server, n int) {
+	t.Helper()
+	waitForCQs(t, sess, n)
+	waitFor(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return !srv.cqInFlight && !srv.cqEndedAt.IsZero()
+	}, "the general call to come back from the link layer")
+}
+
+// One call at a time bounds the queue, not the airtime: a client sending
+// CQFRAME each time the last one finished kept the transmitter going for as
+// long as the channel let it, an identification in front of every call.
+// Measured before the interval, on this fake link layer: 200 CQFRAME lines
+// sent one after another were all accepted and all reached the link layer,
+// in 9 ms.
+func TestGeneralCallsAreHeldToAMinimumInterval(t *testing.T) {
+	sess := newFakeSession()
+	port, srv, clock, logs := startOnClock(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	cmds := &lines{t: t, r: r}
+
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqEnded(t, sess, srv, 1)
+
+	// Inside the interval: refused, every time, and nothing transmitted.
+	for _, after := range []time.Duration{0, time.Second, cqMinInterval - time.Second - time.Millisecond} {
+		clock.advance(after)
+		send(t, c, "CQFRAME SM0ABC")
+		cmds.expectReply("WRONG")
+	}
+	if got := sess.cqSnapshot(); len(got) != 1 {
+		t.Fatalf("%d general calls reached the link layer inside one interval, want 1", len(got))
+	}
+	// Said once, with the reason, not once per refusal.
+	if n := strings.Count(logs.String(), "general call"); n != 1 {
+		t.Errorf("the refusals were logged %d times, want once:\n%s", n, logs)
+	}
+
+	// At the interval: accepted.
+	clock.advance(time.Millisecond)
+	send(t, c, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+	cqEnded(t, sess, srv, 2)
+}
+
+// The interval is the station's, not the client's: a client that reconnects
+// has not earned another call. Nor has one whose call was not transmitted,
+// since the identification in front of it may have been.
+func TestTheGeneralCallIntervalOutlivesTheClientAndAFailedCall(t *testing.T) {
+	sess := newFakeSession()
+	sess.mu.Lock()
+	sess.cqErr = errors.New("radio: channel busy")
+	sess.mu.Unlock()
+	port, srv, clock, _ := startOnClock(t, sess)
+
+	c, r := dialCmd(t, port)
+	send(t, c, "CQFRAME SM0ABC")
+	(&lines{t: t, r: r}).expectReply("OK")
+	cqEnded(t, sess, srv, 1)
+	c.Close()
+
+	clock.advance(cqMinInterval / 2)
+	c2, r2 := dialCmd(t, port)
+	defer c2.Close()
+	cmds := &lines{t: t, r: r2}
+	send(t, c2, "CQFRAME SM0ABC")
+	cmds.expectReply("WRONG")
+
+	clock.advance(cqMinInterval / 2)
+	send(t, c2, "CQFRAME SM0ABC")
+	cmds.expectReply("OK")
+}
+
+// lines reads the command socket for a test that only cares about the
+// replies to its own commands: everything a general call sends on its own
+// account, and the periodic BUFFER line, is passed over.
+type lines struct {
+	t *testing.T
+	r *bufio.Reader
+}
+
+func (l *lines) expectReply(want string) {
+	l.t.Helper()
+	for {
+		line, err := l.r.ReadString('\r')
+		if err != nil {
+			l.t.Fatalf("reading reply (wanted %q): %v", want, err)
+		}
+		switch got := strings.TrimSuffix(line, "\r"); {
+		case got == "PENDING", got == "CANCELPENDING", strings.HasPrefix(got, "BUFFER "),
+			strings.HasPrefix(got, "CQ "):
+		case got != want:
+			l.t.Fatalf("reply = %q, want %q", got, want)
+		default:
+			return
+		}
+	}
 }
 
 // The published command document prints the FM form with no bandwidth:
