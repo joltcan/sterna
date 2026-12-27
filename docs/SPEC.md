@@ -684,7 +684,8 @@ payload bitmap describing the frames *above* Ack:
   **least-significant bit first within each octet**) refers to sequence
   number `Ack + 1 + i`.
 * A **set** bit means that frame is missing and must be retransmitted.
-* A **clear** bit means that frame has arrived and MUST NOT be sent again —
+* A **clear** bit, where the sender reads it (below: not above the poll the
+  SREJ answers), means that frame has arrived and MUST NOT be sent again —
   a SREJ acknowledges the holes' neighbours as firmly as the cumulative Ack
   acknowledges the run below it.
 * The bitmap covers sequence numbers `Ack + 1` through the highest sequence
@@ -2353,7 +2354,8 @@ reinterpreted by any conforming implementation:
   up to and including N, in wraparound order, has been received
   (§30.5.4).
 - **SREJ is cumulative plus a bitmap of holes.** Anything covered by
-  the bitmap and *not* flagged has been received and MUST NOT be
+  the bitmap as far as the sender reads it — up to the poll the SREJ
+  answers — and *not* flagged has been received and MUST NOT be
   retransmitted (§30.5.5).
 - **FlagPoll marks the frame after which exactly one reply is
   expected.** A receiver MUST answer every DATA frame carrying

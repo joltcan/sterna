@@ -2168,8 +2168,8 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 //
 // Ack is cumulative: everything up to and including it arrived. A SREJ says
 // the same and then adds a bitmap of what is still missing above it, so
-// anything in the covered range that is *not* flagged has arrived too and must
-// not be sent again.
+// anything in the range of it that is read (below) and is *not* flagged has
+// arrived too and must not be sent again.
 //
 // The poll of the group being answered is what bounds the bitmap. A bitmap is
 // a whole number of bytes, so its final byte is padded with zeros — and a zero

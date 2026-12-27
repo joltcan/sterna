@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +152,19 @@ func (p *scriptedPeer) aired(n int) int {
 	got := 0
 	for i := 1; i <= n; i++ {
 		if p.onAir[p.base+uint16(i)] { //nolint:gosec // bounded by the loop
+			got++
+		}
+	}
+	return got
+}
+
+// taken is how many of the message's n sequence numbers the far end holds.
+func (p *scriptedPeer) taken(n int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	got := 0
+	for i := 1; i <= n; i++ {
+		if p.held[p.base+uint16(i)] { //nolint:gosec // bounded by the loop
 			got++
 		}
 	}
@@ -521,6 +535,49 @@ func TestALateSelectiveRejectConfirmsNothingAboveThePollItIsReadAgainst(t *testi
 				t.Errorf("first %d, SREJ above the poll: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
 			}
 		}
+	}
+}
+
+// The same over a whole transfer, which is where the poll is worked out: the
+// test above hands applyAck its poll, and the one that matters is the one
+// sendChunks passes. The exchange is the trimmed one of the test before:
+// 1-4 sent and 1 lost, then 1 and 5-7 with 1 and 6 lost, then frame 1 alone.
+// The far end's answer to that last one is replaced by a second copy of its
+// first reply, SREJ Ack=0 naming frame 1, as a reply held up on the way would
+// arrive. Frame 6 has been transmitted, so counting what went on the air
+// shows nothing; what the far end holds does. Read up to the highest frame
+// sent, the copy's pad bits confirm 6, it is never sent again, and Send
+// reports delivered a message the far end has eleven twelfths of.
+func TestALateSelectiveRejectDoesNotConfirmALostFrameAboveATrimmedGroup(t *testing.T) {
+	ea, eb, _ := newPair()
+	radio := &trimAfter{endpoint: ea, after: 2}
+	caller, peer := callScripted(t, radio, eb, 4, 0)
+	peer.mu.Lock()
+	peer.lose[1], peer.lose[6] = 2, 1
+	var late atomic.Bool
+	peer.onPoll = func(_ int, poll, honest *wire.Frame) []*wire.Frame {
+		if poll.Seq != 1 || late.Swap(true) {
+			return nil
+		}
+		if honest.Type != wire.TypeSREJ || honest.Ack != 5 {
+			t.Errorf("the exchange is not the one this test is about: frame 1 alone drew %v Ack=%d, "+
+				"want a SREJ at 5 naming 6", honest.Type, honest.Ack)
+		}
+		return []*wire.Frame{{Type: wire.TypeSREJ, Version: 1, Session: honest.Session, Ack: 0, Payload: []byte{0x01}}}
+	}
+	peer.mu.Unlock()
+
+	msg := bytes.Repeat([]byte("late-rej"), 12*128/8)
+	err := sendWithin(t, caller.sess, msg, 30*time.Second)
+	if !late.Load() {
+		t.Fatal("frame 1 was never the poll; the late reply was not played")
+	}
+	if got := peer.taken(12); err == nil && got != 12 {
+		t.Fatalf("Send returned nil and the far end holds %d of 12 frames: "+
+			"a late selective reject's pad bits confirmed a frame that was lost", got)
+	}
+	if err != nil {
+		t.Fatalf("send: %v", err)
 	}
 }
 
