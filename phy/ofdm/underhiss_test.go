@@ -31,7 +31,7 @@ import (
 //	hiss both sides, the keyup in one call        40, 40   0, 40   0, 40
 //	hiss back 10 ms after, 100 ms chunks          40, 40  39, 40  20, 40
 //	hiss back 10 ms after, 256-sample periods     40, 40  40, 40  40, 40
-//	hiss ahead, one call, frames 20 Hz off        40, 40  40, 40   0 or 1, 40 (39 at 8)
+//	hiss ahead, one call, frames 20 Hz off        40, 40  40, 40   0 or 1, 40 (36 at 8)
 //
 // The 256-sample row is the control SPEC 20.9.1 item 5 asks for: the same
 // audio, and the old receiver's answer depended on how it was sliced. The

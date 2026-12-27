@@ -130,7 +130,7 @@ type Rx struct {
 	// which bounds what acquisition looks at under a region's own level;
 	// see quieterSpans.
 	gate        float64
-	lookTried   []int64 // absolute starts demod has tried in this look; see decodeSpan
+	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
 	needRel     int
 	pendingNeed int64
 	// pendingFrom is the absolute sample index the next pending scan may
@@ -1596,23 +1596,30 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 			total += f
 			attempt = derotate(region, -f)
 		}
-		// One try a look for one frame. The two lines overlap (see
+		// One verdict a look for one frame. The two lines overlap (see
 		// underLevelFraction), so a frame 3 to 6 dB under its region's level
 		// is a candidate at that level and lies in a stretch under it as
 		// well; when its payload fails, the stretch would try it again and
 		// count it again. Measured before this: twelve frames with their
 		// payloads destroyed, 4.5 or 5.5 dB under a second of hiss, read
-		// Undecoded 24.
+		// Undecoded 24. Only a start whose header was judged is skipped. A
+		// try that got no further than acquisition has counted nothing, and
+		// at the edge of the level test it is often the stretch that gets
+		// the timing right: skipping every start already tried cost 6 and 7
+		// of 40 frames 20 Hz off and 8 dB under a second of hiss, where
+		// this costs 4 and 1, and 1 and none are lost with no skip at all.
 		at := r.base + int64(lo+start)
 		if slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
 			continue
 		}
-		r.lookTried = append(r.lookTried, at)
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = at
 		p := r.demod(attempt, start, total)
 		if p == nil && r.hum.last != nil {
 			p = r.humRetry(attempt, total)
+		}
+		if r.hdrRead && !r.notYet {
+			r.lookTried = append(r.lookTried, at)
 		}
 		r.noteAttempt(r.attemptAt, p != nil)
 		if p != nil {
