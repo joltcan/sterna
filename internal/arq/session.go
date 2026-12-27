@@ -286,8 +286,12 @@ type Session struct {
 
 	events   chan Event
 	requests chan request
-	log      *slog.Logger
-	rate     *rater // nil unless Config.Adapt found a mode ladder to walk
+	// stopped is closed as Run returns: nothing takes a request after that,
+	// so one still waiting to be handed over is answered instead of left to
+	// its timeout (see errStopped).
+	stopped chan struct{}
+	log     *slog.Logger
+	rate    *rater // nil unless Config.Adapt found a mode ladder to walk
 	// heardLog registers every station a decoded frame has named as its
 	// source, ours excluded. It guards itself — see heard.go.
 	heardLog heardLog
@@ -411,6 +415,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		tx:       tx,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
+		stopped:  make(chan struct{}),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		responder: probe.NewResponder(probe.ResponderConfig{
 			Answering: cfg.AnswerProbes,
@@ -639,6 +644,7 @@ func (s *Session) Run(ctx context.Context) error {
 	idTicker := time.NewTicker(idCheckInterval)
 	defer idTicker.Stop()
 	defer close(s.events)
+	defer close(s.stopped)
 
 	for {
 		if ctx.Err() != nil {
@@ -750,6 +756,8 @@ func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string)
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("call to "+dst, stop)
+	case <-s.stopped:
+		return notTakenUp("call to " + dst)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: connect request timed out")
 	}
@@ -841,9 +849,28 @@ func (s *Session) do(kind, arg string, data []byte) error {
 	select {
 	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
 		return <-reply
+	case <-s.stopped:
+		return notTakenUp(kind + " request")
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: %s request timed out", kind)
 	}
+}
+
+// errStopped is what a request gets when the run loop stopped before taking
+// it up. It is context.Canceled underneath, which is what the same request is
+// answered with when the loop takes it up after its cancellation (Run), so a
+// requester tells both from a failure the same way; the host interface does,
+// for the Disconnect it queues as its client goes.
+var errStopped = fmt.Errorf("the station has stopped: %w", context.Canceled)
+
+// notTakenUp is the outcome of a request the run loop stopped without taking.
+//
+// Without it the request waited out the 120 s below with nothing left to take
+// it, and a program embedding the server saw a disconnect fail two minutes
+// after a shutdown that had ended the session properly (Run's shutdown sends
+// the identification and the DISC itself).
+func notTakenUp(what string) error {
+	return fmt.Errorf("arq: %s not taken up: %w", what, errStopped)
 }
 
 // doProbe is do for the one request that returns more than an error, and that
@@ -857,6 +884,8 @@ func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) er
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("probe of "+dst, stop)
+	case <-s.stopped:
+		return notTakenUp("probe of " + dst)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: probe request timed out")
 	}
