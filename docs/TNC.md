@@ -123,11 +123,34 @@ directions.
   changes it. Without it a client that called again each time the last call
   finished kept the transmitter keyed for as long as the channel allowed. An
   identification and a general call in one transmission keep the transmitter
-  keyed for 1.60 s in the slowest case computed (the `anyradio` profile at
-  its slowest mode, a callsign of six to nine characters, counting the
-  default 500 ms PTT lead, the 50 ms gap between the two frames and the
-  30 ms tail), so a client calling as often as it is allowed keys 5.1% of
-  the time; a longer callsign makes a longer frame. This is a sterna rule.
+  keyed for 1.60 s in the slowest case for a callsign of up to ten
+  characters, so a client calling as often as it is allowed keys 5.1% of the
+  time.
+
+  Thirty seconds is sterna's own figure, and it is fixed: the published
+  command document gives `CQFRAME` and no interval between calls, so there
+  was none to take. It is about the least a caller can usefully listen for,
+  since an answer needs a person at the far end to see the call and decide to
+  connect. What it costs is counted from the waveform's samples, for an
+  identification and a general call in one transmission, from key to unkey at
+  the default 500 ms PTT lead, 50 ms gap between the two frames and 30 ms
+  tail. A general call goes out at the mode the station's rate ladder stands
+  on, the configured ceiling on a station that has not held a session and
+  possibly lower afterwards, so the slowest case is taken over every mode of
+  every profile:
+
+  | Callsign | Keyed, slowest case | Share of the time, calling as often as allowed |
+  |---|---|---|
+  | up to 10 characters | 1.60 s (`anyradio` at BPSK-1/2) | 5.1% |
+  | up to 10 characters, at the default QAM16-3/4 | 0.86 to 0.94 s | 3.1% at most |
+  | up to 24 characters | 2.42 s (`anyradio` at BPSK-1/2) | 7.5% |
+  | the longest that can be sent: 218 characters on `anyradio`, 255 on the other profiles | 9.67 s (`anyradio` at BPSK-1/2) | 24.4% |
+
+  The interval bounds how often a call goes out, so its share of the channel
+  grows with the callsign; a station with a very long identifier pays for it
+  in every identification, not only here. `go test ./internal/tnc -run
+  TestWhatTheGeneralCallIntervalCosts -v` prints the figure for every profile
+  and mode.
 - **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
   goes out under `MYCALL`; a client cannot pick a different callsign to
   transmit under by naming one in an argument.

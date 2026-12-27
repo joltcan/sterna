@@ -364,19 +364,40 @@ const cqNotSent = "CQ NOTSENT"
 // channel, so that is everyone's problem, and a program calling on a timer is
 // the ordinary way to use it, not an attack.
 //
-// What the figure costs, computed from the waveform's own frame durations for
-// an identification and a general call in one transmission, for callsigns of
-// six and of nine characters (the same in both), from key to unkey at the
-// radio's defaults: the 500 ms PTT lead, the 50 ms gap between the two frames
-// and the 30 ms tail. That is 1.60 s keyed on anyradio at BPSK-1/2, the
-// slowest case in the catalogue (1.38 s on dataport, 1.07 s on
-// dataport-wide; 0.86 to 0.94 s at QAM16-3/4). A client calling as often as
-// it is allowed therefore keys 5.1% of the time at 30 s, where 10 s would
-// allow 13.8% and 60 s would hold it to 2.6%. A longer callsign makes a
-// longer frame; the wire allows 255 octets, and those figures were not
-// computed. Thirty seconds is also about the least a caller can usefully
-// listen for: an answer needs a person at the far end to see the call and
-// decide to connect.
+// Where thirty seconds comes from: it is this project's own figure. The
+// command document this interface follows (EA5HVK's, the 2021-11-01 and
+// 2022-02-13 editions) gives the CQFRAME command and no interval between
+// calls, so there was no published figure to take. Thirty seconds is about
+// the least a caller can usefully listen for, since an answer needs a person
+// at the far end to see the call and decide to connect, and it leaves the
+// channel to everyone else for all but a few percent of the time.
+//
+// What it costs, counted from the waveform's own samples for an
+// identification and a general call in one transmission, from key to unkey at
+// the radio's defaults (the 500 ms PTT lead, the 50 ms gap between the two
+// frames and the 30 ms tail); TestWhatTheGeneralCallIntervalCosts holds every
+// figure here and prints the whole table. A general call goes out at the rung
+// the ladder stands on, which is the configured ceiling on a station that has
+// not held a session and may be any rung below it afterwards, so the bound is
+// taken over all of them.
+//
+//   - A callsign of up to ten characters: 1.60 s keyed on anyradio at
+//     BPSK-1/2, the slowest case in the catalogue (1.38 s on dataport, 1.07 s
+//     on dataport-wide), so a client calling as often as it is allowed keys
+//     5.1% of the time. At the shipped QAM16-3/4 ceiling it is 0.86 to
+//     0.94 s, 3.1% at most. For comparison, 10 s would allow 13.8% in the
+//     slowest case and 60 s would hold it to 2.6%.
+//   - Up to 24 characters: 2.42 s in the slowest case, 7.5%.
+//   - The longest callsign a station can identify under at all (218
+//     characters on anyradio, whose frame holds no longer identification;
+//     the wire's 255 on the other two): 9.67 s on anyradio at BPSK-1/2,
+//     24.4%. At QAM16-3/4 the same callsign keys for 2.27 s, 7.0%.
+//
+// So the interval bounds how often a call goes out, and its share of the
+// channel grows with the callsign. That is accepted, not overlooked: a
+// station with an identifier that long pays for it in every identification it
+// sends, not only in its general calls, and an interval scaled to the keyed
+// time was not built for a case nobody has.
 //
 // Fixed, not a setting, unlike the probe budget it is modelled on. That one
 // is the operator's bound on what strangers can make the station transmit,
