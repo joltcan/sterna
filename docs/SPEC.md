@@ -692,16 +692,18 @@ payload bitmap describing the frames *above* Ack:
   final octet is padded with **zero** bits.
 
 **Pad bits MUST NOT be trusted.** A zero bit means "arrived", so a sender
-interpreting a SREJ MUST bound the bitmap by the highest sequence number it
-actually transmitted, and disregard bits beyond that. Trusting pad bits
-marks frames that were never sent as delivered, and the transfer then stops
-early believing itself finished. (Found by a conformance test that hung
-rather than failing loudly.)
+interpreting a SREJ MUST bound the bitmap by the sequence number of the poll
+the SREJ answers — the last frame of the transmission it has just made — and
+disregard bits beyond that. Trusting pad bits marks frames that were never
+sent as delivered, and the transfer then stops early believing itself
+finished. (Found by a conformance test that hung rather than failing loudly.)
 
-That number is the highest transmitted **in the session**, not in the
-transmission being answered: a retransmission can be a single old frame, and
-the SREJ answering it has its Ack, and its bitmap, above that frame (§30.5.5).
-The Ack of a SREJ is checked as any Ack is (§10.9), before the bitmap is read.
+A retransmission can be a single old frame, and the SREJ answering it can
+have its Ack above that frame. The sender then reads **no** bit of the bitmap:
+the Ack still acknowledges everything up to it, and "poll − Ack", which
+wraps there, MUST NOT be taken for the bitmap's length (§30.5.5). The Ack of
+a SREJ is checked as any Ack is (§10.9), against the highest sequence number
+transmitted in the session, before the bitmap is read.
 
 ---
 
@@ -2914,25 +2916,39 @@ carries Ack = 5 and a one-octet bitmap 0x01 (bit 0 set, for sequence
 advanced it, so the first bit of every SREJ is set.
 
 On receiving a SREJ the sender MUST mark received: everything at or
-before Ack, and everything covered by a **clear** bit. It MUST
-retransmit only what a set bit names. The sender MUST bound its
-reading of the bitmap by the highest sequence number it actually
-transmitted: pad bits beyond that point are zeros, and a zero means
-"received" — trusting pads would mark frames never sent as delivered
-and end the transfer early, believing itself finished.
+before Ack, and everything covered by a **clear** bit that it reads.
+Of the frames whose bits it reads, it MUST retransmit only what a set
+bit names. The sender MUST bound its reading of the bitmap by the
+poll the SREJ answers, the sequence number of the last frame of the
+group it has just transmitted: bits beyond that point are padding or
+may be, padding is zeros, and a zero means "received" — trusting pads
+would mark frames never sent as delivered and end the transfer early,
+believing itself finished.
 
-The bound is the highest sequence number transmitted in the session
-(§30.5.4), not the poll of the group the SREJ answers, and the two
-differ whenever a group ends below a frame sent before it — a group
-cut short by the transmit-time limit (§30.5.3), most simply. Frames
-1–7 sent, 1 and 6 outstanding, and frame 1 retransmitted alone: the
-conforming answer is SREJ Ack = 5 with the one octet 0x01, naming 6.
-Its Ack is above the poll, and "poll − Ack" taken as the bitmap's
-length is 1 − 5 in 16 bits, 65532, which bounds nothing: the octet's
-six pad bits then confirm frames 8–13. The reference did exactly
-that. A SREJ whose Ack is above the highest sequence number
-transmitted is ignored whole (§30.5.4), so with the right bound the
-subtraction cannot wrap.
+The Ack can be above that poll, whenever a group ends below a frame
+sent before it — a group cut short by the transmit-time limit
+(§30.5.3), most simply. Frames 1–7 sent, 1 and 6 outstanding, and
+frame 1 retransmitted alone: the conforming answer is SREJ Ack = 5
+with the one octet 0x01, naming 6. "poll − Ack" taken as the bitmap's
+length is then 1 − 5 in 16 bits, 65532, which bounds nothing: the
+octet's six pad bits confirm frames 8–13. The reference did exactly
+that. When Ack is above the poll the sender MUST read no bit at all:
+here it marks 1–5 received from the Ack and leaves 6 and 7 as they
+were. Frame 7, which the receiver holds, is transmitted once more
+unless an earlier reply confirmed it. That is the price: one frame the
+receiver already has, which it delivers once all the same (§30.5.6).
+
+The bound is not the highest sequence number transmitted in the
+session, although that also keeps the subtraction from wrapping. A
+reply is not always the answer to the group just sent. In the same
+exchange, the answer to the first group, frames 1–4, was SREJ Ack = 0
+with the octet 0x01; let a second copy of it arrive after frame 1 has
+been retransmitted alone. Read as far as frame 7, its pad bits mark 5,
+6 and 7 received, and frame 6 was lost. Read as far as the poll, a
+late or repeated SREJ can confirm nothing above the frames the sender
+has just asked about. The Ack itself is checked against the highest
+sequence number transmitted in the session, and a SREJ whose Ack is
+above it is ignored whole (§30.5.4).
 
 A receiver with no held out-of-order frames MUST answer with ACK, not
 a SREJ with an empty bitmap.
@@ -4127,11 +4143,12 @@ Data transfer, both roles:
     for a DATA frame, its payload undelivered and its poll unanswered
     (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
-    bit k%8 **LSB-first**, set = missing, clear = received; bound your
-    reading by the highest sequence you actually sent in the session,
-    which can be above the poll being answered — never trust pad
-    bits (§10.9.2, §30.5.5). With no frames held out of order, answer a
-    poll with ACK, never with a SREJ whose bitmap is empty (§30.5.5).
+    bit k%8 **LSB-first**, set = missing, clear = received; read the
+    bitmap only as far as the poll being answered, and not at all when
+    Ack is above that poll (a trimmed group; poll − Ack wraps there) —
+    never trust pad bits (§10.9.2, §30.5.5). With no frames held out of
+    order, answer a poll with ACK, never with a SREJ whose bitmap is
+    empty (§30.5.5).
 19. Carry FlagPoll on the last frame of each group actually transmitted,
     and FlagHasData on the others; a sender that trims a group MUST move
     the poll to the new last frame (§30.5.3).

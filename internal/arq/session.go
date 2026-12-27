@@ -333,8 +333,9 @@ type Session struct {
 	// the transmitter, 0 before the first. txSeq is not that: Send reserves a
 	// whole message's numbers before its first frame goes out, so txSeq runs
 	// ahead of the air by everything still waiting its turn. txSent is what
-	// an acknowledgement is checked against (acksUnsent) and what bounds a
-	// SREJ's bitmap (applyAck). It restarts with the sequence space.
+	// an acknowledgement's Ack is checked against (acksUnsent, applyAck). A
+	// SREJ's bitmap has a tighter bound, the poll it answers. It restarts
+	// with the sequence space.
 	txSent  uint16
 	pending map[uint16][]byte // received out of order, waiting for the gap before them
 	rxSeq   uint16
@@ -1972,12 +1973,13 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				continue
 			}
 			replied = true
-			s.applyAck(f, first, confirmed)
+			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
 			for _, i := range idx {
 				// Whatever this group sent that the reply did not confirm, the
-				// reply named missing: the bitmap is read as far as the highest
-				// sequence number sent, which is this group's poll or above it.
-				// See groupRungs.
+				// reply named missing: the bitmap is read as far as this
+				// group's poll, so every frame of the group above the Ack has
+				// its bit read, and an Ack above the poll confirms the whole
+				// group. See groupRungs.
 				if !confirmed[i] {
 					missed[i] = true
 				}
@@ -2169,22 +2171,34 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 // anything in the covered range that is *not* flagged has arrived too and must
 // not be sent again.
 //
-// The highest sequence number this session has put on the air (txSent) is
-// what bounds the bitmap. A bitmap is a whole number of bytes, so its final
-// byte is padded with zeros — and a zero means "arrived". Trusting those pad
-// bits marks frames that were never sent as delivered, and the transfer then
-// stops early believing itself finished. Found by a test that hung rather than
-// failing loudly.
+// The poll of the group being answered is what bounds the bitmap. A bitmap is
+// a whole number of bytes, so its final byte is padded with zeros — and a zero
+// means "arrived". Trusting those pad bits marks frames that were never sent
+// as delivered, and the transfer then stops early believing itself finished.
+// Found by a test that hung rather than failing loudly.
 //
-// The bound was the poll of the group just sent, and that is not the same
-// number. A group cut short by the transmit-time limit can end below frames
-// sent before it, and the reply's Ack can then be above its poll: frames 1-7
-// sent, 1 and 6 outstanding, frame 1 sent alone, and the answer is SREJ Ack=5
-// naming 6. Poll minus Ack is then 1 - 5 in sixteen bits, 65532, which bounded
-// nothing, and the pad bits confirmed frames 8 and up. Ack is never above
-// txSent here — acksUnsent dropped the frame if it was — so this difference
-// cannot wrap.
-func (s *Session) applyAck(f *wire.Frame, first uint16, confirmed []bool) {
+// The reply's Ack can be above that poll, and then no bit is read at all. A
+// group cut short by the transmit-time limit can end below frames sent before
+// it: frames 1-7 sent, 1 and 6 outstanding, frame 1 sent alone, and the answer
+// is SREJ Ack=5 naming 6. Poll minus Ack is then 1 - 5 in sixteen bits, 65532,
+// which bounded nothing, and the pad bits confirmed frames 8 and up. The Ack
+// still confirms 1-5; the bits are above everything this reply was asked
+// about.
+//
+// Reading them as far as the highest frame sent in the session (txSent)
+// instead closes that wrap and opens something else. A reply is not always
+// the answer to the group just sent: a second copy of the SREJ that answered
+// 1-4, Ack=0 naming frame 1, can be what arrives after frame 1 went out alone
+// with 5-7 sent in between. Its bits for 5-7 are padding, and read up to
+// txSent they confirm frames the far end has said nothing about. Up to the
+// poll they cannot: every bit read is at or below a frame the far end was
+// asked about and, in a fresh reply, held or named. The cost is a frame above
+// the poll that the far end holds and no earlier reply confirmed, which is
+// sent once more than it had to be.
+//
+// The Ack itself is checked against txSent: one above it acknowledges a frame
+// never sent, and the frame is not acted on at all (acksUnsent).
+func (s *Session) applyAck(f *wire.Frame, first, poll uint16, confirmed []bool) {
 	s.mu.Lock()
 	sent := s.txSent
 	s.mu.Unlock()
@@ -2198,10 +2212,11 @@ func (s *Session) applyAck(f *wire.Frame, first uint16, confirmed []bool) {
 			confirmed[i] = true
 		}
 	}
-	if f.Type != wire.TypeSREJ {
+	if f.Type != wire.TypeSREJ || !seqLE(f.Ack, poll) {
 		return
 	}
-	bits := min(len(f.Payload)*8, int(sent-f.Ack))
+	// Ack is at or below the poll, so this difference cannot wrap.
+	bits := min(len(f.Payload)*8, int(poll-f.Ack))
 	for bit := 0; bit < bits; bit++ {
 		seq := f.Ack + 1 + uint16(bit) //nolint:gosec // bounded by bits
 		i := int(seq - first)

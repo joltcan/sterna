@@ -353,10 +353,8 @@ func TestAheadIsDecidedInSerialNumberArithmetic(t *testing.T) {
 	}
 }
 
-// In range, an acknowledgement means what it always meant, and the bound is
-// the highest sequence number sent, not the group just sent: with 1-4 on the
-// air and only frame 1 repeated, ACK 4 is the honest answer and confirms all
-// four. Across the wrap as well.
+// In range, an acknowledgement means what it always meant. Across the wrap as
+// well.
 func TestAnAcknowledgementInRangeConfirmsExactlyWhatItCovers(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
@@ -366,24 +364,24 @@ func TestAnAcknowledgementInRangeConfirmsExactlyWhatItCovers(t *testing.T) {
 		s.mu.Unlock()
 
 		confirmed := make([]bool, 8)
-		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 1}, first, confirmed)
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 1}, first, first+3, confirmed)
 		for i, want := range []bool{true, true, false, false, false, false, false, false} {
 			if confirmed[i] != want {
 				t.Errorf("first %d, ACK +1: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
 			}
 		}
-		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 3}, first, confirmed)
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 3}, first, first+3, confirmed)
 		for i, want := range []bool{true, true, true, true, false, false, false, false} {
 			if confirmed[i] != want {
 				t.Errorf("first %d, ACK +3: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
 			}
 		}
 
-		// A SREJ: the run below Ack, the clear bits above it as far as was
-		// sent, and no further. Ack +0 with one octet 0x02 names the third
+		// A SREJ: the run below Ack, the clear bits above it as far as the
+		// poll it answers, and no further. Ack +0 with one octet 0x02 names the third
 		// frame; the fourth is a clear bit, and the bits past it are padding.
 		confirmed = make([]bool, 8)
-		s.applyAck(&wire.Frame{Type: wire.TypeSREJ, Ack: first, Payload: []byte{0x02}}, first, confirmed)
+		s.applyAck(&wire.Frame{Type: wire.TypeSREJ, Ack: first, Payload: []byte{0x02}}, first, first+3, confirmed)
 		for i, want := range []bool{true, true, false, true, false, false, false, false} {
 			if confirmed[i] != want {
 				t.Errorf("first %d, SREJ: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
@@ -392,7 +390,7 @@ func TestAnAcknowledgementInRangeConfirmsExactlyWhatItCovers(t *testing.T) {
 
 		// And ahead, handed straight to applyAck, confirms nothing at all.
 		confirmed = make([]bool, 8)
-		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 4}, first, confirmed)
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 4}, first, first+3, confirmed)
 		for i, c := range confirmed {
 			if c {
 				t.Errorf("first %d: chunk %d confirmed by an acknowledgement of a frame never sent", first, i)
@@ -463,5 +461,45 @@ func TestASelectiveRejectAboveATrimmedGroupDoesNotTrustItsPadBits(t *testing.T) 
 	}
 	if err != nil {
 		t.Fatalf("send: %v", err)
+	}
+}
+
+// The bitmap is read as far as the poll being answered and no further, and a
+// reply that arrives late shows why. Frames 1-7 are sent; the answer to the
+// first group, 1-4, was SREJ Ack=0 with one octet naming frame 1, and a second
+// copy of it turns up as the reply to a later group that the transmit-time
+// limit cut down to frame 1 alone. Its seven bits above frame 1 are 2-4, which
+// it did report, and then padding. Read as far as the highest frame sent in
+// the session, the padding confirms 5, 6 and 7, and the far end has said
+// nothing about them: 6 may be lost. Across the wrap as well.
+func TestALateSelectiveRejectConfirmsNothingAboveThePollItIsReadAgainst(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+	for _, first := range []uint16{1, 65533} {
+		s.mu.Lock()
+		s.txSent = first + 6 // seven of eight sent
+		s.mu.Unlock()
+
+		confirmed := make([]bool, 8)
+		s.applyAck(&wire.Frame{Type: wire.TypeSREJ, Ack: first - 1, Payload: []byte{0x01}}, first, first, confirmed)
+		for i, c := range confirmed {
+			if c {
+				t.Errorf("first %d: chunk %d confirmed by a bit above the poll, which is padding "+
+					"for all this reply can know", first, i)
+			}
+		}
+
+		// And the reply whose Ack is above the poll, which is the honest one
+		// when 1 and 6 were outstanding and frame 1 went alone: SREJ Ack=5
+		// naming 6. The Ack confirms 1-5 and no bit is read, so neither 6,
+		// which it names, nor 8, which is padding, is confirmed. Nor is 7,
+		// which the far end does hold: it is sent once more.
+		confirmed = make([]bool, 8)
+		s.applyAck(&wire.Frame{Type: wire.TypeSREJ, Ack: first + 4, Payload: []byte{0x01}}, first, first, confirmed)
+		for i, want := range []bool{true, true, true, true, true, false, false, false} {
+			if confirmed[i] != want {
+				t.Errorf("first %d, SREJ above the poll: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
+			}
+		}
 	}
 }
