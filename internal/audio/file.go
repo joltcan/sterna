@@ -59,7 +59,13 @@ func (d *wavDevice) Play(samples []int16) error {
 	return WriteWAV(d.cfg.Playback, samples)
 }
 
-func (d *wavDevice) Close() error { return nil }
+// Close has nothing to release: Play opens and closes its file itself. It
+// takes the lock so that it still waits for a Play that is writing one.
+func (d *wavDevice) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return nil
+}
 
 func (d *wavDevice) String() string {
 	return fmt.Sprintf("wav in=%s out=%s", d.cfg.Capture, d.cfg.Playback)
