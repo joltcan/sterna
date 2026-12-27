@@ -107,12 +107,12 @@ func keyedFake(t *testing.T, mode, at string) (*Guarded, *serialKeyer, *fakeTTY)
 	return g, k, y
 }
 
-// The failure this is for, measured on a Digirig on 2026-08-04: RF from the
-// station's own transmission reset the interface's USB hub while keyed. The
-// descriptor the keyer held was dead from then on, every retry went to it,
-// and the station latched as unable to unkey although the device was back
-// within a second. A fresh open of the same name reaches the device that
-// came back.
+// The failure this is for: RF from the station's own transmission reset a
+// Digirig's USB hub while keyed (measured 2026-08-04, on Windows; see
+// Guarded.lost in ptt.go). On Linux and macOS the keyer then held a dead
+// descriptor and every retry went to it, so a device that came back was never
+// reached. A fresh open of the same name reaches it. Not reproduced on
+// hardware on these systems.
 func TestUnkeyReachesASerialDeviceThatCameBack(t *testing.T) {
 	for _, mode := range []string{"rts", "dtr", "dtr-rts"} {
 		_, k, y := keyedFake(t, mode, "")

@@ -231,9 +231,9 @@ func (g *Guarded) Unkey() error {
 // at that moment gives up while the situation is still recoverable.
 //
 // Every backend with a device behind it reopens that device on a failed
-// release — the serial ones on every system, Linux's CM108, and rigctld,
-// which resets its connection — so a retry reaches a device that has come
-// back. The Unix backends could not until they closed the dead handle first:
+// release — the serial ones on Linux, macOS and Windows, Linux's CM108, and
+// rigctld, which resets its connection — so a retry reaches a device that has
+// come back. The Unix backends could not until they closed the dead handle first:
 // while it is held the kernel keeps its name taken, and a returning device is
 // given the next one. Closed at the first failure, the name is free again for
 // the attempts that follow.

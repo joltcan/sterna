@@ -195,9 +195,10 @@ func (k *serialKeyer) Unkey() error {
 	}
 	// The ioctl failing mid-session means the USB device behind the port
 	// dropped off the bus, which RF from our own transmission getting into
-	// the cable does reliably: measured on a Digirig on 2026-08-04, where
-	// the radio then stayed keyed until the cable was pulled. The descriptor
-	// is dead for good, and retrying on it — which is all this used to do —
+	// the cable does reliably: measured on a Digirig on 2026-08-04, on
+	// Windows, where the radio then stayed keyed until the cable was pulled.
+	// It has not been reproduced on Linux or macOS. Here the descriptor is
+	// dead for good, and retrying on it — which is all this used to do —
 	// cannot reach a device that has come back. A fresh open of the same
 	// name can, so close the corpse, reopen, and drop the lines on the new
 	// handle, as the Windows backend does.
