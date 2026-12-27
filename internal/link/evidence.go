@@ -1,6 +1,9 @@
 package link
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -18,6 +21,11 @@ import (
 // does not decode points at the waveform or the levels. Buffers are held in
 // memory, about 22 MB per minute across the four streams — the recorder
 // precedent, fine for the test runs this exists for.
+//
+// A recording already in dir is never replaced: the call fails and writes
+// nothing. What is there is an earlier run's evidence, possibly the only copy
+// of a failure that will not come back on request, and the cost of refusing
+// is one more directory.
 func (c *Cable) SaveEvidence(dir string) error {
 	c.mu.Lock()
 	streams := []struct {
@@ -33,6 +41,17 @@ func (c *Cable) SaveEvidence(dir string) error {
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	// Checked for all four before any is written, so a refusal leaves the
+	// directory as it was found and not with half of a second run in it.
+	for _, s := range streams {
+		path := filepath.Join(dir, s.name)
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("link: %s already exists and is not overwritten: "+
+				"it is an earlier run's evidence", path)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	for _, s := range streams {
 		if err := audio.WriteWAV(filepath.Join(dir, s.name), s.samples); err != nil {

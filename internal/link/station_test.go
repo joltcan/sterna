@@ -2,7 +2,9 @@ package link
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -337,20 +339,70 @@ func (s *station) waitClear(t *testing.T, within time.Duration) {
 
 // evidenceOnFailure saves the cable's four streams when a test fails, so a
 // session failure can be re-decoded offline exactly as a bench capture is.
-// LINK_KEEP_WAV=1 keeps them from a passing run too.
+// LINK_KEEP_WAV=1 keeps them from a passing run too. Where they go is
+// newEvidenceDir's business.
 func evidenceOnFailure(t *testing.T, c *Cable) {
 	t.Helper()
 	t.Cleanup(func() {
 		if !t.Failed() && os.Getenv("LINK_KEEP_WAV") != "1" {
 			return
 		}
-		dir := filepath.Join("..", "..", "debug", "link", t.Name())
+		dir, err := newEvidenceDir(t.Name())
+		if err != nil {
+			t.Logf("could not save evidence: %v", err)
+			return
+		}
 		if err := c.SaveEvidence(dir); err != nil {
 			t.Logf("could not save evidence: %v", err)
 			return
 		}
 		t.Logf("evidence written to %s", dir)
 	})
+}
+
+// newEvidenceDir makes the directory one run of one test saves into, and it
+// is a new one every time: TEST/UTCSTAMP-PID under LINK_EVIDENCE_DIR, or
+// under the checkout's debug/link when that is not set.
+//
+// It used to be debug/link/TEST and nothing more, so each failing run
+// replaced the last one's recordings. That is the wrong way round for a
+// flake, where the earlier failure is the rare thing, and on 2026-10-06 it
+// cost real evidence: a loaded run in a worktree whose debug/ was a symlink
+// to the main checkout's overwrote recordings from August that existed
+// nowhere else.
+//
+// The directory is created with Mkdir, which fails on one that exists, so
+// "fresh" is something the filesystem guarantees and not something the name
+// is trusted for. The name alone is not enough: -count=N fails the same test
+// several times in one process, and nothing stops two of those landing in
+// the same second.
+func newEvidenceDir(test string) (string, error) {
+	base := os.Getenv("LINK_EVIDENCE_DIR")
+	if base == "" {
+		base = filepath.Join("..", "..", "debug", "link")
+	}
+	// A subtest's name carries slashes, and they are kept as directories:
+	// TEST/CASE/RUN reads the way go test prints it.
+	parent := filepath.Join(base, filepath.FromSlash(test))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	run := fmt.Sprintf("%s-%d", time.Now().UTC().Format("20060102T150405Z"), os.Getpid())
+	for n := 1; ; n++ {
+		dir := filepath.Join(parent, run)
+		if n > 1 {
+			dir = fmt.Sprintf("%s-%d", dir, n)
+		}
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			return dir, nil
+		}
+		// Anything but "already there" will not get better by counting, and
+		// a thousand runs in one second of one process is a loop, not a test.
+		if !errors.Is(err, fs.ErrExist) || n >= 1000 {
+			return "", err
+		}
+	}
 }
 
 // requireQuiet fails the test if the cable dropped capture chunks. Every
