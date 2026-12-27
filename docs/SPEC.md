@@ -3030,11 +3030,15 @@ Identification MUST be transmitted:
 - at the end of a call attempt that opened no session, when a CONNECT
   has gone out since the attempt last identified — when adapting, at
   the calling rung. The last CONNECT of a call's retry budget
-  (§30.4.2) identifies as the first does, so a call nobody answers ends
-  on an identified transmission. A call that ends before that with a
-  CONNECT sent bare since — refused (§30.4.3), or withdrawn by its
-  host — identifies once, alone and unrouted, attempted and not waited
-  on as for a dropped session below. A calling station is not in a
+  (§30.4.2) shares its transmission with an identification as the first
+  does, where the two fit one (below), so a call nobody answers ends on
+  an identified transmission and none is added for it. A call that ends
+  any other way with a CONNECT sent bare since — refused (§30.4.3),
+  withdrawn by its host, cut short because the station is stopping or
+  could not make a transmission, or unanswered where the last CONNECT
+  could not share its transmission — identifies once, alone and
+  unrouted, attempted and not waited on as for a dropped session
+  below. A calling station is not in a
   session and identifies on no interval, so without this its last
   transmission is a CONNECT, which names its sender in a header and
   identifies nobody;
@@ -3082,7 +3086,10 @@ Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
 still the identification, not its placement, and the order SHOULD keep
 a carrier drop away from the awaited frame: a call and a CQ identify
-first; an answer sends the CONNACK first and identifies after it. A data
+first; an answer sends the CONNACK first and identifies after it. The
+last CONNECT of a retry budget goes alone, and the identification
+follows the wait for its answer: sent first it would leave the call
+ending on a bare CONNECT, behind a carrier drop. A data
 group, an acknowledgement, a DISCACK and the shutdown DISC identify
 first: the far station keys as soon as it has what it waited for — its
 reply, or after a DISCACK its own closing identification — so an

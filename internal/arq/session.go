@@ -1038,7 +1038,11 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// keying again rather than transmitting into an empty room. No more
 		// CONNECTs, that is: an identification owed for the ones already
 		// sent still goes, once, as it does when a host aborts a session
-		// (Abort).
+		// (Abort). The same holds when it is the station that is stopping:
+		// the call runs on Run's context, a calling station has no session
+		// for shutdown to end with an identified DISC, and so Run returns
+		// only after this identification, up to farewellWait and its
+		// airtime later than it would have.
 		if err := ctx.Err(); err != nil {
 			endCall()
 			return err
@@ -1051,20 +1055,45 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// abandons the call — on a monitor-only station, or a channel that
 		// never clears, this is where the refusal happens.
 		//
-		// The last attempt identifies the same way, so a call nobody answers
-		// ends on an identified transmission without one being added for it.
+		// The last attempt identifies too, so a call nobody answers ends on
+		// an identified transmission, and where the identification and the
+		// CONNECT fit one transmission none is added for it. Where they do
+		// not (a transceiver that cannot batch, a transmit-time limit with
+		// no room), the last CONNECT goes alone like the ones before it and
+		// the identification closes the call after the wait for an answer
+		// (endCall). Sent ahead as the first attempt's is, it would leave the
+		// call ending on the bare CONNECT it was there to follow, and put a
+		// carrier drop in front of the last CONNECT the far station can
+		// answer. The first attempt keeps that order because nothing may go
+		// out before the station has identified. Asked at the calling rung,
+		// where the frames go: what fits a transmit-time limit depends on it.
 		// The attempts between go alone: the identification is owed at the
 		// start of the exchange and at its end, not with every CONNECT.
-		identified := attempt == 0 || attempt == s.cfg.Retries
-		send := func() error { return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil) }
-		if identified {
-			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
-		}
-		if err := s.atTheCallingRung(send); err != nil {
+		sentBare := false
+		if err := s.atTheCallingRung(func() error {
+			if attempt == 0 {
+				return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false)
+			}
+			if attempt == s.cfg.Retries {
+				id, err := s.idFrame()
+				if err != nil {
+					return err
+				}
+				raw, err := s.frameBytes(wire.TypeConnect, dst, wire.ReasonNormal, nil)
+				if err != nil {
+					return err
+				}
+				if s.oneKeyupFits(id, raw) {
+					return s.sendWithID(ctx, id, raw, false)
+				}
+			}
+			sentBare = true
+			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
+		}); err != nil {
 			endCall()
 			return err
 		}
-		bare = !identified
+		bare = sentBare
 		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
