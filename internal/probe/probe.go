@@ -665,9 +665,10 @@ func Measure(snd phy.Sounding) (Measurement, bool) {
 // on the default profile at its lowest ceiling it does not: anyradio built
 // with -mode BPSK-1/2 has a frame limit of 64 octets (2 blocks of 32), and a
 // whole 36-carrier PONG between two six-character callsigns is 65, or 66 with
-// the headroom octet. One octet. At the shipped QAM16-3/4 ceiling the limit is
-// 448 and nothing is shed. The alternative to shedding is silence, which
-// costs the caller the entire measurement rather than one cross-check.
+// the headroom octet. One or two octets over. At the shipped QAM16-3/4 ceiling
+// the limit is 448 and nothing is shed. The alternative to shedding is
+// silence, which costs the caller the entire measurement rather than one
+// cross-check.
 //
 // The order is the design's own ranking of the two optional fields, and it is
 // not arbitrary:

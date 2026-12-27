@@ -726,11 +726,14 @@ func TestAStrangersProbeIsRefusedDuringASession(t *testing.T) {
 	}
 }
 
-// The answer has to fit the waveform that will carry it, and on the shipped
-// default it does not: anyradio's frame limit is 64 octets (2 blocks of 32) and
+// The answer has to fit the waveform that will carry it, and on the default
+// profile at its lowest ceiling (-mode BPSK-1/2) it does not: anyradio's frame
+// limit is 64 octets there (2 blocks of 32; 448 at the shipped QAM16-3/4) and
 // a full 36-carrier PONG between two six-character callsigns is 65.
 //
-// Off by one, on the default profile, for ordinary callsigns. What it produced
+// Off by one here, where the measurement states no peak, and by two with the
+// headroom octet a station that reports its peak adds; on the default profile
+// at that ceiling, for ordinary callsigns. What it produced
 // before was the failure class main.go still carries a comment about — the
 // budget spent, carrier sense run, and the send refused with "payload too
 // large" from inside the modem, silently from the caller's side.
@@ -742,7 +745,7 @@ func TestAnAnswerIsTrimmedToFitTheWaveform(t *testing.T) {
 	ea, eb, _ := newPair()
 	stranger, rspTX := newProbeStation(ea), newProbeStation(eb)
 	rspTX.mu.Lock()
-	rspTX.maxFrame = 64 // anyradio at any rung: blocks*blockBytes, 2*32
+	rspTX.maxFrame = 64 // anyradio at a BPSK-1/2 ceiling: blocks*blockBytes, 2*32
 	rspTX.snd = shapedSoundingAt(22, 57, func(int) (float64, float64) { return 22, 0 })
 	rspTX.mu.Unlock()
 	_ = newProbeStation2(t, "SM0ABC", rspTX, true)

@@ -515,10 +515,12 @@ func TestErrorsAreDistinguishable(t *testing.T) {
 	}
 }
 
-// The answer has to fit the waveform that will carry it, and on the shipped
-// default it does not: anyradio's frame limit is 64 octets and a full
-// 36-carrier PONG between two six-character callsigns is 65. Shedding is what
-// stands between that one octet and losing the whole measurement.
+// The answer has to fit the waveform that will carry it, and on the default
+// profile at its lowest ceiling (-mode BPSK-1/2) it does not: anyradio's frame
+// limit is 64 octets there (2 blocks of 32; 448 at the shipped QAM16-3/4) and
+// a full 36-carrier PONG between two six-character callsigns is 65, or 66 with
+// the headroom octet. Shedding is what stands between those one or two octets
+// and losing the whole measurement.
 //
 // Two properties, and both matter more than the sizes: every shed step is
 // strictly smaller and still decodes, and the fields go in the design's order

@@ -413,10 +413,10 @@ func (s *Session) pongFrame(m probe.Measurement, dst string) ([]byte, error) {
 // six-character callsigns is 65, or 66 with the headroom octet. At the shipped
 // QAM16-3/4 ceiling the limit is 448 and nothing is trimmed: the limit is the
 // one the waveform was built with, which follows -mode and not the rung in
-// use. One octet over, then, at that lowest ceiling, and the failure it
-// produced was the class main.go still carries a comment about — "send fails
-// with 'payload too large' — silently, from the operator's side" — after the
-// budget had been spent and carrier sense had run. arq guards host data
+// use. One or two octets over, then, at that lowest ceiling, and the failure
+// it produced was the class main.go still carries a comment about — "send
+// fails with 'payload too large' — silently, from the operator's side" — after
+// the budget had been spent and carrier sense had run. arq guards host data
 // against the same limit for the same reason; this frame was the one that
 // consulted nothing.
 //
