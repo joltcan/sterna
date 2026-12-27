@@ -505,6 +505,14 @@ Winlink maintainers, not to report something else.
 
 Sent unsolicited on the command socket, interleaved with command replies.
 
+**A connection is sent nothing until it has taken the port over**, which it
+does with its first command, or after a minute of silence (see
+[Robustness](#robustness)). Until then it gets no `BUFFER`, no `IAMALIVE` and
+no other line, and the lines go to the client it has not yet displaced, if
+there is one. A client that waits to be spoken to before it sends anything
+therefore waits a minute; one that starts with `MYCALL` or any other command
+is told `BUFFER` within about half a second of it.
+
 | Notification | Meaning |
 |---|---|
 | `PENDING` | A call addressed to us has been decoded, **or** a general call of ours has started transmitting. Hosts pause channel scanning on this. |
@@ -513,11 +521,26 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
 | `CQ NOTSENT` | A **sterna extension**: the general call this client was answered `OK` for was not transmitted. See [the general call](#the-general-call). |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
-| `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
+| `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client takes the port over, so every client is told the current value, `BUFFER 0` when nothing is queued, within about half a second of its first command without asking. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. The one exception is a client 64 or more edges behind on reading, which is sent the current state when it catches up rather than every edge it missed: see [Robustness](#robustness). |
-| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. **While `CHAT ON` is in force**, one follows every data block received in a session, as the published command document describes; a block with no measurement younger than 60 seconds behind it gets no line, where the query would answer `WRONG`. The figure is the receiver's newest measurement, which is not tied to that block. **Otherwise**, and between blocks, it is sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client connects, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. The damped line with `CHAT OFF` is a deliberate difference from the published document, which sends `SN` only while `CHAT ON` is active: see [the published chat commands](#the-published-chat-commands). |
+| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. **While `CHAT ON` is in force**, one follows every data block received in a session, as the published command document describes; a block with no measurement younger than 60 seconds behind it gets no line, where the query would answer `WRONG`. The figure is the receiver's newest measurement, which is not tied to that block. **Otherwise**, and between blocks, it is sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client takes the port over, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. The damped line with `CHAT OFF` is a deliberate difference from the published document, which sends `SN` only while `CHAT ON` is active: see [the published chat commands](#the-published-chat-commands). |
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
+
+**What a line can contain.** No free text from the air reaches the command
+socket. The only strings on it that another station chose are callsigns: the
+far station in `CONNECTED`, the digipeaters after its `VIA`, the caller in
+`CQFRAME`, and the stations in `HEARD`. A callsign that gets this far is
+valid UTF-8 of at most 255 octets with no whitespace, control or format
+character in it, because a frame carrying any other is not decoded at all; so
+it is always exactly one field, it is not necessarily ASCII, and its case is
+as the station sent it. Everything else is a number this station computed or
+a word from a fixed set compiled into it: a bandwidth heard in a general call
+is mapped onto `NARROW` or `WIDE` and never echoed, and a probe result names
+profiles and verdicts from this station's own tables. The callsign in the
+`PROBE` lines is the one the client asked for. The link layer has no event
+that carries text, so there is no path by which a message composed by another
+station could appear as a line here.
 
 ## The data socket
 
