@@ -12,6 +12,10 @@ Documents that ship with the code and describe what it does:
   normative and SPEC.md describes it (its §1); it becomes the normative
   artifact when it is published for review. The [`wire`](../wire) and
   [`phy`](../phy) packages are that implementation's public part.
+- [EXTENSIONS.md](EXTENSIONS.md) — extensions and editions: how a separately
+  built binary adds what one country permits and another forbids, while the
+  default build stays free of content encryption. The registration seam is
+  implemented; everything past it is design.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
 - [TESTING.md](TESTING.md) — the six layers of test, which one a failure

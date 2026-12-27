@@ -109,6 +109,13 @@ func cmdVersion(args []string) error {
 	for _, note := range bench.BuildNotes() {
 		fmt.Printf("note: %s\n", note)
 	}
+	// After everything else, and never on the first line: the contrib
+	// harnesses print `version | head -1` as the build they ran (they
+	// compare the two ends by checksum, not by this), so that line stays the
+	// one that names the build.
+	for _, line := range extensions.Report() {
+		fmt.Println(line)
+	}
 	return nil
 }
 
@@ -916,6 +923,9 @@ func cmdRun(args []string) error {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
 
+	// Every start says what the build holds, so a log sent with a problem
+	// report answers it without anyone running `version` on that machine.
+	logger.Info(strings.Join(extensions.Report(), "; "))
 	logger.Info("modem running", "mycall", call, "listen", answering,
 		"answer_probes", *answerProbes, "digipeat", *digipeat)
 	// The warning is about what this station will transmit, and under the
