@@ -1150,8 +1150,8 @@ const silentKeyupsBeforeWarning = 3
 // any backend here can hand over — not a tuned value. Nothing about a link
 // changes it, and no length performs better; it either covers the hardware or
 // it does not. It covers ALSA with the eight periods asked for, winmm and
-// CoreAudio each alone; it does not cover CoreAudio with -record, and exec/sox
-// cannot be bounded: see below.
+// CoreAudio each alone; CoreAudio with -record is deeper and is covered by
+// its own figure (echoWindow), and exec/sox cannot be bounded: see below.
 //
 // The arithmetic, per backend, is the ring plus the tail every one of them
 // shares: the eight-deep Go channel (alsa_linux.go, coreaudio_darwin.go,
@@ -1180,18 +1180,15 @@ const silentKeyupsBeforeWarning = 3
 // the one this was developed on, is what sets the constant.
 //
 // With -record on CoreAudio the ceiling is 3.8 s, which is more than this
-// constant. Whether to raise it or to take the window from
-// audio.CaptureBacklog is an open decision; the value is unchanged.
+// constant, and 3.4 to 3.5 s was measured there with a stalled reader
+// (internal/audio's depth test, open-task pass 2026-12-27, T116). So this is
+// the least the window is and no longer all of it: echoWindow takes the
+// device's own figure where that is deeper.
 //
 // The cost of being generous is near zero, which is why the deepest backend
 // wins rather than the commonest. keyAndPlay truncates the ledger at the start
 // of the next keyup, so during an exchange it lives one turnaround however
 // large this is; the budget only runs while the station is waiting for a reply.
-//
-// If a backend ever buffers deeper than this, raise it. The honest long-term
-// answer is for internal/audio to report its own depth instead, so this
-// becomes a fact rather than a constant. It now does (audio.CaptureBacklog);
-// nothing in this package reads it yet.
 //
 // A peer's reply CAN land inside it, and that is worth stating plainly rather
 // than assuming away. The earliest a peer can answer is its own turnaround
@@ -1211,6 +1208,46 @@ const silentKeyupsBeforeWarning = 3
 // acknowledging its own data and reporting a transfer as delivered that never
 // left the room.
 const echoWindowSeconds = 3
+
+// echoWindowCeiling bounds what a device's own figure can make of the window.
+// The deepest pipeline in this tree holds 3.8 s; a report of more than ten is
+// likelier a fault in the report than a buffer, and the window is also how
+// long a peer's acknowledgement that happens to equal ours can be discarded.
+const echoWindowCeiling = 10 * time.Second
+
+// echoWindow is how much captured audio after this unkey may still hold the
+// transmission: the device's own depth where it knows one deeper than
+// echoWindowSeconds, never less than that and never more than
+// echoWindowCeiling.
+//
+// Only ever deeper. A shallower pipeline could have a shorter window, and
+// verifyTransmission does take the shallower figure, but the two errors do not
+// cost the same here: a window too long discards at most a peer's frame that
+// is byte for byte one this station sent in its last transmission (see
+// echoWindowSeconds for which frame that can be), while a window too short
+// lets a station acknowledge its own data. A depth is also a
+// ceiling worked out from a backend's geometry, and ALSA's is the ring that
+// was asked for unless the driver said otherwise; the floor is there for the
+// day one of them is wrong.
+//
+// Asked at each unkey and not in New, for the reason verifyTransmission gives:
+// ALSA does not know its ring until the stream is open, nor the recorder its
+// chunk until the first one.
+func (r *Radio) echoWindow() time.Duration {
+	w := echoWindowSeconds * time.Second
+	if d, known := audio.CaptureBacklog(r.dev); known && d > w {
+		w = min(d, echoWindowCeiling)
+	}
+	return w
+}
+
+// armEcho starts the post-unkey budget, in samples of captured audio.
+func (r *Radio) armEcho() {
+	left := int(r.echoWindow() * time.Duration(r.modem.SampleRate()) / time.Second)
+	r.echoMu.Lock()
+	r.echoLeft = left
+	r.echoMu.Unlock()
+}
 
 // drainEcho spends n captured samples of the post-unkey budget. The capture
 // goroutine calls it once per chunk it did not discard as our own keyup.
@@ -1404,9 +1441,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 				"and the next drop may be the one the device does not return from",
 				"ptt", r.key.String(), "recovered_releases", recovered)
 		}
-		r.echoMu.Lock()
-		r.echoLeft = echoWindowSeconds * r.modem.SampleRate()
-		r.echoMu.Unlock()
+		r.armEcho()
 		// Keydown to unkey, a hair under (the key write itself takes a
 		// moment): the safe direction, an inconclusive keyup is skipped,
 		// never counted.

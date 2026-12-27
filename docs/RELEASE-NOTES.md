@@ -384,6 +384,15 @@ what bears on transmitting safely:
   has not been run live with a squelch closed or on a weak path.
 - An `-interval` of zero or less is refused by `sterna levels`, naming it. It
   used to end in a panic.
+- How long after its own transmission a station will discard a frame equal
+  to one it just sent, as its own signal heard back through its receiver,
+  now follows the sound backend: three seconds of captured audio as before,
+  or as much as the backend says its capture path can hold where that is
+  more. Only macOS with `-record` is: 3.8 s, by the count of its buffers.
+  With a stalled reader 3.4 to 3.5 s was measured there on 2026-12-27, past
+  the three seconds, so a frame of the station's own could have reached its
+  session as the far station's. `alsa-exec` and `sox` cannot say what they
+  hold and keep the three seconds.
 
 #### Profiles and modes
 
