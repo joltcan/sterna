@@ -199,7 +199,8 @@ func TestOnlyOneCQAtATime(t *testing.T) {
 	sess.holdCQ(true)
 	// No interval between calls here: this test is about the call in flight,
 	// and the interval has tests of its own below.
-	port := startServer(t, sess, nil, func(srv *Server) { srv.cqInterval = 0 })
+	var srv *Server
+	port := startServer(t, sess, nil, func(s *Server) { s.cqInterval = 0; srv = s })
 	c, r := dialCmd(t, port)
 	send(t, c, "MYCALL SM0ABC")
 	expect(t, r, "OK")
@@ -213,12 +214,15 @@ func TestOnlyOneCQAtATime(t *testing.T) {
 	sess.holdCQ(false)
 	expect(t, r, "CANCELPENDING")
 	// And the guard releases: a later call is accepted again. The line above
-	// is written before the call's goroutine lets go, so ask until it has.
+	// is written before the call's goroutine lets go, so wait for that and
+	// then ask once: one answer, and it is OK.
 	waitFor(t, func() bool {
-		send(t, c, "CQFRAME SM0ABC NARROW")
-		line, err := r.ReadString('\r')
-		return err == nil && line == "OK\r"
-	}, "a general call to be accepted once the first had finished")
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return !srv.cqInFlight
+	}, "the first general call to let go of the guard")
+	send(t, c, "CQFRAME SM0ABC NARROW")
+	expect(t, r, "OK")
 }
 
 // testClock is a clock a test moves by hand.

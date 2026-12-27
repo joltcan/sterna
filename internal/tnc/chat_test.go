@@ -144,3 +144,37 @@ func TestChatOnDoesNotOutliveItsClient(t *testing.T) {
 		t.Errorf("a client that never sent CHAT ON was sent SN lines %v", got)
 	}
 }
+
+// A client is also gone when another takes the port from it, and that client
+// stays connected until it is pushed off: the one that displaced it has not
+// asked for a line per block either. Found in review: the first client's
+// CHAT ON was cleared only when it closed, so a second client that sent
+// nothing but MYCALL was sent an SN line for every block. The answering is
+// another matter and stays, as LISTEN ON's does: a client reconnecting over
+// its own dead connection must not leave the station deaf.
+func TestChatOnDoesNotPassToTheClientThatDisplacesIt(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+	send(t, c, "CHAT ON")
+	expect(t, r, "OK")
+
+	c2, r2 := dialCmd(t, port)
+	defer c2.Close()
+	d := dialData(t, port)
+	defer d.Close()
+	send(t, c2, "MYCALL SM0ABC")
+	expect(t, r2, "OK")
+	if got := snLinesForBlocks(t, sess, c2, r2, d, 3); len(got) != 0 {
+		t.Errorf("a client that never sent CHAT ON was sent SN lines %v", got)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, on := range sess.listenCalls {
+		if !on {
+			t.Errorf("displacing the client stopped the station answering: SetListen calls %v", sess.listenCalls)
+			break
+		}
+	}
+}

@@ -48,7 +48,7 @@ upstream is not yet known: see
 | Command | Effect |
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. |
-| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). It lasts until `CHAT OFF` or until the client goes. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
+| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). The line per block lasts until `CHAT OFF` or until the client goes, whether it closes or another client displaces it. A client that displaces it is left the answering it turned on, as with `LISTEN ON`, and gets no `SN` per block until it sends `CHAT ON` itself. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
@@ -86,9 +86,11 @@ directions.
   published FM form with `Digi1` or `Digi2` cannot be honoured, and sending
   the call direct instead would be a different transmission from the one
   asked for. The two are told apart by the second argument: one that reads
-  as a bandwidth is a bandwidth, since no callsign is all digits or the word
-  `NARROW` or `WIDE`, and anything else in that position, like any third
-  argument, is read as a digipeater.
+  as a bandwidth is taken as a bandwidth, and anything else in that
+  position, like any third argument, is read as a digipeater. The wire
+  allows a station to be named all digits or `NARROW` or `WIDE`; a
+  digipeater so named is read as a bandwidth and the call is sent direct.
+  No amateur callsign has that form.
 - **`<bandwidth>` is accepted in either vocabulary and emitted in one.** A
   number of hertz (`500`, `2300`, `2750`, …) is the published HF form;
   `NARROW` and `WIDE` are the words this station reports in `CONNECTED`, and
@@ -121,10 +123,11 @@ directions.
   changes it. Without it a client that called again each time the last call
   finished kept the transmitter keyed for as long as the channel allowed. An
   identification and a general call in one transmission keep the transmitter
-  keyed for 1.52 s in the slowest case computed (the `anyradio` profile at
-  its slowest mode, a callsign of six to nine characters, the default 500 ms
-  PTT lead), so a client calling as often as it is allowed keys 4.8% of the
-  time; a longer callsign makes a longer frame. This is a sterna rule.
+  keyed for 1.60 s in the slowest case computed (the `anyradio` profile at
+  its slowest mode, a callsign of six to nine characters, counting the
+  default 500 ms PTT lead, the 50 ms gap between the two frames and the
+  30 ms tail), so a client calling as often as it is allowed keys 5.1% of
+  the time; a longer callsign makes a longer frame. This is a sterna rule.
 - **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
   goes out under `MYCALL`; a client cannot pick a different callsign to
   transmit under by naming one in an argument.
@@ -140,7 +143,7 @@ directions.
   and `CANCELPENDING` bracket a call that failed exactly as they bracket one
   that went, so without this line a client cannot tell the two apart. It is
   sent once, after the `OK`, when the link layer gives the call back
-  untransmitted: most often because the channel did not clear within the 30
+  untransmitted: for example because the channel did not clear within the 30
   seconds carrier sense waits. It may arrive on either side of
   `CANCELPENDING`. It is not among the modem-to-host lines the published
   command document lists, so it begins with a word none of those lines
@@ -217,6 +220,9 @@ first:
   stations arrived, the earlier station's line can carry the later one's
   figure. Read it as a guide to how well a station is heard, not as a
   measurement to act on.
+- **A frame repeated by a digipeater is measured as the digipeater sent it**,
+  so for a station heard through a relay the figure says how well the relay
+  is heard, not the station.
 
 What the list deliberately does not contain:
 
@@ -523,7 +529,7 @@ is told `BUFFER` within about half a second of it.
 | `CANCELPENDING` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
-| `CQ NOTSENT` | A **sterna extension**: the general call this client was answered `OK` for was not transmitted. See [the general call](#the-general-call). |
+| `CQ NOTSENT` | A **sterna extension**: a general call answered `OK` was not transmitted. It goes to the client connected when the call comes back, which after a reconnect is not the one that asked. See [the general call](#the-general-call). |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client takes the port over, so every client is told the current value, `BUFFER 0` when nothing is queued, within about half a second of its first command without asking. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |

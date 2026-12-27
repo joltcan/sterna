@@ -127,8 +127,8 @@ func TestHeardEmptyListAnswersZero(t *testing.T) {
 }
 
 // The heard list said who and when and never how well. A station whose last
-// frame was measured gets the figure as a sixth field, in SN's own form; one
-// whose last frame was not keeps the five-field line, so the field is there
+// frame was measured gets the figure as a fifth field, in SN's own form; one
+// whose last frame was not keeps the four-field line, so the field is there
 // only when there is something true to put in it.
 func TestHeardReportsTheSNRWhereThereIsOne(t *testing.T) {
 	sess := newFakeSession()

@@ -254,7 +254,8 @@ type Server struct {
 	snSeen   bool
 	snSentAt time.Time
 	// chat is true from a client's CHAT ON until its CHAT OFF or until it
-	// goes: while it is, each received data block is followed by an SN line.
+	// goes, closed or displaced by another client: while it is, each
+	// received data block is followed by an SN line.
 	// See reportBlockSN.
 	chat bool
 }
@@ -365,15 +366,17 @@ const cqNotSent = "CQ NOTSENT"
 //
 // What the figure costs, computed from the waveform's own frame durations for
 // an identification and a general call in one transmission, for callsigns of
-// six and of nine characters (the same in both), with the default 500 ms of
-// PTT lead: 1.52 s keyed on anyradio at BPSK-1/2, the slowest case in the
-// catalogue (1.30 s on dataport, 0.99 s on dataport-wide; 0.78 to 0.86 s at
-// QAM16-3/4). A client calling as often as it is allowed therefore keys 4.8%
-// of the time at 30 s, where 10 s would allow 13.2% and 60 s would hold it
-// to 2.5%. A longer callsign makes a longer frame; the wire allows 255
-// octets, and those figures were not computed. Thirty seconds is also about the least a caller
-// can usefully listen for: an answer needs a person at the far end to see the
-// call and decide to connect.
+// six and of nine characters (the same in both), from key to unkey at the
+// radio's defaults: the 500 ms PTT lead, the 50 ms gap between the two frames
+// and the 30 ms tail. That is 1.60 s keyed on anyradio at BPSK-1/2, the
+// slowest case in the catalogue (1.38 s on dataport, 1.07 s on
+// dataport-wide; 0.86 to 0.94 s at QAM16-3/4). A client calling as often as
+// it is allowed therefore keys 5.1% of the time at 30 s, where 10 s would
+// allow 13.8% and 60 s would hold it to 2.6%. A longer callsign makes a
+// longer frame; the wire allows 255 octets, and those figures were not
+// computed. Thirty seconds is also about the least a caller can usefully
+// listen for: an answer needs a person at the far end to see the call and
+// decide to connect.
 //
 // Fixed, not a setting, unlike the probe budget it is modelled on. That one
 // is the operator's bound on what strangers can make the station transmit,
@@ -698,6 +701,12 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// A new client's refusals are worth logging even where an earlier
 	// client's identical ones were: it may be a different program.
 	s.refusedVerbs = map[string]bool{}
+	// Nor has it asked for a line per block. hostGone clears this for a
+	// client that closes; one that is displaced never reaches hostGone, so
+	// it is cleared here. The answering that CHAT ON turned on is left as it
+	// is, as LISTEN ON's is: a client that reconnects over its own dead
+	// connection must not find the station deaf to calls.
+	s.chat = false
 	s.mu.Unlock()
 
 	if prev != nil {
@@ -1067,8 +1076,12 @@ func (s *Server) handleCommand(line string) {
 		// an argument.
 		//
 		// Told apart by the second argument: one that reads as a bandwidth is
-		// a bandwidth, since no callsign is all digits or the word NARROW or
-		// WIDE; anything else there, and any third argument, is a digipeater.
+		// taken as a bandwidth; anything else there, and any third argument,
+		// is a digipeater. The wire allows a station to be named all digits
+		// or NARROW or WIDE (wire.ValidCallsign); a digipeater so named is
+		// read as a bandwidth and the call is sent direct, the one case left
+		// where this command does other than what was asked. No amateur
+		// callsign has that form.
 		// A general call carries no route on the air (SPEC, the CQ frame), so
 		// the digipeater form cannot be honoured, and it is refused rather
 		// than sent direct: CONNECT in this same switch goes to the trouble

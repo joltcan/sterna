@@ -143,6 +143,11 @@ func (s *Session) noteHeard(f *wire.Frame) {
 // while frames from two stations arrived; then the earlier station's entry
 // gets the later one's figure. That is why this is a figure for an operator
 // to read and nothing in the link layer acts on it.
+//
+// The entry is the originating station's and the measurement is of the
+// transmission that arrived. A frame repeated by a digipeater is measured as
+// the digipeater sent it, so for a station heard through a relay the figure
+// says how well the relay is heard, not the station.
 func (s *Session) heardSNR() (float64, bool) {
 	pr, ok := s.tx.(Prober)
 	if !ok {
