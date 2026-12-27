@@ -225,6 +225,12 @@ jobs:
             # which HID PTT fails with a bare permission error.
             cp README.md LICENSE AI_POLICY.md CONTRIBUTING.md SECURITY.md "pkg/$name/"
             cp -R docs contrib "pkg/$name/"
+            # contrib holds the Go test of its own scripts beside them. An
+            # archive is a binary and what an operator runs with it, and a
+            # test file in it suggests a source tree that is not there. The
+            # scripts do not read it: what they need beside them is
+            # modem-procs.sh, which stays.
+            rm -f "pkg/$name/contrib/"*_test.go
             find "pkg/$name" -exec touch -h -d "@$epoch" {} +
             # The bare binary is hashed too, so someone who rebuilds the tag
             # has something to compare with: the archive around it is not
