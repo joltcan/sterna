@@ -2422,7 +2422,8 @@ not conditional on the identification timer: the call may be the
 first thing an otherwise silent station puts on the air. The ID SHOULD
 go out in the same transmission as that first CONNECT, ahead of it
 (§30.7 says why, and when not); retransmissions of that CONNECT (the
-retries of §30.4.2) need not repeat it, except the last (§30.7).
+retries of §30.4.2) need not repeat it, except the last, with it or
+after it (§30.7).
 
 When rate adaptation is enabled (§30.9) and the modem has a mode
 ladder, the pre-call ID, every CONNECT, every CONNACK answering a

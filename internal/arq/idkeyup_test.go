@@ -241,7 +241,7 @@ func TestWhereTheIDCannotShareATransmissionTheOrderProtectsTheAwaitedFrame(t *te
 			_ = caller.sess.Connect("W1AW", c.via...)
 			got := rec(ctx).transmissions()
 			if len(got) > len(c.wantCall) {
-				got = got[:len(c.wantCall)] // the retries that follow carry no ID
+				got = got[:len(c.wantCall)] // then the retries, and the ID that ends the call
 			}
 			if fmt.Sprint(got) != fmt.Sprint(c.wantCall) {
 				t.Errorf("the call's first attempt went out as %v, want %v", got, c.wantCall)
