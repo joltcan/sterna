@@ -407,13 +407,17 @@ func (s *Session) pongFrame(m probe.Measurement, dst string) ([]byte, error) {
 // fitAnswer trims the measurement until the frame carrying it fits the
 // waveform, or reports that it cannot be made to fit.
 //
-// This is not defensive tidiness. The shipped default profile cannot answer a
-// probe at all without it: anyradio's frame limit is 64 octets and a full
-// 36-carrier PONG between two six-character callsigns is 65. One octet, and the
-// failure it produced was the class main.go still carries a comment about —
-// "send fails with 'payload too large' — silently, from the operator's side" —
-// after the budget had been spent and carrier sense had run. arq guards host
-// data against the same limit for the same reason; this frame was the one that
+// This is not defensive tidiness. The default profile run at its lowest
+// ceiling (-mode BPSK-1/2) cannot answer a probe at all without it: anyradio's
+// frame limit is 64 octets there, and a whole 36-carrier PONG between two
+// six-character callsigns is 65, or 66 with the headroom octet. At the shipped
+// QAM16-3/4 ceiling the limit is 448 and nothing is trimmed: the limit is the
+// one the waveform was built with, which follows -mode and not the rung in
+// use. One octet over, then, at that lowest ceiling, and the failure it
+// produced was the class main.go still carries a comment about — "send fails
+// with 'payload too large' — silently, from the operator's side" — after the
+// budget had been spent and carrier sense had run. arq guards host data
+// against the same limit for the same reason; this frame was the one that
 // consulted nothing.
 //
 // Shedding is the responder's decision about its own waveform. Nothing in the

@@ -31,9 +31,23 @@ import (
 // a QAM64-3/4 ceiling paid one to three group timeouts one way and gained a
 // quarter the other.
 //
-// Opt-in (STERNA_FIRSTRUNG_CAL=1): it modulates frames and decodes them
-// offline, so it is CPU-bound rather than real time, but a sweep of paths
-// still takes a minute.
+// Two opt-in tests, neither of which asserts a delivery figure:
+//
+//   - STERNA_FIRSTRUNG_CAL=1 runs TestFirstRungPathCalibration, which
+//     modulates frames and decodes them offline, so it is CPU-bound rather
+//     than real time, but a sweep of paths still takes a minute.
+//     STERNA_FIRSTRUNG_CLIPS is a comma-separated list of clip levels to try
+//     in place of the built-in four, and STERNA_FIRSTRUNG_PAIRS the frame
+//     pairs per seed (10).
+//   - STERNA_FIRSTRUNG_AB=1 runs TestFirstRungAB, which moves one transfer
+//     between two stations in real time and prints its score, to be run
+//     alternately from two trees. STERNA_FIRSTRUNG_CEIL is the mode ceiling
+//     (QAM16-3/4), STERNA_FIRSTRUNG_PATH the path, STERNA_FIRSTRUNG_SEED the
+//     seed (1), STERNA_FIRSTRUNG_BYTES the transfer's size (2000),
+//     STERNA_FIRSTRUNG_WARM=1 sends one unscored transfer first, and
+//     STERNA_FIRSTRUNG_ARM is a label copied into the result.
+//
+// docs/TESTING.md lists both in its table of sweeps.
 
 // framesThrough sends pairs identical full-size frames at mode, from a
 // waveform built at ceiling, through path as the cable would (100 ms chunks,
