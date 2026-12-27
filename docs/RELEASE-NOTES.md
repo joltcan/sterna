@@ -255,6 +255,11 @@ what bears on transmitting safely:
   the published command document describes, until `CHAT OFF` or until the
   client goes or is displaced. `docs/TNC.md` has a table of the published
   chat commands and what sterna does with each.
+- `sterna run` whose audio capture ends says so: "the audio capture ended
+  with nobody stopping it: the audio device is no longer delivering samples",
+  with the backend named, and exit status 1, as `sterna rx` already did. It
+  said "arq: receiver stopped". Over a recording (`-audio wav`) it now stops
+  with the file and exit status 0, as `rx` does; that was status 1 too.
 - An entry of `HEARD` ends with the signal-to-noise ratio of the station's
   last frame when there is one: `HEARD <call> <last> <first> <frames>
   [<snr>]`. It is the receiver's newest measurement when the frame was

@@ -678,7 +678,7 @@ func (s *Session) Run(ctx context.Context) error {
 
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				s.failed = errReceiverStopped
+				s.failed = ErrReceiverStopped
 				return s.failed
 			}
 			if ctx.Err() == nil {
@@ -917,9 +917,12 @@ func (s *Session) do(kind, arg string, data []byte) error {
 // the host interface does, for the Disconnect it queues as its client goes.
 var errStopped = fmt.Errorf("the station has stopped: %w", context.Canceled)
 
-// errReceiverStopped is what Run returns when the transceiver's frame channel
-// closes under it.
-var errReceiverStopped = errors.New("arq: receiver stopped")
+// ErrReceiverStopped is what Run returns when the transceiver's frame channel
+// closes under it. It says only that: why the receiver stopped is the
+// transceiver's to say, and a program that runs a station asks it (the modem
+// asks its radio whether the audio capture ended) so that what it reports
+// names the cause and not this layer.
+var ErrReceiverStopped = errors.New("arq: receiver stopped")
 
 // notTakenUp is the outcome of a request the run loop ended without taking.
 // Only called once stopped is closed.
@@ -2497,7 +2500,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			return nil, fmt.Errorf("arq: timed out waiting for %s", want)
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return nil, fmt.Errorf("arq: receiver stopped")
+				return nil, ErrReceiverStopped
 			}
 			// Ready in the same moment as the cancellation, and picked: not
 			// acted on, for the reason Run gives. A DISC dispatched from here
