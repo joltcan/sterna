@@ -918,8 +918,18 @@ the one carrying the poll (§30.5.7), or the CONNACK a caller is waiting for.
 > inside the 0.86–0.93 s for which a measured radio stays deaf after any
 > incoming carrier drops (§30.7). The grouping is only as good as the relay's
 > carrier sense. Through an open squelch an FM carrier arrives as quieting,
-> not as added energy, and a relay whose carrier sense measures energy finds
-> the channel clear after the first frame it decodes and keys over the rest.
+> not as added energy, and a relay whose carrier sense measures only added
+> energy finds the channel clear after the first frame it decodes and keys
+> over the rest. The reference's did, until its carrier sense took quieting
+> as occupancy too, as its receiver's gate does (§20.9.2): replayed over
+> two-station open-squelch recordings, a relay holding one decoded frame
+> with more of the same transmission to come would have waited it out in
+> 76 of 76 cases, against 2 before. Two limits remain. It still reads clear
+> where frames arrive as loud as the hiss on a profile that leaves no band
+> under its lowest carrier to hear the quieting in. And where the far
+> carrier quiets the hiss only a little it can still read clear: in the one
+> run flagged as a degraded path, 4 of 6 requests made over the far carrier
+> still keyed.
 
 **Obligations of a relaying station.** Repeating another station's traffic is
 a transmission by the relay, made under its operator's licence. Carrier sense,
@@ -2412,7 +2422,8 @@ not conditional on the identification timer: the call may be the
 first thing an otherwise silent station puts on the air. The ID SHOULD
 go out in the same transmission as that first CONNECT, ahead of it
 (§30.7 says why, and when not); retransmissions of that CONNECT (the
-retries of §30.4.2) need not repeat it.
+retries of §30.4.2) need not repeat it, except the last, with it or
+after it (§30.7).
 
 When rate adaptation is enabled (§30.9) and the modem has a mode
 ladder, the pre-call ID, every CONNECT, every CONNACK answering a
@@ -3020,6 +3031,21 @@ Identification MUST be transmitted:
 - ahead of the first CONNECT of a call attempt (§30.4.1) — when
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
+- at the end of a call attempt that opened no session, when a CONNECT
+  has gone out since the attempt last identified — when adapting, at
+  the calling rung. The last CONNECT of a call's retry budget
+  (§30.4.2) shares its transmission with an identification as the first
+  does, where the two fit one (below), so a call nobody answers ends on
+  an identified transmission and none is added for it. A call that ends
+  any other way with a CONNECT sent bare since — refused (§30.4.3),
+  withdrawn by its host, cut short because the station is stopping or
+  could not make a transmission, or unanswered where the last CONNECT
+  could not share its transmission — identifies once, alone and
+  unrouted, attempted and not waited on as for a dropped session
+  below. A calling station is not in a
+  session and identifies on no interval, so without this its last
+  transmission is a CONNECT, which names its sender in a header and
+  identifies nobody;
 - when answering a call, whether accepting it (§30.4.3, rule 5) or
   refusing it (§30.4.3) — when adapting, at the calling rung, for the
   same reason. A re-answer to a repeated call (§30.4.3, rule 1) need
@@ -3039,20 +3065,24 @@ Identification MUST be transmitted:
   the calling rung, for the same reason. In an orderly teardown
   (§30.10.1) the disconnecting station identifies after its wait for the
   DISCACK, or with the DISCACK it sends a crossing DISC, and the
-  answering station identifies with its DISCACK; a station shutting down
-  identifies with its best-effort DISC. A station that drops a session
-  with no teardown — a link failure (§30.5.8), a transmission it could
-  not make, a peer it has stopped hearing (§30.8), an abort
-  (§30.10.2) — identifies once if it has transmitted anything since it
-  last identified; like the shutdown DISC this is attempted, not
-  waited on, since nothing will answer it (the reference allows it 5 s
-  **[guidance]**).
+  answering station identifies with its DISCACK, and again with a
+  DISCACK it re-sends for that session once closed (§30.10.1): the
+  repeat is a transmission after the identification that ended the
+  communication, from a station that may be idle by then; a station
+  shutting down identifies with its best-effort DISC. A station that
+  drops a session with no teardown — a link failure (§30.5.8), a
+  transmission it could not make, a peer it has stopped hearing
+  (§30.8), an abort (§30.10.2) — identifies once if it has transmitted
+  anything since it last identified; like the shutdown DISC this is
+  attempted, not waited on, since nothing will answer it (the reference
+  allows it 5 s **[guidance]**).
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting or refusing CONNACK, a CQ, a relay's repeats
-(§10.10.4), the data group or acknowledgement a connected station
-sends once the interval has lapsed, the DISCACK answering a DISC that
-cites the session, and the shutdown DISC — SHOULD share that frame's
+attempt and the last of its retry budget, the accepting or refusing
+CONNACK, a CQ, a relay's repeats (§10.10.4), the data group or
+acknowledgement a connected station sends once the interval has lapsed,
+the DISCACK answering a DISC that cites the session or the session
+just closed, and the shutdown DISC — SHOULD share that frame's
 transmission and precede it, so the transmission ends on the frame the
 far station is waiting for.
 
@@ -3060,7 +3090,10 @@ Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
 still the identification, not its placement, and the order SHOULD keep
 a carrier drop away from the awaited frame: a call and a CQ identify
-first; an answer sends the CONNACK first and identifies after it. A data
+first; an answer sends the CONNACK first and identifies after it. The
+last CONNECT of a retry budget goes alone, and the identification
+follows the wait for its answer: sent first it would leave the call
+ending on a bare CONNECT, behind a carrier drop. A data
 group, an acknowledgement, a DISCACK and the shutdown DISC identify
 first: the far station keys as soon as it has what it waited for — its
 reply, or after a DISCACK its own closing identification — so an
@@ -3396,7 +3429,7 @@ A station receiving DISC addressed to it:
   session (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
-  and change nothing. Implementations MUST retain the last-closed
+  identifying ahead of it as before (§30.7), and change nothing. Implementations MUST retain the last-closed
   session identifier for this purpose. The re-answering DISCACK's
   Session field is not meaningful (the reference stamps 0);
   disconnecting stations match DISCACK by address, not session. If
@@ -3991,7 +4024,9 @@ As the called station:
 As the calling station:
 
 14. Identify ahead of the first CONNECT of a call, at the calling rung —
-    in the same transmission where you can (§30.4.1, §30.7); choose
+    in the same transmission where you can (§30.4.1, §30.7) — and again
+    with the last CONNECT of the retry budget, or once on the way out
+    when a call ends after a CONNECT sent bare (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
@@ -4047,7 +4082,8 @@ Housekeeping:
 27. On DISC: identify and reply DISCACK — the identification first, in
     the same transmission where you can, and when adapting both at the
     calling rung — and drop the session; retain the last-closed session
-    identifier and re-answer a repeated DISC for it (§30.10.1, §30.7).
+    identifier and re-answer a repeated DISC for it, identifying ahead
+    of the DISCACK as before (§30.10.1, §30.7).
 
 ## A.4 Explicitly not required
 

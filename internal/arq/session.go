@@ -286,8 +286,16 @@ type Session struct {
 
 	events   chan Event
 	requests chan request
-	log      *slog.Logger
-	rate     *rater // nil unless Config.Adapt found a mode ladder to walk
+	// stopped is closed as Run returns: nothing takes a request after that,
+	// so one still waiting to be handed over is answered instead of left to
+	// its timeout (see notTakenUp).
+	stopped chan struct{}
+	// failed is what Run ended on when that was a failure and not a stop:
+	// nil when its context was cancelled. Written once, before stopped is
+	// closed, and read only after it, so the close is what guards it.
+	failed error
+	log    *slog.Logger
+	rate   *rater // nil unless Config.Adapt found a mode ladder to walk
 	// heardLog registers every station a decoded frame has named as its
 	// source, ours excluded. It guards itself — see heard.go.
 	heardLog heardLog
@@ -411,6 +419,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		tx:       tx,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
+		stopped:  make(chan struct{}),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		responder: probe.NewResponder(probe.ResponderConfig{
 			Answering: cfg.AnswerProbes,
@@ -639,6 +648,7 @@ func (s *Session) Run(ctx context.Context) error {
 	idTicker := time.NewTicker(idCheckInterval)
 	defer idTicker.Stop()
 	defer close(s.events)
+	defer close(s.stopped)
 
 	for {
 		if ctx.Err() != nil {
@@ -655,7 +665,8 @@ func (s *Session) Run(ctx context.Context) error {
 
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return fmt.Errorf("arq: receiver stopped")
+				s.failed = errReceiverStopped
+				return s.failed
 			}
 			if ctx.Err() == nil {
 				s.handleIncoming(ctx, raw)
@@ -750,6 +761,8 @@ func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string)
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("call to "+dst, stop)
+	case <-s.stopped:
+		return s.notTakenUp("call to " + dst)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: connect request timed out")
 	}
@@ -841,9 +854,43 @@ func (s *Session) do(kind, arg string, data []byte) error {
 	select {
 	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
 		return <-reply
+	case <-s.stopped:
+		return s.notTakenUp(kind + " request")
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: %s request timed out", kind)
 	}
+}
+
+// errStopped is what a request gets when the station was stopped before the
+// run loop took it up. It is context.Canceled underneath, which is what the
+// same request is answered with when the loop takes it up after its
+// cancellation (Run), so a requester tells both from a failure the same way;
+// the host interface does, for the Disconnect it queues as its client goes.
+var errStopped = fmt.Errorf("the station has stopped: %w", context.Canceled)
+
+// errReceiverStopped is what Run returns when the transceiver's frame channel
+// closes under it.
+var errReceiverStopped = errors.New("arq: receiver stopped")
+
+// notTakenUp is the outcome of a request the run loop ended without taking.
+// Only called once stopped is closed.
+//
+// Without it the request waited out the 120 s below with nothing left to take
+// it, and a program embedding the server saw a disconnect fail two minutes
+// after a shutdown that had ended the session properly (Run's shutdown sends
+// the identification and the DISC itself).
+//
+// It is a cancellation only where the run loop was cancelled. A loop that
+// ended because its receiver did ran no shutdown: a session still up got no
+// identification and no DISC. Reported as a cancellation, that reached the
+// host interface as a session the link layer was closing itself, and it
+// logged nothing an operator would see. So that exit is reported as the
+// failure it ended on, with no context.Canceled in the chain.
+func (s *Session) notTakenUp(what string) error {
+	if s.failed != nil {
+		return fmt.Errorf("arq: %s not taken up: the station is no longer running: %w", what, s.failed)
+	}
+	return fmt.Errorf("arq: %s not taken up: %w", what, errStopped)
 }
 
 // doProbe is do for the one request that returns more than an error, and that
@@ -857,6 +904,8 @@ func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) er
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("probe of "+dst, stop)
+	case <-s.stopped:
+		return s.notTakenUp("probe of " + dst)
 	case <-time.After(120 * time.Second):
 		return fmt.Errorf("arq: probe request timed out")
 	}
@@ -969,11 +1018,33 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	// wait spent the call's attempts on answers already on their way back.
 	// Not measured on the air: a routed path needs a third station.
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
+	// bare says a CONNECT of this call has gone out since the call last
+	// identified. A call that ends that way identifies once more (endCall):
+	// the station goes back to idle, where no timer identifies, so the
+	// CONNECT would otherwise be the last thing it sent, and a CONNECT names
+	// its sender in a header and identifies nobody (SPEC §30.7).
+	bare := false
+	// endCall is failCall for a call that has transmitted. The route is given
+	// up first, so the closing identification goes out as every one outside a
+	// session does, unrouted: no relay repeats it for a call that is over.
+	endCall := func() {
+		s.failCall()
+		if bare {
+			s.identifyIfOwed(ctx)
+		}
+	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
 		// Abandoned — the host that asked for the call has gone. Stop before
-		// keying again rather than transmitting into an empty room.
+		// keying again rather than transmitting into an empty room. No more
+		// CONNECTs, that is: an identification owed for the ones already
+		// sent still goes, once, as it does when a host aborts a session
+		// (Abort). The same holds when it is the station that is stopping:
+		// the call runs on Run's context, a calling station has no session
+		// for shutdown to end with an identified DISC, and so Run returns
+		// only after this identification, up to farewellWait and its
+		// airtime later than it would have.
 		if err := ctx.Err(); err != nil {
-			s.failCall()
+			endCall()
 			return err
 		}
 		// The first attempt identifies before its CONNECT, in the same
@@ -983,14 +1054,46 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// the far end cannot demodulate identifies nobody. A failure here
 		// abandons the call — on a monitor-only station, or a channel that
 		// never clears, this is where the refusal happens.
-		send := func() error { return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil) }
-		if attempt == 0 {
-			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
-		}
-		if err := s.atTheCallingRung(send); err != nil {
-			s.failCall()
+		//
+		// The last attempt identifies too, so a call nobody answers ends on
+		// an identified transmission, and where the identification and the
+		// CONNECT fit one transmission none is added for it. Where they do
+		// not (a transceiver that cannot batch, a transmit-time limit with
+		// no room), the last CONNECT goes alone like the ones before it and
+		// the identification closes the call after the wait for an answer
+		// (endCall). Sent ahead as the first attempt's is, it would leave the
+		// call ending on the bare CONNECT it was there to follow, and put a
+		// carrier drop in front of the last CONNECT the far station can
+		// answer. The first attempt keeps that order because nothing may go
+		// out before the station has identified. Asked at the calling rung,
+		// where the frames go: what fits a transmit-time limit depends on it.
+		// The attempts between go alone: the identification is owed at the
+		// start of the exchange and at its end, not with every CONNECT.
+		sentBare := false
+		if err := s.atTheCallingRung(func() error {
+			if attempt == 0 {
+				return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false)
+			}
+			if attempt == s.cfg.Retries {
+				id, err := s.idFrame()
+				if err != nil {
+					return err
+				}
+				raw, err := s.frameBytes(wire.TypeConnect, dst, wire.ReasonNormal, nil)
+				if err != nil {
+					return err
+				}
+				if s.oneKeyupFits(id, raw) {
+					return s.sendWithID(ctx, id, raw, false)
+				}
+			}
+			sentBare = true
+			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
+		}); err != nil {
+			endCall()
 			return err
 		}
+		bare = sentBare
 		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
@@ -1000,7 +1103,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// never came because we stopped waiting, not because the far end
 			// was quiet, so do not spend a rung stepping down over it.
 			if ctx.Err() != nil {
-				s.failCall()
+				endCall()
 				return ctx.Err()
 			}
 			// A call that draws no reply is exactly the failure silence()
@@ -1034,14 +1137,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		if reply.Reason != wire.ReasonNormal {
 			// A refusal is final. Retrying a station that said "busy" wastes
 			// airtime and tells the operator nothing new.
-			s.failCall()
+			endCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
 		s.setState(StateConnected, dst)
 		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
 		return nil
 	}
-	s.failCall()
+	endCall()
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
 
@@ -1680,7 +1783,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 
 		// A group is given a span of time, not a number of tries, and then one
-		// last attempt no higher than the rung a call is made on.
+		// last attempt: no higher than the rung a call is made on where rate
+		// control has a ladder to move, and at the pinned mode where it does
+		// not.
 		//
 		// Counting attempts is the obvious thing and it is what this used to
 		// do. It is also the wrong currency, because an attempt is not a fixed
@@ -1705,11 +1810,15 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// constant to justify, and follows the mode automatically, since an
 		// attempt at a slower rung genuinely costs more of it.
 		//
-		// And then, whatever the budget did, one final attempt at the calling
-		// rung, or at the bottom if the walk has already gone there. That is
-		// Minstrel's fourth stage, whose rationale is the one that applies here
-		// too: that rate carries the frames the link is set up with, so if it
-		// is not working the link is going away regardless.
+		// And then, whatever the budget did, one final attempt. From above the
+		// calling rung it drops there (dropToCallingRung). Otherwise it goes
+		// out at the rung already held: the calling rung or the bottom, if the
+		// walk has gone that far, or the mode the operator pinned, since with
+		// Adapt off there is no ladder to drop along and the session has not
+		// moved from that mode at any point. Dropping is Minstrel's fourth
+		// stage, whose rationale is the one that applies here too: that rate
+		// carries the frames the link is set up with, so if it is not working
+		// the link is going away regardless.
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {
@@ -3025,9 +3134,23 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// The rung held now is whatever the closed session left behind or
 			// the next one has reached since, and neither says anything about
 			// the way back to this peer.
-			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
-				_ = s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+			//
+			// Identified, ahead of it and in the same transmission, as the
+			// first answer was. That one carried the identification that
+			// ended the communication, and this is one more transmission
+			// after it: sent bare, it was the last word of a station that is
+			// idle by now and identifies on no timer. The identification
+			// takes the closed session's route as the DISCACK does, as the
+			// first answer's took it.
+			raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			if err != nil {
+				break
 			}
+			id, err := s.frameBytesOn(0, lastPath, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+			if err != nil {
+				break
+			}
+			_ = s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, false) })
 		}
 	}
 }
