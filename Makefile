@@ -131,8 +131,12 @@ dist:
 # which go vet and go test skip, and .claude/worktrees/ holds other sessions'
 # checkouts and scratch files. A file there that is no part of this repository
 # failed the check, and refused a push (2026-09-28).
+#
+# gofmt's own failure fails the check too, as it does in the hook: a tracked
+# file deleted here and not yet committed is still listed by git ls-files, and
+# a pipeline would have hidden gofmt's status behind its last command's.
 check:
-	@git ls-files -z -- '*.go' | xargs -0 gofmt -l | tee /dev/stderr | (! read)
+	@out=$$(git ls-files -z -- '*.go' | xargs -0 gofmt -l) || { echo "gofmt failed on a tracked .go file, named above (deleted but not committed, or it does not parse)" >&2; exit 1; }; [ -z "$$out" ] || { echo "$$out" >&2; exit 1; }
 	go vet ./...
 	go test ./...
 
