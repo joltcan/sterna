@@ -190,12 +190,29 @@ first:
 
 - `HEARD <n>` — how many entry lines follow. An empty list answers `HEARD 0`
   and nothing else.
-- `HEARD <call> <last> <first> <frames>` — the callsign, how long ago its
-  last frame was decoded, how long ago its first was, and how many of its
-  frames have been decoded in total. For example, `HEARD N0PEER 1m30s 12m0s 47`
-  is a station heard ninety seconds ago, first heard twelve minutes ago, with
-  47 frames decoded since. Times are **ages, not timestamps**: the dialect has
-  no date vocabulary, and an age is true regardless of whose clock reads it.
+- `HEARD <call> <last> <first> <frames> [<snr>]` — the callsign, how long ago
+  its last frame was decoded, how long ago its first was, how many of its
+  frames have been decoded in total, and, when there is one, the
+  signal-to-noise ratio of that last frame. For example,
+  `HEARD N0PEER 1m30s 12m0s 47 11.3` is a station heard ninety seconds ago,
+  first heard twelve minutes ago, with 47 frames decoded since, the last of
+  them at 11.3 dB. Times are **ages, not timestamps**: the dialect has no
+  date vocabulary, and an age is true regardless of whose clock reads it.
+- **`<snr>` is optional, and a line without it is complete.** It is in dB
+  over the whole sample band, to one decimal: the figure `SN` reports, and
+  it may be negative. It is left off, with no placeholder, when the station's
+  last frame was registered with no measurement to give: nothing measured
+  yet, or the receiver's newest measurement was of a frame whose payload did
+  not decode. A reader takes the four fields after `HEARD` and treats a fifth
+  as present or absent.
+- **The figure is the receiver's newest measurement at the moment the frame
+  was registered.** That is nearly always the frame itself, since a frame is
+  registered within milliseconds of being decoded. It is not guaranteed:
+  measurements do not yet travel with the frames they describe, so if this
+  station was transmitting or waiting for the channel while frames from two
+  stations arrived, the earlier station's line can carry the later one's
+  figure. Read it as a guide to how well a station is heard, not as a
+  measurement to act on.
 
 What the list deliberately does not contain:
 

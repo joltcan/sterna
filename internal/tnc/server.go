@@ -1389,8 +1389,17 @@ func (s *Server) handleCommand(line string) {
 			// The callsign came off the air, but wire.Decode has already
 			// refused whitespace and control characters in it — the same
 			// guarantee the CQFRAME notification relies on.
-			s.reply(fmt.Sprintf("HEARD %s %s %s %d",
-				st.Call, formatAge(now.Sub(st.Last)), formatAge(now.Sub(st.First)), st.Frames))
+			line := fmt.Sprintf("HEARD %s %s %s %d",
+				st.Call, formatAge(now.Sub(st.Last)), formatAge(now.Sub(st.First)), st.Frames)
+			// The signal-to-noise figure of the station's last frame, in
+			// SN's form, when the link layer has one. Left off rather than
+			// filled with a placeholder when it has not: the line had four
+			// fields before this one existed, and a reader of those four is
+			// not handed a token it has to learn to skip.
+			if st.SNRValid {
+				line += fmt.Sprintf(" %.1f", st.SNRdB)
+			}
+			s.reply(line)
 		}
 
 	default:
