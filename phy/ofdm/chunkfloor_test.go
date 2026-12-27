@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"slices"
 	"testing"
 
@@ -344,8 +345,8 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 //	three keyups, the radio not muting    18 of 18   15    9    0
 //	hiss opening 8 s before two keyups    12 of 12    9    0    0
 //
-// Every frame lost there is lost without a header tried: HeaderFails and
-// Undecoded both read zero. And with the frames level with the hiss (hiss
+// Every frame lost there moves no counter: HeaderFails and Undecoded both
+// read zero. And with the frames level with the hiss (hiss
 // and frames -36, carrier -55, as alder hears birch) all three rows deliver
 // every frame at every one of the seven sizes; with them 6 dB under it (hiss
 // -30, frames -36) they did at the four tried, 4800, 19200, 48000 and one
@@ -353,15 +354,27 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 // the signature of TestAKeyupInARegionThatBeganInHiss, not of the floor's
 // rates: a period long enough to put the keyup in the buffer with the hiss
 // ahead of it hands both to one look, and a region that holds hiss more than
-// 6 dB over its frames for a preamble's length admits no sync candidate
-// among the frames. It was first written up here as the cost of the long
+// 6 dB over its frames for a preamble's length appears to admit no sync
+// candidate among the frames (the cliff sits at acquisition's 6 dB admission
+// test; not instrumented). It was first written up here as the cost of the long
 // periods' slower floor, which the level control refutes. One fault, then,
 // reached two ways, and this test is the way a caller reaches it: a card
 // that insists on a period over 200 ms, or a whole recording handed to
 // Process at once. The capture backends ask for 100 ms.
+//
+// Off unless STERNA_LONGPERIOD is set. It takes most of a minute, and while
+// the fault stands its 22 dB level can only log or skip, so a plain run got
+// a skip for its minute: TestAKeyupInARegionThatBeganInHiss asserts the same
+// fault and its controls in a few seconds on every run. What a plain run
+// gives up is this test's own control, the three scenes with the frames
+// level with the hiss at all seven sizes.
 func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
-	if testing.Short() || raceEnabled {
-		t.Skip("half a minute of scanning hiss in long periods, ten times that under -race")
+	if os.Getenv("STERNA_LONGPERIOD") == "" {
+		t.Skip("most of a minute of scanning hiss in long periods, to end in a skip while the fault " +
+			"TestAKeyupInARegionThatBeganInHiss asserts stands; STERNA_LONGPERIOD=1 runs it")
+	}
+	if raceEnabled {
+		t.Skip("ten times as long under -race, on one goroutine")
 	}
 	w, _, frames := idAndConnect(t)
 	id, connect := bytes.Repeat([]byte{0x1d}, 23), bytes.Repeat([]byte{0xc0}, 23)
@@ -387,17 +400,21 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 			}
 			return append(air, levelAt(rng, ms(230), lv.carrier)...)
 		}
+		// lostFrom is the shortest period at which the scene lost frames at
+		// the 22 dB level when measured; 0 is one call only. A loss at a
+		// shorter period than that is new and fails.
 		scenes := []struct {
-			name string
-			make func(a int) ([]int16, [][]byte)
+			name     string
+			lostFrom int
+			make     func(a int) ([]int16, [][]byte)
 		}{
-			{"the first keyup heard over hiss", func(a int) ([]int16, [][]byte) {
+			{"the first keyup heard over hiss", 0, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 1)))
 				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
 				k, _ := quietedKeyup(rng, frames, lv.hiss, lv.carrier, lv.frame, -92, 430, 230)
 				return append(air, k...), [][]byte{id, connect}
 			}},
-			{"three keyups, the radio not muting", func(a int) ([]int16, [][]byte) {
+			{"three keyups, the radio not muting", 19200, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 31)))
 				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
 				var want [][]byte
@@ -407,7 +424,7 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 				}
 				return air, want
 			}},
-			{"hiss opening 8 s before two keyups", func(a int) ([]int16, [][]byte) {
+			{"hiss opening 8 s before two keyups", 19200, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 71)))
 				air := levelAt(rng, 3*sampleRate+a*480, -75)
 				air = append(air, levelAt(rng, 8*sampleRate, lv.opening)...)
@@ -437,7 +454,7 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 				line += fmt.Sprintf(" %d of %d at %d (%d failures counted),", delivered, sent, chunk, tried)
 				switch {
 				case delivered == sent:
-				case lv.lostToday && (chunk == oneShot || chunk > 9600):
+				case lv.lostToday && (chunk == oneShot || (s.lostFrom != 0 && chunk >= s.lostFrom)):
 					known += fmt.Sprintf("; %s, %d of %d at %d with %d failures counted", s.name, delivered, sent, chunk, tried)
 				default:
 					t.Errorf("%s, %s: %d of %d frames delivered in %d-sample chunks (0 is one call); "+
@@ -449,7 +466,8 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 	}
 	if known != "" {
 		t.Skipf("known fault, the one TestAKeyupInARegionThatBeganInHiss measures: past 200 ms periods a keyup "+
-			"22 dB under open-squelch hiss shares a look with the hiss and is consumed untried (0 is one call)%s", known)
+			"22 dB under open-squelch hiss shares a look with the hiss and is lost with no failure counted "+
+			"(0 is one call)%s", known)
 	}
 }
 
@@ -457,8 +475,8 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 // later there, not sooner, so the hold a decoded frame puts on it is never
 // what decides. Four 5.8 s BPSK-1/2 frames with nothing between them, whole
 // and with the second header destroyed, delivered alike at 9600, 19200 and
-// 48000 samples a call and in one call, at three alignments, when measured
-// 2026-12-27.
+// 48000 samples a call and in one call when measured 2026-12-27 (this test
+// holds one alignment).
 func TestABatchDecodesTheSameInLongPeriods(t *testing.T) {
 	if raceEnabled {
 		// 28 s for the first two cases there, on one goroutine, in a

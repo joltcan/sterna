@@ -296,8 +296,9 @@ func TestWideFramesBackToBack(t *testing.T) {
 //
 // and none of twenty at 0 or at 10 ms, for either; dataport-wide BPSK-1/2 at
 // 2 and 3 ms: none of twenty (both are run below, beside the three cells
-// that lose); none at dataport-wide QPSK-1/2 or at dataport BPSK-1/2 at any of 0, 1, 2, 3 and 10 ms; and none
-// for anyradio through NarrowFM, which is why the tests above never saw it.
+// that lose); none at dataport-wide QPSK-1/2 or at dataport BPSK-1/2 at any
+// of 0, 1, 2, 3 and 10 ms; and none for anyradio through NarrowFM, which is
+// why the tests above never saw it.
 // Five of the six short batches deliver all four frames from the same audio
 // in 1024- and in 256-sample chunks, so this is also a decode that depends
 // on how the audio was sliced, which SPEC §20.9.1 item 5 forbids; the sixth

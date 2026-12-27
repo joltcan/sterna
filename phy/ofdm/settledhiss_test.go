@@ -40,7 +40,9 @@ import (
 //
 // and at alder's levels, where the frames are as loud as the hiss, 12. A frame
 // lost this way moves no counter: HeaderFails and Undecoded both stay at
-// zero, because no lag was ever tried.
+// zero, which is what no lag being tried would look like; the receiver was
+// not instrumented to show it. What ties the loss to acquireStarts is where
+// the cliff sits, at the 6 dB of its admission test.
 //
 // So the residual is real and is narrower than its name: it needs the hiss
 // more than 6 dB over the frames, which is birch's side of the link and not
@@ -127,7 +129,7 @@ func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 		}
 	}
 	if known != "" {
-		t.Skipf("known fault: a settled region that began in hiss more than 6 dB over its frames is "+
-			"consumed without a sync candidate%s", known)
+		t.Skipf("known fault: a settled region that began in hiss more than 6 dB over its frames "+
+			"delivers nothing and counts no failure%s", known)
 	}
 }
