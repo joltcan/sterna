@@ -217,20 +217,23 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // of a data group, which SPEC §30.5.7 requires of a sender, so the pair
 // recovers without two operators' configurations having to differ.
 //
-// NOT ALWAYS, and the failure this test shows about one run in seventy is that
-// and not the machine. It was filed as a load flake for three months; the
-// stations' own logs, kept with a failing run's recordings since 2026-12-27,
-// say otherwise. Two things, both measured that day:
+// NOT ALWAYS, and the failure this test shows now and then is that and not the
+// machine: an estimated one run in sixty to seventy, worked out below. It was
+// filed as a load flake for three months; the stations' own logs, kept with a
+// failing run's recordings since 2026-12-27, say otherwise. Two things, both
+// measured that day:
 //
-// A retry collides again whenever the two backoff draws put the stations
-// within about 0.2 s of each other, because that is how long one station's
-// key-up takes to raise the other's busy latch through 100 ms of capture
-// latency and a chunk of quantisation. Over 120 runs on a quiet machine, 38
-// of the 157 retries both stations made collided again (24 %), every one
-// with the two intended starts 204 ms apart or less, and none with them more
-// than 205 ms apart. Under the race detector and twelve busy loops it was 43
-// of 123 (35 %) and the boundary sat at 220 to 270 ms. Load widens the
-// window; it does not make it.
+// A retry collides again when the two backoff draws put the stations within
+// about 0.15 to 0.2 s of each other, because that is about how long one
+// station's key-up takes to raise the other's busy latch through 100 ms of
+// capture latency and a chunk of quantisation. Over 120 runs with no added
+// load (three copies at a time, the machine's load average 6 to 20 on 12
+// cores from other work), 41 of the 162 retries both stations made collided
+// again (25 %). Every retry that collided again had the two intended starts
+// 204 ms apart or less, and none that cleared had them closer than 155 ms;
+// between 155 and 204 ms it went either way. Under the race detector and
+// twelve busy loops it was 43 of 123 (35 %) and that mixed stretch sat at
+// 220 to 270 ms. Load widens the window; it does not make it.
 //
 // And the first round that does not collide never finishes the job for both.
 // The two acknowledgements are the same bytes, since each station has
@@ -242,16 +245,18 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 //
 // Together: five attempts, so a run fails when the first four all collide
 // and the fifth, clear, has its acknowledgement swallowed. Three retries
-// colliding in a row is 0.24 cubed, 1.4 %, on a quiet machine and 4.3 % on
-// the loaded one. Seen: 0 of 120 quiet, 4 of 70 loaded, each of the four
-// after four or five collisions in a row and with no capture chunk dropped
-// and no late mixer tick; 1 of 34 and 2 of 34 in the October runs. Whether
-// that residual is acceptable, and whether to lower it in the backoff's span
-// or in what makes two acknowledgements alike, is a protocol decision and
-// not this test's. The test still fails on it, deliberately: it is the
-// protocol not doing what the test's name says, and a retry-until-green
-// would also hide the lockstep this test was written to catch. The failure
-// message counts the collisions so the two can be told apart at a glance.
+// colliding one after another is 0.25 cubed, 1.6 %, with no added load and
+// 4.3 % with it. That is an estimate from the per-retry rate and not a
+// count: seen were 0 of those 120 runs, and 4 of 70 loaded ones, each of the
+// four after four or five collisions one after another and with no capture
+// chunk dropped and no late mixer tick; 1 of 34 and 2 of 34 in the October
+// runs. Whether that residual is acceptable, and whether to lower it in the
+// backoff's span or in what makes two acknowledgements alike, is a protocol
+// decision and not this test's. The test still fails on it, deliberately: it
+// is the protocol not doing what the test's name says, and a
+// retry-until-green would also hide the lockstep this test was written to
+// catch. The failure message counts the collisions the exchange began with,
+// so the two can be told apart at a glance.
 func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
@@ -373,51 +378,67 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 		}
 	}
 
-	t.Logf("transmitters keyed together for %v, collisions in a row: %d; both transfers recovered in %v, "+
+	t.Logf("transmitters keyed together for %v, collisions before the first clear round: %d; both transfers recovered in %v, "+
 		"costing %d data frames from A and %d from B",
 		ov.Round(time.Millisecond), collisions(began, a, b),
 		time.Since(began).Round(time.Millisecond),
 		c.Tap(AtoB).Count(wire.TypeData), c.Tap(BtoA).Count(wire.TypeData))
 }
 
-// collisions counts the transmissions of a's since a moment that were keyed
-// together with one of b's for at least half a data frame's airtime. Half,
-// not the three quarters the guard above wants of the designed collision: a
-// retry that collides again does so with the starts up to about 0.2 s apart
-// and so overlaps for as little as 0.8 of a frame, and a short frame cannot
-// reach half a long one at all, so acknowledgements are never counted.
+// collisions counts the collisions the exchange began with: a's data
+// transmissions since a moment, in order, up to the first that was not keyed
+// together with one of b's. A clear round ends the count, so a later
+// collision is not added to it; collisionStory classifies on an unbroken
+// run and would be wrong about a sum.
 func collisions(since time.Time, a, b *station) int {
 	need := a.modem.FrameDuration(a.modem.MaxPayload()) / 2
+	return leadingCollisions(since, need, a.keyer.spans(), b.keyer.spans())
+}
+
+// leadingCollisions is collisions on bare spans. need is half a data frame's
+// airtime and does two jobs. A transmission shorter than it is not a data
+// frame (an acknowledgement, an identification) and is passed over, neither
+// counted nor ending the run. A data transmission counts as a collision when
+// it was keyed together with one of y's for at least that long: half, not
+// the three quarters the guard in the test wants of the designed collision,
+// because a retry that collides again can have its start up to about 0.2 s
+// from the other's and so overlap for as little as 0.8 of a frame.
+func leadingCollisions(since time.Time, need time.Duration, x, y []txSpan) int {
 	n := 0
-	for _, p := range a.keyer.spans() {
-		if !p.end.After(since) {
+	for _, p := range x {
+		if !p.end.After(since) || p.end.Sub(p.start) < need {
 			continue
 		}
-		if overlap(since, []txSpan{p}, b.keyer.spans()) >= need {
-			n++
+		if overlap(since, []txSpan{p}, y) < need {
+			break
 		}
+		n++
 	}
 	return n
 }
 
 // collisionStory says how many times the two stations transmitted over each
-// other, and what that count means, for a failure message.
+// other before their first clear round, and what that count means, for a
+// failure message.
 //
 // A failed recovery is one of two very different things and the count is
-// what separates them. Four or more collisions in a row is the measured
-// residual of the randomised backoff, described at the test. Fewer means the
-// stations got clear of each other and the link was lost anyway, which that
-// residual does not explain and somebody should look at.
+// what separates them. Four or more collisions one after another from the
+// start is the measured residual of the randomised backoff, described at the
+// test. Fewer means the stations got clear of each other and the link was
+// lost anyway, which that residual does not explain and somebody should look
+// at.
 func collisionStory(since time.Time, a, b *station) string {
 	n := collisions(since, a, b)
-	what := "fewer than the four in a row that the backoff's measured residual " +
-		"takes to end a link, so this is NOT that residual: read stations.log"
+	what := "fewer than the four one after another that the backoff's measured " +
+		"residual takes to end a link, so this is NOT that residual: read stations.log"
 	if n >= 4 {
-		what = "the backoff's measured residual (see the test's comment): every " +
-			"retry was drawn within about 0.2 s of the other station's, and the " +
-			"first clear round's acknowledgement goes to the own-echo ledger"
+		what = "the backoff's measured residual (see the test's comment): each " +
+			"of those retries was drawn too close to the other station's to " +
+			"clear it, and the first clear round's acknowledgement goes to the " +
+			"own-echo ledger"
 	}
-	return fmt.Sprintf("  collisions, the two stations transmitting over each other: %d. That is %s", n, what)
+	return fmt.Sprintf("  collisions before the first clear round, the two stations "+
+		"transmitting over each other: %d. That is %s", n, what)
 }
 
 // overlap is the longest stretch during which a span from each list was live
@@ -447,4 +468,54 @@ func overlap(since time.Time, x, y []txSpan) time.Duration {
 		}
 	}
 	return worst
+}
+
+// The count the failure message classifies on is the run of collisions the
+// exchange began with and not every collision in it. Hand-built spans, since
+// which of the two a live run produces is up to the backoff's dice: a data
+// frame of 1 s, so half is 500 ms, and acknowledgements of 200 ms.
+func TestLeadingCollisionsStopAtTheFirstClearRound(t *testing.T) {
+	t0 := time.Now()
+	const need = 500 * time.Millisecond
+	at := func(startMS, lengthMS int) txSpan {
+		start := t0.Add(time.Duration(startMS) * time.Millisecond)
+		return txSpan{start: start, end: start.Add(time.Duration(lengthMS) * time.Millisecond)}
+	}
+	for _, tc := range []struct {
+		name string
+		x, y []txSpan
+		want int
+	}{
+		{"nothing sent", nil, nil, 0},
+		{"deferred, never collided",
+			[]txSpan{at(0, 1000)}, []txSpan{at(1100, 1000)}, 0},
+		{"one collision, then clear",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(4500, 1000)}, 1},
+		{"four one after another",
+			[]txSpan{at(0, 1000), at(3000, 1000), at(6000, 1000), at(9000, 1000)},
+			[]txSpan{at(50, 1000), at(3100, 1000), at(6200, 1000), at(8900, 1000)}, 4},
+		{"a clear round between two collisions ends the count at one",
+			[]txSpan{at(0, 1000), at(3000, 1000), at(6000, 1000)},
+			[]txSpan{at(50, 1000), at(4500, 1000), at(6100, 1000)}, 1},
+		{"a clear first round is none, whatever follows",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(1500, 1000), at(3100, 1000)}, 0},
+		{"an acknowledgement between two collisions neither counts nor ends them",
+			[]txSpan{at(0, 1000), at(1500, 200), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(3100, 1000)}, 2},
+		{"an acknowledgement sent over a data frame is not a collision",
+			[]txSpan{at(0, 200), at(3000, 1000)},
+			[]txSpan{at(0, 1000), at(4500, 1000)}, 0},
+		{"an overlap of under half a frame is a clear round",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(3600, 1000)}, 1},
+		{"what finished before the moment is not looked at",
+			[]txSpan{at(-2000, 1000), at(0, 1000)},
+			[]txSpan{at(-1950, 1000), at(1500, 1000)}, 0},
+	} {
+		if got := leadingCollisions(t0, need, tc.x, tc.y); got != tc.want {
+			t.Errorf("%s: counted %d, want %d", tc.name, got, tc.want)
+		}
+	}
 }
