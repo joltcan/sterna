@@ -126,8 +126,8 @@ dataport profile through that microphone path lost 10 of 200 at QAM64-3/4 at
 all three signal-to-noise ratios, 5 % (2 to 8), with 40 or 41 of the 50 seeds
 perfect: a floor the ratchet would read as 1.00 if it measured that path,
 which it does not (its channel has no band edges, and there nothing was lost).
-The 11 % of 2026-08-07 was not reproduced on any of the three paths; that
-note of that screen does not say which arm it was. Zero lost of 200 is
+The 11 % of 2026-08-07 was not reproduced on any of the three paths; the
+note on that screen does not say which arm it was. Zero lost of 200 is
 still only "under 1.5 %"; a floor of one in a thousand needs three thousand
 frames.
 
@@ -316,8 +316,8 @@ since 2026-12-10) and **fail** if the caller never went below it. For a channel 
 value.
 
 **`PassbandTiltDB` and `PassbandLowHz` overlap, so say which one is doing the
-work.** Both cost the bottom carriers MER, and those are the carriers that
-decide how far up the rate ladder a path goes. In the mode screen of
+work.** Both act at the bottom carriers, the ones that decide how far up
+the rate ladder a path goes. In the mode screen of
 2026-08-07 (not re-measured since) a microphone path cost the 375 Hz carrier
 9.85 dB of MER with no tilt set and 4.95 dB with `PassbandTiltDB: 6`: with
 the tilt on, the same path read as half the effect. To measure what a band
