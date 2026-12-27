@@ -1806,9 +1806,6 @@ func cmdPTTTest(args []string) error {
 	// was last written, and once the process is gone nothing releases it.
 	ctx, stop := signalContext()
 	defer stop()
-	// Through the watched stdout, so that losing whoever reads it stops the
-	// test as a hangup does, rather than leaving a long -cycles run keying a
-	// carrier with nobody watching.
 	key, err := ptt.Open(*spec)
 	if err != nil {
 		return err
