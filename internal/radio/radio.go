@@ -294,8 +294,9 @@ type Radio struct {
 	// running, in seconds of audio: the oldest audio still deliverable while
 	// keyed, captured before the keydown. A keyup shorter than it is measured
 	// mostly on pre-keyup audio and is inconclusive: see verifyTransmission.
-	// New sets the worst case any backend here can reach; a capture path that
-	// knows its own depth can say so.
+	// New sets the worst case the echoWindowSeconds arithmetic reaches, and
+	// it is the fallback only: a device that knows its own depth
+	// (audio.CaptureBacklog) is asked at each keyup and believed instead.
 	captureBacklog time.Duration
 
 	// The demodulator is owned exclusively by the capture goroutine. Other
@@ -1052,7 +1053,9 @@ func (r *Radio) noteIdle(level float64) {
 // trace on this station's own receiver. keyup is how long the transmitter
 // was keyed, from keydown to unkey.
 //
-// Nothing is concluded from a keyup shorter than the capture's backlog: the
+// Nothing is concluded from a keyup shorter than the capture's backlog (the
+// depth the audio device reports for itself, or the worst case New assumes
+// for one that cannot say): the
 // pipeline may still be delivering audio captured before the keydown for
 // that long after it, and a keyup inside that stretch is measured mostly on
 // pre-keyup audio. An idle channel sounds idle whether the radio keyed or
@@ -1076,6 +1079,16 @@ func (r *Radio) verifyTransmission(keyup time.Duration) {
 	r.ownSum, r.ownN = 0, 0
 	backlog := r.captureBacklog
 	r.mu.Unlock()
+	// The device's own figure where it has one, in either direction: a
+	// shallower pipeline makes shorter keyups conclusive, and a deeper one
+	// (a recorder in front of CoreAudio holds more than the fallback) keeps
+	// a keyup the fallback would have judged on pre-keyup audio out of the
+	// run. Asked here and not in New, because a backend may not know until
+	// its stream is open: ALSA learns its ring from the driver in Capture,
+	// the recorder its chunk size from the first chunk.
+	if d, known := audio.CaptureBacklog(r.dev); known {
+		backlog = d
+	}
 	if keyup < backlog || n == 0 || idle <= 0 {
 		return
 	}

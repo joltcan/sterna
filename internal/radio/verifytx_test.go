@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joltcan/sterna/internal/audio"
+
 	"github.com/joltcan/sterna/phy"
 )
 
@@ -321,5 +323,81 @@ func TestAKeyupShorterThanTheBacklogIsInconclusive(t *testing.T) {
 	if !strings.Contains(log.String(), "may not be getting on the air") {
 		t.Errorf("the same short keyups, with the backlog out of the way, should "+
 			"have warned:\n%s", log.String())
+	}
+}
+
+// depthDevice is an audio device that says how much captured audio its own
+// pipeline can hold, as the ALSA, CoreAudio and winmm backends do, or that it
+// does not know yet, as ALSA does before its stream is open.
+type depthDevice struct {
+	idleDevice
+	depth time.Duration
+	known bool
+}
+
+func (d depthDevice) CaptureBacklog() (time.Duration, bool) { return d.depth, d.known }
+
+// The gate is the device's own depth where the device knows it.
+//
+// internal/audio has reported its depth since 23ce2d7 and nothing read it:
+// every station gated on the three-second worst case, so a transmission of
+// two seconds on ALSA, whose pipeline cannot hold more than 1.7 s, was thrown
+// away as inconclusive, and one of 3.5 s through a recorder on CoreAudio,
+// which can hold 3.8 s, was judged although it may have been measured on
+// audio from before the keydown.
+//
+// The depths are the ceilings internal/audio's own report gives at the
+// default 100 ms chunk (open-task pass 2026-12-27, T116): ALSA and winmm
+// 1.7 s, CoreAudio 2.9 s, and the recorder 0.9 s on top of whichever it
+// wraps. They are inputs here, not measurements made by this test.
+func TestTheGateIsTheDevicesOwnDepth(t *testing.T) {
+	fallback := echoWindowSeconds * time.Second
+	for _, tc := range []struct {
+		name string
+		dev  audio.Device
+		gate time.Duration
+	}{
+		{"a device that cannot say (arecord, sox, a file)", idleDevice{}, fallback},
+		{"a device that does not know yet", depthDevice{depth: 1700 * time.Millisecond}, fallback},
+		{"ALSA or winmm", depthDevice{depth: 1700 * time.Millisecond, known: true}, 1700 * time.Millisecond},
+		{"CoreAudio", depthDevice{depth: 2900 * time.Millisecond, known: true}, 2900 * time.Millisecond},
+		{"CoreAudio behind the recorder", depthDevice{depth: 3800 * time.Millisecond, known: true}, 3800 * time.Millisecond},
+		{"a device with no depth at all", depthDevice{known: true}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// One short of the depth: every keyup may have been measured on
+			// audio from before it, so a whole run of silent ones says
+			// nothing.
+			if tc.gate > 0 {
+				r, log := radioWithFloor(t, 0.01)
+				r.dev, r.captureBacklog = tc.dev, fallback
+				for i := 0; i < 2*silentKeyupsBeforeWarning; i++ {
+					heardDuring(r, 0.01)
+					r.verifyTransmission(tc.gate - time.Millisecond)
+				}
+				if strings.Contains(log.String(), "may not be getting on the air") {
+					t.Errorf("keyups of %v were judged on a pipeline that holds %v:\n%s",
+						tc.gate-time.Millisecond, tc.gate, log.String())
+				}
+				r.mu.Lock()
+				run := r.silentKeyups
+				r.mu.Unlock()
+				if run != 0 {
+					t.Errorf("inconclusive keyups grew the silent run to %d; they must leave it alone", run)
+				}
+			}
+			// As long as the depth: the pipeline has drained what it held at
+			// the keydown, so the same silence is evidence and the run warns.
+			r, log := radioWithFloor(t, 0.01)
+			r.dev, r.captureBacklog = tc.dev, fallback
+			for i := 0; i < silentKeyupsBeforeWarning; i++ {
+				heardDuring(r, 0.01)
+				r.verifyTransmission(tc.gate)
+			}
+			if !strings.Contains(log.String(), "may not be getting on the air") {
+				t.Errorf("%d silent keyups of %v, as long as the pipeline is deep, raised no warning:\n%s",
+					silentKeyupsBeforeWarning, tc.gate, log.String())
+			}
+		})
 	}
 }
