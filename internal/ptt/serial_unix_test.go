@@ -394,6 +394,13 @@ func TestASerialKeyThatFailsIsReleasedOnAReopenedPort(t *testing.T) {
 	if y.last().high != 0 {
 		t.Errorf("the reopened port was left with lines %#x asserted", y.last().high)
 	}
+	// The release counts as one that needed a reopen although nothing was
+	// keyed. The count cannot tell that from a drop while keyed; the radio
+	// can, because it knows the key failed, and words its warning by it
+	// (TestAKeyThatFailsOnADroppedInterfaceIsNotLoggedAsDroppedWhileKeyed).
+	if n := Recovered(g); n != 1 {
+		t.Errorf("the release on the reopened port was counted %d times, want 1", n)
+	}
 	if err := g.Key(); err != nil || y.last().high == 0 {
 		t.Errorf("the next key on the reopened port: %v, lines %#x", err, y.last().high)
 	}

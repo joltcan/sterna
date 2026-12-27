@@ -146,11 +146,19 @@ func (g *Guarded) Lost() bool {
 }
 
 // Recovered reports how many times k released the transmitter only after
-// reopening its device: each one is an interface that dropped off USB while
-// the radio was keyed and came back. The release succeeded, so nothing else
-// says it happened, and it is worth saying: RF from the station's own
-// transmission getting into the cable is the usual cause, and the next drop
-// may be the one the device does not return from.
+// reopening its device: each one is an interface that dropped off USB and
+// came back. After a key that succeeded it dropped while the radio was
+// keyed. The release succeeded, so nothing else says it happened, and it is
+// worth saying: RF from the station's own transmission getting into the
+// cable is the usual cause, and the next drop may be the one the device does
+// not return from.
+//
+// After a key that failed on the device it is another case: the device had
+// gone while idle, the key failed on the dead handle, and the release a
+// failed key gets reopened it. Nothing was keyed. And after a key a latched
+// Guarded refused, it is the late release Unkey still attempts, of a
+// transmitter that may have been keyed since the latch. The count alone does
+// not tell the three apart; the caller knows what preceded the rise.
 //
 // Zero for a backend that does not count: none, rigctld, and any keyer that
 // has never had to reopen. A Guarded reports its inner keyer's count.

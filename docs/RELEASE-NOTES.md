@@ -189,12 +189,15 @@ what bears on transmitting safely:
   from keying does not say the transmitter is unkeyed: rigctld can obey `T 1`
   and its reply be lost, and the rig then stayed keyed until the next
   complete transmission or shutdown, because the release that followed was
-  dropped as unneeded. `-ptt rig` now sends `T 0` on a fresh connection
-  itself, the transmit guard releases whatever keyer it wraps, with the four
-  attempts and the refusal to key again that any failed release gets, and
-  `ptt-test` releases and says whether that went through. A release that
-  fails at the end of a transmission is logged as an error and returned to
-  the sender; it used to be discarded. Shown with stand-ins, not on a radio.
+  dropped as unneeded. `-ptt rig` now sends `T 0` itself, on a fresh
+  connection where the reply was lost, the transmit guard releases whatever
+  keyer it wraps, with the four attempts and the refusal to key again that
+  any failed release gets, and `ptt-test` releases and says whether that
+  went through. A release that fails at the end of a transmission is logged
+  as an error and returned to the sender; it used to be discarded. An
+  interface that had dropped while idle is reopened by that release, and the
+  station log says it had dropped before the transmission was keyed and that
+  nothing was sent. Shown with stand-ins, not on a radio.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the
@@ -515,13 +518,16 @@ what bears on transmitting safely:
   stopped. Unplug the interface and confirm the radio has stopped
   transmitting. A serial name that follows the device,
   `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
-  on the reopened device, nothing yet tells the operator that the interface
-  dropped. No release has yet been seen to succeed by reopening on a real
-  interface, on any system (`SECURITY.md`, "Known limitations").
-- A key attempted while rigctld or the PTT interface cannot be reached stops
-  the station until it is restarted, if the release that follows a failed key
+  on the reopened device, the station log carries a warning that the
+  interface dropped while keyed, and `ptt-test` says so for the cycle. No
+  release has yet been seen to succeed by reopening on a real interface, on
+  any system (`SECURITY.md`, "Known limitations").
+- A key attempted while rigctld or the PTT interface cannot be reached, or
+  while rigctld refuses the command (radio off, CAT cable out), stops the
+  station until it is restarted, if the release that follows a failed key
   still cannot get through in its four attempts: a key that fails is
   treated as a transmitter that may be keyed. Nothing may have been keyed.
+  Before, switching the radio on or bringing rigctld back was enough.
   With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
   the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
   "Known limitations").

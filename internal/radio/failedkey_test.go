@@ -194,3 +194,159 @@ func TestAFailedKeyThatCannotBeReleasedIsReportedOnce(t *testing.T) {
 		t.Errorf("%d release attempts reached the keyer, want 5", n)
 	}
 }
+
+// droppedIdleKeyer is a serial or CM108 keyer whose device fell off USB
+// while nothing was keyed and is back under its name. While dead is set the
+// key fails on the dead handle, and the release that follows a failed key
+// reopens the device and counts itself recovered, as the real keyers do.
+type droppedIdleKeyer struct {
+	dead      atomic.Bool
+	up        atomic.Bool
+	recovered atomic.Int32
+}
+
+func (k *droppedIdleKeyer) Key() error {
+	if k.dead.Load() {
+		return errors.New("input/output error")
+	}
+	k.up.Store(true)
+	return nil
+}
+
+func (k *droppedIdleKeyer) Unkey() error {
+	if k.dead.Swap(false) {
+		k.recovered.Add(1)
+	}
+	k.up.Store(false)
+	return nil
+}
+
+func (k *droppedIdleKeyer) Close() error   { return nil }
+func (k *droppedIdleKeyer) String() string { return "dropped while idle" }
+func (k *droppedIdleKeyer) Recovered() int { return int(k.recovered.Load()) }
+
+// An interface that dropped while idle is not reported as one that dropped
+// while keyed.
+//
+// Since 2026-12-27 a failed key is released, and on a device that had gone
+// away that release reopens it and is counted as recovered. The station log
+// read the rise the only way it could arise before: "dropped while the
+// transmitter was keyed ... this transmission was released only after its
+// device was reopened", for a transmission that keyed nothing and played
+// nothing (found in review of that change). Bare and through the guard,
+// which is where the release after a failed key comes from in a station.
+func TestAKeyThatFailsOnADroppedInterfaceIsNotLoggedAsDroppedWhileKeyed(t *testing.T) {
+	const whileKeyed = "dropped while the transmitter was keyed"
+	const whileIdle = "had dropped before this transmission was keyed"
+	for _, guarded := range []bool{false, true} {
+		inner := &droppedIdleKeyer{}
+		inner.dead.Store(true)
+		var key ptt.Keyer = inner
+		if guarded {
+			key = ptt.NewGuarded(inner, time.Hour, nil)
+		}
+		dev := &recordingDevice{}
+		r, log := failedKeyRadio(dev, key)
+		err := r.Send(context.Background(), []byte("a frame"))
+		if err == nil || !strings.Contains(err.Error(), "keying transmitter") {
+			t.Fatalf("guarded=%v: send returned %v; want the keying error", guarded, err)
+		}
+		if n := dev.plays.Load(); n != 0 {
+			t.Errorf("guarded=%v: audio was played %d times after a key that failed", guarded, n)
+		}
+		if strings.Contains(log.String(), whileKeyed) {
+			t.Errorf("guarded=%v: a drop while idle is logged as a drop while keyed:\n%s", guarded, log.String())
+		}
+		if got := strings.Count(log.String(), whileIdle); got != 1 {
+			t.Errorf("guarded=%v: the drop while idle is in the log %d times, want 1:\n%s", guarded, got, log.String())
+		}
+		if !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "recovered_releases=1") {
+			t.Errorf("guarded=%v: want a warning carrying the keyer's count:\n%s", guarded, log.String())
+		}
+
+		// The device is back: the next transmission is an ordinary one and
+		// says nothing of either kind.
+		before := log.String()
+		if err := r.Send(context.Background(), []byte("a frame")); err != nil {
+			t.Fatalf("guarded=%v: the send after the reopen: %v", guarded, err)
+		}
+		if dev.plays.Load() != 1 || inner.up.Load() {
+			t.Errorf("guarded=%v: after the next send: plays=%d, keyed=%v", guarded, dev.plays.Load(), inner.up.Load())
+		}
+		if log.String() != before {
+			t.Errorf("guarded=%v: an ordinary transmission added to the log:\n%s", guarded, log.String()[len(before):])
+		}
+	}
+}
+
+// returningKeyer keys every time. While gone is set its releases fail, the
+// device having dropped while keyed; the first release after it is cleared
+// goes through on a reopened device and is counted, as the real keyers do.
+type returningKeyer struct {
+	up        atomic.Bool
+	gone      atomic.Bool
+	wasGone   atomic.Bool
+	recovered atomic.Int32
+}
+
+func (k *returningKeyer) Key() error { k.up.Store(true); return nil }
+
+func (k *returningKeyer) Unkey() error {
+	if k.gone.Load() {
+		k.wasGone.Store(true)
+		return errors.New("the port cannot be reopened")
+	}
+	if k.wasGone.Swap(false) {
+		k.recovered.Add(1)
+	}
+	k.up.Store(false)
+	return nil
+}
+
+func (k *returningKeyer) Close() error   { return nil }
+func (k *returningKeyer) String() string { return "returning" }
+func (k *returningKeyer) Recovered() int { return int(k.recovered.Load()) }
+
+// The other way a release can need a reopen after a key that failed: the
+// guard had latched on a transmitter it could not release, the key failed
+// because of the latch, and the one attempt each later release makes found
+// the device back. That transmitter may have been keyed all the while, so
+// "nothing was sent" would be the wrong thing to say about it.
+func TestALatchedTransmitterReleasedLaterIsNotLoggedAsADropWhileIdle(t *testing.T) {
+	const whileIdle = "had dropped before this transmission was keyed"
+	const late = "could not be released earlier has now been released"
+	inner := &returningKeyer{}
+	r, log := failedKeyRadio(&recordingDevice{}, ptt.NewGuarded(inner, time.Hour, nil))
+
+	inner.gone.Store(true)
+	if err := r.Send(context.Background(), []byte("a frame")); !errors.Is(err, ptt.ErrTransmitterLost) {
+		t.Fatalf("the send whose release failed returned %v; want the latch", err)
+	}
+	if !inner.up.Load() {
+		t.Fatal("the stand-in released although its device was gone")
+	}
+
+	inner.gone.Store(false)
+	if err := r.Send(context.Background(), []byte("a frame")); !errors.Is(err, ptt.ErrTransmitterLost) {
+		t.Fatalf("the send after the latch returned %v; want the latch", err)
+	}
+	if inner.up.Load() {
+		t.Fatal("the release after the latch did not reach the device that came back")
+	}
+	if strings.Contains(log.String(), whileIdle) {
+		t.Errorf("a transmitter left keyed is logged as an interface that dropped while idle:\n%s", log.String())
+	}
+	if got := strings.Count(log.String(), late); got != 1 {
+		t.Errorf("the late release is in the log %d times, want 1:\n%s", got, log.String())
+	}
+
+	// Released now, and still latched: later sends are refused and have
+	// nothing more to say about the release.
+	before := strings.Count(log.String(), late)
+	if err := r.Send(context.Background(), []byte("a frame")); !errors.Is(err, ptt.ErrTransmitterLost) {
+		t.Fatalf("a later send returned %v; want the latch", err)
+	}
+	if strings.Count(log.String(), late) != before {
+		t.Errorf("the late release was logged again:\n%s", log.String())
+	}
+}
