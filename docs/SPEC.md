@@ -2094,8 +2094,24 @@ The reference chain, in order, with the reason each stage exists:
    eventually scores 1.000 given enough lags, so the top few well-separated
    candidates go to the matched filter instead of trusting the maximum.
    Candidates are screened for energy here too: a lag whose one-symbol
-   window holds less than a quarter (−6 dB) of the loudest window's energy
-   is not considered.
+   window holds less than a quarter (−6 dB) of the loudest level the audio
+   holds for a preamble's length is not considered. A transmission holds
+   its level that long and a click does not: judged against the loudest
+   single window, the step of a radio's own receive audio returning vetoed
+   the frame behind it (2026-09-25). Open-squelch hiss holds its level too,
+   and a frame over a carrier that quiets it sits under it (hiss −30 dBFS,
+   frames −52, on the air on 2026-09-28), so a look that held a preamble's
+   length of hiss beside a frame refused every lag of the frame, here and
+   in stage 2, and counted nothing. Which looks do depended on the slicing
+   §20.9.1 item 5 says must not matter: a keyup handed over whole, a
+   period over 200 ms, and in 100 ms chunks a carrier that drops within
+   20 ms of its last frame at a receiver that does not mute. So when the
+   audio decodes nothing at its own level, and holds no header of a frame
+   still arriving, each stretch of it 3 dB or more under that level is put
+   through stages 2 to 9 by itself, provided it is long enough for a frame
+   and holds a preamble's length over the gate's threshold; and so on down.
+   The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
+   that no frame straddles one.
 4. **Fine timing by matched filter** against the profile's known
    time-domain sync symbol, searched asymmetrically (the correlation
    plateau extends up to 212 samples early — prefix plus cyclic ramp),

@@ -25,13 +25,14 @@ import (
 // of hiss ahead, at birch's levels (hiss -30 dBFS, frames -52 over a carrier
 // at -61) and at alder's (hiss and frames both -36, carrier -55).
 //
-// The settled pass is another matter, and it is reached whenever the keyup
+// The settled pass was another matter, and it is reached whenever the keyup
 // is whole in the buffer at the first look: here by handing it over in one
 // call. acquireStarts admits a lag as a sync candidate only within 6 dB of
 // the loudest level the region holds for a whole preamble, so that a click
 // cannot veto a region; hiss holds its level for as long as it lasts.
-// Measured 2026-12-27, frames at -52 dBFS, six alignments, frames delivered
-// of twelve by the length and level of the hiss at the head of the region:
+// Measured 2026-12-27 before the receiver looked under a region's own level,
+// frames at -52 dBFS, six alignments, frames delivered of twelve by the
+// length and level of the hiss at the head of the region:
 //
 //	none                12
 //	40 ms, any level    12   shorter than a preamble
@@ -39,17 +40,16 @@ import (
 //	80 ms or more, 9 dB or more over the frames    0
 //
 // and at alder's levels, where the frames are as loud as the hiss, 12. A frame
-// lost this way moves no counter: HeaderFails and Undecoded both stay at
-// zero, which is what no lag being tried would look like; the receiver was
-// not instrumented to show it. What ties the loss to acquireStarts is where
-// the cliff sits, at the 6 dB of its admission test.
+// lost this way moved no counter, and the instrumented receiver showed why:
+// in the one look that held the frames their true starts scored 0.80 on the
+// Schmidl & Cox metric with their windows at -51 dBFS, the level test stood
+// at -36 (hiss at -30) or -49.5 (80 ms of it at -43), every lag of both
+// frames was refused, and the hiss itself offered no candidate over 0.10, so
+// nothing reached the demodulator and the region was consumed.
 //
-// So the residual is real and is narrower than its name: it needs the hiss
-// more than 6 dB over the frames, which is birch's side of the link and not
-// alder's, and it needs the settled pass to be the one that looks. The cases
-// that lose frames skip with their counts rather than fail, and pass by
-// themselves once the receiver finds them; phy/ofdm's non-test code is not
-// changed here.
+// A region that decodes nothing at its own level is now looked at under it
+// (quieterSpans), and every row above reads 12. The cases are asserted, with
+// the number delivered as well as the order.
 func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 	if raceEnabled {
 		// 27 s there even at two alignments, on one goroutine, in a package
@@ -63,25 +63,23 @@ func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 		hissMs               int
 		hiss, carrier, frame float64
 		oneCall              bool // the keyup whole at the first look: the settled pass
-		lostToday            bool // measured 0 of 12 on 2026-12-27
 	}
 	cases := []scene{
 		// The streaming scan, at both stations' levels.
-		{100, -30, -61, -52, false, false}, {1000, -30, -61, -52, false, false},
-		{10000, -30, -61, -52, false, false}, {1000, -36, -55, -36, false, false},
-		// The settled pass: the controls first, then the cliff.
-		{0, -30, -61, -52, true, false},
-		{40, -30, -61, -52, true, false},
-		{1000, -46, -61, -52, true, false},
-		{1000, -36, -55, -36, true, false},
-		{80, -43, -61, -52, true, true},
-		{1000, -43, -61, -52, true, true},
-		{1000, -30, -61, -52, true, true},
-		{10000, -30, -61, -52, true, true},
+		{100, -30, -61, -52, false}, {1000, -30, -61, -52, false},
+		{10000, -30, -61, -52, false}, {1000, -36, -55, -36, false},
+		// The settled pass: what always decoded, then what the hiss cost.
+		{0, -30, -61, -52, true},
+		{40, -30, -61, -52, true},
+		{1000, -46, -61, -52, true},
+		{1000, -36, -55, -36, true},
+		{80, -43, -61, -52, true},
+		{1000, -43, -61, -52, true},
+		{1000, -30, -61, -52, true},
+		{10000, -30, -61, -52, true},
 	}
-	var known string
 	for _, c := range cases {
-		delivered, sent, attempts := 0, 0, 0
+		delivered, out, sent, attempts := 0, 0, 0, 0
 		const alignments = 6
 		for a := 0; a < alignments; a++ {
 			rng := rand.New(rand.NewSource(int64(a + 1)))
@@ -109,6 +107,7 @@ func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 			}
 			got = append(got, feed(rx, levelAt(rng, sampleRate, mute), 4800)...)
 			delivered += inOrder(got, want)
+			out += len(got)
 			sent += len(want)
 			attempts += rx.HeaderFails() + rx.Undecoded()
 		}
@@ -119,17 +118,8 @@ func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 		what := fmt.Sprintf("%d ms of hiss at %.0f dBFS, then a keyup at %.0f over a carrier at %.0f, %s",
 			c.hissMs, c.hiss, c.frame, c.carrier, how)
 		t.Logf("%s: %d of %d frames (failed headers and payloads counted: %d)", what, delivered, sent, attempts)
-		switch {
-		case delivered == sent:
-		case c.lostToday:
-			known += fmt.Sprintf("; %s: %d of %d, %d failures counted", what, delivered, sent, attempts)
-		default:
-			t.Errorf("%s: %d of %d frames delivered; this case delivered every frame when the "+
-				"residual was measured, so something else has changed", what, delivered, sent)
+		if delivered != sent || out != sent {
+			t.Errorf("%s: %d of %d frames in order, %d delivered", what, delivered, sent, out)
 		}
-	}
-	if known != "" {
-		t.Skipf("known fault: a settled region that began in hiss more than 6 dB over its frames "+
-			"delivers nothing and counts no failure%s", known)
 	}
 }

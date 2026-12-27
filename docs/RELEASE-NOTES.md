@@ -316,6 +316,20 @@ what bears on transmitting safely:
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- A frame is no longer lost because hiss louder than it was in the same
+  look. With the squelch open, a frame over a carrier that quiets the hiss
+  sits under the hiss, and the receiver's timing search refused every part
+  of a frame more than 6 dB under the loudest sustained level in the audio
+  it was looking at, counting nothing. In the 100 ms chunks the capture
+  backends deliver that cost the last frame of a keyup whenever the far
+  carrier dropped within 20 ms of it at a station whose radio does not
+  mute: synthesised at the levels of a recording of 2026-09-28 (hiss
+  −30 dBFS, frames −52), 20 of 40 frames, and none of 40 in 256-sample
+  periods. A keyup handed to the receiver whole with a second of hiss
+  ahead of it lost every frame, and one in periods of 400 ms or a second
+  lost some or all of them. These now decode
+  (`TestAFrameThatSharesALookWithHiss` and
+  `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`).
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.

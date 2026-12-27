@@ -126,6 +126,10 @@ type Rx struct {
 	// receiver retries once when the frame is complete instead of rescanning
 	// the growing region on every chunk.
 	pendingScan bool
+	// gate is the block power the gate took for signal on its last look,
+	// which bounds what acquisition looks at under a region's own level;
+	// see quieterSpans.
+	gate        float64
 	needRel     int
 	pendingNeed int64
 	// pendingFrom is the absolute sample index the next pending scan may
@@ -1263,6 +1267,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	if r.departing && dlo < thr {
 		thr = dlo
 	}
+	r.gate = thr
 	if mx := sorted[len(sorted)-1]; mx < thr && away == 0 {
 		// Nothing here stands above the noise — and quiet that has been
 		// scanned can be released. Every return on this page that concludes
@@ -1549,7 +1554,15 @@ func scMetric(x []float64) []float64 {
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needRel = 0
-	region := r.buf[lo:hi]
+	return r.decodeSpan(lo, lo, hi)
+}
+
+// decodeSpan is decodeBurst over buf[lo:hi], which is the region that starts
+// at origin or a quieter stretch of it (see quieterSpans). needRel is left
+// relative to origin, where Process reads it.
+func (r *Rx) decodeSpan(origin, lo, hi int) ([]byte, int) {
+	heard := r.buf[lo:hi]
+	region := heard
 	// Take the frequency offset out before anything tries to find the timing:
 	// the real-valued correlators used below lose 13 dB at 20 Hz and lock onto
 	// the wrong lag.
@@ -1593,8 +1606,119 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 			return p, lo + r.frameEndRel
 		}
 	}
+	if r.needRel > 0 {
+		// A frame here is still arriving, and its header has said when to
+		// come back.
+		r.needRel += lo - origin
+		return nil, 0
+	}
+	// Nothing at this span's own level decoded or is on its way. What it
+	// holds under that level has not been looked at yet: both level tests,
+	// the one in precorrectCFO and the one in syncCandidates, are relative
+	// to the loudest thing in the audio they are handed.
+	for _, q := range r.quieterSpans(heard) {
+		if p, end := r.decodeSpan(origin, lo+q[0], lo+q[1]); p != nil || r.needRel > 0 {
+			return p, end
+		}
+	}
 	return nil, 0
 }
+
+// quieterSpans returns the stretches of x that sit under its own level,
+// earliest first: runs of lags whose windows are 3 dB or more under the level
+// x holds for a preamble (see underLevelFraction), long enough to hold a
+// frame, and themselves signal by the gate that offered the region.
+//
+// The level test asks that a sync symbol be about as loud as the
+// transmission it belongs to, and takes the loudest level the region holds
+// for a preamble's length to be that transmission. Open-squelch hiss holds
+// its level for as long as it lasts, and a frame over a carrier that quiets
+// the hiss sits under it: on the air (2026-09-28) hiss at -30 dBFS, the
+// frames at -52. Whenever one look held both, the hiss set the line, every
+// lag of the frame was refused, no candidate reached the demodulator and no
+// counter moved. Instrumented 2026-12-27 on the scenes of
+// TestAKeyupInARegionThatBeganInHiss and
+// TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods: in every lost frame's
+// last look the true start scored 0.78 to 0.82 on the Schmidl & Cox metric
+// with its window at -51 dBFS against a line at -36 (hiss at -30) or -46
+// (hiss at -40), and was admitted and decoded in every look that held no
+// hiss (line at -57). Which looks hold both depends on how the audio is
+// sliced, which SPEC 20.9.1 item 5 forbids: a region handed over whole, a
+// period over 200 ms, and in 100 ms chunks a carrier that drops within 20 ms
+// of its last frame, where the look that first holds the whole frame holds a
+// preamble's length of returned hiss as well (20 of 40 frames lost over
+// twenty alignments at 0, 10 and 20 ms; none in 256- or 1024-sample
+// periods).
+//
+// So the level test stands, for the audio at the level it judges, and what
+// it refused is then judged by itself. Only when the louder level produced
+// nothing: a look that decodes a frame, or reads the header of one still
+// arriving, goes exactly as it did before, and the frames of a region still
+// come out earliest first because each decode sends the scan back for the
+// rest. A stretch ends half a symbol inside the first and the last window
+// under the line: a window that straddles the edge stays over the line until
+// less than half of it is loud, so that is where the louder audio stops, and
+// a remnant of it left in the stretch would stand over precorrectCFO's own
+// 13 dB test as the whole of it did.
+//
+// The gate's threshold bounds the descent. "A sync symbol cannot be where
+// the transmission is not" is why the level test exists, and it was written
+// for the quiet after a burst, where a normalised metric scores 1.000 on
+// nothing; a stretch that holds no preamble's length over the gate's
+// threshold is that quiet, and is not looked at.
+func (r *Rx) quieterSpans(x []float64) [][2]int {
+	energy, peak := heldLevel(x, len(x)-fftN)
+	under := peak * underLevelFraction
+	held := func(d int) float64 {
+		h := energy[d]
+		for j := 1; j < preambleSyms; j++ {
+			h = min(h, energy[d+j*symLen])
+		}
+		return h
+	}
+	var out [][2]int
+	for d := 0; d < len(energy); d++ {
+		if energy[d] >= under {
+			continue
+		}
+		e := d
+		for e < len(energy) && energy[e] < under {
+			e++
+		}
+		// Lags d to e-1 sit under the line; their windows cover
+		// x[d : e-1+fftN], less the half window at an edge shared with the
+		// louder level.
+		lo, hi := d, len(x)
+		if d > 0 {
+			lo += fftN / 2
+		}
+		if e < len(energy) {
+			hi = e - 1 + fftN/2
+		}
+		d = e
+		if hi-lo < (preambleSyms+1)*symLen {
+			continue
+		}
+		for k := lo; k+(preambleSyms-1)*symLen < e; k++ {
+			if held(k) >= r.gate*fftN {
+				out = append(out, [2]int{lo, hi})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// underLevelFraction is the line quieterSpans draws under the level a span
+// holds for a preamble: -3 dB, where the level test of syncCandidates refuses
+// a lag at -6. The two overlap on purpose. With one line for both, a frame
+// 7 dB under the hiss straddled it: some of its windows passed the level
+// test and some did not, so it was neither found at the hiss's level, where
+// its sync symbol was refused, nor part of a stretch long enough to be looked
+// at alone (4 of 40 frames at 7 dB under, where 40 of 40 came out at 6 and at
+// 8). Hiss stays over a -3 dB line: in the traces, hiss at -30 dBFS had its
+// loudest one-symbol window at -29.5 and held -29.9 for a preamble.
+const underLevelFraction = 0.5
 
 // noteAttempt keeps the books for a frame the demodulator has just tried,
 // identified by its absolute start, so that a frame whose header decoded and
@@ -1751,28 +1875,18 @@ const syncCandidateCount = 4
 // (4+nsym)*symLen frame length demod computes.
 const preambleSyms = 4
 
-// syncCandidates returns up to n well-separated timing candidates, strongest
-// first, considering only lags where there is actually a signal.
-//
-// The energy test is what makes this work, and ranking by the metric alone is
-// what did not. Measured on one real capture: 3485 of 22608 lags scored above
-// 0.9, the genuine sync symbol scored 0.998 and noise in the quiet tail after
-// the burst scored 1.000. Picking the maximum is therefore close to a coin
-// toss between the true peak and several thousand impostors — the companion
-// capture, which decodes, won that toss by two thousandths.
-//
-// A sync symbol is part of a transmission, so it cannot be somewhere the
-// transmission is not. Requiring a candidate's own window to carry within 6 dB
-// of the loudest level the region sustains for a whole preamble (see below)
-// discards every lag in the tail without any appeal to the metric, and 6 dB is
-// a wide margin against the ~27 dB between this signal and this noise floor.
-//
-// Separation matters too: the metric has a plateau as long as everything
-// cyclic before the useful symbol, so the top few raw samples of one peak are
-// all the same candidate and would fill every slot.
-func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
+// minLevelFraction is how far under the level its region holds for a
+// preamble a lag's own window may sit and still be a sync candidate: -6 dB.
+const minLevelFraction = 0.25
+
+// heldLevel returns the energy of the one-symbol window at each of the first
+// n lags of region, and the level acquisition judges them against.
+func heldLevel(region []float64, n int) (energy []float64, peak float64) {
+	if n <= 0 {
+		return nil, 0
+	}
 	// Windowed energy over one symbol, as a running sum.
-	energy := make([]float64, len(m))
+	energy = make([]float64, n)
 	var acc float64
 	for i := 0; i < fftN && i < len(region); i++ {
 		acc += region[i] * region[i]
@@ -1807,7 +1921,6 @@ func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
 	// chunk alignments decodes at 7. Nothing like it has been seen on the air,
 	// where the step cost real frames every session. If it ever is, rank or
 	// reserve the slots by something other than the metric; not a setting.
-	peak := 0.0
 	for d := 0; d+(preambleSyms-1)*symLen < len(energy); d++ {
 		held := energy[d]
 		for j := 1; j < preambleSyms; j++ {
@@ -1820,8 +1933,31 @@ func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
 		// decode, and the single-window level is all there is to go on.
 		peak = loudest
 	}
-	const minFraction = 0.25 // -6 dB
-	need := peak * minFraction
+	return energy, peak
+}
+
+// syncCandidates returns up to n well-separated timing candidates, strongest
+// first, considering only lags where there is actually a signal.
+//
+// The energy test is what makes this work, and ranking by the metric alone is
+// what did not. Measured on one real capture: 3485 of 22608 lags scored above
+// 0.9, the genuine sync symbol scored 0.998 and noise in the quiet tail after
+// the burst scored 1.000. Picking the maximum is therefore close to a coin
+// toss between the true peak and several thousand impostors — the companion
+// capture, which decodes, won that toss by two thousandths.
+//
+// A sync symbol is part of a transmission, so it cannot be somewhere the
+// transmission is not. Requiring a candidate's own window to carry within 6 dB
+// of the loudest level the region sustains for a whole preamble (see below)
+// discards every lag in the tail without any appeal to the metric, and 6 dB is
+// a wide margin against the ~27 dB between this signal and this noise floor.
+//
+// Separation matters too: the metric has a plateau as long as everything
+// cyclic before the useful symbol, so the top few raw samples of one peak are
+// all the same candidate and would fill every slot.
+func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
+	energy, peak := heldLevel(region, len(m))
+	need := peak * minLevelFraction
 
 	out := make([]int, 0, n)
 	taken := make([]bool, len(m))
