@@ -34,7 +34,16 @@ go test ./...
 # well, because no published commit carries a tool's. The rule and the pattern
 # are the dco job's in .github/workflows/ci.yml: [bot] in the name or the
 # address, or Sterna Bot by address or by name.
+#
+# Since 2026-12-27 a commit that Sterna Bot both authored and committed needs
+# no sign-off at all (AI_POLICY.md: it reaches main through a pull request the
+# maintainer merges, because reading every commit before a push did not keep
+# up).
+# It still may not carry a bot's sign-off. Author AND committer: a commit the
+# maintainer rebased or amended has the maintainer as committer and is checked
+# as a person's.
 bots='\[bot\]|sterna-bot@|sterna bot'
+botident='f+sterna-bot@mekk.com'
 
 # git supplies "<local-ref> <local-sha> <remote-ref> <remote-sha>" on stdin.
 echo "pre-push: sign-offs"
@@ -55,11 +64,13 @@ while read -r _ local_sha _ remote_sha; do
         # unfold: a trailer folded over two lines would otherwise leave its
         # second line looking like a signer of its own.
         trailers=$(git show -s --format='%(trailers:key=Signed-off-by,unfold)' "$c")
-        if ! printf '%s\n' "$trailers" | grep -viE "$bots" | grep -q '[^[:space:]]'; then
-            unsigned="$unsigned  $(git show -s --format='%h %s' "$c")
-"
-        elif printf '%s\n' "$trailers" | grep -qiE "$bots"; then
+        if printf '%s\n' "$trailers" | grep -qiE "$bots"; then
             botsigned="$botsigned  $(git show -s --format='%h %s' "$c")
+"
+        elif [ "$(git show -s --format='%ae %ce' "$c")" = "$botident $botident" ]; then
+            :
+        elif ! printf '%s\n' "$trailers" | grep -viE "$bots" | grep -q '[^[:space:]]'; then
+            unsigned="$unsigned  $(git show -s --format='%h %s' "$c")
 "
         fi
     done
@@ -71,7 +82,7 @@ if [ -n "$unsigned$botsigned" ]; then
         printf '%s' "$unsigned" >&2
     fi
     if [ -n "$botsigned" ]; then
-        echo "  these commits carry a bot's Signed-off-by next to a person's:" >&2
+        echo "  these commits carry a bot's Signed-off-by:" >&2
         printf '%s' "$botsigned" >&2
     fi
     echo "  the sign-off is the Developer Certificate of Origin — only a human can" >&2

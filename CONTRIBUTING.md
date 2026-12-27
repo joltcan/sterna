@@ -25,7 +25,7 @@ with no hardware at all.
 
 ## Developer Certificate of Origin
 
-All commits require a `Signed-off-by` line certifying the
+Every commit a person makes requires a `Signed-off-by` line certifying the
 [DCO 1.1](https://developercertificate.org/):
 
 ```
@@ -42,6 +42,12 @@ certification. If a tool assisted, add an `Assisted-by:` trailer as well. See
 [AI_POLICY.md](AI_POLICY.md), which also describes several ways to contribute
 that involve no AI-assisted code at all.
 
+The one exception is the maintainer's own agent. Commits authored and
+committed as `Sterna Bot` carry no sign-off; they reach `main` only through a
+pull request the maintainer merges, and [AI_POLICY.md](AI_POLICY.md) says what
+that does and does not promise. The exception is not open to contributors: a
+pull request whose commits use that identity is refused.
+
 ## Set up the hooks, once per clone
 
 ```bash
@@ -53,7 +59,8 @@ could run scripts on clone would be a security problem — so this line is neede
 once in every fresh clone.
 
 It installs a pre-push hook that runs `gofmt`, `go vet` and the tests, and
-refuses any commit lacking a person's `Signed-off-by` trailer. Both checks
+refuses any commit lacking a person's `Signed-off-by` trailer, other than
+Sterna Bot's own. Both checks
 exist because the process failed without them: an unsigned commit reached the
 remote and needed a history rewrite to repair. A rule the tooling enforces does
 not depend on anyone remembering it. A bot's sign-off, Dependabot's or Sterna

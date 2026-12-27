@@ -138,10 +138,9 @@ jobs:
   # next to a person's fails it (AI_POLICY.md: sign-off is made by humans only,
   # and no published commit carries a tool's). Dependabot adds
   # `Signed-off-by: dependabot[bot] <support@github.com>` to its own commits,
-  # and an agent's commits are authored as Sterna Bot; neither is a person
-  # certifying anything, so a pull request of theirs fails here until the
-  # maintainer has re-signed it with the bot's line taken off
-  # (docs/RELEASING.md).
+  # which is not a person certifying anything, so a pull request of its fails
+  # here until the maintainer has re-signed it with the bot's line taken off
+  # (docs/RELEASING.md). Sterna Bot's own commits are the exception below.
   dco:
     name: DCO sign-off
     # A push to main is the maintainer's, behind the hook; this is for pull
@@ -189,6 +188,15 @@ jobs:
             # and not an error.
             botsigned=$(grep -iE "$bots" <<<"$trailers" || true)
             people=$(grep -viE "$bots" <<<"$trailers" || true)
+            idents=$(git show -s --format='%ae %ce' "$c")
+            # Since 2026-12-27 a commit Sterna Bot both authored and committed
+            # needs no sign-off (AI_POLICY.md); it still may not carry a bot's.
+            # The same rule as the pre-push hook. An outside pull request that
+            # borrows the identity passes here and is refused at review
+            # (CONTRIBUTING.md): this job cannot tell whose machine made it.
+            if [ -z "$botsigned" ] && [ "$idents" = "f+sterna-bot@mekk.com f+sterna-bot@mekk.com" ]; then
+              continue
+            fi
             if ! grep -q '[^[:space:]]' <<<"$people"; then
               if [ -n "$botsigned" ]; then
                 echo "::error::$what is signed off only by a bot"
