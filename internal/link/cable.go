@@ -11,6 +11,7 @@ import (
 
 	"github.com/joltcan/sterna/channel"
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // Dir names one direction of the cable.
@@ -77,6 +78,17 @@ type EndpointSpec struct {
 	// t+latency. The zero value means 100 ms — one chunk, one ALSA period.
 	// This is the knob that puts audio recorded during Play into the chunks
 	// that arrive after unkey.
+	//
+	// The zero value being the default, no latency at all is written as any
+	// positive value under half a sample, 1 ns for one: it rounds to no
+	// samples, and deliver then hands a chunk over as soon as a whole one
+	// stands. With equal clocks that is one tick after the tick that
+	// assembled it, because the resampler's first chunk is one sample short
+	// (see deliver); with this end's clock fast against the far end's it is
+	// the assembling tick itself. One chunk of latency is a different
+	// setting: one tick after assembly with the clocks equal or this end's
+	// fast, two with this end's slow. TestLeastCaptureLatency measures all of
+	// it in mixer ticks.
 	CaptureLatency time.Duration
 	// DeafAfterTX models a radio slow to return to receive after it unkeys:
 	// throughout this end's own playout and for this long after it, its
@@ -105,6 +117,12 @@ type Config struct {
 	// Seed seeds the floor and interference generators; channel seeds stay
 	// in the channel configs.
 	Seed int64
+	// Profile is the carrier profile the two stations run, which the monitor
+	// taps must be built on to hear them: a receiver of another profile does
+	// not acquire the burst. Nil is ofdm.DataPort, the library default the
+	// stations get from ofdm.NewWaveform. It configures the taps and nothing
+	// else — the cable itself carries any audio.
+	Profile *ofdm.Profile
 }
 
 // Stats is a snapshot of the cable's health counters.
@@ -144,6 +162,7 @@ type play struct {
 // one mutex with snapshot-copy accessors.
 type Cable struct {
 	chunk int
+	prof  *ofdm.Profile   // the taps' profile, as configured; nil is DataPort
 	spec  [2]EndpointSpec // normalised; immutable after New
 	lat   [2]int64        // CaptureLatency in samples, by receiving end
 	deafN [2]int64        // DeafAfterTX in samples, by end
@@ -222,17 +241,18 @@ func New(cfg Config) (*Cable, error) {
 		specs[e] = s
 	}
 
-	rxA, err := newTapReceiver()
+	rxA, err := newTapReceiver(cfg.Profile)
 	if err != nil {
 		return nil, err
 	}
-	rxB, err := newTapReceiver()
+	rxB, err := newTapReceiver(cfg.Profile)
 	if err != nil {
 		return nil, err
 	}
 
 	c := &Cable{
 		chunk: cfg.ChunkSamples,
+		prof:  cfg.Profile,
 		spec:  specs,
 		ch: [2]*channel.Channel{
 			channel.New(cfg.AtoB, audio.SampleRate),

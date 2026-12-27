@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/arq"
+	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/wire"
 )
 
@@ -146,6 +147,20 @@ func TestSessionOverTheCable(t *testing.T) {
 	// a protocol failure: the ordering claim is made when the tap saw both
 	// frames, and a tap that lost one is a harness datum worth a line in the
 	// log. Recorded as an open harness question rather than papered over.
+	//
+	// Looked for again on 2026-12-27 and not found: 110 runs of this test
+	// that finished under load without a dropped chunk (race build, twelve
+	// and twenty-four busy loops, eight and twelve copies at once), no miss.
+	// Both sightings are from 2026-08-07 or before, the day the harness and
+	// the paragraph above were committed, against a receiver that has had
+	// fifty-odd changes since; tap.go's code is as it was that day (one
+	// import-path rename on 2026-09-04). What can be ruled out from the
+	// code: the tap cannot be starved or overrun. It keeps every chunk the
+	// mixer assembles and decodes them later on the caller's goroutine, so
+	// there is no drop to count, and a miss is its receiver not decoding
+	// audio it was given whole. So the two sightings left nothing to
+	// examine, and that is what tapMissed changes: the next one keeps its
+	// recordings and has them decoded again at once, two ways.
 	// One snapshot, and every question answered from it. Reading Frames() and
 	// then Count() asks a tap that is still recording two different questions
 	// at two different instants: an ID arriving between the calls satisfied
@@ -165,6 +180,7 @@ func TestSessionOverTheCable(t *testing.T) {
 		t.Logf("the monitor tap missed a frame the session delivered "+
 			"(id=%v data=%v); heard: %s — harness limitation, see the comment above",
 			heardID, heardData, frameStory(frames))
+		tapMissed(t, c, AtoB)
 	}
 	for _, want := range []wire.Type{wire.TypeConnect, wire.TypeDisc} {
 		if countIn(frames, want) == 0 {
@@ -175,6 +191,7 @@ func TestSessionOverTheCable(t *testing.T) {
 		t.Logf("the monitor tap missed B's CONNACK; heard: %s — same harness "+
 			"limitation, and the session connected regardless",
 			frameStory(c.Tap(BtoA).Frames()))
+		tapMissed(t, c, BtoA)
 	}
 
 	if keys, unkeys := a.keyer.counts(); keys == 0 || keys != unkeys {
@@ -241,4 +258,223 @@ func frameStory(frames []TapFrame) string {
 		out += f.Frame.Type.String()
 	}
 	return out
+}
+
+// tapMissed is what a tap miss leaves behind, since it does not fail the
+// test: the run's evidence is kept, and the direction's recording is decoded
+// again two ways, each answering a different question.
+//
+// replayDecode feeds a new receiver the whole recording from sample 0. That
+// is what the tap's own receiver was fed, to the sample, cut into chunks at
+// slightly different places, so the new receiver reaches the same state the
+// tap's had reached at the missed frame. It says whether the miss is
+// reproducible from the recording, and nothing about why: if this one hears
+// the frame, the miss depended on where the chunks fell or was not
+// deterministic at all.
+//
+// lateDecode gives every transmission in the recording a receiver that has
+// heard nothing before the silence in front of it, as a station's has after
+// a transmission of its own. If that hears the frame where the replay does
+// not, the miss depends on what the receiver had heard before, and the saved
+// capture is a fixture for the modem. If neither hears it, the frame is not
+// decodable from what the card heard, however the session came by it.
+func tapMissed(t *testing.T, c *Cable, d Dir) {
+	t.Helper()
+	keepEvidence(t)
+	file := map[End]string{EndA: "a", EndB: "b"}[d.rxEnd()] + "_capture.wav"
+	replay, err := replayDecode(c, d)
+	if err != nil {
+		t.Logf("could not decode %s again: %v", file, err)
+		return
+	}
+	late, bursts, err := lateDecode(c, d)
+	if err != nil {
+		t.Logf("could not decode %s again: %v", file, err)
+		return
+	}
+	t.Logf("%s, kept with this run's evidence, decoded again: a new receiver "+
+		"from sample 0 hears: %s; a new receiver for each of its %d transmissions, "+
+		"started in the silence before it, hears: %s",
+		file, frameStory(replay), bursts, frameStory(late))
+}
+
+// heardBy copies everything one direction's receiving card has heard so far.
+func heardBy(c *Cable, d Dir) []int16 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]int16(nil), c.evCap[d.rxEnd()]...)
+}
+
+// decodeSpan runs heard[from:to] through a new monitor receiver on the
+// cable's profile, in chunks of the cable's size, and stamps each frame with
+// its place in the whole recording.
+func decodeSpan(c *Cable, heard []int16, from, to int) ([]TapFrame, error) {
+	rx, err := newTapReceiver(c.prof)
+	if err != nil {
+		return nil, err
+	}
+	tap := newTap(rx)
+	for off := from; off < to; off += c.chunk {
+		end := min(off+c.chunk, to)
+		tap.observe(heard[off:end], sampleDuration(int64(end)))
+	}
+	return tap.Frames(), nil
+}
+
+// replayDecode runs the whole of one direction's recording through one new
+// receiver. See tapMissed for what its answer does and does not mean.
+func replayDecode(c *Cable, d Dir) ([]TapFrame, error) {
+	heard := heardBy(c, d)
+	return decodeSpan(c, heard, 0, len(heard))
+}
+
+// lateDecode gives each transmission in one direction's recording a new
+// receiver of its own, and also reports how many transmissions it found.
+//
+// The transmissions are found in the recording itself, by level, and not
+// taken from the sender's play timeline: the recording is in the receiving
+// end's clock domain and behind the path's delay, and a start computed
+// across those would be a guess where this is a measurement. A 10 ms block
+// is part of a transmission when its peak is within 18 dB of the
+// recording's, which no converter floor a session test sets comes near, and
+// a pause of under 50 ms does not end one.
+//
+// Each receiver starts half a second before its transmission, or halfway
+// back to the one before when they are closer than a second, and runs until
+// the next receiver starts, so every sample after the first start is heard
+// by exactly one of them.
+func lateDecode(c *Cable, d Dir) ([]TapFrame, int, error) {
+	heard := heardBy(c, d)
+	const (
+		block = audio.SampleRate / 100
+		pause = 5 // blocks
+		lead  = audio.SampleRate / 2
+	)
+	blockPeak := func(i int) int {
+		pk := 0
+		for _, v := range heard[i*block : min((i+1)*block, len(heard))] {
+			pk = max(pk, int(v), -int(v))
+		}
+		return pk
+	}
+	blocks := (len(heard) + block - 1) / block
+	top := 0
+	for i := 0; i < blocks; i++ {
+		top = max(top, blockPeak(i))
+	}
+	type span struct{ start, end int }
+	var bursts []span
+	quiet := pause
+	for i := 0; i < blocks; i++ {
+		if top == 0 || blockPeak(i) < top/8 {
+			quiet++
+			continue
+		}
+		if quiet >= pause {
+			bursts = append(bursts, span{start: i * block})
+		}
+		bursts[len(bursts)-1].end = min((i+1)*block, len(heard))
+		quiet = 0
+	}
+
+	var frames []TapFrame
+	starts := make([]int, len(bursts)+1)
+	starts[len(bursts)] = len(heard)
+	for i, b := range bursts {
+		before := b.start
+		if i > 0 {
+			before = (b.start - bursts[i-1].end) / 2
+		}
+		starts[i] = b.start - min(lead, before)
+	}
+	for i := range bursts {
+		got, err := decodeSpan(c, heard, starts[i], starts[i+1])
+		if err != nil {
+			return nil, 0, err
+		}
+		frames = append(frames, got...)
+	}
+	return frames, len(bursts), nil
+}
+
+// Both second opinions have to be worth having. Over a healthy session's
+// recording each must hear what the live tap heard, or its verdict on a miss
+// would mean nothing.
+//
+// For the replay that is a check of the helper and little more: it is fed
+// what the tap was fed. For the late start it is a claim about the modem
+// that could be false, that a receiver which has heard half a second of
+// floor, or less, decodes the transmission that follows as a receiver that
+// has been listening all along does. If this fails on the late start alone
+// the helper's lead-in is too short for the receiver, and tapMissed's second
+// answer cannot be read until that is known.
+func TestDecodingAgainHearsWhatTheTapHeard(t *testing.T) {
+	requireRealtime(t, sessionMode, 0)
+	c := benchCable(t, nil)
+	evidenceOnFailure(t, c)
+	ctx := testCtx(t)
+
+	a := newStation(t, "TESTA", sessionMode, c.A(), nil, false)
+	b := newStation(t, "TESTB", sessionMode, c.B(), nil, false)
+	c.Start(ctx)
+	a.waitClear(t, 10*time.Second)
+	b.waitClear(t, 10*time.Second)
+	b.sess.SetListen(true)
+	if err := a.sess.Connect("TESTB"); err != nil {
+		t.Fatalf("connect: %v\n%s\n%s", err, a.diagnose(), b.diagnose())
+	}
+	a.await(t, arq.EventConnected, 20*time.Second)
+	b.await(t, arq.EventConnected, 20*time.Second)
+	// Data both ways and a disconnect, so each side's recording holds
+	// several transmissions of different lengths and the late start has
+	// gaps of a turnaround, not only the silence before a first call.
+	toB, toA := payloadOf(200, 'A'), payloadOf(200, 'B')
+	if err := a.sess.Send(toB); err != nil {
+		t.Fatalf("A send: %v\n%s\n%s", err, a.diagnose(), b.diagnose())
+	}
+	if err := b.sess.Send(toA); err != nil {
+		t.Fatalf("B send: %v\n%s\n%s", err, a.diagnose(), b.diagnose())
+	}
+	waitFor(t, 30*time.Second, "both 200-byte transfers",
+		func() bool {
+			return len(b.events.received()) >= len(toB) && len(a.events.received()) >= len(toA)
+		},
+		func() string { return a.diagnose() + "\n" + b.diagnose() })
+	if err := a.sess.Disconnect(); err != nil {
+		t.Errorf("disconnect: %v", err)
+	}
+	a.await(t, arq.EventDisconnected, 20*time.Second)
+	b.await(t, arq.EventDisconnected, 20*time.Second)
+	// Let the last transmission finish, so every receiver is asked about
+	// the same finished audio.
+	a.waitClear(t, 20*time.Second)
+	b.waitClear(t, 20*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	requireQuiet(t, c)
+
+	for _, d := range []Dir{AtoB, BtoA} {
+		replay, err := replayDecode(c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		late, bursts, err := lateDecode(c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The live tap is asked last, so it has heard at least as much.
+		live := frameStory(c.Tap(d).Frames())
+		if len(replay) == 0 {
+			t.Errorf("%s side: nothing heard, so nothing compared", d.rxEnd())
+		}
+		if got := frameStory(replay); got != live {
+			t.Errorf("%s side: a new receiver from sample 0 heard %q where the live tap heard %q",
+				d.rxEnd(), got, live)
+		}
+		if got := frameStory(late); got != live {
+			t.Errorf("%s side: a new receiver for each of the %d transmissions heard %q "+
+				"where the live tap heard %q", d.rxEnd(), bursts, got, live)
+		}
+		t.Logf("%s side: %d transmissions; live tap, replay and late start all hear: %s",
+			d.rxEnd(), bursts, live)
+	}
 }
