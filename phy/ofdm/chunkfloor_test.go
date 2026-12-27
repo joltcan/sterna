@@ -175,10 +175,11 @@ func TestTheFloorWaitsFiveSecondsOfAudioInAnyChunking(t *testing.T) {
 }
 
 // What floorStep leaves chunking-dependent, measured rather than read off its
-// comment. Each of the three tests below asserts what holds today, logs the
-// figures, and then skips with them where the receiver is still not blind:
-// a skip here is a known limit with its size, and it turns into a pass by
-// itself when the limit goes.
+// comment, and what long periods lose that it does not explain. Each of the
+// three tests below asserts what holds today, logs the figures, and then
+// skips with them where the receiver is still not blind: a skip here is a
+// known limit with its size, and it turns into a pass by itself when the
+// limit goes.
 
 // A quiet channel is looked at when 8*symLen of new audio is waiting, which
 // is the gate's cadence and not the chunking's, but the chunking decides how
@@ -329,104 +330,126 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 	}
 }
 
-// The trajectories above are the documented limit; this is what they cost.
-// SPEC §20.9.1 item 5 names one-shot delivery beside 256-sample periods and
-// 100 ms chunks, and a batch on a closed squelch does decode alike however
-// long the period (TestABatchDecodesTheSameInLongPeriods). A station with
-// its squelch open does not. Measured 2026-12-27, three alignments each,
-// frames delivered of those sent at 256, 1024, 4800 and 9600 samples, then
-// at 19200, at 48000 and in one call:
+// Long periods with the squelch open lose keyups, and the trajectories above
+// are not why. SPEC §20.9.1 item 5 names one-shot delivery beside 256-sample
+// periods and 100 ms chunks, and a batch on a closed squelch does decode
+// alike however long the period (TestABatchDecodesTheSameInLongPeriods). A
+// station with its squelch open, hearing frames well under its hiss, does
+// not. Measured 2026-12-27 at birch's levels (hiss -30 dBFS, frames -52 over
+// a carrier at -61; the opening hiss of the third row -40), three alignments
+// each, frames delivered of those sent at 256, 1024, 4800 and 9600 samples,
+// then at 19200, at 48000 and in one call:
 //
 //	the first keyup heard over hiss        6 of 6     6    6    0
 //	three keyups, the radio not muting    18 of 18   15    9    0
 //	hiss opening 8 s before two keyups    12 of 12    9    0    0
 //
-// Which of the tracker's rates does it has not been separated: with the hiss
-// open for 3, 8, 12, 25 and 60 s before the keyups the 400 ms figure was 12,
-// 9, 9, 12 and 10 of 12, which is not the deaf limit alone, and the
-// one-second figure was 0 of 12 at every one. The capture backends ask for
-// 100 ms, so this is reached only by a card that insists on a period over
-// 200 ms or by a caller that hands a whole recording to Process at once.
+// Every frame lost there is lost without a header tried: HeaderFails and
+// Undecoded both read zero. And with the frames level with the hiss (hiss
+// and frames -36, carrier -55, as alder hears birch) all three rows deliver
+// every frame at every one of the seven sizes; with them 6 dB under it (hiss
+// -30, frames -36) they did at the four tried, 4800, 19200, 48000 and one
+// call. That is
+// the signature of TestAKeyupInARegionThatBeganInHiss, not of the floor's
+// rates: a period long enough to put the keyup in the buffer with the hiss
+// ahead of it hands both to one look, and a region that holds hiss more than
+// 6 dB over its frames for a preamble's length admits no sync candidate
+// among the frames. It was first written up here as the cost of the long
+// periods' slower floor, which the level control refutes. One fault, then,
+// reached two ways, and this test is the way a caller reaches it: a card
+// that insists on a period over 200 ms, or a whole recording handed to
+// Process at once. The capture backends ask for 100 ms.
 func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 	if testing.Short() || raceEnabled {
-		t.Skip("seventeen seconds of scanning hiss in long periods, ten times that under -race")
+		t.Skip("half a minute of scanning hiss in long periods, ten times that under -race")
 	}
 	w, _, frames := idAndConnect(t)
 	id, connect := bytes.Repeat([]byte{0x1d}, 23), bytes.Repeat([]byte{0xc0}, 23)
 	ms := func(n int) int { return n * sampleRate / 1000 }
-	// keyup is the caller's ID and CONNECT over its quieted carrier, at the
-	// levels of departure_test.go.
-	keyup := func(rng *rand.Rand, air []int16) []int16 {
-		air = append(air, levelAt(rng, ms(430), -61)...)
-		for i, f := range frames {
-			if i > 0 {
-				air = append(air, levelAt(rng, ms(50), -61)...)
-			}
-			air = append(air, onCarrier(rng, f, -52, -61)...)
-		}
-		return append(air, levelAt(rng, ms(230), -61)...)
-	}
-	scenes := []struct {
-		name string
-		make func(a int) ([]int16, [][]byte)
-	}{
-		{"the first keyup heard over hiss", func(a int) ([]int16, [][]byte) {
-			rng := rand.New(rand.NewSource(int64(a + 1)))
-			air := levelAt(rng, 3*sampleRate+a*480, -30)
-			k, _ := quietedKeyup(rng, frames, -30, -61, -52, -92, 430, 230)
-			return append(air, k...), [][]byte{id, connect}
-		}},
-		{"three keyups, the radio not muting", func(a int) ([]int16, [][]byte) {
-			rng := rand.New(rand.NewSource(int64(a + 31)))
-			air := levelAt(rng, 3*sampleRate+a*480, -30)
-			var want [][]byte
-			for k := 0; k < 3; k++ {
-				air = append(keyup(rng, air), levelAt(rng, 3*sampleRate, -30)...)
-				want = append(want, id, connect)
-			}
-			return air, want
-		}},
-		{"hiss opening 8 s before two keyups", func(a int) ([]int16, [][]byte) {
-			rng := rand.New(rand.NewSource(int64(a + 71)))
-			air := levelAt(rng, 3*sampleRate+a*480, -75)
-			air = append(air, levelAt(rng, 8*sampleRate, -40)...)
-			var want [][]byte
-			for k := 0; k < 2; k++ {
-				air = append(keyup(rng, air), levelAt(rng, 3*sampleRate, -40)...)
-				want = append(want, id, connect)
-			}
-			return air, want
-		}},
-	}
 	const oneShot = 0
 	var known string
-	for _, s := range scenes {
-		line := ""
-		for _, chunk := range []int{256, 1024, 4800, 9600, 19200, 48000, oneShot} {
-			delivered, sent := 0, 0
-			for a := 0; a < 3; a++ {
-				air, want := s.make(a)
-				c := chunk
-				if c == oneShot {
-					c = len(air)
+	for _, lv := range []struct {
+		name                          string
+		hiss, opening, carrier, frame float64
+		lostToday                     bool // loses frames past 200 ms periods, measured 2026-12-27
+	}{
+		{"frames 22 dB under the hiss", -30, -40, -61, -52, true},
+		{"frames level with the hiss", -36, -36, -55, -36, false},
+	} {
+		// keyup is the caller's ID and CONNECT over its quieted carrier.
+		keyup := func(rng *rand.Rand, air []int16) []int16 {
+			air = append(air, levelAt(rng, ms(430), lv.carrier)...)
+			for i, f := range frames {
+				if i > 0 {
+					air = append(air, levelAt(rng, ms(50), lv.carrier)...)
 				}
-				delivered += inOrder(feed(w.NewRx(), air, c), want)
-				sent += len(want)
+				air = append(air, onCarrier(rng, f, lv.frame, lv.carrier)...)
 			}
-			line += fmt.Sprintf(" %d of %d at %d,", delivered, sent, chunk)
-			switch {
-			case delivered == sent:
-			case chunk != oneShot && chunk <= 9600:
-				t.Errorf("%s: %d of %d frames delivered in %d-sample chunks; a period of 200 ms or less "+
-					"has always delivered every one", s.name, delivered, sent, chunk)
-			default:
-				known += fmt.Sprintf("; %s, %d of %d at %d", s.name, delivered, sent, chunk)
-			}
+			return append(air, levelAt(rng, ms(230), lv.carrier)...)
 		}
-		t.Logf("%s:%s (0 is one call)", s.name, line)
+		scenes := []struct {
+			name string
+			make func(a int) ([]int16, [][]byte)
+		}{
+			{"the first keyup heard over hiss", func(a int) ([]int16, [][]byte) {
+				rng := rand.New(rand.NewSource(int64(a + 1)))
+				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
+				k, _ := quietedKeyup(rng, frames, lv.hiss, lv.carrier, lv.frame, -92, 430, 230)
+				return append(air, k...), [][]byte{id, connect}
+			}},
+			{"three keyups, the radio not muting", func(a int) ([]int16, [][]byte) {
+				rng := rand.New(rand.NewSource(int64(a + 31)))
+				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
+				var want [][]byte
+				for k := 0; k < 3; k++ {
+					air = append(keyup(rng, air), levelAt(rng, 3*sampleRate, lv.hiss)...)
+					want = append(want, id, connect)
+				}
+				return air, want
+			}},
+			{"hiss opening 8 s before two keyups", func(a int) ([]int16, [][]byte) {
+				rng := rand.New(rand.NewSource(int64(a + 71)))
+				air := levelAt(rng, 3*sampleRate+a*480, -75)
+				air = append(air, levelAt(rng, 8*sampleRate, lv.opening)...)
+				var want [][]byte
+				for k := 0; k < 2; k++ {
+					air = append(keyup(rng, air), levelAt(rng, 3*sampleRate, lv.opening)...)
+					want = append(want, id, connect)
+				}
+				return air, want
+			}},
+		}
+		for _, s := range scenes {
+			line := ""
+			for _, chunk := range []int{256, 1024, 4800, 9600, 19200, 48000, oneShot} {
+				delivered, sent, tried := 0, 0, 0
+				for a := 0; a < 3; a++ {
+					air, want := s.make(a)
+					c := chunk
+					if c == oneShot {
+						c = len(air)
+					}
+					rx := w.NewRx()
+					delivered += inOrder(feed(rx, air, c), want)
+					sent += len(want)
+					tried += rx.HeaderFails() + rx.Undecoded()
+				}
+				line += fmt.Sprintf(" %d of %d at %d (%d failures counted),", delivered, sent, chunk, tried)
+				switch {
+				case delivered == sent:
+				case lv.lostToday && (chunk == oneShot || chunk > 9600):
+					known += fmt.Sprintf("; %s, %d of %d at %d with %d failures counted", s.name, delivered, sent, chunk, tried)
+				default:
+					t.Errorf("%s, %s: %d of %d frames delivered in %d-sample chunks (0 is one call); "+
+						"this cell delivered every frame when the fault was measured", lv.name, s.name, delivered, sent, chunk)
+				}
+			}
+			t.Logf("%s, %s:%s (0 is one call)", lv.name, s.name, line)
+		}
 	}
 	if known != "" {
-		t.Skipf("known fault, not chunking-blind past 200 ms periods with the squelch open (0 is one call)%s", known)
+		t.Skipf("known fault, the one TestAKeyupInARegionThatBeganInHiss measures: past 200 ms periods a keyup "+
+			"22 dB under open-squelch hiss shares a look with the hiss and is consumed untried (0 is one call)%s", known)
 	}
 }
 
