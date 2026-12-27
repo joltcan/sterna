@@ -245,8 +245,10 @@ what bears on transmitting safely:
   station's, carries over from one client to the next, runs from a call that
   could not be transmitted as well, and no command changes it.
 - `CQ NOTSENT`, a sterna extension, follows a `CQFRAME` that was answered
-  `OK` and then could not be transmitted. A call that was transmitted is
-  followed by nothing.
+  `OK` and then could not be transmitted. A call that was transmitted has no
+  line of its own: `PENDING` and `CANCELPENDING` bracket it, as they do a
+  call the channel never cleared for, and `CQ NOTSENT` may arrive on either
+  side of `CANCELPENDING`.
 - With `CHAT ON`, each data block received is followed by an `SN` line, as
   the published command document describes, until `CHAT OFF` or until the
   client goes or is displaced. `docs/TNC.md` has a table of the published
