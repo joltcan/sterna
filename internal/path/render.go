@@ -116,14 +116,17 @@ func Render(rep Report, from string, age time.Duration) string {
 // A limit that is not this function's and that an operator will meet: these
 // lines are part of the shaped report, and `sterna run -probe` prints that
 // only when the answer carried its level curve. The responder sheds the curve
-// when the answer does not fit its frame (probe.Shed). On a 36-carrier
-// waveform with a 64-octet frame limit, which is what arq's fitAnswer gives
-// for the default profile, an answer with the headroom octet is 52 octets
-// plus the two callsigns: 64 at twelve characters between them, 65 at
-// thirteen. So two six-character calls get both lines and an SSID on either
-// loses them, although both figures were measured. The remedy is outside
-// this package: carry the return peak on arq.ProbeOutcome and print the two
-// level lines where runProbe reports an answer without a shape.
+// when the answer does not fit its frame (probe.Shed), and the limit is the
+// one its waveform was built with, which follows its -mode ceiling and not
+// the rung in use. On the default profile's 36 carriers an answer with the
+// headroom octet is 52 octets plus the two callsigns, and the limit is 448
+// octets at the shipped QAM16-3/4 ceiling and 64 at BPSK-1/2. So the lines
+// are lost to a responder run at that lowest ceiling, or with as few blocks,
+// and there from thirteen characters between the two callsigns: two
+// six-character calls get both lines and an SSID on either loses them,
+// although both figures were measured. The remedy is outside this package:
+// carry the return peak on arq.ProbeOutcome and print the two level lines
+// where runProbe reports an answer without a shape.
 func directionsText(rep Report, from string) string {
 	near := rep.ReturnHeadroomDB()
 	if near <= 0 {

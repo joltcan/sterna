@@ -291,12 +291,12 @@ func headroomDB(peak float64) float64 {
 // half-decibel steps, and on the simulated cable, set 10 dB apart, the link
 // test TestAProbeSeesALevelDifferenceBetweenTheDirections read 9.5 to 10.3
 // over 60 probes, the far figure 6.5 every time. A wider spread was seen
-// once, 8.4 to 10.8 over 23 probes, in a scratch test that reset the hold
-// every 50 ms during the probe. That test is not in the tree, so nothing
-// here reproduces the figure; if it holds on a real link, eight is 0.4 dB
-// from missing a 10 dB difference. What would move the margin is what nobody
-// has yet collected, the headroom pairs of probes between stations that
-// work.
+// once, 8.4 to 10.8 over 23 probes, in scratch tests, some of which reset
+// the hold during the probe (every 50 ms, and every 500 ms). Those tests are
+// not in the tree, so nothing here reproduces the figure; if it holds on a
+// real link, eight is 0.4 dB from missing a 10 dB difference. What would
+// move the margin is what nobody has yet collected, the headroom pairs of
+// probes between stations that work.
 //
 // What is compared is each converter's held peak: the loudest thing it has
 // heard since the status line last reset the hold, read when the frame has
@@ -309,8 +309,8 @@ func headroomDB(peak float64) float64 {
 //   - Neither figure is latched to its frame. A reset that lands after the
 //     frame's audio and before the read leaves the hold holding whatever came
 //     next. An emptied hold is reported as unsaid and compares nothing (in
-//     the same scratch test, reset twenty times a second, one probe in eight
-//     read one; no committed test resets the hold during a probe); a hold
+//     the scratch runs that reset it twenty times a second, one probe in
+//     eight read one; no committed test resets the hold during a probe); a hold
 //     refilled by an idle channel in that gap would read as a large
 //     difference that is not there. At the status line's five seconds the gap
 //     is a small part of the period, and it is the same for the figure a
