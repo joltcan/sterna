@@ -326,7 +326,10 @@ characters, so match on a short part of it, or use the index.
 ## Two sound cards on one bench
 
 Testing with two USB sound cards and a cable between them works, with one
-caveat worth knowing: they run from independent oscillators and can differ by a
-couple of hundred parts per million. The OFDM waveform tracks that drift with
-its pilots. The `fsk1200` bring-up waveform does not: it holds its symbol
+caveat worth knowing: their sample clocks are independent and have been
+measured up to about 1800 parts per million apart. That is set as much by a
+host's USB stack as by the cards' own converters: one fob read about 200 ppm
+on one host and about 1000 on another
+([SPEC.md §20.1](SPEC.md#201-overview)). The OFDM waveform tracks that drift
+with its pilots. The `fsk1200` bring-up waveform does not: it holds its symbol
 timing for a whole frame, which is why its frames are kept short.
