@@ -4023,7 +4023,9 @@ As the called station:
 As the calling station:
 
 14. Identify ahead of the first CONNECT of a call, at the calling rung —
-    in the same transmission where you can (§30.4.1, §30.7); choose
+    in the same transmission where you can (§30.4.1, §30.7) — and again
+    with the last CONNECT of the retry budget, or once on the way out
+    when a call ends after a CONNECT sent bare (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
@@ -4079,7 +4081,8 @@ Housekeeping:
 27. On DISC: identify and reply DISCACK — the identification first, in
     the same transmission where you can, and when adapting both at the
     calling rung — and drop the session; retain the last-closed session
-    identifier and re-answer a repeated DISC for it (§30.10.1, §30.7).
+    identifier and re-answer a repeated DISC for it, identifying ahead
+    of the DISCACK as before (§30.10.1, §30.7).
 
 ## A.4 Explicitly not required
 

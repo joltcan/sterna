@@ -436,10 +436,6 @@ what bears on transmitting safely:
   killer), nothing in it is left to unkey the radio and, depending on the
   interface, the transmitter can stay keyed: set the radio's own time-out
   timer, to about two minutes.
-- Two exchanges end without an identification of their own: a DISCACK
-  answered again for a session that has already ended, and a call nobody
-  answers, whose last keyup is a bare CONNECT because only its first attempt
-  carries the identification.
 - `wire.ValidCallsign` accepts in a callsign the Hangul fillers U+115F,
   U+3164 and U+FFA0; other invisible default-ignorable characters that are
   not format characters, such as the combining grapheme joiner U+034F and the

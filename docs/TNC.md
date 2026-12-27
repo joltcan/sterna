@@ -305,8 +305,9 @@ schedule, or to turn off. The station identifies in clear text under its
 callsign: `-mycall`, or one a client has set with `MYCALL`, which holds until
 no client is left on the command port and the teardown of a session the last
 one left up has ended, and to the end if the station is stopped with a client
-still connected. It identifies before every call; when it answers one,
-refusals included; before every general call; at the end of every session;
+still connected. It identifies before every call, and again at the end of
+one that opened no session if a CONNECT has gone out since; when it answers
+one, refusals included; before every general call; at the end of every session;
 and during a session whenever nine minutes have passed since it last did,
 never more than ten minutes apart while the channel lets it transmit. A
 probe, an answer to one and a frame repeated for others carry an

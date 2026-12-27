@@ -377,11 +377,6 @@ That is why the runs above quote the channel check of the evening before.
 
 ## Known, and left open
 
-- **Two cases that end without an identification.** A DISCACK re-sent for a
-  session already closed carries none; `SPEC.md` §30.7 asks for one only with
-  the DISCACK answering a DISC that cites the session. And a call nobody
-  answers identifies only in its first attempt: the CONNECTs that follow it,
-  the last among them, go out bare.
 - **Callsign validation** refuses invalid UTF-8, whitespace, control and
   format characters, and accepts the rest. That lets through the Hangul
   fillers U+115F, U+3164 and U+FFA0; other invisible default-ignorable
@@ -405,11 +400,6 @@ That is why the runs above quote the channel check of the evening before.
 - **A relay repeats frames and never learns whether its repeat arrived.**
   Retransmission is end to end, so a frame lost on the second hop costs a
   retransmission over both. A speed question, not a correctness one.
-- **A late log line at shutdown.** If the link layer stops before it takes up
-  the disconnect the TNC server queues at shutdown, that request waits out
-  its 120 s timeout and is then logged as a failed disconnect. The `sterna`
-  process has exited by then; only a program that embeds the server and
-  keeps running sees the line.
 - **`wire.CRC16` duplicates `phy.CRC16` on purpose**, so that an independent
   implementation has one definition to check against. It is tested against the
   published CRC-16/CCITT-FALSE check value and against `phy.CRC16`, so the two
