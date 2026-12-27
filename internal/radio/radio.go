@@ -244,6 +244,12 @@ type Radio struct {
 	modem phy.Modem
 	rx    phy.Receiver
 
+	// gate is the burst gate's counters as the capture loop last left them;
+	// see noteGate. The receiver itself has one caller, the capture loop, and
+	// its counters are plain fields.
+	gateMu sync.Mutex
+	gate   gateSnapshot
+
 	// ladderMu guards the modem's transmit rung. A waveform steps its rung in
 	// place and is not safe for a concurrent reader. The session's goroutine
 	// steps it — rate control, the calling and probe rungs, the
@@ -414,6 +420,9 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		r.sq.override(cfg.BusyThreshold)
 	}
 	r.band = noiseBandFor(r.rx, modem.SampleRate())
+	// A gate that has heard nothing is still a gate: without this a status
+	// line printed before the first chunk would say the modem has none.
+	r.noteGate()
 	return r
 }
 
@@ -524,6 +533,7 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.sq.ownKeyupEnded()
 			}
 			frames := r.rx.Process(chunk)
+			r.noteGate()
 			if len(frames) > 0 {
 				deadRun = 0
 			}
@@ -1861,22 +1871,47 @@ func (r *Radio) HeaderFails() (int, bool) {
 // the hiss they sit under — so the deaf-receiver warning needs to know how
 // many there were. ok is false on a receiver without a departure gate.
 func (r *Radio) QuietedBursts() (int, bool) {
-	r.mu.Lock()
-	rx := r.rx
-	r.mu.Unlock()
-	return gatediag.QuietedBursts(rx)
+	r.gateMu.Lock()
+	defer r.gateMu.Unlock()
+	return r.gate.quieted, r.gate.quietedOK
 }
 
 func (r *Radio) gateStateFull() (bursts int, floor float64, learned bool, hdrFails int, ok bool) {
-	r.mu.Lock()
-	rx := r.rx
-	r.mu.Unlock()
-	g, is := rx.(gateReporter)
-	if !is {
-		return 0, 0, false, 0, false
+	r.gateMu.Lock()
+	defer r.gateMu.Unlock()
+	g := r.gate
+	return g.bursts, g.floor, g.learned, g.hdrFails, g.ok
+}
+
+// gateSnapshot is what GateState, HeaderFails and QuietedBursts serve.
+type gateSnapshot struct {
+	bursts, hdrFails, quieted int
+	floor                     float64
+	learned                   bool
+	ok, quietedOK             bool // the receiver has a gate; a departure gate
+}
+
+// noteGate copies the burst gate's counters to where another goroutine may
+// read them. Called by the goroutine that drives the receiver, after each
+// Process, and by New before there is one.
+//
+// A copy rather than atomics in the receiver: the floor is a mean square and
+// a learned flag that only mean something together, and the status line that
+// prints them beside the burst counts — and the deaf-receiver warning that
+// subtracts the quieted bursts from the total — want all of them from the same
+// chunk. Until this existed the heartbeat goroutine read the receiver's fields
+// directly while the capture loop was writing them.
+func (r *Radio) noteGate() {
+	var s gateSnapshot
+	if g, is := r.rx.(gateReporter); is {
+		s.ok = true
+		s.bursts, s.hdrFails = g.Bursts(), g.HeaderFails()
+		s.floor, s.learned = g.Floor()
 	}
-	f, l := g.Floor()
-	return g.Bursts(), f, l, g.HeaderFails(), true
+	s.quieted, s.quietedOK = gatediag.QuietedBursts(r.rx)
+	r.gateMu.Lock()
+	r.gate = s
+	r.gateMu.Unlock()
 }
 
 // TxMode names the modem's current transmit mode, or "" for a modem with no
