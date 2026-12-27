@@ -1931,9 +1931,23 @@ func (s *Session) chunkLimit() int {
 	return limit
 }
 
-// routedPathOverhead is the on-air cost of this session's path extension, or 0
-// for a direct session. It is the encoded ExtPath the frame will carry, TLV
-// header included, computed rather than estimated so it tracks the encoder.
+// routedPathOverhead is what this session's path adds to every DATA frame, or
+// 0 for a direct session.
+//
+// It is measured, not summed: the same empty frame is encoded with the path
+// and without, and the difference is the cost. A sum of the parts was 2 octets
+// short. A direct DATA frame carries no extensions, so it has no extension
+// block at all; the path is the first extension, and it brings the block's
+// 2-octet size field with it as well as its own type and length octets. The
+// sum counted the TLV alone, a routed frame at full chunk size came out 2
+// octets over what the modem carries, and a Send with a full chunk in it
+// failed.
+//
+// A path the encoder refuses cannot be on a session Connect accepted, so the
+// error branches are not expected to run. If one ever does, the answer must
+// not be 0: reserving nothing is the one direction that puts a frame over the
+// modem's capacity. The sum of the parts, this time with the block's size
+// field, is reserved instead, and the log says so.
 func (s *Session) routedPathOverhead() int {
 	s.mu.Lock()
 	path := s.path
@@ -1942,11 +1956,34 @@ func (s *Session) routedPathOverhead() int {
 	if len(path.Hops) == 0 {
 		return 0
 	}
-	t, err := wire.EncodePath(path)
+	measured, err := func() (int, error) {
+		direct, err := (&wire.Frame{Type: wire.TypeData}).Encode()
+		if err != nil {
+			return 0, err
+		}
+		f := &wire.Frame{Type: wire.TypeData}
+		if err := wire.SetPath(f, path); err != nil {
+			return 0, err
+		}
+		routed, err := f.Encode()
+		if err != nil {
+			return 0, err
+		}
+		return len(routed) - len(direct), nil
+	}()
 	if err != nil {
-		return 0
+		// Block size (2), TLV type and length (2), then the value as
+		// wire.EncodePath lays it out: the origin with its length octet, the
+		// position and the hop count, and each hop with its length octet.
+		sum := 2 + 2 + 1 + len(path.Origin) + 2
+		for _, h := range path.Hops {
+			sum += 1 + len(h)
+		}
+		s.log.Warn("could not measure the routed path's cost in a frame; reserving the sum of its parts",
+			"octets", sum, "err", err)
+		return sum
 	}
-	return len(t.Value) + 2 // + TLV type and length octets
+	return measured
 }
 
 // notePeerAck remembers the cumulative acknowledgement riding on a frame the

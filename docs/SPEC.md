@@ -2742,6 +2742,15 @@ The payload limit has two parts:
 - a **preference** that MAY move downward as the modem walks its mode
   ladder; new chunks are cut against the preference.
 
+On a routed session (§30.5.9) every DATA frame also carries an extension
+block, which a direct DATA frame does not have at all, so both parts of the
+sender's limit are lower there by the encoded length of that block: the
+block's own 2-octet size field as well as the ExtPath extension's type,
+length and value (§10.10.4). The reference measures it from its encoder, as
+the difference in length between an empty DATA frame with the path and one
+without, instead of summing the parts; a sum that leaves out the size field
+puts a full chunk 2 octets over the modem's capacity.
+
 A receiver MUST accept any DATA payload up to the frame service's
 limit; it MUST NOT assume the sender's chunk size. Zero-length DATA
 frames are tolerated on receive (they advance the sequence space and
@@ -2950,7 +2959,8 @@ Two acceptance rules follow, and both are REQUIRED:
   (§30.4.3). Only the station named at `Next` acts on it, by relaying.
 
 The acknowledgement timeout is scaled for the longer round trip a routed reply
-makes (§30.5.7).
+makes (§30.5.7), and the sender's payload limit is lower by the length of the
+extension block that carries the path (§30.5.2).
 
 ---
 
