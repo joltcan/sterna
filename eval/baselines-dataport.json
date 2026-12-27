@@ -1,0 +1,248 @@
+{
+  "when": "2026-12-27T17:20:02Z",
+  "profile": "dataport",
+  "seeds": 5,
+  "note": "first dataport baseline, at 8bc3679 plus the per-profile baseline file",
+  "points": [
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 9,
+      "delivered": 0
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "BPSK-1/2",
+      "snr_db": 18,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 9,
+      "delivered": 0.5
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-1/2",
+      "snr_db": 18,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 9,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "QPSK-3/4",
+      "snr_db": 18,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 9,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-1/2",
+      "snr_db": 18,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 9,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM16-3/4",
+      "snr_db": 18,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": -6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": -3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 3,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 6,
+      "delivered": 0
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 9,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 12,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 15,
+      "delivered": 1
+    },
+    {
+      "mode": "QAM64-3/4",
+      "snr_db": 18,
+      "delivered": 1
+    }
+  ]
+}

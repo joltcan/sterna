@@ -2,6 +2,7 @@ package path
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -43,10 +44,11 @@ func Render(rep Report, from string, age time.Duration) string {
 	if h := rep.HeadroomDB(); h > 0 {
 		note := ""
 		if h < CrestGuardDB {
-			note = fmt.Sprintf("  — under the waveform's %.0f dB crest factor, so its input may be overloaded", CrestGuardDB)
+			note = fmt.Sprintf("  — under the waveform's %.1f dB crest factor, so its input may be overloaded", CrestGuardDB)
 		}
 		fmt.Fprintf(&b, "  measured with %.1f dB of converter headroom%s\n", h, note)
 	}
+	b.WriteString(directionsText(rep, from))
 	if rep.Excluded > 0 {
 		fmt.Fprintf(&b, "  %d of %d soundings failed the validity gates and are not in the shape\n",
 			rep.Excluded, rep.Window+rep.Excluded)
@@ -89,6 +91,84 @@ func Render(rep Report, from string, age time.Duration) string {
 	b.WriteString("\n" + verdictText(rep))
 	b.WriteString(suggestText(rep))
 	return b.String()
+}
+
+// directionsText is the other direction of a probe, and the difference
+// between the two when there is one worth a sentence.
+//
+// A probe is the only exchange in which one station holds both converters'
+// levels: the far station's, stated in its answer, and its own while that
+// answer arrived. The fault this exists for was a difference between exactly
+// those two numbers, printed at two stations and compared by nobody (see
+// LevelGapDB), so the comparison is made here and said in words.
+//
+// The words stop where the measurement does. Each figure is the sum of one
+// station's transmit level and the other's receive gain, and a held peak is
+// the loudest thing the converter saw, so the report names the input that ran
+// hot and the two controls that can cool it, and says it cannot choose
+// between them. It gives an instruction only when an input is short of the
+// waveform's crest factor; a difference with room at both ends is stated and
+// called what it is. Like the verdicts, it names no component.
+//
+// Silent unless ReturnPeak is known, and the comparison is silent unless both
+// are: a level nobody reported must not read as a good one, or as a gap.
+//
+// A limit that is not this function's and that an operator will meet: these
+// lines are part of the shaped report, and `sterna run -probe` prints that
+// only when the answer carried its level curve. The responder sheds the curve
+// when the answer does not fit its frame (probe.Shed), and the limit is the
+// one its waveform was built with, which follows its -mode ceiling and not
+// the rung in use. On the default profile's 36 carriers an answer with the
+// headroom octet is 52 octets plus the two callsigns, and the limit is 448
+// octets at the shipped QAM16-3/4 ceiling and 64 at BPSK-1/2. So the lines
+// are lost to a responder run at that lowest ceiling, or with as few blocks,
+// and there from thirteen characters between the two callsigns: two
+// six-character calls get both lines and an SSID on either loses them,
+// although both figures were measured. The remedy is outside this package:
+// carry the return peak on arq.ProbeOutcome and print the two level lines
+// where runProbe reports an answer without a shape.
+func directionsText(rep Report, from string) string {
+	near := rep.ReturnHeadroomDB()
+	if near <= 0 {
+		return ""
+	}
+	far := rep.HeadroomDB()
+	who, whose := "the far station", "the far station's"
+	if from != "" {
+		who, whose = from, from+"'s"
+	}
+	note := ""
+	if near < CrestGuardDB {
+		note = fmt.Sprintf("  — under the waveform's %.1f dB crest factor, so this station's input may be overloaded", CrestGuardDB)
+	}
+	out := fmt.Sprintf("  the answer arrived here with %.1f dB of converter headroom%s\n", near, note)
+	if far <= 0 {
+		return out
+	}
+	gap := near - far // positive: the far input ran closer to full scale
+	if math.Abs(gap) < LevelGapDB {
+		return out
+	}
+	const limit = "    The figure is the loudest thing each input held, so it cannot say which.\n"
+	if gap > 0 {
+		out += fmt.Sprintf("  LEVELS DIFFER by %.1f dB between the two directions: %s input ran that much\n"+
+			"    closer to full scale hearing you than this station's input did hearing %s.\n",
+			gap, whose, who)
+		if far < CrestGuardDB {
+			return out + fmt.Sprintf("    It is short of headroom. Either %s receive gain is high or your transmit audio\n"+
+				"    is: have one turned down and probe again before believing a verdict.\n", whose) + limit
+		}
+	} else {
+		out += fmt.Sprintf("  LEVELS DIFFER by %.1f dB between the two directions: this station's input ran that\n"+
+			"    much closer to full scale hearing %s than %s input did hearing you.\n",
+			-gap, who, whose)
+		if near < CrestGuardDB {
+			return out + fmt.Sprintf("    It is short of headroom. Either this station's receive gain is high or %s\n"+
+				"    transmit audio is: have one turned down and probe again.\n", whose) + limit
+		}
+	}
+	return out + "    Both inputs have headroom to spare, so this is not a fault by itself: the two ends\n" +
+		"    are set differently.\n"
 }
 
 // barLen maps a relative MER onto a bar so the shape is readable at a glance.

@@ -79,6 +79,10 @@ B_START=${B_START:-}
 # may have different users, and a non-interactive ssh shell often has no PATH
 # entry for a build in a checkout.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 # DEV names the sound card; IN and OUT split it for a card whose capture and
 # playback names differ. The same DEV is what the other harnesses read, so one
 # env file describes the whole bench.
@@ -140,14 +144,10 @@ fi
 SSH="ssh -o ConnectTimeout=10 -o BatchMode=yes"
 say() { [ "$QUIET" = 1 ] || echo "$@"; }
 
-# Remote snippets. A sterna process holds the sound card whatever it is called,
-# and the systemd service runs the binary as "sterna-ab", so a check for
-# "sterna" alone misses the process most likely to be holding it. These are
-# bounded by the condition they wait for -- the processes exiting -- and the
-# count is only the ceiling for a process that never does.
-RUNNING='pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null'
-WAIT_GONE='for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done'
-STOP_SELF='pkill -INT -x sterna; pkill -INT -x sterna-ab'
+# The remote process checks are modem-procs.sh's: a sterna process holds the
+# sound card whatever it is called. The waits are bounded by the condition
+# they wait for -- the processes exiting -- and the count is only the ceiling
+# for a process that never does.
 
 # Always put the stations back, however this exits. A verification tool that
 # leaves the bench down is worse than no verification tool.
@@ -162,7 +162,7 @@ A_OWNS=0; B_OWNS=0
 put_back() { # $1 ssh target  $2 start command  $3 owns  $4 stopped
   # SIGINT and wait, so a receiver shuts down properly rather than dying with
   # the ssh connection.
-  [ "$3" != 1 ] || timeout 60 $SSH "$1" "$STOP_SELF; $WAIT_GONE" >/dev/null 2>&1
+  [ "$3" != 1 ] || timeout 60 $SSH "$1" "$MODEM_PROCS; modem_stop; modem_wait_gone" >/dev/null 2>&1
   [ "$4" != 1 ] || [ -z "$2" ] || timeout 30 $SSH "$1" "$2" >/dev/null 2>&1
 }
 restore() {
@@ -194,7 +194,7 @@ say "-- $A_SSH transmits as $A_CALL, $B_SSH as $B_CALL"
 # the process to be gone, and refuse to go on if something still holds it.
 take_card() { # $1 ssh target  $2 stop command
   [ -z "$2" ] || timeout 30 $SSH "$1" "$2" >/dev/null 2>&1
-  timeout 60 $SSH "$1" "$WAIT_GONE; if $RUNNING; then exit 1; fi" >/dev/null 2>&1 ||
+  timeout 60 $SSH "$1" "$MODEM_PROCS; modem_wait_gone; if modem_running; then exit 1; fi" >/dev/null 2>&1 ||
     die "$1 has a sterna process holding the sound card (the sterna-ab service?); set its stop command in the env file, or stop it by hand"
 }
 [ -z "$A_STOP" ] || A_STOPPED=1
@@ -268,7 +268,7 @@ EOF
   fi
 
   # SIGINT the receiver and wait for it to exit before reading its log.
-  out=$(timeout 60 $SSH "$rxs" "$STOP_SELF; $WAIT_GONE; cat $RXLOG" 2>/dev/null)
+  out=$(timeout 60 $SSH "$rxs" "$MODEM_PROCS; modem_stop; modem_wait_gone; cat $RXLOG" 2>/dev/null)
   # Test frames only. A decoded station identification is logged as
   # msg="station identified", which this pattern does not match.
   D_GOT=$(printf '%s\n' "$out" | grep -c 'msg=frame ')

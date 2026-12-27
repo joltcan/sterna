@@ -185,12 +185,60 @@ type radioFlags struct {
 	receiveOnly bool
 }
 
+// deviceDefault says which device an unnamed -in (capture) or -out stands
+// for. It differs by backend, and on the transmit side the difference goes out
+// over the air: alsa and coreaudio look for the radio interface, while winmm,
+// sox and alsa-exec take whatever the machine calls its default, which with a
+// radio attached is usually the speakers. The README says this; the help said
+// "playback device" and nothing else. The backend is named in the sentence so
+// it stays true for an operator who reads it beside another -audio.
+//
+// Each sentence restates what the backend's own open does (resolveALSA,
+// caPick, winmm's WAVE_MAPPER, the exec backends' missing -D and AUDIODEV,
+// openWAV, openNull) and has to be changed with it.
+func deviceDefault(backend string, capture bool) string {
+	pick := func(in, out string) string {
+		if capture {
+			return in
+		}
+		return out
+	}
+	switch backend {
+	case "alsa":
+		return "alsa takes the card " + pick("-out", "-in") + " names, or with neither named " +
+			"the only card that looks like a radio interface; it refuses to guess between " +
+			"two, and with none takes the first card that can do 48 kHz 16-bit and warns"
+	case "alsa-exec":
+		return "alsa-exec takes ALSA's default device, as " + pick("arecord", "aplay") +
+			" does with no -D, which is usually not the radio; name it"
+	case "coreaudio":
+		return "coreaudio takes the only device that looks like a radio interface, refuses " +
+			"to guess between two, and with none takes this Mac's default " + pick("input", "output")
+	case "null":
+		return pick("null hears nothing", "null discards what is sent")
+	case "sox":
+		return "sox takes this machine's default " + pick("input", "output") +
+			", which is usually not the radio; name it"
+	case "wav":
+		return pick("wav has nothing to read and cannot receive",
+			"wav discards what is sent (and with -in off too, refuses to start)")
+	case "winmm":
+		return "winmm takes Windows' default " + pick("recording", "playback") +
+			" device, which with a radio attached is usually not the radio; name it"
+	default:
+		return backend + " takes its own default"
+	}
+}
+
 func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&r.backend, "audio", audio.DefaultBackend(),
 		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), coreaudio (macOS), "+
 			"winmm (Windows), sox, wav, null")
-	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
-	fs.StringVar(&r.playback, "out", "", "playback device")
+	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or "+
+		"plughw:CARD=Device,DEV=0; -audio wav: the recording to read); 'sterna devices' lists "+
+		"the names; left off, "+deviceDefault(audio.DefaultBackend(), true))
+	fs.StringVar(&r.playback, "out", "", "playback device (-audio wav: the file to write); "+
+		"'sterna devices' lists the names; left off, "+deviceDefault(audio.DefaultBackend(), false))
 	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: "+pttForms)
 	// Read, not controlled: run looks at the radio once at startup and never
 	// tunes it. Keying through rigctld is -ptt's business and takes its own

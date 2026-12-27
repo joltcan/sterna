@@ -12,7 +12,8 @@ input can still change the design, which is the best time to offer it.
    there outlives every implementation.
 2. **Hardware reports.** What interface and radio do you have, what worked, and
    what did not? Transmit/receive turnaround, audio levels and deviation vary
-   enormously between radios and we are building a public matrix.
+   enormously between radios and we are building a public matrix: it starts
+   in [docs/HARDWARE.md](docs/HARDWARE.md#the-hardware-matrix).
 3. **On-air and bench testing**, especially against other modes on identical
    hardware. Honest numbers, including unflattering ones.
 4. **Code**, once the rest of the protocol and the Go API settle.

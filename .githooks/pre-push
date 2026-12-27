@@ -7,12 +7,25 @@
 # Skip once:     git push --no-verify
 
 set -e
+# Over the tracked files, not over ".": gofmt walks into dot-directories, which
+# go vet and go test skip, and .claude/worktrees/ holds other sessions'
+# checkouts and scratch files. One such file, no part of this repository,
+# refused a push (2026-09-28), and the hint that followed, "gofmt -w .", would
+# have rewritten every one of those checkouts.
 echo "pre-push: gofmt"
-unformatted=$(gofmt -l .)
+# gofmt fails on a tracked file that is deleted here and not yet committed,
+# which git ls-files still lists, and on one that does not parse. Said in
+# words, because set -e would otherwise end the hook at the assignment with
+# gofmt's own line alone.
+unformatted=$(git ls-files -z -- '*.go' | xargs -0 gofmt -l) || {
+    echo "  gofmt failed on a tracked .go file, named above (deleted but not committed, or it does not parse)" >&2
+    exit 1
+}
 if [ -n "$unformatted" ]; then
     echo "  these files need gofmt:" >&2
     echo "$unformatted" | sed 's/^/    /' >&2
-    echo "  run: gofmt -w ." >&2
+    echo "  run: gofmt -w on each of them, or on all tracked files:" >&2
+    echo "    git ls-files -z -- '*.go' | xargs -0 gofmt -w" >&2
     exit 1
 fi
 

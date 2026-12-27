@@ -71,6 +71,10 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 # Single-quoted so the tilde is not expanded here: the path is used on the
 # remote hosts, and a bare ~ expands against the local home at assignment.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
 # Retry-driven rate control at both ends. Default 0 here even though the
@@ -160,12 +164,10 @@ cleanup() {
   cp "$WORK"/*.log "$KEEP/" 2>/dev/null
   # Only once this run has started its modems. A precondition that fails
   # because somebody else's sterna (or the sterna-ab service) holds the sound
-  # card must not go on to interrupt it. Both names, since BIN may be the
-  # service's sterna-ab.
+  # card must not go on to interrupt it.
   if [ "$STARTED" = 1 ]; then
     for h in "$RX_HOST" "$TX_HOST"; do
-      rsh "$h" 'pkill -INT -x sterna 2>/dev/null; pkill -INT -x sterna-ab 2>/dev/null;
-        for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
+      rsh "$h" "$MODEM_PROCS; modem_stop; modem_wait_gone" </dev/null >/dev/null 2>&1
     done
   fi
   rm -rf "$WORK"
@@ -187,12 +189,9 @@ b=$(rsh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ -n "$a" ] && [ -n "$b" ] || die "could not checksum $BIN on both hosts (rx: '$a', tx: '$b')"
 [ "$a" = "$b" ] || die "different builds: rx=$a $(rsh "$RX_HOST" "$BIN version") tx=$b $(rsh "$TX_HOST" "$BIN version")"
 for h in "$RX_HOST" "$TX_HOST"; do
-  # Both names. The systemd unit runs the binary as "sterna-ab", so a check
-  # for "sterna" alone misses the very process most likely to be holding the
-  # card -- and the run then fails much later with "squelch never settled",
-  # which sends the reader after audio levels instead of a running service.
-  # That cost a run on 2026-09-06.
-  rsh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+  # Every name a modem can have there: the service's sterna-ab, which a check
+  # for "sterna" alone missed (2026-09-06), and BIN's own.
+  rsh "$h" "$MODEM_PROCS; modem_running" \
     && die "$h already has sterna running (check for the sterna-ab service too); it holds the sound card"
 done
 
@@ -299,7 +298,7 @@ while kill -0 $TXC 2>/dev/null; do
   STALLED="no new byte at $RX_HOST for $((now - lastt)) s, $last of $BYTES received, $((now - START)) s after the call started"
   echo "STALLED: $STALLED; stopping both clients and aborting both modems" >&2
   for h in "$TX_HOST" "$RX_HOST"; do
-    rsh "$h" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
+    rsh "$h" "$MODEM_PROCS; modem_stop_connect" </dev/null >/dev/null 2>&1
   done
   for _ in $(seq 1 20); do kill -0 $TXC 2>/dev/null || break; sleep 1; done
   for h in "$TX_HOST" "$RX_HOST"; do
@@ -323,9 +322,9 @@ done
 grep -q '^Session ended\.' "$WORK/rx-connect.log" 2>/dev/null ||
   echo "NOTE: the receiving client never reported the session ended; stopping it." >&2
 if kill -0 $RXC_SSH 2>/dev/null; then
-  # -f matches the whole command line, which includes the shell that is running
-  # this very pkill; the bracket keeps the pattern from matching its own text.
-  rsh "$RX_HOST" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
+  # Only the client: the modem is the same binary under the same name, and
+  # the results below still need it.
+  rsh "$RX_HOST" "$MODEM_PROCS; modem_stop_connect" </dev/null >/dev/null 2>&1
   wait $RXC_SSH 2>/dev/null
 fi
 
