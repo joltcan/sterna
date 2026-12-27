@@ -48,7 +48,7 @@ upstream is not yet known: see
 | Command | Effect |
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. |
-| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). It lasts until `CHAT OFF` or until the client goes. The session timing the document also gives `CHAT ON` is not implemented: see [the published chat commands](#the-published-chat-commands). |
+| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). It lasts until `CHAT OFF` or until the client goes. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
@@ -121,10 +121,10 @@ directions.
   changes it. Without it a client that called again each time the last call
   finished kept the transmitter keyed for as long as the channel allowed. An
   identification and a general call in one transmission keep the transmitter
-  keyed for at most 1.52 s (the `anyradio` profile at its slowest mode, with
-  the default 500 ms PTT lead), so a client calling as often as it is allowed
-  keys at most 4.8% of the time. This is a sterna rule: the published command
-  document gives no rate for general calls.
+  keyed for 1.52 s in the slowest case computed (the `anyradio` profile at
+  its slowest mode, a callsign of six to nine characters, the default 500 ms
+  PTT lead), so a client calling as often as it is allowed keys 4.8% of the
+  time; a longer callsign makes a longer frame. This is a sterna rule.
 - **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
   goes out under `MYCALL`; a client cannot pick a different callsign to
   transmit under by naming one in an argument.
@@ -142,9 +142,9 @@ directions.
   sent once, after the `OK`, when the link layer gives the call back
   untransmitted: most often because the channel did not clear within the 30
   seconds carrier sense waits. It may arrive on either side of
-  `CANCELPENDING`. The published command document has no such line, so it
-  begins with a word the dialect does not use and a client that does not know
-  it can drop it. A call that was transmitted is followed by nothing: there
+  `CANCELPENDING`. It is not among the modem-to-host lines the published
+  command document lists, so it begins with a word none of those lines
+  begins with, and a client that does not know it can drop it. A call that was transmitted is followed by nothing: there
   is no line for success. The 30-second interval above runs from a failed
   call too.
 
@@ -152,26 +152,30 @@ Hearing another station's call produces the `CQFRAME` notification below.
 
 ### The published chat commands
 
-EA5HVK's published command document, "VARA Protocol Native TNC Commands"
-(the 2022-02-13 edition, with the 2021-11-01 edition where the two differ),
-defines the lines below for chat applications. Each is listed with what this
-station does with it, and every deliberate difference from the document is
-written in its row. The document is the only source used: nothing here rests
-on what any client was seen to send, and **no chat client has been run
-against sterna.**
+The lines below are those of EA5HVK's published command document, "VARA
+Protocol Native TNC Commands" (the 2022-02-13 edition, with the 2021-11-01
+edition where the two differ), that a chat application written to it would
+send or expect: `CHAT`, `CQFRAME` and `SN`, which the document ties to chat
+use, `LISTEN CQ`, and the registration lines, which it lists among what a
+modem sends to any host. Each is listed with what this station does with it,
+and every deliberate difference from the document is written in its row. The
+document is the only source used: nothing here rests on what any client was
+seen to send, and **no chat client has been run against sterna.** The rows
+follow the reading of the document made for the chat plan on 2026-12-27; the
+document was not read again to write this table.
 
 | Published line | Direction | What sterna does |
 |---|---|---|
-| `CHAT ON` / `OFF` | host to modem | **Implemented in part.** Listening is switched as the document says (`CHAT ON` includes `LISTEN ON`), and each data block received is followed by an `SN` line while it is on. **Accepted and not acted on:** the session timing the document gives `CHAT ON`, an idle session that is kept indefinitely, a handover suited to keyboard-to-keyboard use, and high latency. A session runs on the same timers with `CHAT ON` as without; what they amount to for a typed conversation has not been measured. |
+| `CHAT ON` / `OFF` | host to modem | **Implemented in part.** Listening is switched as the document says (`CHAT ON` includes `LISTEN ON`), and each data block received is followed by an `SN` line while it is on. **Accepted and not acted on:** the other properties the document gives `CHAT ON`, among them an idle session that is kept indefinitely, a handover suited to keyboard-to-keyboard use, and support for high latency. A session runs on the same timers with `CHAT ON` as without; what they amount to for a typed conversation has not been measured. |
 | `CQFRAME <source>` | host to modem | **Implemented**, as the published FM form with no digipeater. That the digipeaters may be left out is sterna's reading; the document prints `CQFRAME Source Digi1 Digi2` for FM and the bare form for satellite only. |
 | `CQFRAME <source> <bandwidth>` | host to modem | **Implemented.** The published HF form. The bandwidth is checked and not transmitted: the call goes out at this station's own profile. |
 | `CQFRAME <source> <digi1> [<digi2>]` | host to modem | **Refused** with `WRONG` and a logged reason: a general call carries no route on the air, so it cannot be sent through a digipeater. |
 | `CQFRAME <source> …` | modem to host | **Implemented, with a deliberate difference.** sterna reports `CQFRAME <source> <bandwidth>`, the bandwidth as `NARROW` or `WIDE`. The published FM form has digipeaters in those positions and no bandwidth, so a client reading by the document may take the word for a digipeater. Which form to emit is an open decision; a routed general call does not exist here, so there is never a digipeater to report. |
 | `LISTEN CQ` | host to modem | **Accepted as `LISTEN ON`**: any argument but `OFF` turns listening on. It is in the 2021 edition only. |
 | `REGISTERED <call>`, `LINK REGISTERED`, `LINK UNREGISTERED` | modem to host | **Never sent**, a deliberate difference. sterna has no registration, and a line saying a callsign is registered would read as a claim to be licensed VARA software. |
-| `SN <value>` | modem to host | **Implemented, with a deliberate difference.** With `CHAT ON` one follows each data block received, as published. The document sends `SN` only while `CHAT ON` is active; sterna also sends a damped `SN` with `CHAT OFF`, on a change of about 1 dB and at most every 10 seconds (see [Notifications](#notifications)), kept so that a host which never sends `CHAT` is still told when the figure moves without polling for it. `SN` as a query from the host is not in the document; sterna answers it. |
+| `SN <value>` | modem to host | **Implemented, with a deliberate difference.** With `CHAT ON` one follows each data block received, as published. The document sends `SN` only while `CHAT ON` is active; sterna also sends a damped `SN` with `CHAT OFF`, on a change of about 1 dB and at most every 10 seconds (see [Notifications](#notifications)), kept so that a host which never sends `CHAT` is still told when the figure moves without polling for it. sterna also answers `SN` as a query; the document's list of commands from the host has none. |
 
-Two things on this path are sterna's own and not in the document: the
+Two things on this path are sterna's own, not taken from the document: the
 30-second interval between general calls, and the `CQ NOTSENT` line for a
 call that could not be transmitted. Both are described under
 [the general call](#the-general-call).

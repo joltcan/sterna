@@ -364,12 +364,14 @@ const cqNotSent = "CQ NOTSENT"
 // the ordinary way to use it, not an attack.
 //
 // What the figure costs, computed from the waveform's own frame durations for
-// an identification and a general call in one transmission with the default
-// 500 ms of PTT lead: 1.52 s keyed on anyradio at BPSK-1/2, the slowest case
-// in the catalogue (1.30 s on dataport, 0.99 s on dataport-wide; 0.78 to
-// 0.86 s at QAM16-3/4). A client calling as often as it is allowed therefore
-// keys at most 4.8% of the time at 30 s, where 10 s would allow 13.2% and
-// 60 s would hold it to 2.5%. Thirty seconds is also about the least a caller
+// an identification and a general call in one transmission, for callsigns of
+// six and of nine characters (the same in both), with the default 500 ms of
+// PTT lead: 1.52 s keyed on anyradio at BPSK-1/2, the slowest case in the
+// catalogue (1.30 s on dataport, 0.99 s on dataport-wide; 0.78 to 0.86 s at
+// QAM16-3/4). A client calling as often as it is allowed therefore keys 4.8%
+// of the time at 30 s, where 10 s would allow 13.2% and 60 s would hold it
+// to 2.5%. A longer callsign makes a longer frame; the wire allows 255
+// octets, and those figures were not computed. Thirty seconds is also about the least a caller
 // can usefully listen for: an answer needs a person at the far end to see the
 // call and decide to connect.
 //
@@ -1025,11 +1027,11 @@ func (s *Server) handleCommand(line string) {
 		// would leave such a client unable to receive a call, which looks to
 		// the operator like the modem is deaf.
 		//
-		// The document gives CHAT ON four more properties. One is acted on
+		// The document gives CHAT ON further properties. One is acted on
 		// here: an SN line for each data block received (see reportBlockSN).
-		// The other three, an idle session that is never timed out, a
-		// handover suited to typing and "high latency", are link timing, and
-		// this server changes none of it: docs/TNC.md says so.
+		// The others, among them an idle session that is never timed out, a
+		// handover suited to typing and support for high latency, are link
+		// timing, and this server changes none of it: docs/TNC.md says so.
 		if len(args) == 0 {
 			s.reply("WRONG")
 			return
@@ -1180,10 +1182,10 @@ func (s *Server) handleCommand(line string) {
 				// The client has had its OK, and PENDING and CANCELPENDING
 				// bracket a call that failed exactly as they do one that
 				// went, so without this line it cannot tell the two apart.
-				// A sterna extension. The published dialect has no line for
-				// it, so this one starts with a word that is not in the
-				// dialect: a client that does not know it drops the whole
-				// line, where a "CQFRAME ..." line would be read as a call
+				// A sterna extension. It is not among the modem-to-host lines
+				// the published command document lists, so it starts with a
+				// word none of them starts with: a client that does not know
+				// it drops the whole line, where a "CQFRAME ..." line would be read as a call
 				// heard from a station of that name. A fixed string for the
 				// same reason the probe result is typed: nothing of the
 				// error's text goes to the socket.
