@@ -206,7 +206,8 @@ directions.
   before it waits for a clear channel and before anything is keyed, and
   `CANCELPENDING` when it is done with it, so the pair brackets a call the
   channel never cleared for exactly as it brackets one that went. A call the
-  link layer never took up, because the station was stopping, has no bracket
+  link layer never took up, because the station was stopping or was busy
+  with something else for the two minutes a request waits, has no bracket
   at all: `OK`, then `CQ NOTSENT`. `CQ NOTSENT` answers the request and the
   bracket reports the link layer's progress, on separate paths, so the line
   may arrive before `PENDING`, between the two or after `CANCELPENDING`; a

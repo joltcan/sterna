@@ -250,7 +250,8 @@ what bears on transmitting safely:
   `OK` and then could not be transmitted. A call that was transmitted has no
   line of its own. `PENDING` and `CANCELPENDING` bracket every general call
   the link layer takes up, one the channel never cleared for as much as one
-  that went; a call it never took up, because the station was stopping, has
+  that went; a call it never took up, because the station was stopping or
+  was busy with something else for two minutes, has
   no bracket. `CQ NOTSENT` may arrive before, between or after the two.
 - With `CHAT ON`, each data block received is followed by an `SN` line, as
   the published command document describes, until `CHAT OFF` or until the
