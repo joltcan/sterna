@@ -2,6 +2,7 @@ package link
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -215,6 +216,42 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // random part of half an acknowledgement timeout before every retransmission
 // of a data group, which SPEC §30.5.7 requires of a sender, so the pair
 // recovers without two operators' configurations having to differ.
+//
+// NOT ALWAYS, and the failure this test shows about one run in seventy is that
+// and not the machine. It was filed as a load flake for three months; the
+// stations' own logs, kept with a failing run's recordings since 2026-12-27,
+// say otherwise. Two things, both measured that day:
+//
+// A retry collides again whenever the two backoff draws put the stations
+// within about 0.2 s of each other, because that is how long one station's
+// key-up takes to raise the other's busy latch through 100 ms of capture
+// latency and a chunk of quantisation. Over 120 runs on a quiet machine, 38
+// of the 157 retries both stations made collided again (24 %), every one
+// with the two intended starts 204 ms apart or less, and none with them more
+// than 205 ms apart. Under the race detector and twelve busy loops it was 43
+// of 123 (35 %) and the boundary sat at 220 to 270 ms. Load widens the
+// window; it does not make it.
+//
+// And the first round that does not collide never finishes the job for both.
+// The two acknowledgements are the same bytes, since each station has
+// received exactly one frame, and the radio's own-echo ledger discards the
+// one that arrives within three seconds of having sent its twin: 120 runs
+// of 120. That is the ledger's stated trade (radio.echoWindowSeconds), it
+// costs the swallowed station one more attempt, and a passing run pays it
+// unnoticed.
+//
+// Together: five attempts, so a run fails when the first four all collide
+// and the fifth, clear, has its acknowledgement swallowed. Three retries
+// colliding in a row is 0.24 cubed, 1.4 %, on a quiet machine and 4.3 % on
+// the loaded one. Seen: 0 of 120 quiet, 4 of 70 loaded, each of the four
+// after four or five collisions in a row and with no capture chunk dropped
+// and no late mixer tick; 1 of 34 and 2 of 34 in the October runs. Whether
+// that residual is acceptable, and whether to lower it in the backoff's span
+// or in what makes two acknowledgements alike, is a protocol decision and
+// not this test's. The test still fails on it, deliberately: it is the
+// protocol not doing what the test's name says, and a retry-until-green
+// would also hide the lockstep this test was written to catch. The failure
+// message counts the collisions so the two can be told apart at a glance.
 func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
@@ -283,13 +320,13 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 		case got := <-done:
 			if got.err != nil {
 				requireQuiet(t, c)
-				t.Fatalf("%s did not recover from the collision: %v\n%s\n%s",
-					got.who, got.err, a.diagnose(), b.diagnose())
+				t.Fatalf("%s did not recover from the collision: %v\n%s\n%s\n%s",
+					got.who, got.err, collisionStory(began, a, b), a.diagnose(), b.diagnose())
 			}
 		case <-time.After(budget):
 			requireQuiet(t, c)
-			t.Fatalf("only %d of the two transfers finished within %v\n%s\n%s",
-				i, budget, a.diagnose(), b.diagnose())
+			t.Fatalf("only %d of the two transfers finished within %v\n%s\n%s\n%s",
+				i, budget, collisionStory(began, a, b), a.diagnose(), b.diagnose())
 		}
 	}
 
@@ -336,10 +373,51 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 		}
 	}
 
-	t.Logf("transmitters keyed together for %v; both transfers recovered in %v, "+
+	t.Logf("transmitters keyed together for %v, collisions in a row: %d; both transfers recovered in %v, "+
 		"costing %d data frames from A and %d from B",
-		ov.Round(time.Millisecond), time.Since(began).Round(time.Millisecond),
+		ov.Round(time.Millisecond), collisions(began, a, b),
+		time.Since(began).Round(time.Millisecond),
 		c.Tap(AtoB).Count(wire.TypeData), c.Tap(BtoA).Count(wire.TypeData))
+}
+
+// collisions counts the transmissions of a's since a moment that were keyed
+// together with one of b's for at least half a data frame's airtime. Half,
+// not the three quarters the guard above wants of the designed collision: a
+// retry that collides again does so with the starts up to about 0.2 s apart
+// and so overlaps for as little as 0.8 of a frame, and a short frame cannot
+// reach half a long one at all, so acknowledgements are never counted.
+func collisions(since time.Time, a, b *station) int {
+	need := a.modem.FrameDuration(a.modem.MaxPayload()) / 2
+	n := 0
+	for _, p := range a.keyer.spans() {
+		if !p.end.After(since) {
+			continue
+		}
+		if overlap(since, []txSpan{p}, b.keyer.spans()) >= need {
+			n++
+		}
+	}
+	return n
+}
+
+// collisionStory says how many times the two stations transmitted over each
+// other, and what that count means, for a failure message.
+//
+// A failed recovery is one of two very different things and the count is
+// what separates them. Four or more collisions in a row is the measured
+// residual of the randomised backoff, described at the test. Fewer means the
+// stations got clear of each other and the link was lost anyway, which that
+// residual does not explain and somebody should look at.
+func collisionStory(since time.Time, a, b *station) string {
+	n := collisions(since, a, b)
+	what := "fewer than the four in a row that the backoff's measured residual " +
+		"takes to end a link, so this is NOT that residual: read stations.log"
+	if n >= 4 {
+		what = "the backoff's measured residual (see the test's comment): every " +
+			"retry was drawn within about 0.2 s of the other station's, and the " +
+			"first clear round's acknowledgement goes to the own-echo ledger"
+	}
+	return fmt.Sprintf("  collisions, the two stations transmitting over each other: %d. That is %s", n, what)
 }
 
 // overlap is the longest stretch during which a span from each list was live

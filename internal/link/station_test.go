@@ -244,14 +244,17 @@ func newStationOn(t *testing.T, call, mode string, prof *ofdm.Profile, dev audio
 	if err != nil {
 		t.Fatalf("%s: %v", call, err)
 	}
+	log := stationLogFor(t).logger(call)
+	rad.SetLogger(log)
+	sess.SetLogger(log)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := rad.Start(ctx); err != nil {
 		cancel()
 		t.Fatalf("%s: %v", call, err)
 	}
-	log := &eventLog{}
-	go log.drain(sess.Events())
+	events := &eventLog{}
+	go events.drain(sess.Events())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = sess.Run(ctx) }()
 
@@ -265,7 +268,7 @@ func newStationOn(t *testing.T, call, mode string, prof *ofdm.Profile, dev audio
 		_ = rad.Close()
 	})
 
-	return &station{call: call, radio: rad, sess: sess, modem: modem, keyer: k, events: log}
+	return &station{call: call, radio: rad, sess: sess, modem: modem, keyer: k, events: events}
 }
 
 // await waits for one event kind, polling rather than reading the channel:
@@ -348,11 +351,17 @@ func (s *station) waitClear(t *testing.T, within time.Duration) {
 }
 
 // evidenceOnFailure saves the cable's four streams when a test fails, so a
-// session failure can be re-decoded offline exactly as a bench capture is.
-// LINK_KEEP_WAV=1 keeps them from a passing run too. Where they go is
-// newEvidenceDir's business.
+// session failure can be re-decoded offline exactly as a bench capture is,
+// and beside them stations.log, what both stations said at debug level, which
+// is where the timing of a failure is (see stationLog). LINK_KEEP_WAV=1
+// keeps all of it from a passing run too. Where it goes is newEvidenceDir's
+// business.
 func evidenceOnFailure(t *testing.T, c *Cable) {
 	t.Helper()
+	// Taken now and not inside the cleanup: this cleanup is registered
+	// before the stations exist and so runs after theirs, by which time a
+	// log looked up afresh would be a new and empty one.
+	said := stationLogFor(t)
 	t.Cleanup(func() {
 		if !t.Failed() && os.Getenv("LINK_KEEP_WAV") != "1" {
 			return
@@ -365,6 +374,9 @@ func evidenceOnFailure(t *testing.T, c *Cable) {
 		if err := c.SaveEvidence(dir); err != nil {
 			t.Logf("could not save evidence: %v", err)
 			return
+		}
+		if err := said.save(filepath.Join(dir, "stations.log"), c); err != nil {
+			t.Logf("could not save the stations' log: %v", err)
 		}
 		t.Logf("evidence written to %s", dir)
 	})
