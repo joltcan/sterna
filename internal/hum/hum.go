@@ -251,14 +251,17 @@ func (h *Meter) score() {
 // grid. One at two thirds of the fundamental has every even harmonic of it,
 // one at four thirds every other even one, and one of closely spaced lines
 // puts enough of them inside the three bins a harmonic is scored over: before
-// this, of true combs swept from 30 to 130 Hz in 0.1 Hz steps, 116, 175 and
-// 248 were reported as mains at a fundamental they did not have, quietest
-// level to loudest (33.3 Hz as 49.94, 40 as 59.98, 47.7 as 59.96, 66.7 as
-// 50.02, 80 as 59.96), and two combs at once off the grid as a third between
-// them (51 with 52.5 Hz as 49.90). Such a comb's other lines are still
-// there. In those windows the lines left over ran 8 to 38 against 7 to 27
-// harmonics lit; under a comb that is the grid's, 0 to 3 against 14 to 33,
-// even ones alone included.
+// this, of true combs swept from 30 to 130 Hz in 0.1 Hz steps
+// (TestHumAliasSweep, which prints these counts), 116, 175 and 248 were
+// reported as mains at a fundamental they did not have, quietest level to
+// loudest (33.3 Hz as 49.94, 40 as 59.98, 47.7 as 59.96, 66.7 as 50.02, 80
+// as 59.96), and two combs at once off the grid as a third between them (51
+// with 52.5 Hz as 49.90). Such a comb's other lines are still there. In
+// those windows the lines left over ran 8 to 38 against 7 to 27 harmonics
+// lit; under a comb that is the grid's, 0 to 3 against 14 to 33, even ones
+// alone included. Those four ranges were read off with code that was not
+// kept, and the sweep does not print them: measure them again before
+// leaning on them.
 //
 // Real hum is less tidy than a synthetic comb, which is why the rule is a
 // comparison and not a count: over the 398 recordings kept on 2026-12-27,
@@ -267,7 +270,17 @@ func (h *Meter) score() {
 // four recordings, and no recording gained a report, lost one or changed its
 // grid. After it the sweep misnames 6, 11 and 12, all of them even-only combs
 // a little outside the 0.4 Hz the grid's doubled fundamental reaches, and one
-// at 101.9 to 102.0 Hz.
+// at 101.9 to 102.0 Hz; all 20 of its combs that are on a grid are named
+// right, before and after.
+//
+// What the rule cost real hum is margin, not a report. A report takes two
+// windows, and two kept recordings of a real 50 Hz comb now stand at exactly
+// two where they had more: hum/2026-11-02-charging/t8/ptt/1-birch-keys-far.wav,
+// from 4 of 79 windows to 2, and
+// hum/2026-11-02-charger-out/runs/cout-01/tx-capture-alder.wav, from 5 windows
+// to 2 in every line `sterna levels -detail` prints for it. The radio asks
+// about the last minute, not the whole file, so a change to this rule is to
+// be measured against those two a minute at a time.
 func anotherComb(p []float64, f0 float64) bool {
 	df := float64(audio.SampleRate) / humFFT
 	lo, hi := int(math.Ceil(5/df)), int(20/df)

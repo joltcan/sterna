@@ -1,8 +1,10 @@
 package hum
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -610,5 +612,62 @@ func TestHumMeterKnownMisreads(t *testing.T) {
 	if rep, ok := run(New(), keyUp(rng, 2, chord)).Report(0); !ok || !rep.OffGrid || math.Abs(rep.F0-51) > 0.05 {
 		t.Errorf("a chord in tune over 51 Hz: report %.2f Hz, off-grid %v, ok %v; it used to be named a generator's comb at its root",
 			rep.F0, rep.OffGrid, ok)
+	}
+}
+
+// The measurement behind anotherComb's figures. Not a test of anything: it
+// puts a true comb, every harmonic, under a two-second keyup at each
+// fundamental from 30 to 130 Hz in 0.1 Hz steps, once at each of the three
+// amplitudes the tests above use, and prints how many the meter names at a
+// fundamental they do not have. It runs only when asked:
+//
+//	STERNA_HUM_SWEEP=1 go test -run TestHumAliasSweep -v ./internal/hum
+//
+// A report is right when it names the comb's fundamental, or half of it, to
+// 0.1 Hz: a comb at 100.0 Hz is the even half of a 50 Hz grid's, and the
+// meter says 50. Anything else it reports is misnamed, on the grid or off it.
+// The combs it has to report, whatever else changes, are the ones on a grid:
+// within the 0.2 Hz the fit reaches of 50 or 60 Hz, or of twice that of 100
+// or 120.
+func TestHumAliasSweep(t *testing.T) {
+	if os.Getenv("STERNA_HUM_SWEEP") == "" {
+		t.Skip("a measurement, not a test: set STERNA_HUM_SWEEP=1")
+	}
+	for _, a := range []float64{15, 40, 300} {
+		reported, misnamed, asMains, onGrid, onGridNamed := 0, 0, 0, 0, 0
+		var which, unnamed []string
+		for step := 300; step <= 1300; step++ {
+			f := float64(step) / 10
+			grid := math.Abs(f-50) <= 0.2 || math.Abs(f-60) <= 0.2 || math.Abs(f-100) <= 0.4 || math.Abs(f-120) <= 0.4
+			if grid {
+				onGrid++
+			}
+			rng := rand.New(rand.NewSource(1))
+			rep, ok := run(New(), keyUp(rng, 2, mains(f, a, rng))).Report(0)
+			right := ok && (math.Abs(rep.F0-f) <= 0.1 || math.Abs(rep.F0-f/2) <= 0.1)
+			if grid && right {
+				onGridNamed++
+			} else if grid {
+				unnamed = append(unnamed, fmt.Sprintf("%.1f", f))
+			}
+			if !ok {
+				continue
+			}
+			reported++
+			if right {
+				continue
+			}
+			misnamed++
+			kind := "off-grid"
+			if !rep.OffGrid {
+				asMains++
+				kind = "mains"
+			}
+			which = append(which, fmt.Sprintf("%.1f as %.2f %s", f, rep.F0, kind))
+		}
+		t.Logf("amplitude %.0f: 1001 combs, %d reported, %d misnamed (%d of them as mains); on a grid %d, named right %d",
+			a, reported, misnamed, asMains, onGrid, onGridNamed)
+		t.Logf("amplitude %.0f misnamed: %s", a, strings.Join(which, "; "))
+		t.Logf("amplitude %.0f on a grid and not named right: %s", a, strings.Join(unnamed, ", "))
 	}
 }
