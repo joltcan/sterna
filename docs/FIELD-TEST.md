@@ -44,7 +44,8 @@ call of the station that transmits; each station's test transmissions identify
 it with its own. A station that normally runs sterna as a service also needs
 `A_STOP` and `A_START` (or `B_STOP` and `B_START`), the commands that free the
 sound card for the run and give it back afterwards; without them the run
-refuses to start if any `sterna` or `sterna-ab` process holds the card.
+refuses to start if any modem process (`sterna`, `sterna-ab`, or the file
+name `BIN` has) holds the card.
 
 Run it:
 

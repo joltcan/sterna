@@ -345,6 +345,44 @@ Per-carrier rows are deliberately not sent here. `PATH` is the query that
 carries them, for the receive direction, and adding a second multi-line
 carrier report to a socket that already has one buys nothing.
 
+**`sterna run -probe <call>` prints more than this socket carries**, to the
+operator's terminal and not to a client. After the line saying what the far
+station heard (the mode and both signal-to-noise figures), an answer that
+carried its per-carrier levels is printed as a path report: the carrier
+table, the block map, the verdict and the suggestion. Two lines of that
+report are about levels, one for each direction, and a third says so when
+they differ. With the levels of the fault this was written for (2026-09-03),
+as the renderer prints them:
+
+```
+  measured with 6.5 dB of converter headroom  — under the waveform's 14.5 dB crest factor, so its input may be overloaded
+  the answer arrived here with 16.0 dB of converter headroom
+  LEVELS DIFFER by 9.5 dB between the two directions: W1AW's input ran that much
+    closer to full scale hearing you than this station's input did hearing W1AW.
+    It is short of headroom. Either W1AW's receive gain is high or your transmit audio
+    is: have one turned down and probe again before believing a verdict.
+    The figure is the loudest thing each input held, so it cannot say which.
+```
+
+The first is the far station's input while it heard the probe, stated in its
+answer; the second is this station's own while the answer arrived. Each is
+how far the loudest thing that input held stood under full scale. Where the
+two differ by 8 dB or more the report adds a sentence beginning `LEVELS
+DIFFER by`, naming the input that ran closer to full scale. It tells the
+operator to have something turned down only where that input is short of
+the crest factor, and then names both candidates, that station's receive gain
+and the other's transmit audio, because a held peak cannot choose between
+them; with headroom to spare at both ends it says the two are set
+differently and that this is not a fault by itself. A figure nobody reported
+prints no line and compares nothing.
+
+An answer that had to shed its level curve to fit (below) prints "no
+per-carrier shape in that answer" and neither level line. At the shipped
+QAM16-3/4 ceiling nothing is shed; a responder run with `-mode BPSK-1/2` on
+`anyradio` sheds from thirteen characters between the two callsigns. The 8 dB
+rests on one fault, of 2026-09-03, and neither it nor the wording has been
+confirmed on the air.
+
 **What the caller may ask for, in full:** a measurement, from one named
 station. No field in the probe payload says where the answer should go, how
 large it should be, or how many there should be, and there will not be one — a
@@ -614,7 +652,10 @@ follows the `OK`. Another station's call arrives unsolicited as `CQFRAME <their 
   socket can never lock the modem out — the failure this dialect is otherwise
   prone to. Waiting for the first command is what stops a connection that is
   not a client — a port scan, a health check, a web page's request — from
-  pushing the working client off and releasing everything it held.
+  pushing the working client off. A takeover releases nothing the old client
+  held: a session, a call or a probe in flight, listening, a callsign set
+  with `MYCALL`, the probe settings and the data connection all pass to the
+  new client as they are. Only `CHAT ON`'s `SN` line per block ends.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
   one at once, since a receive-only client may never write a byte. Anything
@@ -622,7 +663,8 @@ follows the `OK`. Another station's call arrives unsolicited as `CQFRAME <their 
   it — can therefore close the client's data connection and have what it sends
   carried as session payload while a session is up. Loopback, or an ssh tunnel
   to it, is the whole of the protection.
-- **When the client disappears, everything it held is released**: the radio link
+- **When the client disappears, everything it held is released**, which means
+  a client that closes or is found gone, not one that is displaced: the radio link
   is torn down, a call or a probe it asked for is abandoned as `ABORT` abandons
   one, listening is switched off, the data socket is closed, a callsign set
   with `MYCALL` reverts to the one the station was started with — once the
