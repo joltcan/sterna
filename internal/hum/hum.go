@@ -71,6 +71,14 @@ import (
 // of a loud generator comb at its edge, so the second fit takes a window the
 // grid fit calls a comb only by offMargin.
 //
+// The grid fit, for its part, takes a score from any comb that lines up with
+// part of the grid, so a window it calls a comb is set aside when the band
+// holds as many lines the grid does not account for as lines it does (see
+// anotherComb). What still reads as mains and is not: a vowel held steady at
+// 102 Hz, and anything even-only within about 0.4 Hz of 100 or 120 Hz, a
+// vowel at 100 Hz included, which is a rectifier's ripple to this meter
+// (TestHumMeterKnownMisreads).
+//
 // An off-grid comb is held to more than the grid's rule, because more can
 // pass for one:
 //   - it must light most harmonics of its half, not just the median: an AFSK
@@ -229,9 +237,70 @@ func (h *Meter) score() {
 		h.offs = append(h.offs, off)
 		return
 	}
-	if best.score >= humHitDB {
+	if best.score >= humHitDB && !anotherComb(p, best.f0) {
 		h.hits = append(h.hits, best)
 	}
+}
+
+// anotherComb reports whether a window the grid fit scores as a comb at f0
+// holds some other comb instead: whether the lines in the band that no
+// harmonic of f0 accounts for are at least as many as the harmonics of f0
+// that are lines.
+//
+// The grid fit takes a score from any comb that lines up with part of the
+// grid. One at two thirds of the fundamental has every even harmonic of it,
+// one at four thirds every other even one, and one of closely spaced lines
+// puts enough of them inside the three bins a harmonic is scored over: before
+// this, of true combs swept from 30 to 130 Hz in 0.1 Hz steps, 116, 175 and
+// 248 were reported as mains at a fundamental they did not have, quietest
+// level to loudest (33.3 Hz as 49.94, 40 as 59.98, 47.7 as 59.96, 66.7 as
+// 50.02, 80 as 59.96), and two combs at once off the grid as a third between
+// them (51 with 52.5 Hz as 49.90). Such a comb's other lines are still
+// there. In those windows the lines left over ran 8 to 38 against 7 to 27
+// harmonics lit; under a comb that is the grid's, 0 to 3 against 14 to 33,
+// even ones alone included.
+//
+// Real hum is less tidy than a synthetic comb, which is why the rule is a
+// comparison and not a count: over the 398 recordings kept on 2026-12-27,
+// 6,964 windows showed a grid comb, and some of them had a dozen lines over
+// and more beside thirty of the grid's. This rule sets aside 7 of them, in
+// four recordings, and no recording gained a report, lost one or changed its
+// grid. After it the sweep misnames 6, 11 and 12, all of them even-only combs
+// a little outside the 0.4 Hz the grid's doubled fundamental reaches, and one
+// at 101.9 to 102.0 Hz.
+func anotherComb(p []float64, f0 float64) bool {
+	df := float64(audio.SampleRate) / humFFT
+	lo, hi := int(math.Ceil(5/df)), int(20/df)
+	// A line as combHalves scores one: three bins over three times the
+	// median bin 5-20 Hz to either side, by humHitDB.
+	line := func(i int) bool {
+		var ring []float64
+		for d := lo; d <= hi; d++ {
+			ring = append(ring, p[i-d], p[i+d])
+		}
+		return 10*math.Log10((p[i-1]+p[i]+p[i+1])/(3*humMedian(ring)+1e-30)+1e-30) >= humHitDB
+	}
+	// A harmonic owns its bin and two either side: the three it is scored
+	// over, and one more for the skirt of a line that is not centred.
+	own := map[int]bool{}
+	lit, stray := 0, 0
+	for _, f := range humHarmonics(f0) {
+		i := int(math.Round(f / df))
+		if line(i) {
+			lit++
+		}
+		for d := -2; d <= 2; d++ {
+			own[i+d] = true
+		}
+	}
+	for i := int(humBandLo / df); i <= int(humBandHi/df); i++ {
+		// Local peaks only, so a line is counted once and not at each of
+		// the bins it spreads over.
+		if !own[i] && p[i] >= p[i-1] && p[i] > p[i+1] && line(i) {
+			stray++
+		}
+	}
+	return stray >= lit
 }
 
 // offMargin is how much better the off-grid fit off must score to take a
