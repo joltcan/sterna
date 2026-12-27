@@ -179,10 +179,14 @@ git config core.hooksPath .githooks
 ## Before you hand anything back
 
 ```bash
-gofmt -l .          # must print nothing
+git ls-files -z -- '*.go' | xargs -0 gofmt -l          # must print nothing
 go vet ./...
 go test -race ./...
 ```
+
+gofmt runs over the tracked files, as the hook and `make check` run it, and
+not over `.`: gofmt walks into dot-directories, and `.claude/worktrees/`
+holds other sessions' checkouts.
 
 `make check` runs gofmt, vet and the tests **without** `-race` — deliberately
 quick, like the pre-push hook, so it is never skipped; the race detector runs in
@@ -331,4 +335,6 @@ writing another ad-hoc loop. If you must write one:
   for that reason.
 - **A 32-bit ARM binary runs happily on a 64-bit ARM kernel**, about a third
   slower, saying nothing. Check `sterna version`, which prints the architecture.
-- Two USB sound cards drift up to ~200 ppm apart.
+- Two USB sound cards' sample clocks have been measured up to about 1800 ppm
+  apart, set as much by a host's USB stack as by the cards: one fob read
+  about 200 ppm on one host and about 1000 on another (`docs/SPEC.md` §20.1).

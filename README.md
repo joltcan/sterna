@@ -512,7 +512,12 @@ deterministic given a seed — sweeps signal-to-noise across the mode ladder, an
 compares the result against `eval/baselines.json`, exiting non-zero on a
 regression. `-accept` records a new baseline once a change has been shown to
 improve things; `-note` says what was being tried, and lands in the saved
-results next to the numbers.
+results next to the numbers. That file holds the default profile. Another
+profile has its own, `eval/baselines-PROFILE.json`:
+
+```bash
+sterna eval -profile dataport -check
+```
 
 Every point is run across several seeds and the **median** is compared, because
 a single sample cannot tell a change from noise. That lesson was learned the

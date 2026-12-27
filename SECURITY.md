@@ -54,14 +54,25 @@ that it exists is not news.
   the out-of-memory killer — nothing in it is left to unkey the radio, and
   depending on the interface the transmitter can stay keyed. Set the radio's
   own time-out timer; it is the backstop.
-- **A PTT release that fails is not retried on a fresh device on Linux or
-  macOS.** If the interface drops off USB and comes back while keyed, the
-  serial backend there, and Linux's CM108 one, retry on the handle that
-  died, so the release fails and the station refuses to key again until it
-  is restarted (`ptt: the transmitter could not be released`). That is the
-  safe direction, but the operator has to unplug the interface and confirm
-  the radio has stopped transmitting. The Windows serial backend and `-ptt
-  rig` reopen the device and retry.
+- **A PTT release that fails is retried on a fresh open of the same device
+  name, and of that name only.** If the interface drops off USB while keyed,
+  the serial backends (Linux, macOS and Windows) and Linux's CM108 one close
+  the handle that died, open the same name again and release on the new
+  handle; `-ptt rig` resets its connection. The release is tried four times,
+  half a second apart. Where the device is back under its name by then, the
+  release succeeds, and nothing yet tells the operator that the interface
+  dropped. A device that has come back under another name (`ttyACM1`, a new
+  `hidraw` node) is not looked for, `cm108:auto` does not search again, and
+  on Linux a name that a device attached somewhere else now answers to is not
+  opened. Each of those ends with the release failing and the station
+  refusing to key again until it is restarted (`ptt: the transmitter could
+  not be released`). That is the safe direction, but the operator has to
+  unplug the interface and confirm the radio has stopped transmitting. A
+  serial name that follows the device, `/dev/serial/by-id/...` on Linux,
+  avoids the renaming. No release has yet been seen to succeed this way on
+  a real interface, on any system: in the one case on record of an interface
+  dropping while keyed, a Digirig on Windows on 2026-08-04, the device was
+  not back in time and the radio stayed keyed until the cable was unplugged.
 
 ## Reporting
 

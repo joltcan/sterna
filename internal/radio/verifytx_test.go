@@ -209,8 +209,8 @@ func TestTheWarningSurvivesTheWiring(t *testing.T) {
 	r := New(cfg, idleDevice{level: 300}, &recordingKeyer{}, m, nil)
 	// This device makes chunks on the way out: nothing delivered during a
 	// keyup was captured before it, so the gate does not apply. New sets
-	// captureBacklog to the deepest any backend can reach, which would call
-	// these 230 ms keyups inconclusive and the warning would never fire.
+	// captureBacklog to echoWindowSeconds, which would call these 230 ms
+	// keyups inconclusive and the warning would never fire.
 	r.mu.Lock()
 	r.captureBacklog = 0
 	r.mu.Unlock()
@@ -268,10 +268,10 @@ func TestAKeyupShorterThanTheBacklogIsInconclusive(t *testing.T) {
 	cfg.TXDelay = 120 * time.Millisecond
 	cfg.TXTail = 10 * time.Millisecond
 	r := New(cfg, idleDevice{level: 300}, &recordingKeyer{}, m, nil)
-	// New must gate on the worst case the echoWindowSeconds arithmetic
-	// reaches, not on anything friendlier to a short keyup.
+	// New gates on echoWindowSeconds, not on anything friendlier to a short
+	// keyup.
 	if want := echoWindowSeconds * time.Second; r.captureBacklog != want {
-		t.Fatalf("New gates on a %v keyup, want the deepest reachable backlog %v",
+		t.Fatalf("New gates on a %v keyup, want echoWindowSeconds, %v",
 			r.captureBacklog, want)
 	}
 	r.SetLogger(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})))

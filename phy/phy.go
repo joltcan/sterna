@@ -161,7 +161,8 @@ type Sounder interface {
 	Sounding() (Sounding, bool)
 }
 
-// CRC16 computes CRC-16/CCITT-FALSE, used by the M0 waveform to verify frames.
+// CRC16 computes CRC-16/CCITT-FALSE. The fsk1200 bring-up waveform verifies
+// its frames with it, and the OFDM waveform its header and each code block.
 // Chosen for being universally available in other ham software, so captures can
 // be cross-checked with existing tools.
 func CRC16(data []byte) uint16 {

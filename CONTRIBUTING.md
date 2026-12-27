@@ -79,10 +79,15 @@ cross-builds.
 ## Before you send a change
 
 ```bash
-gofmt -l .              # must print nothing
+git ls-files -z -- '*.go' | xargs -0 gofmt -l    # must print nothing
 go vet ./...
 go test -race -timeout 30m ./...
 ```
+
+gofmt is run over the tracked files, as the pre-push hook, `make check` and
+the Lint workflow run it. `gofmt -l .` also walks into dot-directories, which
+`go vet` and `go test` skip, and so reports files that are no part of the
+repository.
 
 `-timeout 30m` because `go test` gives up after ten minutes by default, and the
 race build of `phy/ofdm` alone takes most of that on a fast machine

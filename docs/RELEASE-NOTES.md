@@ -236,6 +236,28 @@ what bears on transmitting safely:
   client's callsign stays until the teardown of a session it left up, or of a
   call it made that was answered as it left, has gone out, so the session ends
   under the callsign it ran under.
+- `CQFRAME <call>` with the callsign alone is taken, as a general call at
+  this station's own profile; it answered `WRONG`. A form naming digipeaters
+  answers `WRONG` and transmits nothing, since a general call carries no
+  route on the air.
+- General calls are held to one every 30 seconds: a `CQFRAME` sooner than
+  that after the last one came back answers `WRONG`. The interval is the
+  station's, carries over from one client to the next, runs from a call that
+  could not be transmitted as well, and no command changes it.
+- `CQ NOTSENT`, a sterna extension, follows a `CQFRAME` that was answered
+  `OK` and then could not be transmitted. A call that was transmitted has no
+  line of its own: `PENDING` and `CANCELPENDING` bracket it, as they do a
+  call the channel never cleared for, and `CQ NOTSENT` may arrive on either
+  side of `CANCELPENDING`.
+- With `CHAT ON`, each data block received is followed by an `SN` line, as
+  the published command document describes, until `CHAT OFF` or until the
+  client goes or is displaced. `docs/TNC.md` has a table of the published
+  chat commands and what sterna does with each.
+- An entry of `HEARD` ends with the signal-to-noise ratio of the station's
+  last frame when there is one: `HEARD <call> <last> <first> <frames>
+  [<snr>]`. It is the receiver's newest measurement when the frame was
+  registered, and for a station heard through a digipeater it is the
+  digipeater's signal.
 - `BUSY` and `PTT` notifications no longer wait behind a client that has
   stopped reading, so a stalled client cannot hold up capture or keying.
 - The TNC ports are bound before the radio opens, so a port already in use
@@ -285,6 +307,9 @@ what bears on transmitting safely:
   other use the same card, and with nothing recognisable attached it falls
   back to the first card that fits, and warns. It used to take the
   lowest-numbered card that would open at 48 kHz and 16 bits.
+- The `-in` and `-out` help says which device an unnamed flag stands for
+  with the default backend of the system it is read on. What leaving one off
+  means was in the README only.
 - Linux: a named `-in` or `-out` is opened once at startup, so a card held by
   another program, or one that cannot carry the waveform, is refused before
   the PTT device is opened. It used to be found at the first transmission,
@@ -297,6 +322,24 @@ what bears on transmitting safely:
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on
   every other backend, and serial PTT releases the line that keys the radio
   first.
+- A PTT release that fails is retried on a fresh open of the same device
+  name by the serial backend on Linux and macOS and by Linux's CM108 one, as
+  the Windows serial backend already did. They used to retry on the handle
+  that had died, which cannot reach a device that has come back. On Linux a
+  name that a device attached somewhere else now answers to is not opened.
+  See the known issues for what is still not reached.
+- The report `sterna run -probe` prints has the second direction: beside
+  the far station's converter headroom while it heard the probe, this
+  station's own while the answer arrived. Where the two differ by 8 dB or
+  more it says "LEVELS DIFFER", names the input that ran closer to full
+  scale, and tells the operator to have something turned down only where
+  that input has less headroom than the waveform's 14.5 dB crest factor.
+  The figures are each input's held peak, the loudest thing it heard, so the
+  report cannot say whether a receive gain or the other end's transmit audio
+  is the high one. Both lines belong to the part of the report that is
+  printed only when the answer carried its per-carrier levels. The 8 dB
+  rests on one fault, of 2026-09-03, and neither it nor the wording has been
+  confirmed on the air. The host's `PROBE RESULT` line is unchanged.
 - The `-ptt` help pairs each example with the interface it keys, and a serial
   port that will not open says whether it is missing, busy or not permitted.
 - `sterna levels` centres idle hiss on −25 dBFS, where the meter was designed
@@ -393,6 +436,13 @@ what bears on transmitting safely:
   bot's does not count), and CI and the release gate end their logs with every
   skipped test and its reason. CI stays manual-only while the repository is
   private.
+- `sterna eval` keeps one baseline per profile: `eval/baselines.json` for
+  the default profile, as before, and `eval/baselines-PROFILE.json` for any
+  other, so `sterna eval -profile dataport -check` now has
+  `eval/baselines-dataport.json` to be held to where it had nothing. The
+  hints `-check` prints name the profile: "run 'sterna eval -profile
+  dataport -accept' once" where there is no baseline, and the same command
+  where points improved.
 - `sterna selftest` round-trips the OFDM waveform `run` uses as well as
   `fsk1200`.
 - A stray word on a command line is refused, naming it. It used to end flag
@@ -444,11 +494,17 @@ what bears on transmitting safely:
 - Version 1 authenticates nothing, so a station that can hear a session can
   inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
   "Known limitations").
-- With serial PTT on Linux or macOS, or CM108 PTT on Linux, an interface that
-  drops off USB and comes back while keyed leaves a release that fails and is
-  not retried on a fresh device, and the station refuses to key until it is
-  restarted: unplug the interface and confirm the radio has stopped
-  transmitting.
+- An interface that drops off USB while keyed is released only if it comes
+  back under the same device name within the four attempts, half a second
+  apart, that a failed PTT release gets. One that comes back under another
+  name (`ttyACM1`, a new `hidraw` node) is not looked for, and `cm108:auto`
+  does not search again: the release fails and the station refuses to key
+  until it is restarted. Unplug the interface and confirm the radio has
+  stopped transmitting. A serial name that follows the device,
+  `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
+  on the reopened device, nothing yet tells the operator that the interface
+  dropped. No release has yet been seen to succeed by reopening on a real
+  interface, on any system (`SECURITY.md`, "Known limitations").
 - On the data-port profiles, with no squelch to close, a far station arriving
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
@@ -459,26 +515,17 @@ what bears on transmitting safely:
   been measured on a radio's data port, whose audio is flat and whose hiss is
   shaped otherwise. Frames of the data-port profiles, whose carriers fill
   that band, and other waveforms are seen by their level alone: on a
-  recording of six keyups of a station sending on `dataport` (2026-10-07)
-  the meter named the carrier, "hiss down N dB — carrier?", and judged no
-  frame.
-- `sterna levels` makes a frame out only where it stands clear of what its
-  carrier leaves of the hiss. On a weak path, or one with hum on the audio,
-  it may not, and the frame then reads as its carrier: "hiss down N dB —
-  carrier?". Two of the six transfers into the Digirig bench station that
-  were recorded on 2026-11-02 while its radio was charging show it: the
-  meter's own hum line has a 50 Hz comb 18 and 14 dB over the noise, and the
-  link report's median in-band SNR over the frames whose headers decoded was
-  8.5 and 7.3 dB (it takes the lower of two middle frames; 8.55 and 7.5 by
-  the usual median), against 29 with the charger out. The modem decoded 5
-  and 6 frames, and the meter judged none: of 499 and 564 readings, 103 and
-  101 said "hiss down N dB — carrier?" and none named a signal. In a third
-  the meter judged none either; in the other three, whose best frames
-  arrived at 15 to 25 dB, 14, 135 and 98 readings said "good". A keyup held
-  over five seconds is then read as an idle channel while its frames arrive:
-  in the first transfer eleven readings running said "hiss — key the far
-  station", over a floor adopted at −35.2 dBFS, while a 631-byte frame the
-  modem decoded was arriving.
+  recording of six keyups of a station sending on `dataport` (2026-10-07),
+  69 of 186 readings now judge a signal.
+- `sterna levels` makes a frame out where its shape stands 3 dB over the
+  idle channel's. On a weak path, or one with hum on the audio, some frames
+  still do not, and read as their carrier: "hiss down N dB — carrier?". Of
+  the six transfers into the Digirig bench station recorded on 2026-11-02
+  while its radio was charging, five now have readings that judge the frames
+  (133 of 499, 133 of 507, 87 of 564, 137 of 438 and 110 of 409) and one
+  reads as its carrier throughout (0 of 515). One false reading is known:
+  300 s of a hand-keyed bare carrier (2026-10-06) reads one signal at
+  −36 dBFS, held for 11 of 1000 readings.
 - A far carrier with nothing on it for longer than five seconds is taken by
   `sterna levels` for a volume turned down. For the rest of it the meter
   reads as it does an idle channel ("hiss — key the far station", on a
