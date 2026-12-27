@@ -122,3 +122,93 @@ func TestAPTTCycleThatCannotReleaseStillStops(t *testing.T) {
 		t.Errorf("the run went on past a release that failed:\n%s", out)
 	}
 }
+
+// stopKeyer is a dropKeyer whose run is stopped from inside it: the context is
+// cancelled as cycle stopAt is keyed (duringHold) or as it is released. The
+// stop has then arrived before the wait that follows begins, and pttCycles
+// never outwaits a stop that has, so which wait is cut short does not depend
+// on timing.
+type stopKeyer struct {
+	dropKeyer
+	stopAt     int
+	duringHold bool
+	stop       context.CancelFunc
+}
+
+func (k *stopKeyer) Key() error {
+	err := k.dropKeyer.Key()
+	if k.duringHold && k.cycle == k.stopAt {
+		k.stop()
+	}
+	return err
+}
+
+func (k *stopKeyer) Unkey() error {
+	err := k.dropKeyer.Unkey()
+	if !k.duringHold && k.cycle == k.stopAt {
+		k.stop()
+	}
+	return err
+}
+
+// runStoppedPTTCycles stops the run at cycle stopAt, in its hold or in the gap
+// after it.
+func runStoppedPTTCycles(t *testing.T, drops map[int]bool, stopAt int, duringHold bool, cycles int) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	k := &stopKeyer{dropKeyer: dropKeyer{drops: drops}, stopAt: stopAt, duringHold: duringHold, stop: cancel}
+	var out bytes.Buffer
+	if err := pttCycles(ctx, &out, k, time.Millisecond, time.Millisecond, cycles); err != nil {
+		t.Fatalf("a stopped run whose every release went through returned %v", err)
+	}
+	return out.String()
+}
+
+// A drop on the cycle the operator interrupts is said.
+//
+// That is the likeliest sequence there is: the interface is seen to drop and
+// Ctrl-C follows. The interrupted cycle has no line of its own, and the run
+// printed only "Stopped during cycle 1 of N ... unkeyed." for it.
+func TestAPTTRunStoppedDuringADroppedCycleSaysSo(t *testing.T) {
+	for _, cycles := range []int{1, 5} {
+		out := runStoppedPTTCycles(t, map[int]bool{1: true}, 1, true, cycles)
+		if !strings.Contains(out, "Stopped during cycle 1 of ") ||
+			!strings.Contains(out, "unkeyed, but the interface dropped while keyed and came back") ||
+			!strings.Contains(out, pttDroppedAdvice) {
+			t.Errorf("-cycles %d stopped during a hold whose release needed a reopen printed:\n%s", cycles, out)
+		}
+		if got := strings.Contains(out, "On 1 of the 1 cycles run the interface dropped"); got != (cycles > 1) {
+			t.Errorf("-cycles %d: the count of dropped cycles printed is %v:\n%s", cycles, got, out)
+		}
+	}
+}
+
+// A run stopped early still gives the count and the advice for the cycles it
+// did run, whichever wait the stop arrived in.
+func TestAPTTRunStoppedEarlyStillCountsItsDroppedCycles(t *testing.T) {
+	// Cycle 2 dropped and got its line; the stop comes in the hold of cycle 3,
+	// which was fine.
+	out := runStoppedPTTCycles(t, map[int]bool{2: true}, 3, true, 5)
+	if !strings.Contains(out, "cycle 2/5 INTERFACE DROPPED AND CAME BACK") ||
+		!strings.Contains(out, "keyed; unkeyed.\n") ||
+		!strings.Contains(out, "On 1 of the 3 cycles run the interface dropped while keyed and came back.\n"+pttDroppedAdvice) {
+		t.Errorf("a run stopped in the hold after a dropped cycle printed:\n%s", out)
+	}
+	// The stop comes in the gap that follows the dropped cycle.
+	out = runStoppedPTTCycles(t, map[int]bool{2: true}, 2, false, 5)
+	if !strings.Contains(out, "Stopped after cycle 2 of 5") ||
+		!strings.Contains(out, "On 1 of the 2 cycles run the interface dropped while keyed and came back.\n"+pttDroppedAdvice) {
+		t.Errorf("a run stopped in the gap after a dropped cycle printed:\n%s", out)
+	}
+}
+
+// A stopped run on an interface that stayed reads as it always has.
+func TestAPTTRunStoppedOnAnInterfaceThatStayedReadsAsBefore(t *testing.T) {
+	for _, duringHold := range []bool{true, false} {
+		out := runStoppedPTTCycles(t, nil, 2, duringHold, 5)
+		if strings.Contains(out, "dropped") || !strings.Contains(out, "Stopped ") {
+			t.Errorf("a clean stopped run (during hold: %v) printed:\n%s", duringHold, out)
+		}
+	}
+}

@@ -1822,6 +1822,11 @@ func cmdPTTTest(args []string) error {
 // to Unkey and returns, so the caller's deferred Close runs too.
 func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time.Duration, cycles int) error {
 	wait := func(d time.Duration) bool {
+		// A stop that has already arrived is never outwaited: with both
+		// ready, select would pick between them at random.
+		if ctx.Err() != nil {
+			return false
+		}
 		select {
 		case <-ctx.Done():
 			return false
@@ -1850,9 +1855,24 @@ func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time
 	started := time.Now()
 	// What the keyer had already counted is not this run's.
 	recovered, droppedCycles := ptt.Recovered(key), 0
+	// A run that is stopped early does not reach the closing lines, and the
+	// likeliest reason to stop one is having just watched the interface drop.
+	// So every early stop says what the run had counted by then: ran is the
+	// number of cycles that were keyed.
+	stoppedEarly := func(ran int) {
+		if droppedCycles == 0 {
+			return
+		}
+		if cycles > 1 {
+			fmt.Fprintf(out, "On %d of the %d cycles run the interface dropped while keyed and came back.\n",
+				droppedCycles, ran)
+		}
+		fmt.Fprint(out, pttDroppedAdvice)
+	}
 	for i := 1; i <= cycles; i++ {
 		if ctx.Err() != nil {
 			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+			stoppedEarly(i - 1)
 			return nil
 		}
 		keyedAt := time.Now()
@@ -1882,8 +1902,16 @@ func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time
 			droppedCycles++
 		}
 		if !held {
-			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
-				i, cycles, time.Since(keyedAt).Round(time.Millisecond))
+			// The interrupted cycle gets no line of its own below, so a drop
+			// on it is said here or nowhere.
+			verdict := "unkeyed."
+			if dropped {
+				verdict = "unkeyed, but the interface dropped while keyed and came back: " +
+					"the release went through only after its device was reopened."
+			}
+			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; %s\n",
+				i, cycles, time.Since(keyedAt).Round(time.Millisecond), verdict)
+			stoppedEarly(i)
 			return nil
 		}
 		if cycles > 1 {
@@ -1899,6 +1927,7 @@ func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time
 				time.Since(started).Round(time.Second))
 			if i < cycles && !wait(gap) {
 				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+				stoppedEarly(i)
 				return nil
 			}
 		}
