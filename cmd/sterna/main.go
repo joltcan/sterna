@@ -713,11 +713,6 @@ func cmdRun(args []string) error {
 		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
 			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
 			"-mode is the ceiling, not the promise; -adapt=false pins it")
-	// Off by default, and this is the one default in the probe exchange worth
-	// arguing about. A probe responder transmits unattended, indefinitely, to
-	// anyone who learns the callsign; every other layer of the rate limit is
-	// worth less than the operator having chosen this one, and explicit opt-in
-	// costs one flag.
 	digipeat := fs.Bool("digipeat", false,
 		"relay frames that name this station as the next hop of a route. Off by "+
 			"default, and it is not a small switch: a digipeater keys YOUR "+
@@ -725,6 +720,11 @@ func cmdRun(args []string) error {
 			"identification and your responsibility cover every frame it repeats. "+
 			"Carrier sense and the transmit guard apply unchanged, and the station "+
 			"identifies on its usual schedule whether the traffic is its own or not")
+	// Off by default, and this is the one default in the probe exchange worth
+	// arguing about. A probe responder transmits unattended, indefinitely, to
+	// anyone who learns the callsign; every other layer of the rate limit is
+	// worth less than the operator having chosen this one, and explicit opt-in
+	// costs one flag.
 	answerProbes := fs.Bool("answer-probes", false,
 		"answer path probes from other stations. This station will then transmit a "+
 			"measurement, unattended, to any station that names it — rate limited, but "+
@@ -1201,15 +1201,6 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 	}
 }
 
-// deafWatch notices a receiver that is gating energy and decoding none of it.
-//
-// That state produces NO path report at all -- there are no soundings to
-// analyse -- so every verdict the analyser can reach, the headroom guard
-// included, is silent in exactly the worst case. Measured on air 2026-09-04:
-// a station sat at 126 bursts, zero frames and zero Undecoded with RF
-// arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
-// overloaded, which was visible in two numbers it was already printing and
-// which nothing joined up.
 // gateMarginFloorDB is the margin over the burst gate under which a
 // transmission is at risk of being gated in fragments rather than whole.
 //
@@ -1247,6 +1238,15 @@ type deafTick struct {
 	foreignNamed bool
 }
 
+// deafWatch notices a receiver that is gating energy and decoding none of it.
+//
+// That state produces NO path report at all -- there are no soundings to
+// analyse -- so every verdict the analyser can reach, the headroom guard
+// included, is silent in exactly the worst case. Measured on air 2026-09-04:
+// a station sat at 126 bursts, zero frames and zero Undecoded with RF
+// arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
+// overloaded, which was visible in two numbers it was already printing and
+// which nothing joined up.
 type deafWatch struct {
 	lastBursts      int
 	lastQuieted     int
