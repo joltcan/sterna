@@ -27,7 +27,8 @@ import (
 // the call and from then on records every DATA sequence number it hears and
 // answers each poll: honestly (a cumulative ACK, or a SREJ naming the holes,
 // as SPEC §30.5.4-5 has a receiver do) unless onPoll returns a reply of its
-// own.
+// own. It answers a DISC, and a session after the first starts it from
+// nothing, as a receiver does: what it heard in the one before is forgotten.
 type scriptedPeer struct {
 	ep *endpoint
 
@@ -58,10 +59,11 @@ func (p *scriptedPeer) run() {
 		}
 		switch f.Type {
 		case wire.TypeConnect:
-			p.mu.Lock()
-			p.session = f.Session
-			p.mu.Unlock()
+			p.begin(f.Session)
 			p.send(&wire.Frame{Type: wire.TypeConnAck, Version: 1,
+				Src: f.Dst, Dst: f.Src, Session: f.Session, Reason: wire.ReasonNormal})
+		case wire.TypeDisc:
+			p.send(&wire.Frame{Type: wire.TypeDiscAck, Version: 1,
 				Src: f.Dst, Dst: f.Src, Session: f.Session, Reason: wire.ReasonNormal})
 		case wire.TypeData:
 			p.mu.Lock()
@@ -89,6 +91,24 @@ func (p *scriptedPeer) run() {
 			}
 		}
 	}
+}
+
+// begin takes up a session. The first is the one the peer was made for, base
+// and all; a later one has a sequence space of its own, from 1.
+func (p *scriptedPeer) begin(session uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.session != 0 && p.session != session {
+		p.base, p.polls = 0, 0
+		p.held, p.onAir, p.lose = map[uint16]bool{}, map[uint16]bool{}, map[uint16]int{}
+	}
+	p.session = session
+}
+
+// call has the scripted end make the call, to a station that is listening.
+func (p *scriptedPeer) call(from, to string, session uint32) {
+	p.begin(session)
+	p.send(&wire.Frame{Type: wire.TypeConnect, Version: 1, Src: from, Dst: to, Session: session})
 }
 
 // honest is the reply a conforming receiver gives to a poll now. Called with
@@ -502,4 +522,81 @@ func TestALateSelectiveRejectConfirmsNothingAboveThePollItIsReadAgainst(t *testi
 			}
 		}
 	}
+}
+
+// The highest sequence number sent belongs to a session, and has to start
+// again when the sequence numbers do. Left standing, it is the previous
+// session's high-water mark, and every acknowledgement up to that is in range
+// in the next one: the reproduction comes back whole, for any message shorter
+// than the last session was. So a session of six frames first, properly ended,
+// and then the reproduction in the session after it. There are two places a
+// session starts, and each restarts the count itself.
+
+// usedThenEnded runs a first session to the scripted far end, moves six
+// frames over it and ends it, leaving a station that has sent up to 6.
+func usedThenEnded(t *testing.T, eb *endpoint, tx Transceiver) (*station, *scriptedPeer) {
+	t.Helper()
+	peer := newScriptedPeer(eb, 0)
+	st := newStationWindow(t, "N0CALL", tx, true, 2)
+	if err := st.sess.Connect("W1AW"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendWithin(t, st.sess, sixChunks(), 20*time.Second); err != nil {
+		t.Fatalf("the first session's send: %v", err)
+	}
+	if got := peer.aired(6); got != 6 {
+		t.Fatalf("the first session put %d of 6 frames on the air; it is there to send six", got)
+	}
+	if err := st.sess.Disconnect(); err != nil {
+		t.Fatalf("ending the first session: %v", err)
+	}
+	waitState(t, st.sess, StateListening)
+	return st, peer
+}
+
+// aheadInANewSession is the reproduction, in a session that is not the
+// station's first.
+func aheadInANewSession(t *testing.T, st *station, peer *scriptedPeer, first uint32) {
+	t.Helper()
+	if now := peer.sessionID(); now == first {
+		t.Fatalf("the second session has the first one's identifier, %#x", now)
+	}
+	peer.mu.Lock()
+	peer.onPoll = func(n int, poll, honest *wire.Frame) []*wire.Frame {
+		if n != 1 {
+			return nil
+		}
+		return []*wire.Frame{
+			{Type: wire.TypeAck, Version: 1, Session: honest.Session, Ack: poll.Seq + 4},
+			honest,
+		}
+	}
+	peer.mu.Unlock()
+	err := sendWithin(t, st.sess, sixChunks(), 20*time.Second)
+	if got := peer.aired(6); got != 6 {
+		t.Fatalf("Send returned %v with %d of 6 DATA sequence numbers on the air in this session: "+
+			"an acknowledgement was checked against what the session before it had sent", err, got)
+	}
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+}
+
+func TestTheHighestSequenceSentRestartsWithASessionThisStationCalls(t *testing.T) {
+	ea, eb, _ := newPair()
+	st, peer := usedThenEnded(t, eb, ea)
+	first := peer.sessionID()
+	if err := st.sess.Connect("W1AW"); err != nil {
+		t.Fatal(err)
+	}
+	aheadInANewSession(t, st, peer, first)
+}
+
+func TestTheHighestSequenceSentRestartsWithASessionThisStationAnswers(t *testing.T) {
+	ea, eb, _ := newPair()
+	st, peer := usedThenEnded(t, eb, ea)
+	first := peer.sessionID()
+	peer.call("W1AW", "N0CALL", first+1)
+	waitState(t, st.sess, StateConnected)
+	aheadInANewSession(t, st, peer, first)
 }
