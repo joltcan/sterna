@@ -1,6 +1,7 @@
 package tnc
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -68,7 +69,6 @@ func TestMalformedCQFrameIsRefused(t *testing.T) {
 
 	for _, cmd := range []string{
 		"CQFRAME",               // no arguments at all
-		"CQFRAME SM0ABC",        // no bandwidth
 		"CQFRAME SM0ABC 3k5",    // a bandwidth in no dialect
 		"CQFRAME SM0ABC MEDIUM", // a word neither vocabulary has
 		"CQFRAME SM0ABC 0",      // a number, but not a bandwidth
@@ -208,4 +208,58 @@ func TestOnlyOneCQAtATime(t *testing.T) {
 	// And the guard releases: a later call is accepted again.
 	send(t, c, "CQFRAME SM0ABC NARROW")
 	expect(t, r, "OK")
+}
+
+// The published command document prints the FM form with no bandwidth:
+// "CQFRAME Source Digi1 Digi2". A client written to it sends the callsign
+// alone, and that used to answer WRONG, so such a client could never call.
+// What goes out is this station's own profile, as with the two-argument form.
+func TestCQFrameWithTheCallsignAloneIsAGeneralCall(t *testing.T) {
+	for _, configured := range []string{bwNarrow, bwWide} {
+		sess := newFakeSession()
+		port := startWithBandwidth(t, sess, false, configured)
+		c, r := dialCmd(t, port)
+
+		send(t, c, "MYCALL SM0ABC")
+		expect(t, r, "OK")
+		send(t, c, "CQFRAME SM0ABC")
+		expect(t, r, "OK")
+
+		if got := waitForCQs(t, sess, 1); got[0] != configured {
+			t.Errorf("station configured %q: transmitted %q", configured, got[0])
+		}
+		c.Close()
+	}
+}
+
+// The published FM form names up to two digipeaters after the callsign. A
+// general call carries no route on the air, so the form cannot be honoured,
+// and sending the call direct instead would be a transmission other than the
+// one asked for: WRONG, nothing transmitted, and a line at the default log
+// level saying why. A second argument that reads as a bandwidth is a
+// bandwidth; anything else in that position is read as a digipeater.
+func TestCQFrameNamingDigipeatersIsRefusedAndSaidWhy(t *testing.T) {
+	sess := newFakeSession()
+	port, logs := startLogged(t, sess)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	for _, cmd := range []string{
+		"CQFRAME SM0ABC SK0RPT",        // one digipeater
+		"CQFRAME SM0ABC SK0RPT SK0XYZ", // two
+		"CQFRAME SM0ABC NARROW SK0RPT", // a bandwidth and a digipeater: neither form
+	} {
+		send(t, c, cmd)
+		expect(t, r, "WRONG")
+	}
+	// More than the form has is not a form at all.
+	send(t, c, "CQFRAME SM0ABC SK0RPT SK0XYZ SK0QRS")
+	expect(t, r, "WRONG")
+
+	if got := sess.cqSnapshot(); len(got) != 0 {
+		t.Fatalf("a CQFRAME naming digipeaters still transmitted %v", got)
+	}
+	if !strings.Contains(logs.String(), "digipeater") {
+		t.Errorf("the refusal was not logged with its reason at Info:\n%s", logs)
+	}
 }

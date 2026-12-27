@@ -992,20 +992,33 @@ func (s *Server) handleCommand(line string) {
 		s.reply("OK")
 
 	case "CQFRAME":
-		// The discovery half of the chat applications. Without it a chat client
-		// never learns that anybody is out there, so the whole ecosystem is
-		// deaf on this modem however well the link layer works.
+		// The general call: how a station announces itself to anyone
+		// listening. It used to be accepted and ignored, so a client could
+		// send it all day and nothing went on the air.
 		//
-		// "CQFRAME <sourcecall> <bandwidth>" is the form the clients send. The
-		// callsign argument does not choose who transmits, exactly as it does
-		// not in CONNECT: this station calls under MYCALL, and a client cannot
-		// pick a different callsign to transmit under by naming one in an
-		// argument.
-		// Exactly two arguments. CONNECT in this same switch goes to the
-		// trouble of refusing a VIA clause it cannot honour rather than
-		// dropping it silently, and a command that quietly does something
-		// other than what was asked is the worse failure either way.
-		if len(args) != 2 {
+		// Two forms are taken. "CQFRAME <sourcecall>" is the published FM form
+		// (EA5HVK's command document prints it as "CQFRAME Source Digi1
+		// Digi2") with no digipeater; that the digipeaters may be left out is
+		// this project's reading of the document, not its text. "CQFRAME
+		// <sourcecall> <bandwidth>" is the document's HF form, kept because
+		// this server has always taken it. Which of the two any client sends
+		// to an FM modem has not been established from a source.
+		//
+		// The callsign argument does not choose who transmits, exactly as it
+		// does not in CONNECT: this station calls under MYCALL, and a client
+		// cannot pick a different callsign to transmit under by naming one in
+		// an argument.
+		//
+		// Told apart by the second argument: one that reads as a bandwidth is
+		// a bandwidth, since no callsign is all digits or the word NARROW or
+		// WIDE; anything else there, and any third argument, is a digipeater.
+		// A general call carries no route on the air (SPEC, the CQ frame), so
+		// the digipeater form cannot be honoured, and it is refused rather
+		// than sent direct: CONNECT in this same switch goes to the trouble
+		// of refusing a VIA clause it cannot honour rather than dropping it
+		// silently, and a command that quietly does something other than
+		// what was asked is the worse failure either way.
+		if len(args) < 1 || len(args) > 3 {
 			s.reply("WRONG")
 			return
 		}
@@ -1016,11 +1029,23 @@ func (s *Server) handleCommand(line string) {
 			s.reply("WRONG")
 			return
 		}
-		asked, ok := parseBandwidth(args[1])
-		if !ok {
-			s.log.Debug("refused CQFRAME: unrecognised bandwidth token", "token", args[1])
-			s.reply("WRONG")
-			return
+		s.mu.Lock()
+		asked := s.bandwidth // the bare form asks for nothing
+		s.mu.Unlock()
+		if len(args) >= 2 {
+			bw, ok := parseBandwidth(args[1])
+			if !ok || len(args) == 3 {
+				// Once per client at the default level, as any refused verb
+				// is: this line is the evidence that a client wants a routed
+				// general call, and a client retrying in a loop must not
+				// fill the log with it.
+				s.logRefusedVerb(verb, "refused CQFRAME: an argument after the callsign that is "+
+					"not a bandwidth names a digipeater, and a general call cannot be routed",
+					"arguments", len(args))
+				s.reply("WRONG")
+				return
+			}
+			asked = bw
 		}
 		// Accepted on input, then discarded in favour of the station's own
 		// profile. What goes on the air has to be the carrier this modem is

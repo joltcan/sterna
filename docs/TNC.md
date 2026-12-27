@@ -51,7 +51,7 @@ upstream is not yet known: see
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included. Chat clients send this instead of `LISTEN`, and send no separate `LISTEN`, so `CHAT ON` implying `LISTEN ON` is a hard dependency: without it they would never receive a call. |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
-| `CQFRAME <sourcecall> <bandwidth>` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. See below for the bandwidth token and the callsign argument. |
+| `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
 | `ABORT` | Drop the session — queue discarded, no DISC frame, far end left to time out. The one thing it may transmit is the station's identification, once and best effort, when anything has gone out since the station last identified, as when a link is lost (see [Accepted but not acted on](#accepted-but-not-acted-on)). `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start, without transmitting at all, wherever it waits: behind this station's own general call, or behind anything else the link layer is doing (an identification, a frame being answered). A probe is stopped the same way, in flight or waiting, and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a general call) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
@@ -68,15 +68,32 @@ upstream is not yet known: see
 
 ### The general call
 
-`CQFRAME <sourcecall> <bandwidth>` is the discovery mechanism the chat
-applications are built around: it is how a station announces itself, and it is
-the only way a chat client ever learns that anybody is out there. It is
-implemented in both directions.
+`CQFRAME` is how a station announces itself to anyone listening, and how a
+client learns of a station that has not called it. It is implemented in both
+directions.
 
+- **Two forms are accepted.** `CQFRAME <sourcecall>` and
+  `CQFRAME <sourcecall> <bandwidth>`. EA5HVK's published command document
+  (the 2021-11-01 and 2022-02-13 editions) prints three forms:
+  `CQFRAME Source BW` for HF, `CQFRAME Source` for satellite, and
+  `CQFRAME Source Digi1 Digi2` for FM, with no bandwidth. The one-argument
+  form is the FM form with no digipeater; that the digipeaters may be left
+  out is sterna's reading of the document, not something it states. The
+  two-argument form is the HF form, which sterna has always taken. Which of
+  them any existing client sends to an FM modem has not been established.
+- **A form naming digipeaters answers `WRONG`**, with the reason logged, and
+  nothing is transmitted. A general call carries no route on the air, so the
+  published FM form with `Digi1` or `Digi2` cannot be honoured, and sending
+  the call direct instead would be a different transmission from the one
+  asked for. The two are told apart by the second argument: one that reads
+  as a bandwidth is a bandwidth, since no callsign is all digits or the word
+  `NARROW` or `WIDE`, and anything else in that position, like any third
+  argument, is read as a digipeater.
 - **`<bandwidth>` is accepted in either vocabulary and emitted in one.** A
-  number of hertz (`500`, `2300`, `2750`, …) is accepted because an HF-minded
-  client will send one; `NARROW` and `WIDE` are accepted because that is what
-  VARA FM says. Anything else answers `WRONG` and nothing is transmitted.
+  number of hertz (`500`, `2300`, `2750`, …) is the published HF form;
+  `NARROW` and `WIDE` are the words this station reports in `CONNECTED`, and
+  are accepted here as well. Left out, the call goes out the same way: at
+  this station's own profile.
 - **What goes on the air is this station's own profile**, not what the client
   asked for. The token is read from the carrier the modem is actually running —
   the same source as the token in `CONNECTED`, and for the same reason: a call
@@ -321,8 +338,9 @@ Arguments accepted and not read:
 
 - the `<mycall>` of `CONNECT` and the `<sourcecall>` of `CQFRAME`. Both go out
   under `MYCALL`, whatever the argument names.
-- the `<bandwidth>` of `CQFRAME`, beyond being checked: the call goes out at
-  this station's own profile (see [the general call](#the-general-call)).
+- the `<bandwidth>` of `CQFRAME`, when one is given, beyond being checked:
+  the call goes out at this station's own profile (see
+  [the general call](#the-general-call)).
 
 And on the data socket, bytes written while no session is up are discarded
 rather than queued: see [the data socket](#the-data-socket).
