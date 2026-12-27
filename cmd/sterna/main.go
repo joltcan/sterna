@@ -14,6 +14,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -1034,14 +1035,19 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		logger.Info("probe failed", "call", call, "attempts", out.Attempts, "err", err)
 		return
 	}
+	printProbeAnswer(operatorStderr, call, out)
+}
+
+// printProbeAnswer is what runProbe tells the operator about an answer.
+func printProbeAnswer(w io.Writer, call string, out arq.ProbeOutcome) {
 	m := out.M
-	fmt.Fprintf(operatorStderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
+	fmt.Fprintf(w, "\n%s answered after %s (%s of that waiting for the channel)\n",
 		asciiUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
 		m.ChannelWait.Truncate(100*time.Millisecond))
 	// Everything on this line is a number that was range-checked on decode or a
 	// token compiled into this build. The callsign is the one the operator
 	// typed, not one echoed back off the air.
-	fmt.Fprintf(operatorStderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
+	fmt.Fprintf(w, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
 		asciiUpper(call), m.ModeName(),
 		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
 	if out.Rep.Frames == 0 {
@@ -1049,11 +1055,21 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		// discriminator between the two edge verdicts and no chart to draw. A
 		// flat curve invented to fill the gap would answer GROUP DELAY to every
 		// question.
-		fmt.Fprint(operatorStderr, "\n  no per-carrier shape in that answer: it carried the "+
+		//
+		// The two converter levels are not part of the curve and were measured
+		// all the same: the far station's rides in the answer's scalars and
+		// this station's was read as the answer arrived. They are the lines
+		// the shaped report would have printed, and the comparison between
+		// them (path.LevelGapDB) is the one thing a probe sees that neither
+		// station sees alone, so an answer that lost its curve to a small
+		// frame must not lose that too.
+		fmt.Fprint(w, path.LevelsText(path.Report{InputPeak: m.InputPeak, ReturnPeak: out.ReturnPeak},
+			asciiUpper(call)))
+		fmt.Fprint(w, "\n  no per-carrier shape in that answer: it carried the "+
 			"scalars only, so there is nothing to classify\n\n")
 		return
 	}
-	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
+	fmt.Fprint(w, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level
@@ -1790,16 +1806,27 @@ func cmdPTTTest(args []string) error {
 	// was last written, and once the process is gone nothing releases it.
 	ctx, stop := signalContext()
 	defer stop()
-	// Through the watched stdout, so that losing whoever reads it stops the
-	// test as a hangup does, rather than leaving a long -cycles run keying a
-	// carrier with nobody watching.
-	out := operatorStdout
 	key, err := ptt.Open(*spec)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
+	// Through the watched stdout, so that losing whoever reads it stops the
+	// test as a hangup does, rather than leaving a long -cycles run keying a
+	// carrier with nobody watching.
+	return pttCycles(ctx, operatorStdout, key, *hold, *gap, *cycles)
+}
+
+// pttCycles is ptt-test once the keyer is open: it keys and releases cycles
+// times and says what happened to each. Every wait ends on ctx, falls through
+// to Unkey and returns, so the caller's deferred Close runs too.
+func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time.Duration, cycles int) error {
 	wait := func(d time.Duration) bool {
+		// A stop that has already arrived is never outwaited: with both
+		// ready, select would pick between them at random.
+		if ctx.Err() != nil {
+			return false
+		}
 		select {
 		case <-ctx.Done():
 			return false
@@ -1815,64 +1842,123 @@ func cmdPTTTest(args []string) error {
 	// emission keyed blind.
 	fmt.Fprintln(out, "Make sure the radio is on a dummy load: this keys a bare carrier, "+
 		"which carries no identification and does not listen before keying.")
-	if *cycles > 1 {
+	if cycles > 1 {
 		// Repeated cycling is the discriminator for an interface that hangs
 		// after working for a while. Run it with the radio off or on a dummy
 		// load and no audio: if it still wedges with nothing being
 		// transmitted, the cause is the USB device or its driver, not RF
 		// getting back into the cable. Each cycle is timed and numbered so
 		// "it froze" becomes "it froze on cycle 47, after four minutes".
-		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
+		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", cycles, hold, gap)
 	}
 
 	started := time.Now()
-	for i := 1; i <= *cycles; i++ {
+	// What the keyer had already counted is not this run's.
+	recovered, droppedCycles := ptt.Recovered(key), 0
+	// A run that is stopped early does not reach the closing lines, and the
+	// likeliest reason to stop one is having just watched the interface drop.
+	// So every early stop says what the run had counted by then: ran is the
+	// number of cycles that were keyed.
+	stoppedEarly := func(ran int) {
+		if droppedCycles == 0 {
+			return
+		}
+		if cycles > 1 {
+			fmt.Fprintf(out, "On %d of the %d cycles run the interface dropped while keyed and came back.\n",
+				droppedCycles, ran)
+		}
+		fmt.Fprint(out, pttDroppedAdvice)
+	}
+	for i := 1; i <= cycles; i++ {
 		if ctx.Err() != nil {
-			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+			stoppedEarly(i - 1)
 			return nil
 		}
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
 		}
-		if *cycles == 1 {
+		if cycles == 1 {
 			// Said once the keyer has accepted the key, which is the moment
 			// worth watching the radio's TX lamp for.
-			fmt.Fprintf(out, "Keyed; holding for %s.\n", *hold)
+			fmt.Fprintf(out, "Keyed; holding for %s.\n", hold)
 		}
-		held := wait(*hold)
+		held := wait(hold)
 		if err := key.Unkey(); err != nil {
 			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
 				"(CHECK YOUR RADIO — it may still be transmitting): %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
+		}
+		// A release that went through only after the keyer reopened its
+		// device returns nil like any other, so the count is the one thing
+		// that says the interface dropped off USB while keyed and came back.
+		// That is the fault -cycles exists to find, and the cycle it happened
+		// on must not read as one that was fine.
+		dropped := false
+		if n := ptt.Recovered(key); n > recovered {
+			recovered, dropped = n, true
+			droppedCycles++
 		}
 		if !held {
-			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond))
+			// The interrupted cycle gets no line of its own below, so a drop
+			// on it is said here or nowhere.
+			verdict := "unkeyed."
+			if dropped {
+				verdict = "unkeyed, but the interface dropped while keyed and came back: " +
+					"the release went through only after its device was reopened."
+			}
+			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; %s\n",
+				i, cycles, time.Since(keyedAt).Round(time.Millisecond), verdict)
+			stoppedEarly(i)
 			return nil
 		}
-		if *cycles > 1 {
+		if cycles > 1 {
 			// Printed every cycle rather than at the end, because the failure
 			// being hunted is a freeze: the last line to appear is the
 			// evidence, and it has to have already been flushed.
-			fmt.Fprintf(out, "  cycle %d/%d ok  (keyed %s, %s into the run)\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
+			verdict := "ok"
+			if dropped {
+				verdict = "INTERFACE DROPPED AND CAME BACK: unkeyed only after its device was reopened"
+			}
+			fmt.Fprintf(out, "  cycle %d/%d %s  (keyed %s, %s into the run)\n",
+				i, cycles, verdict, time.Since(keyedAt).Round(time.Millisecond),
 				time.Since(started).Round(time.Second))
-			if i < *cycles && !wait(*gap) {
-				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			if i < cycles && !wait(gap) {
+				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+				stoppedEarly(i)
 				return nil
 			}
 		}
 	}
-	if *cycles > 1 {
+	if cycles > 1 {
+		if droppedCycles > 0 {
+			fmt.Fprintf(out, "All %d cycles completed in %s, but on %d of them the interface dropped "+
+				"while keyed and came back.\n%s", cycles, time.Since(started).Round(time.Second),
+				droppedCycles, pttDroppedAdvice)
+			return nil
+		}
 		fmt.Fprintf(out, "All %d cycles completed in %s with no hang.\n",
-			*cycles, time.Since(started).Round(time.Second))
+			cycles, time.Since(started).Round(time.Second))
+		return nil
+	}
+	if droppedCycles > 0 {
+		fmt.Fprint(out, "Unkeyed, but the interface dropped while keyed and came back: the release "+
+			"went through only after its device was reopened.\n"+pttDroppedAdvice)
 		return nil
 	}
 	fmt.Fprintln(out, "Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
 	return nil
 }
+
+// pttDroppedAdvice follows a ptt-test in which a release succeeded only after
+// the keyer reopened its device (ptt.Recovered). The cause it names first is
+// the one that package's own account gives as usual; ptt-test cannot tell.
+const pttDroppedAdvice = "The transmitter was released each time, so this is a warning and not a failure. " +
+	"RF from the\nstation's own transmission getting into the interface cable is the usual cause " +
+	"of an interface\nthat drops off USB while the radio is keyed, and the next drop may be the one " +
+	"the device does\nnot return from.\n"
 
 func cmdRig(args []string) error {
 	fs := newFlagSet("rig")

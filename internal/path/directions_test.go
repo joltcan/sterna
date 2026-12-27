@@ -153,3 +153,28 @@ func TestAPassiveReportHasNoReturnDirection(t *testing.T) {
 		t.Errorf("a passive report claims a second direction:\n%s", out)
 	}
 }
+
+// The level lines by themselves are the ones the report prints, and they need
+// nothing of a report but the two peaks: a probe answer that arrived without
+// its level curve has those and no shape, and `sterna run -probe` prints
+// these lines for it.
+func TestTheLevelLinesStandWithoutAShape(t *testing.T) {
+	whole := probed(t, 6.5, 16.0)
+	bare := Report{InputPeak: whole.InputPeak, ReturnPeak: whole.ReturnPeak}
+	lines := LevelsText(bare, "W1AW")
+	for _, want := range []string{
+		"measured with 6.5 dB of converter headroom",
+		"the answer arrived here with 16.0 dB of converter headroom",
+		"LEVELS DIFFER by 9.5 dB",
+	} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the level lines do not say %q:\n%s", want, lines)
+		}
+	}
+	if !strings.Contains(Render(whole, "W1AW", 0), lines) {
+		t.Errorf("the shaped report does not print the same lines:\n%s\n%s", Render(whole, "W1AW", 0), lines)
+	}
+	if got := LevelsText(Report{}, "W1AW"); got != "" {
+		t.Errorf("a report with no level figures printed %q", got)
+	}
+}

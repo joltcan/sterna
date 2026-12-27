@@ -101,6 +101,136 @@ func TestBitrateNeverSeesAFramesBorrowedRung(t *testing.T) {
 	t.Logf("%d BITRATE reads across 20 groups and 200 fit checks", reads.Load())
 }
 
+// The session's other readers of the ladder, each from a goroutine that is not
+// the one stepping it: TxRungIndex (the rung a relay or a probe compares
+// with), PayloadHint (the host interface sizing what it hands down) and
+// MaxBatch (how many frames one transmission may carry). Each takes the
+// ladder's lock in Radio, and nothing held any of them to it: with the lock
+// taken out of one, every other test here still passed.
+//
+// Each read must also be the station's own rung, whole, as BITRATE's must: a
+// frame's borrowed rung is one or two below, where the index is lower, the
+// preferred payload smaller and fewer frames fit a transmission.
+func TestTheLaddersOtherReadersNeverSeeAFramesBorrowedRung(t *testing.T) {
+	w, err := ofdm.NewWaveformProfile("QAM16-3/4", ofdm.AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.TXDelay, cfg.TXTail = 0, 0
+	cfg.BusyThreshold = 1.0 // never busy: nothing captures
+	cfg.Persistence = 1.0
+	r := New(cfg, &recordingDevice{}, &recordingKeyer{}, w, nil)
+
+	// More full frames than one transmission holds at this rung, so the
+	// count MaxBatch returns is set by the rung's airtime and a lower rung
+	// gives a smaller one.
+	full := make([]int, 4096)
+	for i := range full {
+		full[i] = w.MaxPayload()
+	}
+	wantIx, ok := r.TxRungIndex()
+	if !ok {
+		t.Fatal("the waveform has no ladder to read")
+	}
+	wantPref, wantMax := r.PayloadHint()
+	wantBatch := r.MaxBatch(full)
+	if wantBatch == len(full) {
+		t.Fatalf("all %d full frames fit one transmission; the count would not move with the rung", len(full))
+	}
+	if !r.StepDown() {
+		t.Fatal("no rung below QAM16-3/4")
+	}
+	lowIx, _ := r.TxRungIndex()
+	lowPref, _ := r.PayloadHint()
+	lowBatch := r.MaxBatch(full)
+	r.StepUp()
+	if lowIx == wantIx || lowPref == wantPref || lowBatch == wantBatch {
+		t.Fatalf("one rung down reads index %d, preferred payload %d, batch %d; the station's own rung "+
+			"reads %d, %d, %d, so a borrowed rung could not be told from it",
+			lowIx, lowPref, lowBatch, wantIx, wantPref, wantBatch)
+	}
+
+	readers := map[string]func() (any, bool){
+		"TxRungIndex": func() (any, bool) {
+			ix, ok := r.TxRungIndex()
+			return ix, ok && ix == wantIx
+		},
+		"PayloadHint": func() (any, bool) {
+			pref, max := r.PayloadHint()
+			return [2]int{pref, max}, pref == wantPref && max == wantMax
+		},
+		"MaxBatch": func() (any, bool) {
+			n := r.MaxBatch(full)
+			return n, n == wantBatch
+		},
+	}
+	// Every reader starts first and stops last, so every step below happens
+	// while all three are reading.
+	done := make(chan struct{})
+	var wg, reading sync.WaitGroup
+	var mu sync.Mutex
+	bad := map[string]any{}
+	reads := map[string]*atomic.Int64{}
+	for name, read := range readers {
+		n := &atomic.Int64{}
+		reads[name] = n
+		wg.Add(1)
+		reading.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if got, ok := read(); !ok {
+					mu.Lock()
+					if _, seen := bad[name]; !seen {
+						bad[name] = got
+					}
+					mu.Unlock()
+				}
+				if n.Add(1) == 1 {
+					reading.Done()
+				}
+				select {
+				case <-done:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	reading.Wait()
+
+	// The session's goroutine: groups sent with lowered frames, and the fit
+	// check that decides whether to lower them. No capped acknowledgement:
+	// AtRxCappedRung lowers the rung for a whole send and says a reader may
+	// see it there, so these values would move with it by design.
+	payloads := rungPayloads(4, 64)
+	sizes := []int{64, 64, 64, 64}
+	for i := 0; i < 20; i++ {
+		modes := lowerings[i%len(lowerings)]
+		if err := r.SendBatchAt(context.Background(), payloads, modes); err != nil {
+			t.Fatal(err)
+		}
+		for k := 0; k < 10; k++ {
+			if !r.BatchFitsAt(sizes, modes) {
+				t.Fatal("four short frames do not fit the default transmit limit")
+			}
+		}
+	}
+	close(done)
+	wg.Wait()
+
+	for name, got := range bad {
+		t.Errorf("%s read %v while frames were lowered; the station's own rung reads "+
+			"index %d, payload hint %d/%d, batch %d", name, got, wantIx, wantPref, wantMax, wantBatch)
+	}
+	if got := r.TxMode(); got != "QAM16-3/4" {
+		t.Errorf("the rung is %s after the groups; want it restored to QAM16-3/4", got)
+	}
+	t.Logf("reads across 20 groups: TxRungIndex %d, PayloadHint %d, MaxBatch %d",
+		reads["TxRungIndex"].Load(), reads["PayloadHint"].Load(), reads["MaxBatch"].Load())
+}
+
 // ladderModem is a real waveform — its ladder, its name, its profile probes
 // — heard through a stand-in receiver, so the capture loop can be steered
 // down each path that reads the modem without a channel to steer it.

@@ -290,13 +290,18 @@ type Radio struct {
 	ownN         int
 	idleMean     float64
 	silentKeyups int
+	// pttRecovered is the keyer's count of releases that succeeded only after
+	// its device was reopened (ptt.Recovered), as of the last unkey: a rise is
+	// an interface that dropped while keyed and came back, said once each.
+	pttRecovered int
 	// captureBacklog is how far behind the clock the capture pipeline may be
 	// running, in seconds of audio: the oldest audio still deliverable while
 	// keyed, captured before the keydown. A keyup shorter than it is measured
 	// mostly on pre-keyup audio and is inconclusive: see verifyTransmission.
 	// New sets echoWindowSeconds (3 s), which covers ALSA, winmm and CoreAudio
-	// alone (2.9 s at most) but not CoreAudio with -record (3.8 s); a capture
-	// path that knows its own depth can say so.
+	// alone (2.9 s at most) but not CoreAudio with -record (3.8 s). It is the
+	// fallback only: a device that knows its own depth (audio.CaptureBacklog)
+	// is asked at each keyup and believed instead.
 	captureBacklog time.Duration
 
 	// The demodulator is owned exclusively by the capture goroutine. Other
@@ -1055,7 +1060,9 @@ func (r *Radio) noteIdle(level float64) {
 // trace on this station's own receiver. keyup is how long the transmitter
 // was keyed, from keydown to unkey.
 //
-// Nothing is concluded from a keyup shorter than the capture's backlog: the
+// Nothing is concluded from a keyup shorter than the capture's backlog (the
+// depth the audio device reports for itself, or the worst case New assumes
+// for one that cannot say): the
 // pipeline may still be delivering audio captured before the keydown for
 // that long after it, and a keyup inside that stretch is measured mostly on
 // pre-keyup audio. An idle channel sounds idle whether the radio keyed or
@@ -1079,6 +1086,16 @@ func (r *Radio) verifyTransmission(keyup time.Duration) {
 	r.ownSum, r.ownN = 0, 0
 	backlog := r.captureBacklog
 	r.mu.Unlock()
+	// The device's own figure where it has one, in either direction: a
+	// shallower pipeline makes shorter keyups conclusive, and a deeper one
+	// (a recorder in front of CoreAudio holds more than the fallback) keeps
+	// a keyup the fallback would have judged on pre-keyup audio out of the
+	// run. Asked here and not in New, because a backend may not know until
+	// its stream is open: ALSA learns its ring from the driver in Capture,
+	// the recorder its chunk size from the first chunk.
+	if d, known := audio.CaptureBacklog(r.dev); known {
+		backlog = d
+	}
 	if keyup < backlog || n == 0 || idle <= 0 {
 		return
 	}
@@ -1373,7 +1390,20 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		_ = r.key.Unkey()
 		r.mu.Lock()
 		r.transmitting = false
+		// A release that went through only after the keyer reopened its
+		// device is a success to everything above it, so the count is read
+		// here or the station log shows an ordinary transmission.
+		recovered := ptt.Recovered(r.key)
+		rose := recovered > r.pttRecovered
+		r.pttRecovered = recovered
 		r.mu.Unlock()
+		if rose {
+			r.log.Warn("the PTT interface dropped while the transmitter was keyed and came back: "+
+				"this transmission was released only after its device was reopened. RF from the "+
+				"station's own transmission getting into the interface cable is the usual cause, "+
+				"and the next drop may be the one the device does not return from",
+				"ptt", r.key.String(), "recovered_releases", recovered)
+		}
 		r.echoMu.Lock()
 		r.echoLeft = echoWindowSeconds * r.modem.SampleRate()
 		r.echoMu.Unlock()

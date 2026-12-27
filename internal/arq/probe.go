@@ -136,6 +136,13 @@ type ProbeOutcome struct {
 	// PingBytes is the encoded size of one PING, so a caller with a modem can
 	// state the airtime it spent.
 	PingBytes int
+	// ReturnPeak is this station's own converter level as the answer arrived,
+	// normalised to full scale; zero when its transceiver takes no
+	// measurements. It is Rep.ReturnPeak, carried here as well because Rep is
+	// empty for an answer that could not be analysed, one that arrived
+	// without its level curve, while this figure and the far station's
+	// (M.InputPeak) were both measured all the same.
+	ReturnPeak float64
 }
 
 // Probe measures the path to dst by asking dst to measure it.
@@ -256,18 +263,20 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop
 		// The zero report that comes back carries VerdictNone and no
 		// suggestion, which is the honest answer rather than a filled field.
 		rep, analysed := probe.Analyse(m, time.Now(), s.probeCatalogue())
-		if analysed {
-			// The other direction: this station's own converter level as the
-			// answer arrived, set beside the far station's so the report can
-			// show a difference between the two that neither station sees
-			// alone (path.LevelGapDB). It is read the way the responder read
-			// its own, and takes no part in the verdict. A transceiver that
-			// takes no measurements leaves it unsaid.
-			if pr, ok := s.tx.(Prober); ok {
-				if own, ok := pr.ProbeMeasurement(); ok {
-					rep.ReturnPeak = own.InputPeak
-				}
+		// The other direction: this station's own converter level as the
+		// answer arrived, set beside the far station's so the report can
+		// show a difference between the two that neither station sees
+		// alone (path.LevelGapDB). It is read the way the responder read
+		// its own, and takes no part in the verdict. A transceiver that
+		// takes no measurements leaves it unsaid. Read whether or not the
+		// answer can be analysed: the levels do not depend on the curve.
+		if pr, ok := s.tx.(Prober); ok {
+			if own, ok := pr.ProbeMeasurement(); ok {
+				out.ReturnPeak = own.InputPeak
 			}
+		}
+		if analysed {
+			rep.ReturnPeak = out.ReturnPeak
 			out.Rep = rep
 		}
 		s.emit(Event{
