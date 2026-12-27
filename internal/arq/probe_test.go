@@ -410,8 +410,8 @@ func TestProbeReportsALoudUnusableLowEnd(t *testing.T) {
 	}
 }
 
-// The typed event, and the property it exists for: EventStatus.Text is written
-// to a line-delimited socket raw, and a probe result is built out of octets a
+// The typed event, and the property it exists for: the host interface writes
+// to a line-delimited socket, and a probe result is built out of octets a
 // stranger transmitted. Nothing air-sourced may travel as text.
 func TestProbeResultIsTypedAndCarriesNoAirSourcedText(t *testing.T) {
 	caller, _, _, rspTX := newProbePair(t, true)
@@ -429,11 +429,8 @@ func TestProbeResultIsTypedAndCarriesNoAirSourcedText(t *testing.T) {
 		t.Fatalf("Probe: %v", err)
 	}
 	ev := caller.await(t, EventProbeResult, 2*time.Second)
-	if ev.Kind == EventStatus {
-		t.Fatal("a probe result arrived as EventStatus, whose Text reaches the socket raw")
-	}
-	if ev.Text != "" || ev.Data != nil {
-		t.Fatalf("the event carried free text %q and %d bytes of data", ev.Text, len(ev.Data))
+	if ev.Data != nil {
+		t.Fatalf("the event carried %d bytes of data", len(ev.Data))
 	}
 	if ev.Probe == nil {
 		t.Fatal("no typed result")

@@ -193,10 +193,10 @@ func (f *fakeSession) ProbeContext(ctx context.Context, call string) (arq.ProbeO
 			f.mu.Lock()
 			f.withdrawn++
 			f.mu.Unlock()
-			return arq.ProbeOutcome{Peer: call, Attempts: 1}, ctx.Err()
+			return arq.ProbeOutcome{Attempts: 1}, ctx.Err()
 		}
 	}
-	return arq.ProbeOutcome{Peer: call, Attempts: 1}, err
+	return arq.ProbeOutcome{Attempts: 1}, err
 }
 
 func (f *fakeSession) SetAnswerProbes(on bool) {

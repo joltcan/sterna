@@ -9,8 +9,8 @@
 //
 // # Why every field is a fixed-width number
 //
-// A PONG arrives from an unauthenticated stranger, and arq.EventStatus writes
-// its Text to a line-delimited socket raw. Nothing decoded here is a string,
+// A PONG arrives from an unauthenticated stranger, and the host interface
+// writes to a line-delimited socket. Nothing decoded here is a string,
 // nothing decoded here is free text, and nothing decoded here has a length that
 // is not derivable from the octets that precede it. Numbers cross the air; text
 // is rendered locally, from numbers that have been range-checked on decode.

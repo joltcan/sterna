@@ -67,7 +67,7 @@ func TestEveryTeardownFrameGoesOutAtTheCallingRung(t *testing.T) {
 			[]wire.Type{wire.TypeID, wire.TypeDiscAck}, false},
 		{"answering a repeated DISC for the session just closed", nil,
 			func(ctx context.Context, s *Session) {
-				s.finishSession("N0CALL", wire.ReasonNormal)
+				s.finishSession("N0CALL")
 				s.dispatch(ctx, disc())
 			},
 			[]wire.Type{wire.TypeDiscAck}, false},

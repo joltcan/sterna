@@ -765,9 +765,7 @@ func (r *rater) ladderNames() []string {
 		return r.names
 	}
 	start := r.st.TxMode()
-	down := 0
 	for r.st.StepDown() {
-		down++
 	}
 	names := []string{r.st.TxMode()}
 	for r.st.StepUp() {
@@ -779,7 +777,6 @@ func (r *rater) ladderNames() []string {
 			break
 		}
 	}
-	_ = down
 	r.names = names
 	return names
 }

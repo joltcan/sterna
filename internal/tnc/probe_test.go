@@ -79,8 +79,8 @@ func TestAnUnknownProfileIsReportedAsAbsent(t *testing.T) {
 	}
 }
 
-// The rule this whole path exists for. arq.EventStatus writes its Text to this
-// socket raw, and a probe result is assembled from octets an unauthenticated
+// The rule this whole path exists for. What reaches this socket is written to
+// it raw, and a probe result is assembled from octets an unauthenticated
 // stranger transmitted. Every token on the line must therefore come from a
 // closed set: this test spells the sets out, so a future field that echoes
 // something from the air fails here rather than at a client's parser.

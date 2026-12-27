@@ -46,8 +46,6 @@ type Transceiver interface {
 	Send(ctx context.Context, frame []byte) error
 	// Frames yields received frames, already integrity-checked.
 	Frames() <-chan []byte
-	// Busy reports whether the channel sounds occupied.
-	Busy() bool
 }
 
 // BatchTransceiver is an optional capability: putting several frames on the
@@ -141,18 +139,17 @@ const (
 	EventConnected EventKind = iota
 	EventDisconnected
 	EventData
-	EventStatus
 	EventPending
 	EventCancelPending
 	// EventCQ reports a general call heard from another station. It is the
 	// discovery half of the chat applications: until it is surfaced a client
 	// has no way of learning that anybody is out there at all.
 	EventCQ
-	// EventProbeResult reports a completed probe. It is a typed event and
-	// explicitly not an EventStatus, whose Text the host interface writes to a
-	// line-delimited socket raw: a probe result is built from octets a stranger
-	// transmitted, and the one path in this tree that can carry air-sourced
-	// text to a client is the one path it must not use. See Event.Probe.
+	// EventProbeResult reports a completed probe. It is a typed event, and no
+	// event carries free text at all: the host interface writes to a
+	// line-delimited socket, a probe result is built from octets a stranger
+	// transmitted, and a field that could carry air-sourced text to a client
+	// is the one thing it must not have. See Event.Probe.
 	EventProbeResult
 )
 
@@ -161,9 +158,6 @@ type Event struct {
 	Kind EventKind
 	Peer string
 	Data []byte
-	Text string
-	// Reason explains a disconnection or a refusal.
-	Reason wire.Reason
 	// Inbound distinguishes a session the far end opened from one we opened.
 	// The host interface reports the two callsigns in call order, so getting
 	// this wrong makes clients misroute the session.
@@ -1349,7 +1343,6 @@ func (s *Session) disconnect(ctx context.Context) error {
 	// DISC, at QAM64-3/4, arrived as a header alone, and the far end stayed
 	// connected for 64 s until its own host gave up.
 	_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil) })
-	reason := wire.ReasonNormal
 	identified := false
 	// As long as a one-frame group's reply is waited for (sendChunks), route
 	// and all: AckTimeout is defined to cover one frame and two turnarounds,
@@ -1390,7 +1383,6 @@ func (s *Session) disconnect(ctx context.Context) error {
 		identified = s.atTheCallingRung(func() error {
 			return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
 		}) == nil
-		reason = f.Reason
 		break
 	}
 	// Identify at the end of the exchange, where the far end can decode it
@@ -1411,7 +1403,7 @@ func (s *Session) disconnect(ctx context.Context) error {
 		_ = s.atTheCallingRung(func() error { return s.identify(idCtx) })
 		cancel()
 	}
-	s.finishSession(peer, reason)
+	s.finishSession(peer)
 	return nil
 }
 
@@ -1423,7 +1415,7 @@ func (s *Session) abort(ctx context.Context) error {
 		return nil
 	}
 	s.identifyIfOwed(ctx)
-	s.finishSession(peer, wire.ReasonNormal)
+	s.finishSession(peer)
 	return nil
 }
 
@@ -1464,7 +1456,7 @@ func (s *Session) retryBackoff() time.Duration {
 	return time.Duration(n)                           //nolint:gosec // bounded by span
 }
 
-func (s *Session) finishSession(peer string, reason wire.Reason) {
+func (s *Session) finishSession(peer string) {
 	// A rung the opening climb reached and never judged is not where the
 	// ladder should rest between sessions (rater.settle). Outside the lock:
 	// it steps the transceiver, which takes the radio's own.
@@ -1518,7 +1510,7 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	// The session's lead belonged to this peer's radio; the next transmission
 	// may be a general call or another station.
 	s.restoreLead()
-	s.emit(Event{Kind: EventDisconnected, Peer: peer, Reason: reason})
+	s.emit(Event{Kind: EventDisconnected, Peer: peer})
 }
 
 // rungFields renders the per-rung record for one log line, sorted by mode name
@@ -1584,7 +1576,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 		}
 		if s.State() == StateConnected {
 			s.identifyIfOwed(ctx)
-			s.finishSession(peer, wire.ReasonProtocolError)
+			s.finishSession(peer)
 		}
 		return err
 	}
@@ -1889,7 +1881,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				"from", first+uint16(idx[0]), "mode", s.txMode(), //nolint:gosec // bounded above
 				"unacknowledged_bytes", s.Outbound())
 			s.identifyIfOwed(ctx)
-			s.finishSession(s.Peer(), wire.ReasonProtocolError)
+			s.finishSession(s.Peer())
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
 		}
 
@@ -2799,7 +2791,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// the answer to that is not to refuse the honest case.
 				s.log.Info("peer reconnected under a new session; releasing the old one",
 					"peer", f.Src, "was", ours, "now", f.Session)
-				s.finishSession(f.Src, wire.ReasonNormal)
+				s.finishSession(f.Src)
 				s.mu.Lock()
 				listening = s.listen
 				s.mu.Unlock()
@@ -3018,7 +3010,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			_ = s.atTheCallingRung(func() error {
 				return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
 			})
-			s.finishSession(s.Peer(), f.Reason)
+			s.finishSession(s.Peer())
 		case last != 0 && f.Session == last:
 			// A teardown for the session we just closed: our acknowledgement
 			// was lost, so answer again rather than letting the peer retry all
@@ -3499,7 +3491,7 @@ func (s *Session) dropIfPeerHasGone(ctx context.Context) {
 			"treating the session as gone", "peer", peer,
 			"silent_for", silence.Round(time.Second), "limit", s.peerGoneAfter())
 		s.identifyIfOwed(ctx)
-		s.finishSession(peer, wire.ReasonProtocolError)
+		s.finishSession(peer)
 	}
 }
 

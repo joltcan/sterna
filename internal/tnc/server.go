@@ -1630,9 +1630,9 @@ func (s *Server) replyHum() {
 // compiled into this build. Nothing here is a string that arrived off the air:
 // the callsign is the one this station was asked to probe, the profile names
 // come from its own catalogue by comparing carrier indices, the mode name is
-// rendered from two integers, and the verdict is a compiled-in switch. The
-// free-form arq.EventStatus path, whose Text is written to this socket raw, is
-// deliberately not used — see EventProbeResult.
+// rendered from two integers, and the verdict is a compiled-in switch. No
+// event carries free text for this socket to write raw — see
+// EventProbeResult.
 func (s *Server) replyProbe(ev arq.Event) {
 	if ev.Probe == nil || ev.Peer == "" {
 		return
@@ -2119,8 +2119,6 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply(fmt.Sprintf("CQFRAME %s %s", ev.Peer, bw))
 			case arq.EventProbeResult:
 				s.replyProbe(ev)
-			case arq.EventStatus:
-				s.reply(ev.Text)
 			}
 		}
 	}

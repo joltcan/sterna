@@ -84,7 +84,7 @@ func TestAStaleReassemblyEntryCannotSilenceTheNextSession(t *testing.T) {
 
 		s.dispatch(context.Background(), &wire.Frame{
 			Type: wire.TypeData, Session: 1, Seq: wasAt + 2, Payload: []byte("x")})
-		s.finishSession("W1AW", wire.ReasonNormal)
+		s.finishSession("W1AW")
 
 		s.mu.Lock()
 		left := len(s.pending)

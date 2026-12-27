@@ -89,8 +89,8 @@ type ChannelWaitTransceiver interface {
 
 // ProbeResult is what the host interface is told about a completed probe.
 //
-// It is typed, and deliberately not EventStatus, whose Text reaches the socket
-// raw. Everything here is either a range-checked number decoded from the air or
+// It is typed, and deliberately not text: what the host interface is given it
+// writes to a line-delimited socket. Everything here is either a range-checked number decoded from the air or
 // a token from a closed set compiled into this build: Profile and Suggest are
 // this station's own names for a geometry, selected by comparing numbers. No
 // string that arrived off the air is in this struct, and none can be.
@@ -129,7 +129,6 @@ type ProbeResult struct {
 // and one struct for both would send carrier rows to a socket that has no
 // vocabulary for them.
 type ProbeOutcome struct {
-	Peer     string
 	M        probe.Measurement
 	Rep      path.Report
 	Attempts int
@@ -213,7 +212,7 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop
 	if err != nil {
 		return err
 	}
-	out.Peer, out.PingBytes = dst, len(raw)
+	out.PingBytes = len(raw)
 
 	started := time.Now()
 	deadline := started.Add(s.probeDeadline)

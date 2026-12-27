@@ -59,7 +59,6 @@ func (d *deafPeer) SendBatch(ctx context.Context, frames [][]byte) error {
 }
 
 func (d *deafPeer) Frames() <-chan []byte { return d.in }
-func (d *deafPeer) Busy() bool            { return false }
 
 func (d *deafPeer) TxMode() string {
 	d.mu.Lock()
