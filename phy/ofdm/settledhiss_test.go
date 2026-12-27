@@ -49,6 +49,11 @@ import (
 // themselves once the receiver finds them; phy/ofdm's non-test code is not
 // changed here.
 func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
+	if raceEnabled {
+		// 27 s there even at two alignments, on one goroutine, in a package
+		// already near go test's default timeout under -race.
+		t.Skip("a count over six alignments on one goroutine; the plain suite runs it")
+	}
 	w, want, frames := idAndConnect(t)
 	ms := func(n int) int { return n * sampleRate / 1000 }
 	const mute = -92.0
@@ -75,7 +80,7 @@ func TestAKeyupInARegionThatBeganInHiss(t *testing.T) {
 	var known string
 	for _, c := range cases {
 		delivered, sent, attempts := 0, 0, 0
-		alignments := sweep(6)
+		const alignments = 6
 		for a := 0; a < alignments; a++ {
 			rng := rand.New(rand.NewSource(int64(a + 1)))
 			rx := w.NewRx()

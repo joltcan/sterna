@@ -460,6 +460,11 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 // 48000 samples a call and in one call, at three alignments, when measured
 // 2026-12-27.
 func TestABatchDecodesTheSameInLongPeriods(t *testing.T) {
+	if raceEnabled {
+		// 28 s for the first two cases there, on one goroutine, in a
+		// package already near go test's default timeout under -race.
+		t.Skip("23 s batches on one goroutine; the plain suite runs all eight")
+	}
 	cases := []struct {
 		lost  []int
 		chunk int // 0 is one call
@@ -468,7 +473,7 @@ func TestABatchDecodesTheSameInLongPeriods(t *testing.T) {
 		{nil, 9600}, {nil, 48000}, {nil, 0},
 		{[]int{1}, 9600}, {[]int{1}, 19200}, {[]int{1}, 48000},
 	}
-	for _, c := range cases[:sweep(len(cases))] {
+	for _, c := range cases {
 		full, want, rx := fullSizeBatch(t, "BPSK-1/2", 0, c.lost...)
 		var rest [][]byte
 		for i, p := range want {
