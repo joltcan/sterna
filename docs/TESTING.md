@@ -78,12 +78,14 @@ variable so a normal run never pays for them.
 | variable | what it sweeps |
 |---|---|
 | `STERNA_ADAPT_SWEEP` | rate adaptation across SNR, in `internal/link` |
-| `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
-| `STERNA_WHERE` | where the turnaround time is actually spent |
 | `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
+| `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
+| `STERNA_FIRSTRUNG_CAL`, `_AB` | the first data rung, in `internal/link` (`firstrung_ab_test.go`). `_CAL=1` calibrates the two one-way paths the comparison runs on, offline: frames decoded per rung at each clip level (`_CLIPS=0.2,0.17`, a comma-separated list; `_PAIRS`, frame pairs per seed, default 10). `_AB=1` moves one transfer in real time and prints one `FIRSTRUNG-AB` line of JSON, to be run alternately from two trees: `_PATH` is required (`gm`, `mg` or `clean`), and `_CEIL` (default `QAM16-3/4`), `_BYTES` (2000), `_SEED` (1), `_WARM=1` (score the second of two transfers between the same stations) and `_ARM` (a label copied into the result) are optional |
 | `STERNA_MICWIDE` | the wide microphone profile |
-| `STERNA_SENSITIVITY_SWEEP` | each profile's sensitivity floor, in `phy/ofdm` (`=squelched` with the squelch closed between frames, `=padded` for the old harness) |
 | `STERNA_POLLRUNG_AB`, `_SWEEP`, `_RESULTS` | the poll-one-rung-down comparison and its impairment search, in `internal/link` (the header of `pollrung_ab_test.go` has the rest) |
+| `STERNA_SENSITIVITY_SWEEP` | each profile's sensitivity floor, in `phy/ofdm` (`=squelched` with the squelch closed between frames, `=padded` for the old harness) |
+| `STERNA_SHORTGAP` | not a sweep but a known failure kept runnable, in `phy/ofdm`: full-size BPSK-1/2 frames 1 to 3 ms apart through a flat path, twenty seeds a cell (`TestShortGapsOnAFlatPathLoseTheLastFrames` has the counts) |
+| `STERNA_WHERE` | where the turnaround time is actually spent |
 
 ```bash
 STERNA_WHERE=1 go test ./internal/link/ -run Where -v
