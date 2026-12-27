@@ -1035,14 +1035,19 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		logger.Info("probe failed", "call", call, "attempts", out.Attempts, "err", err)
 		return
 	}
+	printProbeAnswer(operatorStderr, call, out)
+}
+
+// printProbeAnswer is what runProbe tells the operator about an answer.
+func printProbeAnswer(w io.Writer, call string, out arq.ProbeOutcome) {
 	m := out.M
-	fmt.Fprintf(operatorStderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
+	fmt.Fprintf(w, "\n%s answered after %s (%s of that waiting for the channel)\n",
 		asciiUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
 		m.ChannelWait.Truncate(100*time.Millisecond))
 	// Everything on this line is a number that was range-checked on decode or a
 	// token compiled into this build. The callsign is the one the operator
 	// typed, not one echoed back off the air.
-	fmt.Fprintf(operatorStderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
+	fmt.Fprintf(w, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
 		asciiUpper(call), m.ModeName(),
 		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
 	if out.Rep.Frames == 0 {
@@ -1050,11 +1055,21 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		// discriminator between the two edge verdicts and no chart to draw. A
 		// flat curve invented to fill the gap would answer GROUP DELAY to every
 		// question.
-		fmt.Fprint(operatorStderr, "\n  no per-carrier shape in that answer: it carried the "+
+		//
+		// The two converter levels are not part of the curve and were measured
+		// all the same: the far station's rides in the answer's scalars and
+		// this station's was read as the answer arrived. They are the lines
+		// the shaped report would have printed, and the comparison between
+		// them (path.LevelGapDB) is the one thing a probe sees that neither
+		// station sees alone, so an answer that lost its curve to a small
+		// frame must not lose that too.
+		fmt.Fprint(w, path.LevelsText(path.Report{InputPeak: m.InputPeak, ReturnPeak: out.ReturnPeak},
+			asciiUpper(call)))
+		fmt.Fprint(w, "\n  no per-carrier shape in that answer: it carried the "+
 			"scalars only, so there is nothing to classify\n\n")
 		return
 	}
-	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
+	fmt.Fprint(w, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level
