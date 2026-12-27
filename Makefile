@@ -126,8 +126,13 @@ dist:
 	@echo "$(DIST)/SHA256SUMS written; version $(VERSION)"
 
 # The same checks the pre-push hook runs, for when you want them on demand.
+#
+# gofmt over the tracked files, not over ".": gofmt walks into dot-directories,
+# which go vet and go test skip, and .claude/worktrees/ holds other sessions'
+# checkouts and scratch files. A file there that is no part of this repository
+# failed the check, and refused a push (2026-09-28).
 check:
-	@gofmt -l . | tee /dev/stderr | (! read)
+	@git ls-files -z -- '*.go' | xargs -0 gofmt -l | tee /dev/stderr | (! read)
 	go vet ./...
 	go test ./...
 
