@@ -187,3 +187,43 @@ func TestHissThatChangesLevelDecodesAsNothing(t *testing.T) {
 		}
 	}
 }
+
+// A stretch under a region's level that stops at louder audio makes no
+// appointment for more of itself.
+//
+// A pending scan that reads a header whose frame runs past the audio it has
+// leaves an appointment for the frame's stated end, and until then the scan
+// does not mark the region searched. In a stretch that stops short of the
+// region's end the audio past the stretch has arrived already: the
+// appointment was met on the next look, made again, and every look read the
+// whole growing region from where the marker had stopped. debug/2048.wav is
+// 31 s of a waveform this receiver does not decode, one region from start to
+// end, and the anyradio receiver took 151 s over it in 100 ms chunks, with
+// an appointment more than a second overdue at 208 of its looks; 2 s, and
+// none, before stretches were looked at and since they stopped making
+// appointments they cannot keep.
+func TestAStretchUnderARegionsLevelMakesNoAppointmentItCannotKeep(t *testing.T) {
+	path := "../../debug/2048.wav"
+	pcm, err := readWAVForTest(path)
+	if err != nil {
+		t.Skipf("%s: %v (recording not in this checkout; see docs/TESTING.md, Recordings)", path, err)
+	}
+	w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx := w.NewRx()
+	overdue := 0
+	for i := 0; i+4800 <= len(pcm); i += 4800 {
+		if got := rx.Process(pcm[i : i+4800]); len(got) != 0 {
+			t.Fatalf("%d frames from a waveform that is not this one", len(got))
+		}
+		if heard := int64(i + 4800); rx.pendingNeed > 0 && rx.pendingNeed <= heard-sampleRate {
+			overdue++
+		}
+	}
+	if overdue != 0 {
+		t.Errorf("an appointment for audio that arrived more than a second before stood at %d looks; "+
+			"each of them reads the region again from where the scan last marked it", overdue)
+	}
+}

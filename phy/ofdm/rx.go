@@ -1554,13 +1554,13 @@ func scMetric(x []float64) []float64 {
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needRel = 0
-	return r.decodeSpan(lo, lo, hi)
+	return r.decodeSpan(lo, lo, hi, hi)
 }
 
-// decodeSpan is decodeBurst over buf[lo:hi], which is the region that starts
-// at origin or a quieter stretch of it (see quieterSpans). needRel is left
-// relative to origin, where Process reads it.
-func (r *Rx) decodeSpan(origin, lo, hi int) ([]byte, int) {
+// decodeSpan is decodeBurst over buf[lo:hi], which is the region
+// buf[origin:end] or a quieter stretch of it (see quieterSpans). needRel is
+// left relative to origin, where Process reads it.
+func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	heard := r.buf[lo:hi]
 	region := heard
 	// Take the frequency offset out before anything tries to find the timing:
@@ -1606,6 +1606,17 @@ func (r *Rx) decodeSpan(origin, lo, hi int) ([]byte, int) {
 			return p, lo + r.frameEndRel
 		}
 	}
+	if r.needRel > 0 && hi < end {
+		// A stretch that stops short of the region's end stops at louder
+		// audio, which has arrived: a frame that runs past it is not still
+		// arriving, it is under that audio, and waiting brings no more of
+		// it. Left standing, the appointment was met at once on every later
+		// look and kept the scan from ever marking the region searched, so
+		// each look read the whole of a growing region again: debug/2048.wav,
+		// 31 s of a foreign waveform that never ends its burst, took 151 s
+		// to scan where it had taken 2.
+		r.needRel = 0
+	}
 	if r.needRel > 0 {
 		// A frame here is still arriving, and its header has said when to
 		// come back.
@@ -1617,8 +1628,8 @@ func (r *Rx) decodeSpan(origin, lo, hi int) ([]byte, int) {
 	// the one in precorrectCFO and the one in syncCandidates, are relative
 	// to the loudest thing in the audio they are handed.
 	for _, q := range r.quieterSpans(heard) {
-		if p, end := r.decodeSpan(origin, lo+q[0], lo+q[1]); p != nil || r.needRel > 0 {
-			return p, end
+		if p, at := r.decodeSpan(origin, lo+q[0], lo+q[1], end); p != nil || r.needRel > 0 {
+			return p, at
 		}
 	}
 	return nil, 0
