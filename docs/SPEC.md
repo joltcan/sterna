@@ -2130,8 +2130,10 @@ The reference chain, in order, with the reason each stage exists:
    length of hiss beside a frame refused every lag of the frame, here and
    in stage 2, and counted nothing. Which looks do depended on the slicing
    §20.9.1 item 5 says must not matter: a keyup handed over whole, a
-   period over 200 ms, and in 100 ms chunks a carrier that drops within
-   20 ms of its last frame at a receiver that does not mute. So when the
+   period over 200 ms, and in 100 ms chunks a carrier that drops less
+   than 30 ms after its last frame at a receiver that does not mute (the
+   reference sender unkeys 30 ms after its last sample, so it is just
+   outside that; a sender with a shorter tail is not). So when the
    audio decodes nothing at its own level, and holds no header of a frame
    still arriving, each stretch of it 3 dB or more under that level is put
    through stages 2 to 9 by itself, provided it is long enough for a frame
@@ -2140,6 +2142,10 @@ The reference chain, in order, with the reason each stage exists:
    that no frame straddles one, and a look does not try again a frame
    start whose header it has judged, so that a frame between them is one
    trial against its block CRCs (§20.9.3) and one count when it fails.
+   Two edges remain, measured over twenty alignments of two frames: with
+   the hiss back on the very sample after a frame's audio ends, 38 of 40
+   (34 before), and with frames 20 Hz off and 8 dB under a second of hiss
+   handed over with them, 36 of 40 (1 before).
 4. **Fine timing by matched filter** against the profile's known
    time-domain sync symbol, searched asymmetrically (the correlation
    plateau extends up to 212 samples early — prefix plus cyclic ramp),

@@ -1676,11 +1676,15 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 // (hiss at -40), and was admitted and decoded in every look that held no
 // hiss (line at -57). Which looks hold both depends on how the audio is
 // sliced, which SPEC 20.9.1 item 5 forbids: a region handed over whole, a
-// period over 200 ms, and in 100 ms chunks a carrier that drops within 20 ms
-// of its last frame, where the look that first holds the whole frame holds a
-// preamble's length of returned hiss as well (20 of 40 frames lost over
-// twenty alignments at 0, 10 and 20 ms; none in 256- or 1024-sample
-// periods).
+// period over 200 ms, and in 100 ms chunks a carrier that drops less than
+// 30 ms after its last frame, where the look that first holds the whole
+// frame holds a preamble's length of returned hiss as well (20 of 40 frames
+// lost over twenty alignments at each tail tried from 0 to 28 ms and none
+// from 30 ms; none at any tail in 256- or 1024-sample periods). The modem
+// itself unkeys 30 ms after its last sample, and the radio takes its own
+// time after that, so a sterna sender at its defaults is just outside the
+// last of these, and no recording under debug/ changed its frames in 100 ms
+// chunks.
 //
 // So the level test stands, for the audio at the level it judges, and what
 // it refused is then judged by itself. Only when the louder level produced

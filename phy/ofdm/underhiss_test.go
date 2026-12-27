@@ -16,10 +16,20 @@ import (
 // whenever one look holds a preamble's length of it beside the frame.
 // TestAKeyupInARegionThatBeganInHiss reaches that by handing a keyup over
 // whole. A capture backend's 100 ms chunks reach it too, at the other end of
-// the keyup: when the carrier drops within 20 ms of the last frame and the
-// receiving radio does not mute, the look that first holds the whole frame
-// holds 80 ms or more of returned hiss with it. The modem unkeys 30 ms after
-// its last sample (TXTail), before the radio has taken its own time.
+// the keyup: when the carrier drops less than 30 ms after the last frame and
+// the receiving radio does not mute, the look that first holds the whole
+// frame holds a preamble's length of returned hiss with it. Twenty of 40
+// frames were lost at each tail tried from 0 to 28 ms and none from 30 ms.
+// The modem unkeys 30 ms after its last sample (TXTail) and the radio takes
+// its own time after that, so a sterna sender at its defaults is just
+// outside this; a sender with a shorter tail is not.
+//
+// One edge is left. With no tail at all, the hiss back on the sample after
+// the frame's audio ends, and the floor learned from hiss, 38 of 40 (34
+// before): the stretch is cut a few milliseconds inside the quiet side of
+// the edge, and in the alignment traced that left it 78 samples short of
+// the frame's stated end, which a pending scan takes for a frame still
+// arriving.
 //
 // Measured 2026-12-27 at birch's levels (frames -52 dBFS over a carrier at
 // -61) over twenty alignments, frames delivered of 40 before the receiver
