@@ -354,8 +354,8 @@ func (s *station) waitClear(t *testing.T, within time.Duration) {
 // session failure can be re-decoded offline exactly as a bench capture is,
 // and beside them stations.log, what both stations said at debug level, which
 // is where the timing of a failure is (see stationLog). LINK_KEEP_WAV=1
-// keeps all of it from a passing run too. Where it goes is newEvidenceDir's
-// business.
+// keeps all of it from a passing run too, and so does a test that calls
+// keepEvidence. Where it goes is newEvidenceDir's business.
 func evidenceOnFailure(t *testing.T, c *Cable) {
 	t.Helper()
 	// Taken now and not inside the cleanup: this cleanup is registered
@@ -363,7 +363,7 @@ func evidenceOnFailure(t *testing.T, c *Cable) {
 	// log looked up afresh would be a new and empty one.
 	said := stationLogFor(t)
 	t.Cleanup(func() {
-		if !t.Failed() && os.Getenv("LINK_KEEP_WAV") != "1" {
+		if !t.Failed() && !said.keep.Load() && os.Getenv("LINK_KEEP_WAV") != "1" {
 			return
 		}
 		dir, err := newEvidenceDir(t.Name())

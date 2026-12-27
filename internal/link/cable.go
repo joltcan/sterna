@@ -159,6 +159,7 @@ type play struct {
 // one mutex with snapshot-copy accessors.
 type Cable struct {
 	chunk int
+	prof  *ofdm.Profile   // the taps' profile, as configured; nil is DataPort
 	spec  [2]EndpointSpec // normalised; immutable after New
 	lat   [2]int64        // CaptureLatency in samples, by receiving end
 	deafN [2]int64        // DeafAfterTX in samples, by end
@@ -248,6 +249,7 @@ func New(cfg Config) (*Cable, error) {
 
 	c := &Cable{
 		chunk: cfg.ChunkSamples,
+		prof:  cfg.Profile,
 		spec:  specs,
 		ch: [2]*channel.Channel{
 			channel.New(cfg.AtoB, audio.SampleRate),

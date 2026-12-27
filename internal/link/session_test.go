@@ -146,6 +146,19 @@ func TestSessionOverTheCable(t *testing.T) {
 	// a protocol failure: the ordering claim is made when the tap saw both
 	// frames, and a tap that lost one is a harness datum worth a line in the
 	// log. Recorded as an open harness question rather than papered over.
+	//
+	// Looked for again on 2026-12-27 and not found: 110 runs of this test
+	// that finished under load without a dropped chunk (race build, twelve
+	// and twenty-four busy loops, eight and twelve copies at once), no miss.
+	// Both sightings were in the harness's first three days, against a
+	// receiver that has had fifty-odd changes since; the tap itself is as it
+	// was. What can be ruled out from the code: the tap cannot be starved or
+	// overrun. It keeps every chunk the mixer assembles and decodes them
+	// later on the caller's goroutine, so there is no drop to count, and a
+	// miss is its receiver not decoding audio it was given whole. So the two
+	// sightings left nothing to examine, and that is what tapMissed changes:
+	// the next one keeps its recordings and says at once whether a fresh
+	// receiver hears the frame in the same audio.
 	// One snapshot, and every question answered from it. Reading Frames() and
 	// then Count() asks a tap that is still recording two different questions
 	// at two different instants: an ID arriving between the calls satisfied
@@ -165,6 +178,7 @@ func TestSessionOverTheCable(t *testing.T) {
 		t.Logf("the monitor tap missed a frame the session delivered "+
 			"(id=%v data=%v); heard: %s — harness limitation, see the comment above",
 			heardID, heardData, frameStory(frames))
+		tapMissed(t, c, AtoB)
 	}
 	for _, want := range []wire.Type{wire.TypeConnect, wire.TypeDisc} {
 		if countIn(frames, want) == 0 {
@@ -175,6 +189,7 @@ func TestSessionOverTheCable(t *testing.T) {
 		t.Logf("the monitor tap missed B's CONNACK; heard: %s — same harness "+
 			"limitation, and the session connected regardless",
 			frameStory(c.Tap(BtoA).Frames()))
+		tapMissed(t, c, BtoA)
 	}
 
 	if keys, unkeys := a.keyer.counts(); keys == 0 || keys != unkeys {
@@ -241,4 +256,86 @@ func frameStory(frames []TapFrame) string {
 		out += f.Frame.Type.String()
 	}
 	return out
+}
+
+// tapMissed is what a tap miss leaves behind, since it does not fail the
+// test: the run's evidence is kept, and the direction's whole recording is
+// put through a fresh receiver to say which kind of miss it was.
+//
+// The tap's receiver has run since the cable started and is never reset; a
+// station's is reset around every transmission of its own. If a receiver
+// that starts from nothing hears the frame in the very same samples, the
+// miss is in the state the tap's receiver had reached, and the saved
+// capture is a fixture for the modem. If it does not, the frame is not
+// decodable from what the card heard, however the session came by it.
+func tapMissed(t *testing.T, c *Cable, d Dir) {
+	t.Helper()
+	keepEvidence(t)
+	fresh, err := freshDecode(c, d)
+	if err != nil {
+		t.Logf("could not decode the %s recording again: %v", d.rxEnd(), err)
+		return
+	}
+	t.Logf("a fresh receiver over the same audio (%s_capture.wav in the evidence "+
+		"kept for this run) hears: %s", map[End]string{EndA: "a", EndB: "b"}[d.rxEnd()],
+		frameStory(fresh))
+}
+
+// freshDecode runs everything one direction's receiving card has heard
+// through a new monitor receiver, in chunks of the cable's size.
+func freshDecode(c *Cable, d Dir) ([]TapFrame, error) {
+	rx, err := newTapReceiver(c.prof)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	heard := append([]int16(nil), c.evCap[d.rxEnd()]...)
+	c.mu.Unlock()
+	tap := newTap(rx)
+	for off := 0; off < len(heard); off += c.chunk {
+		end := min(off+c.chunk, len(heard))
+		tap.observe(heard[off:end], sampleDuration(int64(end)))
+	}
+	return tap.Frames(), nil
+}
+
+// The second opinion has to be worth having: over a session's recording a
+// fresh receiver must hear what the live tap heard, or its verdict on a miss
+// would mean nothing.
+func TestFreshDecodeHearsWhatTheTapHeard(t *testing.T) {
+	requireRealtime(t, sessionMode, 0)
+	c := benchCable(t, nil)
+	evidenceOnFailure(t, c)
+	ctx := testCtx(t)
+
+	a := newStation(t, "TESTA", sessionMode, c.A(), nil, false)
+	b := newStation(t, "TESTB", sessionMode, c.B(), nil, false)
+	c.Start(ctx)
+	a.waitClear(t, 10*time.Second)
+	b.waitClear(t, 10*time.Second)
+	b.sess.SetListen(true)
+	if err := a.sess.Connect("TESTB"); err != nil {
+		t.Fatalf("connect: %v\n%s\n%s", err, a.diagnose(), b.diagnose())
+	}
+	a.await(t, arq.EventConnected, 20*time.Second)
+	b.await(t, arq.EventConnected, 20*time.Second)
+	// The answering station identifies after its CONNACK; let it finish, so
+	// both receivers are asked about the same finished audio.
+	a.waitClear(t, 20*time.Second)
+	b.waitClear(t, 20*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	requireQuiet(t, c)
+
+	for _, d := range []Dir{AtoB, BtoA} {
+		fresh, err := freshDecode(c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := c.Tap(d).Frames()
+		// The live tap is asked second, so it has heard at least as much.
+		if got, want := frameStory(fresh), frameStory(live); got != want || len(fresh) == 0 {
+			t.Errorf("%s side: a fresh receiver heard %q where the live tap heard %q",
+				d.rxEnd(), got, want)
+		}
+	}
 }

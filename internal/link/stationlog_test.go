@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -26,6 +27,17 @@ import (
 type stationLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	// keep asks for the run's evidence to be saved although the test did not
+	// fail; see keepEvidence.
+	keep atomic.Bool
+}
+
+// keepEvidence has this run's recordings and log saved even if it passes.
+// For the thing a test reports and does not fail on: a datum that is logged
+// and then thrown away with the audio it came from cannot be looked into
+// afterwards, and the rare ones do not come back when asked.
+func keepEvidence(t *testing.T) {
+	stationLogFor(t).keep.Store(true)
 }
 
 func (l *stationLog) Write(p []byte) (int, error) {
