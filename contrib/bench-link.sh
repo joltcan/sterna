@@ -74,6 +74,10 @@ DEV_TX=${DEV_TX:-$DEV}
 # which breaks whenever the local and remote usernames differ, and breaks as
 # "no working binary" rather than as a visible path error.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -94,10 +98,11 @@ b=$(ssh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ -n "$a" ] && [ -n "$b" ] || die "could not checksum $BIN on both hosts (rx: '$a', tx: '$b')"
 [ "$a" = "$b" ] || die "different builds: rx=$a $(ssh "$RX_HOST" "$BIN version") tx=$b $(ssh "$TX_HOST" "$BIN version")"
 # A stale process holds the sound card and every later result is garbage.
-# Both names: the systemd service runs the binary as "sterna-ab", so a check
-# for "sterna" alone misses the very process most likely to be holding the card.
+# Every name a modem can have there: the systemd service runs the binary as
+# "sterna-ab", so a check for "sterna" alone misses the very process most
+# likely to be holding the card, and BIN may be named something else again.
 for h in "$RX_HOST" "$TX_HOST"; do
-  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+  ssh "$h" "$MODEM_PROCS; modem_running" \
     && die "$h already has sterna running (check for the sterna-ab service too); it holds the sound card"
 done
 
@@ -106,9 +111,9 @@ echo "$TX_HOST transmits as $TXCALL"
 
 # Stop the remote receiver: SIGINT it and wait for it to exit before the ssh
 # connection goes, or its shutdown never runs and the -record WAV is never
-# written. Both names, since BIN may be the service's sterna-ab.
+# written.
 stop_rx() {
-  ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done'
+  ssh "$RX_HOST" "$MODEM_PROCS; modem_stop; modem_wait_gone"
   wait $RX_SSH 2>/dev/null
 }
 
