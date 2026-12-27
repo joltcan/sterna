@@ -70,7 +70,7 @@ func TestEveryTeardownFrameGoesOutAtTheCallingRung(t *testing.T) {
 				s.finishSession("N0CALL")
 				s.dispatch(ctx, disc())
 			},
-			[]wire.Type{wire.TypeDiscAck}, false},
+			[]wire.Type{wire.TypeID, wire.TypeDiscAck}, false},
 		{"disconnecting, and answered",
 			[]*wire.Frame{{Type: wire.TypeDiscAck, Src: "N0CALL", Dst: "W1AW", Session: 0x11}},
 			func(ctx context.Context, s *Session) { _ = s.disconnect(ctx) },
@@ -193,12 +193,14 @@ func TestARepeatedDiscIsAnsweredWithoutDisturbingTheNextSession(t *testing.T) {
 	s.dispatch(context.Background(), &wire.Frame{Type: wire.TypeDisc, Src: "N0CALL", Dst: "W1AW", Session: 0x11})
 
 	sends := tx.recorded()
-	if len(sends) != 1 || sends[0].typ != wire.TypeDiscAck {
-		t.Fatalf("the repeated DISC was answered %+v, want one DISCACK", sends)
+	if len(sends) != 2 || sends[0].typ != wire.TypeID || sends[1].typ != wire.TypeDiscAck {
+		t.Fatalf("the repeated DISC was answered %+v, want the identification and one DISCACK", sends)
 	}
-	if sends[0].mode != callingRung {
-		t.Errorf("the re-answering DISCACK went at %s, not the calling rung %s: the rung held now is the "+
-			"next session's and says nothing about the way back to the peer being answered", sends[0].mode, callingRung)
+	for _, sent := range sends {
+		if sent.mode != callingRung {
+			t.Errorf("the re-answer's %s went at %s, not the calling rung %s: the rung held now is the "+
+				"next session's and says nothing about the way back to the peer being answered", sent.typ, sent.mode, callingRung)
+		}
 	}
 	if got := tx.TxMode(); got != current {
 		t.Errorf("the session under way was left at %s, not its own %s", got, current)

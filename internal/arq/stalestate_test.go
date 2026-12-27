@@ -399,13 +399,25 @@ func TestALateTeardownIsAnsweredAlongTheClosedSessionsRoute(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		for _, f := range tx.sent()[mark:] {
+		sent := tx.sent()[mark:]
+		for i, f := range sent {
 			if f.Type != wire.TypeDiscAck {
 				continue
 			}
 			p, routed, err := wire.PathOf(f)
 			if err != nil || !routed || len(p.Hops) != 1 || !wire.SameCall(p.Hops[0], "SM2DIGI") || p.Next != 0 {
 				t.Fatalf("the late teardown was answered with route %+v (routed=%v, err=%v); "+
+					"want the closed session's route back through SM2DIGI", p, routed, err)
+			}
+			// The identification that goes ahead of it takes the same route,
+			// or the peer that hears this station only through the relay
+			// gets the DISCACK and not the callsign.
+			if i == 0 || sent[i-1].Type != wire.TypeID {
+				t.Fatalf("the repeated DISCACK went out with no identification ahead of it: %v", typesOfFrames(sent))
+			}
+			p, routed, err = wire.PathOf(sent[i-1])
+			if err != nil || !routed || len(p.Hops) != 1 || !wire.SameCall(p.Hops[0], "SM2DIGI") || p.Next != 0 {
+				t.Fatalf("the repeat's identification went with route %+v (routed=%v, err=%v); "+
 					"want the closed session's route back through SM2DIGI", p, routed, err)
 			}
 			return
@@ -415,4 +427,13 @@ func TestALateTeardownIsAnsweredAlongTheClosedSessionsRoute(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// typesOfFrames lists the types of decoded frames, for a failure message.
+func typesOfFrames(frames []*wire.Frame) []wire.Type {
+	out := make([]wire.Type, len(frames))
+	for i, f := range frames {
+		out[i] = f.Type
+	}
+	return out
 }

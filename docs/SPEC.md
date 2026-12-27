@@ -2412,7 +2412,7 @@ not conditional on the identification timer: the call may be the
 first thing an otherwise silent station puts on the air. The ID SHOULD
 go out in the same transmission as that first CONNECT, ahead of it
 (§30.7 says why, and when not); retransmissions of that CONNECT (the
-retries of §30.4.2) need not repeat it.
+retries of §30.4.2) need not repeat it, except the last (§30.7).
 
 When rate adaptation is enabled (§30.9) and the modem has a mode
 ladder, the pre-call ID, every CONNECT, every CONNACK answering a
@@ -3020,6 +3020,17 @@ Identification MUST be transmitted:
 - ahead of the first CONNECT of a call attempt (§30.4.1) — when
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
+- at the end of a call attempt that opened no session, when a CONNECT
+  has gone out since the attempt last identified — when adapting, at
+  the calling rung. The last CONNECT of a call's retry budget
+  (§30.4.2) identifies as the first does, so a call nobody answers ends
+  on an identified transmission. A call that ends before that with a
+  CONNECT sent bare since — refused (§30.4.3), or withdrawn by its
+  host — identifies once, alone and unrouted, attempted and not waited
+  on as for a dropped session below. A calling station is not in a
+  session and identifies on no interval, so without this its last
+  transmission is a CONNECT, which names its sender in a header and
+  identifies nobody;
 - when answering a call, whether accepting it (§30.4.3, rule 5) or
   refusing it (§30.4.3) — when adapting, at the calling rung, for the
   same reason. A re-answer to a repeated call (§30.4.3, rule 1) need
@@ -3039,20 +3050,24 @@ Identification MUST be transmitted:
   the calling rung, for the same reason. In an orderly teardown
   (§30.10.1) the disconnecting station identifies after its wait for the
   DISCACK, or with the DISCACK it sends a crossing DISC, and the
-  answering station identifies with its DISCACK; a station shutting down
-  identifies with its best-effort DISC. A station that drops a session
-  with no teardown — a link failure (§30.5.8), a transmission it could
-  not make, a peer it has stopped hearing (§30.8), an abort
-  (§30.10.2) — identifies once if it has transmitted anything since it
-  last identified; like the shutdown DISC this is attempted, not
-  waited on, since nothing will answer it (the reference allows it 5 s
-  **[guidance]**).
+  answering station identifies with its DISCACK, and again with a
+  DISCACK it re-sends for that session once closed (§30.10.1): the
+  repeat is a transmission after the identification that ended the
+  communication, from a station that may be idle by then; a station
+  shutting down identifies with its best-effort DISC. A station that
+  drops a session with no teardown — a link failure (§30.5.8), a
+  transmission it could not make, a peer it has stopped hearing
+  (§30.8), an abort (§30.10.2) — identifies once if it has transmitted
+  anything since it last identified; like the shutdown DISC this is
+  attempted, not waited on, since nothing will answer it (the reference
+  allows it 5 s **[guidance]**).
 
 An identification owed with a frame — the first CONNECT of a call
-attempt, the accepting or refusing CONNACK, a CQ, a relay's repeats
-(§10.10.4), the data group or acknowledgement a connected station
-sends once the interval has lapsed, the DISCACK answering a DISC that
-cites the session, and the shutdown DISC — SHOULD share that frame's
+attempt and the last of its retry budget, the accepting or refusing
+CONNACK, a CQ, a relay's repeats (§10.10.4), the data group or
+acknowledgement a connected station sends once the interval has lapsed,
+the DISCACK answering a DISC that cites the session or the session
+just closed, and the shutdown DISC — SHOULD share that frame's
 transmission and precede it, so the transmission ends on the frame the
 far station is waiting for.
 
@@ -3396,7 +3411,7 @@ A station receiving DISC addressed to it:
   session (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
-  and change nothing. Implementations MUST retain the last-closed
+  identifying ahead of it as before (§30.7), and change nothing. Implementations MUST retain the last-closed
   session identifier for this purpose. The re-answering DISCACK's
   Session field is not meaningful (the reference stamps 0);
   disconnecting stations match DISCACK by address, not session. If

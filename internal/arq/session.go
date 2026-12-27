@@ -998,11 +998,29 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	// wait spent the call's attempts on answers already on their way back.
 	// Not measured on the air: a routed path needs a third station.
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
+	// bare says a CONNECT of this call has gone out since the call last
+	// identified. A call that ends that way identifies once more (endCall):
+	// the station goes back to idle, where no timer identifies, so the
+	// CONNECT would otherwise be the last thing it sent, and a CONNECT names
+	// its sender in a header and identifies nobody (SPEC §30.7).
+	bare := false
+	// endCall is failCall for a call that has transmitted. The route is given
+	// up first, so the closing identification goes out as every one outside a
+	// session does, unrouted: no relay repeats it for a call that is over.
+	endCall := func() {
+		s.failCall()
+		if bare {
+			s.identifyIfOwed(ctx)
+		}
+	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
 		// Abandoned — the host that asked for the call has gone. Stop before
-		// keying again rather than transmitting into an empty room.
+		// keying again rather than transmitting into an empty room. No more
+		// CONNECTs, that is: an identification owed for the ones already
+		// sent still goes, once, as it does when a host aborts a session
+		// (Abort).
 		if err := ctx.Err(); err != nil {
-			s.failCall()
+			endCall()
 			return err
 		}
 		// The first attempt identifies before its CONNECT, in the same
@@ -1012,14 +1030,21 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// the far end cannot demodulate identifies nobody. A failure here
 		// abandons the call — on a monitor-only station, or a channel that
 		// never clears, this is where the refusal happens.
+		//
+		// The last attempt identifies the same way, so a call nobody answers
+		// ends on an identified transmission without one being added for it.
+		// The attempts between go alone: the identification is owed at the
+		// start of the exchange and at its end, not with every CONNECT.
+		identified := attempt == 0 || attempt == s.cfg.Retries
 		send := func() error { return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil) }
-		if attempt == 0 {
+		if identified {
 			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
 		}
 		if err := s.atTheCallingRung(send); err != nil {
-			s.failCall()
+			endCall()
 			return err
 		}
+		bare = !identified
 		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
@@ -1029,7 +1054,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// never came because we stopped waiting, not because the far end
 			// was quiet, so do not spend a rung stepping down over it.
 			if ctx.Err() != nil {
-				s.failCall()
+				endCall()
 				return ctx.Err()
 			}
 			// A call that draws no reply is exactly the failure silence()
@@ -1063,14 +1088,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		if reply.Reason != wire.ReasonNormal {
 			// A refusal is final. Retrying a station that said "busy" wastes
 			// airtime and tells the operator nothing new.
-			s.failCall()
+			endCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
 		s.setState(StateConnected, dst)
 		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
 		return nil
 	}
-	s.failCall()
+	endCall()
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
 
@@ -3060,9 +3085,23 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// The rung held now is whatever the closed session left behind or
 			// the next one has reached since, and neither says anything about
 			// the way back to this peer.
-			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
-				_ = s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+			//
+			// Identified, ahead of it and in the same transmission, as the
+			// first answer was. That one carried the identification that
+			// ended the communication, and this is one more transmission
+			// after it: sent bare, it was the last word of a station that is
+			// idle by now and identifies on no timer. The identification
+			// takes the closed session's route as the DISCACK does, as the
+			// first answer's took it.
+			raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			if err != nil {
+				break
 			}
+			id, err := s.frameBytesOn(0, lastPath, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+			if err != nil {
+				break
+			}
+			_ = s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, false) })
 		}
 	}
 }
