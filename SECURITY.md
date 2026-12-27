@@ -69,8 +69,10 @@ that it exists is not news.
   not be released`). That is the safe direction, but the operator has to
   unplug the interface and confirm the radio has stopped transmitting. A
   serial name that follows the device, `/dev/serial/by-id/...` on Linux,
-  avoids the renaming. On Linux and macOS none of this has been tried on an
-  interface that really dropped off USB while keyed.
+  avoids the renaming. No release has yet been seen to succeed this way on
+  a real interface, on any system: in the one drop on record, a Digirig on
+  Windows on 2026-08-04, the device was not back in time and the radio
+  stayed keyed until the cable was unplugged.
 
 ## Reporting
 

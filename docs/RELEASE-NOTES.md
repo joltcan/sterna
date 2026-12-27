@@ -501,9 +501,8 @@ what bears on transmitting safely:
   stopped transmitting. A serial name that follows the device,
   `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
   on the reopened device, nothing yet tells the operator that the interface
-  dropped. On Linux and macOS the reopening has not been tried on an
-  interface that really dropped off USB while keyed (`SECURITY.md`, "Known
-  limitations").
+  dropped. No release has yet been seen to succeed by reopening on a real
+  interface, on any system (`SECURITY.md`, "Known limitations").
 - On the data-port profiles, with no squelch to close, a far station arriving
   no louder than the hiss reads as a clear channel and this station can key
   over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
