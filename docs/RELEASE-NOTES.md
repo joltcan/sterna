@@ -241,7 +241,8 @@ what bears on transmitting safely:
   answers `WRONG` and transmits nothing, since a general call carries no
   route on the air.
 - General calls are held to one every 30 seconds: a `CQFRAME` sooner than
-  that after the last one came back answers `WRONG`. The interval is the
+  that after the last one that keyed the transmitter, or may have, came back
+  answers `WRONG`. The interval is the
   station's, carries over from one client to the next, and no command
   changes it. It runs from a call that keyed the transmitter: one the channel
   never cleared for transmitted nothing and may be made again at once.

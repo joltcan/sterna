@@ -114,7 +114,8 @@ directions.
   transmitted answers `WRONG`. Without that a host can queue transmissions
   faster than the radio can make them, and none of them can be called back.
 - **At most one call every 30 seconds.** A `CQFRAME` sent less than 30
-  seconds after the last general call came back from the link layer answers
+  seconds after the last general call that keyed the transmitter, or may have,
+  came back from the link layer answers
   `WRONG`, with the reason logged once per call. It is refused, not held back
   and sent later, so nothing goes out at a moment the client did not choose.
   The interval is the station's: it carries over from one client to the next,
@@ -169,6 +170,21 @@ directions.
   anything was keyed is read from the radio's own count of its keyups, not
   from the error. A failed call that keyed nothing leaves an interval already
   running as it was.
+
+  A client should still not call again the instant it reads `CQ NOTSENT`. A
+  call waiting for the channel occupies the link layer for the 30 seconds
+  carrier sense gives it, and no command interrupts that wait: `ABORT` is
+  answered `OK` at once and withdraws a `CONNECT` or a `PROBE`, not a general
+  call. Measured with the radio's shipped defaults on a channel that never
+  cleared, the link layer acted on an abort asked for one second into the
+  call 29.0 s later, and handled a frame received one second in when the call
+  came back; it holds up to 32 received frames meanwhile. `go test
+  ./internal/radio -run TestAGeneralCallTheChannelNeverClearedForKeyedNothing
+  -v` repeats that measurement. In single runs with a second call made at
+  once, the abort and eight held frames were served ahead of it, so calling
+  again did not shut them out, though nothing fixes that order; it does put
+  the link layer straight back into the same wait, with nothing transmitted
+  either time.
 - **A general call is a transmission.** It waits for a clear channel like
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
 - **A call that could not be transmitted is reported: `CQ NOTSENT`, a sterna

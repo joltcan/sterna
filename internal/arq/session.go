@@ -324,6 +324,11 @@ type Session struct {
 	// deadline into a retry storm from the command socket.
 	probeWait     time.Duration
 	probeDeadline time.Duration
+	// requestWait is how long a request waits for the run loop to take it up
+	// before it is given back unrun, two minutes. A field for the same
+	// reason: a test of what such a request is answered with cannot wait
+	// two minutes, and no operator setting reaches it.
+	requestWait time.Duration
 
 	mu       sync.Mutex
 	state    State
@@ -441,6 +446,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		caller:        probe.NewCaller(nil),
 		probeWait:     probe.NominalWait,
 		probeDeadline: probe.HardDeadline,
+		requestWait:   120 * time.Second,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -686,11 +692,7 @@ func (s *Session) Run(ctx context.Context) error {
 			}
 
 		case req := <-s.requests:
-			if err := ctx.Err(); err != nil {
-				req.reply <- notKeyed(err)
-				continue
-			}
-			req.reply <- s.handleRequest(ctx, req)
+			req.reply <- s.answer(ctx, req)
 
 		case <-idTicker.C:
 			if ctx.Err() == nil {
@@ -699,6 +701,17 @@ func (s *Session) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// answer runs a request the run loop has taken up, unless the station was
+// told to stop in the meantime: the select that took the request may have had
+// the cancellation ready beside it. Such a request is not run, so nothing was
+// transmitted for it, and it is answered as the cancellation it is.
+func (s *Session) answer(ctx context.Context, req request) error {
+	if err := ctx.Err(); err != nil {
+		return notKeyed(err)
+	}
+	return s.handleRequest(ctx, req)
 }
 
 // shutdown ends a session still up as the station stops: one transmission,
@@ -776,7 +789,7 @@ func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string)
 		return abandonedEarly("call to "+dst, stop)
 	case <-s.stopped:
 		return s.notTakenUp("call to " + dst)
-	case <-time.After(120 * time.Second):
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: connect request timed out")
 	}
 }
@@ -902,7 +915,7 @@ func (s *Session) do(kind, arg string, data []byte) error {
 		return <-reply
 	case <-s.stopped:
 		return notKeyed(s.notTakenUp(kind + " request"))
-	case <-time.After(120 * time.Second):
+	case <-time.After(s.requestWait):
 		// Never handed over, so nothing was transmitted for it and nothing
 		// will be: the queue has no buffer, and this arm is taken instead
 		// of the send, not after it.
@@ -958,7 +971,7 @@ func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) er
 		return abandonedEarly("probe of "+dst, stop)
 	case <-s.stopped:
 		return s.notTakenUp("probe of " + dst)
-	case <-time.After(120 * time.Second):
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: probe request timed out")
 	}
 }
