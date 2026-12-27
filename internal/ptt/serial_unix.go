@@ -58,6 +58,8 @@ type serialKeyer struct {
 	// which raises DTR and RTS and keys a Digirig until they are cleared,
 	// and leave that port open with nobody to close it.
 	closed bool
+	// recovered counts releases that succeeded only on a reopened port.
+	recovered int
 }
 
 // errClosed is what Key and Unkey report after Close. Nothing is opened to
@@ -228,7 +230,18 @@ func (k *serialKeyer) Unkey() error {
 		k.closePort()
 		return fmt.Errorf("unkey failed even after reopening the port — unplug the interface to be certain the transmitter is released: %w", err)
 	}
+	// The caller is told nil, as it must be: the transmitter is released.
+	// That the interface dropped while keyed is kept for whoever asks.
+	k.recovered++
 	return nil
+}
+
+// Recovered reports how many releases succeeded only after the port was
+// reopened. See ptt.Recovered.
+func (k *serialKeyer) Recovered() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.recovered
 }
 
 // release drops the lines to their idle state. One definition, used by the

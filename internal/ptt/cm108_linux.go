@@ -56,6 +56,8 @@ type cm108Keyer struct {
 	// is refused and does not reopen the node as a lost one would be. See
 	// serialKeyer.closed.
 	closed bool
+	// recovered counts releases that succeeded only on a reopened node.
+	recovered int
 }
 
 func openCM108(rest string) (Keyer, error) {
@@ -153,7 +155,16 @@ func (k *cm108Keyer) Unkey() error {
 		k.closeNode()
 		return fmt.Errorf("unkey failed even after reopening the device — unplug the interface to be certain the transmitter is released: %w", err)
 	}
+	k.recovered++
 	return nil
+}
+
+// Recovered reports how many releases succeeded only after the node was
+// reopened. See ptt.Recovered.
+func (k *cm108Keyer) Recovered() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.recovered
 }
 
 // closeNode closes the node and forgets it, so that nothing later is written

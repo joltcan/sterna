@@ -101,3 +101,14 @@ func TestTheGuardLatchesWhenItsOwnReleaseFails(t *testing.T) {
 		t.Errorf("keyed again after the guard failed to release, returning %v", err)
 	}
 }
+
+// A backend with nothing to reopen has nothing to count, and asking it is not
+// an error.
+func TestABackendThatDoesNotCountReportsNoRecoveries(t *testing.T) {
+	if n := Recovered(&noneKeyer{}); n != 0 {
+		t.Errorf("none reports %d recovered releases", n)
+	}
+	if n := NewGuarded(&deadKeyer{}, 0, nil).Recovered(); n != 0 {
+		t.Errorf("a guard around a keyer that does not count reports %d", n)
+	}
+}

@@ -75,6 +75,9 @@ func TestUnkeyReachesACM108ThatCameBack(t *testing.T) {
 	if got := reports(t, node); !bytes.Equal(got, cm108Unkeyed) {
 		t.Fatalf("the device that came back was sent % x, want the one report that unkeys, % x", got, cm108Unkeyed)
 	}
+	if n := Recovered(k); n != 1 {
+		t.Errorf("the keyer counts %d recovered releases, want 1", n)
+	}
 	// The station carries on, on the node that answers.
 	if err := k.Key(); err != nil {
 		t.Fatalf("keying after a release that succeeded: %v", err)

@@ -136,6 +136,25 @@ func (g *Guarded) Lost() bool {
 	return g.lost
 }
 
+// Recovered reports how many times k released the transmitter only after
+// reopening its device: each one is an interface that dropped off USB while
+// the radio was keyed and came back. The release succeeded, so nothing else
+// says it happened, and it is worth saying: RF from the station's own
+// transmission getting into the cable is the usual cause, and the next drop
+// may be the one the device does not return from.
+//
+// Zero for a backend that does not count: none, rigctld, and any keyer that
+// has never had to reopen. A Guarded reports its inner keyer's count.
+func Recovered(k Keyer) int {
+	if r, ok := k.(interface{ Recovered() int }); ok {
+		return r.Recovered()
+	}
+	return 0
+}
+
+// Recovered is the count for the keyer this guard wraps; see the function.
+func (g *Guarded) Recovered() int { return Recovered(g.inner) }
+
 // NewGuarded wraps k so that PTT is force-released after timeout. onTrip, if
 // non-nil, is called from a separate goroutine when the guard fires.
 func NewGuarded(k Keyer, timeout time.Duration, onTrip func()) *Guarded {

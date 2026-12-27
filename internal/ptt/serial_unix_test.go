@@ -119,8 +119,16 @@ func TestUnkeyReachesASerialDeviceThatCameBack(t *testing.T) {
 		old := y.last()
 		old.dead = true
 
+		if n := Recovered(k); n != 0 {
+			t.Fatalf("%s: %d recovered releases before anything failed", mode, n)
+		}
 		if err := k.Unkey(); err != nil {
 			t.Fatalf("%s: unkey failed although the device was back: %v", mode, err)
+		}
+		// The release succeeded, so the count is the only trace that the
+		// interface dropped while keyed.
+		if n := Recovered(k); n != 1 {
+			t.Errorf("%s: the keyer counts %d recovered releases, want 1", mode, n)
 		}
 		if !old.closed {
 			t.Errorf("%s: the dead port was left open", mode)
@@ -157,6 +165,9 @@ func TestASerialDeviceThatNeverReturnsStillLatches(t *testing.T) {
 
 	if err := g.Unkey(); !errors.Is(err, ErrTransmitterLost) {
 		t.Fatalf("unkey returned %v; want ErrTransmitterLost", err)
+	}
+	if n := g.Recovered(); n != 0 {
+		t.Errorf("a release that never succeeded was counted as recovered (%d)", n)
 	}
 	if y.opens != 1+4 {
 		t.Errorf("the port was opened %d times; want the first open and one try per release attempt", y.opens)
@@ -217,6 +228,21 @@ func TestALaterRetryReachesASerialDeviceThatTookASecond(t *testing.T) {
 	}
 	if g.Lost() {
 		t.Error("latched as lost although the release succeeded")
+	}
+	// Through the guard, which is what a station holds, and once for the
+	// drop however many attempts it took.
+	if n := g.Recovered(); n != 1 {
+		t.Errorf("the guard counts %d recovered releases, want 1", n)
+	}
+	// An ordinary release afterwards is not another one.
+	if err := g.Key(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Unkey(); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.Recovered(); n != 1 {
+		t.Errorf("an ordinary release moved the count to %d", n)
 	}
 	if y.last().high != 0 {
 		t.Errorf("lines %#x left asserted on the device that came back", y.last().high)

@@ -44,6 +44,9 @@ type serialKeyer struct {
 
 	dev  string
 	mode string
+
+	// recovered counts releases that succeeded only on a reopened port.
+	recovered int
 }
 
 var (
@@ -217,7 +220,16 @@ func (k *serialKeyer) Unkey() error {
 	if err := k.release(); err != nil {
 		return fmt.Errorf("unkey failed even after reopening the port — unplug the interface to be certain the transmitter is released: %w", err)
 	}
+	k.recovered++
 	return nil
+}
+
+// Recovered reports how many releases succeeded only after the port was
+// reopened. See ptt.Recovered.
+func (k *serialKeyer) Recovered() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.recovered
 }
 
 // release drops the lines to their idle state. One definition, because Unkey
