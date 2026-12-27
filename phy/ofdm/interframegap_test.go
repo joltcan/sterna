@@ -241,8 +241,9 @@ func inOrder(got, want [][]byte) int {
 // the limit these gaps once hit, a batch running five seconds past its first
 // frame, is reached here as it is there.
 //
-// Gaps of 1 to 3 ms are not in this table, and not because they pass; see
-// TestShortGapsOnAFlatPathLoseTheLastFrames.
+// BPSK-1/2 at 1 ms is not in this table because it loses a frame (3 of 4 at
+// this seed); see TestShortGapsOnAFlatPathLoseTheLastFrames. QPSK-1/2 at 1
+// and 3 ms and BPSK-1/2 at 3 ms are asserted.
 //
 // Simulated only. On the air the wide profile needs a radio's data port, and
 // the one pair of radios it has been tried on is wired to the microphone
@@ -259,6 +260,8 @@ func TestWideFramesBackToBack(t *testing.T) {
 	cases := []batch{
 		{"QPSK-1/2", 0, 4800}, {"BPSK-1/2", 0, 4800},
 		{"QAM16-3/4", 0, 4800},
+		{"QPSK-1/2", 1, 4800},
+		{"QPSK-1/2", 3, 4800}, {"BPSK-1/2", 3, 4800},
 		{"QPSK-1/2", 10, 4800}, {"BPSK-1/2", 10, 4800},
 		{"QPSK-1/2", 50, 4800}, {"BPSK-1/2", 50, 4800},
 		{"QPSK-1/2", 250, 4800}, {"BPSK-1/2", 250, 4800},
@@ -270,11 +273,13 @@ func TestWideFramesBackToBack(t *testing.T) {
 		ok := inOrder(got, want)
 		t.Logf("%-9s x4 of %d B, gap=%3dms, chunk %4d  decoded %d/4 (in order: %d)",
 			c.mode, len(want[0]), c.gapMs, c.chunk, len(got), ok)
-		if ok != len(want) {
+		// The count as well as the order: a frame delivered twice, or one
+		// that was never sent, is worse than a frame lost.
+		if ok != len(want) || len(got) != len(want) {
 			t.Errorf("dataport-wide %s at a %d ms gap in %d-sample chunks: %d of %d full-size frames "+
-				"decoded in order. If the 250 ms batches fail too, look at the channel before the "+
+				"decoded in order, %d delivered. If the 250 ms batches fail too, look at the channel before the "+
 				"receiver: this profile needs an audio path past 5 kHz",
-				c.mode, c.gapMs, c.chunk, ok, len(want))
+				c.mode, c.gapMs, c.chunk, ok, len(want), len(got))
 		}
 	}
 }
@@ -289,8 +294,9 @@ func TestWideFramesBackToBack(t *testing.T) {
 //	anyradio,      2 ms    3 of 20 (1006, 1015, 1018)
 //	anyradio,      3 ms    1 of 20 (1017)
 //
-// and none of twenty at 0 or at 10 ms, for either; none at dataport-wide
-// QPSK-1/2 or at dataport BPSK-1/2 at any of 0, 1, 2, 3 and 10 ms; and none
+// and none of twenty at 0 or at 10 ms, for either; dataport-wide BPSK-1/2 at
+// 2 and 3 ms: none of twenty (both are run below, beside the three cells
+// that lose); none at dataport-wide QPSK-1/2 or at dataport BPSK-1/2 at any of 0, 1, 2, 3 and 10 ms; and none
 // for anyradio through NarrowFM, which is why the tests above never saw it.
 // Five of the six short batches deliver all four frames from the same audio
 // in 1024- and in 256-sample chunks, so this is also a decode that depends
@@ -316,14 +322,14 @@ func TestWideFramesBackToBack(t *testing.T) {
 // gate.
 func TestShortGapsOnAFlatPathLoseTheLastFrames(t *testing.T) {
 	if os.Getenv("STERNA_SHORTGAP") == "" {
-		t.Skip("known failure, measured 2026-12-27: 6 of 60 batches of four 5.9 s BPSK-1/2 frames " +
+		t.Skip("known failure, measured 2026-12-27: 6 of 100 batches of four 5.9 s BPSK-1/2 frames " +
 			"1 to 3 ms apart through a flat path come out short at 100 ms chunks (the floor rises " +
 			"into the last frame); STERNA_SHORTGAP=1 runs the measurement")
 	}
 	cells := []struct {
 		prof  *Profile
 		gapMs int
-	}{{DataPortWide, 1}, {AnyRadio, 2}, {AnyRadio, 3}}
+	}{{DataPortWide, 1}, {DataPortWide, 2}, {DataPortWide, 3}, {AnyRadio, 2}, {AnyRadio, 3}}
 	for _, c := range cells {
 		short := 0
 		var which []string
