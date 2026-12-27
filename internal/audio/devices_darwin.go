@@ -34,8 +34,8 @@ type spAudio struct {
 	} `json:"SPAudioDataType"`
 }
 
-// ListDevices reports the CoreAudio capture and playback devices by name.
-func ListDevices() (capture, playback []string, ok bool) {
+// profileAudio asks system_profiler for the machine's audio devices.
+func profileAudio() (sp spAudio, ok bool) {
 	// system_profiler talks to a system service and can take a second or two
 	// on a busy machine. Bound it: a listing that hangs is worse than one that
 	// falls back to the caller's advice.
@@ -44,10 +44,36 @@ func ListDevices() (capture, playback []string, ok bool) {
 
 	out, err := exec.CommandContext(ctx, "system_profiler", "SPAudioDataType", "-json").Output()
 	if err != nil {
-		return nil, nil, false
+		return sp, false
 	}
-	var sp spAudio
 	if err := json.Unmarshal(out, &sp); err != nil {
+		return sp, false
+	}
+	return sp, true
+}
+
+// everyDeviceName lists each device's name once per device, whatever its
+// direction, so that two devices sharing a name show as two. ListDevices
+// cannot show that: it files an AIOC's two devices under one direction each.
+func everyDeviceName() (names []string, ok bool) {
+	sp, ok := profileAudio()
+	if !ok {
+		return nil, false
+	}
+	for _, group := range sp.Audio {
+		for _, d := range group.Items {
+			if d.Name != "" && (d.In > 0 || d.Out > 0) {
+				names = append(names, d.Name)
+			}
+		}
+	}
+	return names, true
+}
+
+// ListDevices reports the CoreAudio capture and playback devices by name.
+func ListDevices() (capture, playback []string, ok bool) {
+	sp, ok := profileAudio()
+	if !ok {
 		return nil, nil, false
 	}
 	for _, group := range sp.Audio {

@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -230,53 +229,41 @@ func reportAudioToolLine(log *slog.Logger, stream, line string) {
 	log.Debug("audio helper", "stream", stream, "detail", line)
 }
 
-// checkSoxDeviceNames compares the names given for a sox device with the
-// devices this machine has, and warns about one sox will not find.
+// warnSoxDeviceName warns when the name given for one direction is one sox
+// will not open, or cannot be told apart. names are this direction's devices;
+// all is every device on the machine, one entry each whatever its direction.
 //
-// macOS only. There the listing holds the names sox selects by (see
-// devices_darwin.go); on Linux sox takes an ALSA device string, which the
-// listing does not hold, and a check against it would warn about every
-// correct name.
-//
-// A warning and never a refusal: the list comes from another tool than the
-// one that opens the device, and a station that sox could have opened must
-// not be stopped by a listing that was merely incomplete.
-func checkSoxDeviceNames(cfg Config) {
-	if runtime.GOOS != "darwin" || (cfg.Capture == "" && cfg.Playback == "") {
-		return
-	}
-	capture, playback, ok := ListDevices()
-	if !ok {
-		return
-	}
-	warnSoxDeviceName(cfg.Logger, "capture", "-in", cfg.Capture, capture)
-	warnSoxDeviceName(cfg.Logger, "playback", "-out", cfg.Playback, playback)
-}
-
-// warnSoxDeviceName warns when want is not the exact name of one device among
-// names. Exact, because that is how sox compares: see the test for what was
-// measured.
-func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names []string) {
+// Exact, because that is how sox compares: see the test for what was
+// measured. And counted over every device, because sox takes the first
+// device of that name without asking which way it faces. An AIOC is two
+// devices with one name, one for each direction, so each direction's own
+// list shows the name once and only the whole list shows the clash — the
+// arrangement that made sox unable to capture from an AIOC at all (see
+// coreaudio_darwin_test.go).
+func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names, all []string) {
 	if want == "" {
 		return
 	}
-	n := 0
-	for _, name := range names {
-		if name == want {
-			n++
+	count := func(in []string) (n int) {
+		for _, name := range in {
+			if name == want {
+				n++
+			}
 		}
+		return n
 	}
-	switch {
-	case n == 0:
+	if count(names) == 0 {
 		have := append([]string(nil), names...)
 		sort.Slice(have, func(i, j int) bool { return strings.ToLower(have[i]) < strings.ToLower(have[j]) })
 		log.Warn(fmt.Sprintf("audio: no %s device has exactly that name — sox matches the whole name, "+
 			"capitals included, and answers a name it does not know by saying there is no default audio device", kind),
 			"flag", flag, "given", want, "have", strings.Join(have, ", "))
-	case n > 1:
-		log.Warn(fmt.Sprintf("audio: %d %s devices share that name — sox opens one of them and cannot be "+
-			"told which; a build with the coreaudio backend selects a device by its UID", n, kind),
-			"flag", flag, "given", want)
+		return
+	}
+	if n := count(all); n > 1 {
+		log.Warn(fmt.Sprintf("audio: %d devices share that name — sox opens the first it finds, whatever "+
+			"its direction, and cannot be told which; a build with the coreaudio backend selects a device by its UID", n),
+			"flag", flag, "given", want, "wanted_for", kind)
 	}
 }
 

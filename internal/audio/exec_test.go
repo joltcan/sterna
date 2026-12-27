@@ -45,24 +45,31 @@ func TestAHelpersFailureIsAnErrorNotDebugChatter(t *testing.T) {
 // name it does not know with "there is no default audio device configured",
 // which sends the operator to the wrong setting. Measured against SoX 14.4.2
 // on 2026-12-27 with a device called "BlackHole 2ch": that name opened, while
-// "BlackHole", "blackhole 2ch" and "Hole 2ch" were each refused. So the names
-// are checked against the machine's own list before sox is asked.
+// "BlackHole" and "blackhole 2ch" were each refused, given through AUDIODEV as
+// this backend gives them. So the names are checked against the machine's own
+// list before sox is asked.
 func TestASoxDeviceNameTheMachineDoesNotHaveIsSaid(t *testing.T) {
-	names := []string{"AIOC Audio", "Mac mini Speakers", "USB PnP Sound Device", "USB PnP Sound Device"}
+	// One direction's devices, and every device on the machine. The AIOC is
+	// in the first once and in the second twice: its capture and its playback
+	// are two devices with one name.
+	capture := []string{"AIOC Audio", "Arctis Nova Pro Wireless", "BlackHole 2ch"}
+	all := []string{"AIOC Audio", "AIOC Audio", "Arctis Nova Pro Wireless", "BlackHole 2ch", "Mac mini Speakers"}
 	for _, c := range []struct {
 		want string
 		says string // "" means nothing is logged
 	}{
-		{"AIOC Audio", ""},
+		{"BlackHole 2ch", ""},
 		{"", ""}, // no name given: sox uses the default device
-		{"AIOC", "no capture device has exactly that name"},
-		{"aioc audio", "no capture device has exactly that name"},
-		// Two fobs of the same make: sox opens one of them and cannot be told
-		// which.
-		{"USB PnP Sound Device", "2 capture devices share that name"},
+		{"BlackHole", "no capture device has exactly that name"},
+		{"blackhole 2ch", "no capture device has exactly that name"},
+		// A playback-only device is not a capture device, whatever its name.
+		{"Mac mini Speakers", "no capture device has exactly that name"},
+		// The case that cost a bring-up session: sox takes the first device
+		// called that, which for an AIOC is the one that cannot capture.
+		{"AIOC Audio", "2 devices share that name"},
 	} {
 		log, out := logAt()
-		warnSoxDeviceName(log, "capture", "-in", c.want, names)
+		warnSoxDeviceName(log, "capture", "-in", c.want, capture, all)
 		got := out.String()
 		switch {
 		case c.says == "" && got != "":
@@ -74,7 +81,7 @@ func TestASoxDeviceNameTheMachineDoesNotHaveIsSaid(t *testing.T) {
 	// The names the machine does have are in the warning, so the fix can be
 	// copied from it, in the order a person looks a name up in.
 	log, out := logAt()
-	warnSoxDeviceName(log, "capture", "-in", "AIOC", []string{"mac mini Speakers", "AIOC Audio"})
+	warnSoxDeviceName(log, "capture", "-in", "AIOC", []string{"mac mini Speakers", "AIOC Audio"}, nil)
 	if got := out.String(); !strings.Contains(got, "AIOC Audio, mac mini Speakers") {
 		t.Errorf("the warning %q does not list the devices in alphabetical order", strings.TrimSpace(got))
 	}

@@ -277,6 +277,16 @@ func DeviceVolumes(name string) (in, out float64, ok bool) {
 	return in, out, ok
 }
 
+// everyDeviceName lists each device's name once per device, whatever its
+// direction, so that two devices sharing a name show as two. ListDevices
+// cannot show that: it files an AIOC's two devices under one direction each.
+func everyDeviceName() (names []string, ok bool) {
+	for _, d := range caDevices() {
+		names = append(names, d.Name)
+	}
+	return names, true
+}
+
 func ListDevices() (capture, playback []string, ok bool) {
 	for _, d := range caDevices() {
 		if d.In > 0 {
