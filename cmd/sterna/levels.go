@@ -779,6 +779,13 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// What it should say of a far station that drives lightly is a decision
 	// about the verdict, not about the bar, and until it is made the bar
 	// stays.
+	//
+	// The figures in that paragraph cannot be had from the tree. Both
+	// candidates were temporary settings that were taken out again, and
+	// they were measured at the 6 dB shape step, which is 3 dB since.
+	// TestLevelsReplay measures the bar as it is and neither candidate.
+	// Before either is taken up, or its figures leaned on, it is to be
+	// built again and measured at the step the meter has.
 	cand := dbfsOf(held) > signalFloorDBFS && (over || shaped)
 	if cand {
 		c.run++
