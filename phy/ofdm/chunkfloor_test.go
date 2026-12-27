@@ -370,6 +370,16 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 // cannot meet this: it would take a card whose first period held the whole
 // exchange. A caller handing a whole recording to Process at once can.
 //
+// Left standing, and written down in SPEC §20.9.2 and the release notes'
+// known issues. Having Process take a long call 100 ms at a time removes it:
+// tried on a scratch copy, this cell read 18 of 18 and the package's tests
+// passed, the long-period floor test above among them. It also makes every
+// one-call decode cost what a stream costs, and sterna bench, which decodes
+// in one call, then read up to half its worst-case real-time factor on this
+// machine (BPSK-1/2 58x to 36x, QPSK-3/4 43x to 22x, QAM16-3/4 37x to 39x).
+// The figures the project publishes come from hardware that was not at hand
+// to measure again, so that is the maintainer's to decide.
+//
 // A plain run takes the level the fault was at and the sizes from 100 ms up,
 // which is every cell that lost frames, and ends in a skip that names the
 // one that still does. STERNA_LONGPERIOD=1 adds the three shorter periods

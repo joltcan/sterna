@@ -2074,6 +2074,28 @@ The reference chain, in order, with the reason each stage exists:
    held while a departure, or the chain's own silence, is in the window;
    the floor itself learns as before. A floor learned from a closed squelch
    sits below the silence line, so there the gate is the plain threshold.
+
+   **Where this gate does not meet §20.9.1 item 5.** The floor is learned
+   in the order audio arrives, and one call to the receiver is one look. A
+   receiver that has heard nothing, handed open-squelch hiss and the keyups
+   that quiet it in a single call, takes its floor from the quietest audio
+   in that call, which is the carriers: no idle level stands above them to
+   depart from, and frames under the hiss and less than 13 dB over the
+   carrier are never offered to the demodulator. Measured 2026-12-27 with
+   hiss at −30 dBFS, carriers at −61 and frames at −52: three keyups, 18
+   frames over three alignments, delivered 0 in one call and 18 in every
+   period from 256 samples to one second; the floor stood at −61.3 dBFS and
+   the threshold at −48.3. Nothing is counted but the regions of hiss. The
+   same call decodes when anything quieter than the carrier comes first in
+   it (a receive mute, a squelch that was closed), and a receiver that has
+   already heard the channel idle is not affected. The capture backends
+   deliver 100 ms at a time, so a station does not meet this; a program
+   that hands a whole recording to the receiver does, and should hand it
+   over 100 ms at a time. Having the receiver do that itself removes the
+   fault (18 of 18, and the receiver's tests pass), and is not done: it
+   changes what a one-call decode costs, and the benchmark's worst-case
+   real-time factors fell by up to half on the one machine it was tried
+   on, figures this project publishes from hardware that was not at hand.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse

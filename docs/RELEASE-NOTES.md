@@ -616,6 +616,19 @@ what bears on transmitting safely:
   peaked at −5.6 to −3.3 dBFS, drew "near clipping — back off" in 22 of 40
   readings, where one sample over −6 dBFS used to draw it and did in all 40;
   1.2 dB hotter, every reading drew it.
+- A whole recording handed to the receiver in one call can lose every frame
+  under open-squelch hiss. A receiver that has heard nothing takes its floor
+  from the quietest audio in its first call. If that call holds the hiss
+  and the carriers that quiet it, the floor is the carriers, and frames
+  under the hiss and less than 13 dB over their carrier are never looked
+  at: 0 of 18 frames in one call, 18 of 18 in every period from 256 samples
+  to one second (synthesised: hiss −30 dBFS, carriers −61, frames −52).
+  This is short of `SPEC.md` §20.9.1 item 5, which names one-shot delivery,
+  and §20.9.2 says so. A running station is not affected: the capture
+  backends deliver 100 ms at a time. A program using `phy/ofdm` on
+  recordings should hand them over 100 ms at a time.
+  `TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` in `phy/ofdm` ends
+  in a skip that counts the cell on every run.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
