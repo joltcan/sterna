@@ -5,6 +5,7 @@ package audio
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -36,6 +37,9 @@ func TestCoreAudioBacklogCountsTheRingTheQueueAndTheTail(t *testing.T) {
 //
 //	STERNA_CAPTURE_DEPTH_DEVICE="BlackHole 2ch" go test -run TestCoreAudioHoldsNoMoreThanItReports -v ./internal/audio/
 //
+// STERNA_CAPTURE_DEPTH_OUT names the playback device the backend opens beside
+// it, and STERNA_CAPTURE_DEPTH_RECORD=1 puts the recorder in the path.
+//
 // The samples are counted and discarded. A virtual loopback device is enough;
 // what is measured is the buffering, not the sound.
 func TestCoreAudioHoldsNoMoreThanItReports(t *testing.T) {
@@ -48,19 +52,25 @@ func TestCoreAudioHoldsNoMoreThanItReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dev.Close()
-	reported, known := CaptureBacklog(dev)
-	if !known {
-		t.Fatal("the coreaudio device does not report a depth")
+	// The recorder is one more stage, and a station run with -record has it.
+	if os.Getenv("STERNA_CAPTURE_DEPTH_RECORD") != "" {
+		dev = NewRecorder(dev, filepath.Join(t.TempDir(), "depth.wav"))
 	}
+	defer dev.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stream, err := dev.Capture(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Twice the reported depth: every stage full, and the ring dropping.
-	time.Sleep(2 * reported)
+	// Longer than any depth here: every stage full, and the ring dropping.
+	time.Sleep(8 * time.Second)
+	// Asked after the stall and not before: the recorder cannot say until a
+	// chunk has passed through it.
+	reported, known := CaptureBacklog(dev)
+	if !known {
+		t.Fatal("the device does not report a depth")
+	}
 
 	held := 0
 	last := time.Now()
