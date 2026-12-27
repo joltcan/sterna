@@ -441,6 +441,14 @@ int ca_capture_read(ca_capture *c, int16_t *out, int n) {
 	return n;
 }
 
+// The ring, and every queue buffer. A queue buffer normally holds only the
+// audio arriving now, and the callback moves it to the ring at once; they are
+// counted in full because the caller needs a ceiling, and a worker thread
+// that ran late can have all of them filled and waiting.
+int ca_capture_depth_chunks(void) {
+	return CA_RING_CHUNKS + CA_CAPTURE_BUFFERS;
+}
+
 unsigned long long ca_capture_overruns(ca_capture *c) {
 	pthread_mutex_lock(&c->mu);
 	unsigned long long n = c->overruns;

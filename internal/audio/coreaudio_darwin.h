@@ -22,6 +22,9 @@ ca_capture *ca_capture_open(const char *uid, int chunk_samples, int *err);
 int ca_capture_read(ca_capture *c, int16_t *out, int n);
 unsigned long long ca_capture_overruns(ca_capture *c);
 void ca_capture_close(ca_capture *c);
+// How many chunks the capture path can hold on this side of the boundary: the
+// ring and the queue's own buffers.
+int ca_capture_depth_chunks(void);
 
 // Playback. ca_player_play returns only once the samples have left the card.
 typedef struct ca_player ca_player;

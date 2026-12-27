@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,23 @@ type recorder struct {
 	mu      sync.Mutex
 	samples []int16
 	full    bool
+
+	// chunk is the longest chunk that has passed through, in samples: what
+	// one slot of this stage can hold. See CaptureBacklog.
+	chunk atomic.Int64
+}
+
+// CaptureBacklog is what the wrapped device reports plus this stage: the
+// recorder's own channel and the chunk it has in hand. Unknown when the
+// wrapped device does not know, and until a chunk has passed, because the
+// recorder is not told how long a chunk is and learns it from the first.
+func (r *recorder) CaptureBacklog() (time.Duration, bool) {
+	inner, known := CaptureBacklog(r.Device)
+	chunk := int(r.chunk.Load())
+	if !known || chunk == 0 {
+		return 0, false
+	}
+	return inner + samplesAsDuration(queuedChunks*chunk), true
 }
 
 func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
@@ -40,10 +58,13 @@ func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		for chunk := range in {
+			if n := int64(len(chunk)); n > r.chunk.Load() {
+				r.chunk.Store(n)
+			}
 			r.mu.Lock()
 			take := min(len(chunk), r.limit-len(r.samples))
 			r.samples = append(r.samples, chunk[:take]...)

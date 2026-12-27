@@ -584,6 +584,35 @@ type alsaDevice struct {
 	closed      atomic.Bool
 	mu          sync.Mutex
 	captureDone chan struct{}
+
+	// backlogFrames is the most the capture path can hold, set when Capture
+	// has opened the stream and knows the ring the driver granted. Zero
+	// until then. See CaptureBacklog.
+	backlogFrames atomic.Int64
+}
+
+// alsaBacklogFrames is the most captured audio the ALSA path can hold, in
+// frames: the kernel's ring, and the tail every backend shares, whose chunks
+// here are one period each.
+//
+// The ring is counted at the size the driver granted, not the eight periods
+// asked for: openPCM falls back to the driver's own buffer on a card that
+// refuses ours, and that can be deeper. It is a true ceiling because the
+// stream stops when the ring fills (stopThreshold is the buffer size) and
+// recovering from that re-prepares the stream, which empties it. Audio older
+// than the ring is destroyed, never delivered late.
+func alsaBacklogFrames(buffer, period int) int {
+	return buffer + queuedChunks*period
+}
+
+// CaptureBacklog implements CaptureBacklogger. Unknown until Capture has
+// opened the stream: the ring's size is the driver's answer, not ours.
+func (d *alsaDevice) CaptureBacklog() (time.Duration, bool) {
+	frames := int(d.backlogFrames.Load())
+	if frames == 0 {
+		return 0, false
+	}
+	return framesAsDuration(frames), true
 }
 
 // openALSA resolves both devices up front so a wrong name fails at startup
@@ -670,7 +699,9 @@ func (d *alsaDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		"period", framesAsDuration(s.period).Round(time.Millisecond),
 		"slack_before_overrun", framesAsDuration(s.buffer).Round(time.Millisecond))
 
-	out := make(chan []int16, 8)
+	d.backlogFrames.Store(int64(alsaBacklogFrames(s.buffer, s.period)))
+
+	out := make(chan []int16, captureQueue)
 	done := make(chan struct{})
 	d.mu.Lock()
 	d.captureDone = done

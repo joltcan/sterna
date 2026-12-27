@@ -2,10 +2,11 @@
 // waveform is actually on the air.
 //
 // Everything above this interface — the ARQ session, the TNC dialect, PTT
-// timing — is waveform-agnostic. That is the whole point: M0 ships a slow,
-// simple, dependency-free FSK modem so the entire chain can be exercised over a
-// cable today, and the FM-optimised OFDM waveform planned for M2 slots in
-// behind the same interface without the layers above noticing.
+// timing — is waveform-agnostic. That is the whole point: the slow, simple FSK
+// bring-up modem (phy/fsk) exercised the entire chain over a cable before there
+// was anything better, and the FM-optimised OFDM waveform (phy/ofdm) that
+// stations run now slotted in behind the same interface without the layers
+// above noticing.
 package phy
 
 import "time"

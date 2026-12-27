@@ -445,3 +445,26 @@ func TestNamedALSAOpensExactlyTheNamedDevice(t *testing.T) {
 		}
 	}
 }
+
+// The depth ALSA reports is the ring the driver granted plus the channel and
+// the chunk in hand, in the driver's own period. At what this modem asks for
+// (8 periods of 100 ms) that is 1.7 s; on a card that kept its own, deeper
+// buffer it follows the card.
+func TestALSABacklogFollowsTheRingTheDriverGranted(t *testing.T) {
+	if got, want := framesAsDuration(alsaBacklogFrames(8*4800, 4800)), 1700*time.Millisecond; got != want {
+		t.Errorf("for the ring this modem asks for the depth is %v, want %v", got, want)
+	}
+	if got, want := framesAsDuration(alsaBacklogFrames(96000, 4800)), 2900*time.Millisecond; got != want {
+		t.Errorf("for a 2 s ring the driver insisted on the depth is %v, want %v", got, want)
+	}
+	// Before Capture has opened the stream nobody knows the ring, and a
+	// guess here would be the figure a station's transmit check trusts.
+	d := &alsaDevice{cfg: Config{ChunkSamples: 4800}}
+	if got, known := CaptureBacklog(d); known {
+		t.Errorf("an ALSA device that has not opened its stream reports %v", got)
+	}
+	d.backlogFrames.Store(int64(alsaBacklogFrames(8*4800, 4800)))
+	if got, known := CaptureBacklog(d); !known || got != 1700*time.Millisecond {
+		t.Errorf("after the stream opened the device reports %v (known %v), want 1.7s", got, known)
+	}
+}

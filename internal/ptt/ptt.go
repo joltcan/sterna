@@ -136,6 +136,25 @@ func (g *Guarded) Lost() bool {
 	return g.lost
 }
 
+// Recovered reports how many times k released the transmitter only after
+// reopening its device: each one is an interface that dropped off USB while
+// the radio was keyed and came back. The release succeeded, so nothing else
+// says it happened, and it is worth saying: RF from the station's own
+// transmission getting into the cable is the usual cause, and the next drop
+// may be the one the device does not return from.
+//
+// Zero for a backend that does not count: none, rigctld, and any keyer that
+// has never had to reopen. A Guarded reports its inner keyer's count.
+func Recovered(k Keyer) int {
+	if r, ok := k.(interface{ Recovered() int }); ok {
+		return r.Recovered()
+	}
+	return 0
+}
+
+// Recovered is the count for the keyer this guard wraps; see the function.
+func (g *Guarded) Recovered() int { return Recovered(g.inner) }
+
 // NewGuarded wraps k so that PTT is force-released after timeout. onTrip, if
 // non-nil, is called from a separate goroutine when the guard fires.
 func NewGuarded(k Keyer, timeout time.Duration, onTrip func()) *Guarded {
@@ -211,16 +230,21 @@ func (g *Guarded) Unkey() error {
 // nothing can be reopened because the device is not back yet. A single attempt
 // at that moment gives up while the situation is still recoverable.
 //
-// Only some backends can use the retries. The Windows serial backend closes
-// and reopens its COM port on a failed release, and rigctld resets its
-// connection, so a retry there reaches a device that has come back. The Unix
-// serial and Linux CM108 backends do not reopen: every retry goes to the same
-// dead descriptor, and the station latches lost below — the safe outcome,
-// though a device that returned is then never reached. Reopening by name
-// would not reliably reach it either: while the old node is still held open, a
-// returning device normally enumerates under a new one (ttyACM1, a new
-// hidrawN). Doing it properly means re-running cm108:auto's search, or a
-// stable name such as /dev/serial/by-id for serial.
+// Every backend with a device behind it reopens that device on a failed
+// release — the serial ones on Linux, macOS and Windows, Linux's CM108, and
+// rigctld, which resets its connection — so a retry reaches a device that has
+// come back. The Unix backends could not until they closed the dead handle first:
+// while it is held the kernel keeps its name taken, and a returning device is
+// given the next one. Closed at the first failure, the name is free again for
+// the attempts that follow.
+//
+// What is still not reached: a device that had already returned under
+// another name before the first attempt (ttyACM1, a new hidrawN), unless the
+// station was given a name that follows the device, such as
+// /dev/serial/by-id/... for serial. The other names are deliberately not
+// searched, and cm108:auto's search is not run again; a name that now belongs
+// to a different device is not opened at all (see place.go). Each of those
+// ends in the latch below.
 //
 // If it never returns, the release has definitively failed and the station
 // latches: it will not key again. That is deliberately unrecoverable at

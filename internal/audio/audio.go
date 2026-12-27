@@ -38,6 +38,7 @@ import (
 	"log/slog"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // SampleRate is fixed. 48 kHz is what every USB sound card supports natively,
@@ -56,6 +57,52 @@ type Device interface {
 	Close() error
 	// String describes the device for logs.
 	String() string
+}
+
+// CaptureBacklogger is implemented by a Device that knows how much captured
+// audio its own pipeline can be holding: everything between the sound card
+// and whoever reads the channel Capture returned.
+//
+// It is optional because not every backend can know. arecord and sox buffer
+// inside another process and behind a pipe, and a file has no clock. Those do
+// not implement it, and a wrapper over one that does not reports known as
+// false.
+//
+// The depth is a ceiling and must stay one. The consumer uses it to decide
+// how long after keying up its own receiver may still be hearing audio from
+// before the keyup; told too little, it would judge a transmission on audio
+// captured before it began. So every stage that can hold a chunk is counted
+// at its full size, including ones that are normally empty.
+//
+// known can be false on a backend that implements this, until the stream has
+// been opened: ALSA's ring is the size the driver granted, which Capture is
+// the first to learn. Ask after Capture, not at construction.
+type CaptureBacklogger interface {
+	CaptureBacklog() (depth time.Duration, known bool)
+}
+
+// CaptureBacklog reports the most captured audio dev's pipeline can hold, or
+// false when dev cannot say. See CaptureBacklogger.
+func CaptureBacklog(dev Device) (depth time.Duration, known bool) {
+	if b, ok := dev.(CaptureBacklogger); ok {
+		return b.CaptureBacklog()
+	}
+	return 0, false
+}
+
+// captureQueue is how many chunks the channel behind every backend's capture
+// holds. One constant, so the channel each backend makes and the depth it
+// reports cannot come apart.
+const captureQueue = 8
+
+// queuedChunks is what the tail every backend shares can hold, in chunks: the
+// channel, and the one chunk its reader has taken from the device and is
+// waiting to send.
+const queuedChunks = captureQueue + 1
+
+// samplesAsDuration is how long n samples last at SampleRate.
+func samplesAsDuration(n int) time.Duration {
+	return time.Duration(n) * time.Second / SampleRate
 }
 
 // DefaultBackend is the backend used when none is named: the one an
@@ -124,6 +171,7 @@ func Open(cfg Config) (Device, error) {
 	case "coreaudio":
 		return openCoreAudio(cfg)
 	case "sox":
+		checkSoxDeviceNames(cfg)
 		return openExec(cfg, soxCommands)
 	case "wav":
 		return openWAV(cfg)

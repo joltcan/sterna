@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -119,7 +120,7 @@ func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	d.captured = cmd
 	d.mu.Unlock()
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		defer func() {
@@ -202,8 +203,10 @@ func relayStderr(r io.Reader, log *slog.Logger, stream string) {
 // reportAudioToolLine classifies one line from arecord, aplay or sox.
 //
 // "overrun!!!" (capture) and "underrun!!!" (playback) are the sound card
-// telling us samples were lost. Everything else is startup chatter, which is
-// worth Debug because it states the format the card actually accepted.
+// telling us samples were lost. A sox FAIL is the helper giving up: it could
+// not open the device, and for a capture nothing else will say so — the
+// stream just ends. Everything else is startup chatter, which is worth Debug
+// because it states the format the card actually accepted.
 func reportAudioToolLine(log *slog.Logger, stream, line string) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -215,7 +218,56 @@ func reportAudioToolLine(log *slog.Logger, stream, line string) {
 			"stream", stream, "detail", line)
 		return
 	}
+	// sox writes "<program> FAIL <module>: <reason>". Matched as that second
+	// word and not as a substring, so a file or device with the letters in its
+	// name does not turn startup chatter into an error.
+	if f := strings.Fields(line); len(f) > 1 && f[1] == "FAIL" {
+		log.Error("audio: the audio helper failed — this stream is not running",
+			"stream", stream, "detail", line)
+		return
+	}
 	log.Debug("audio helper", "stream", stream, "detail", line)
+}
+
+// warnSoxDeviceName warns when the name given for one direction is one sox
+// will not open, or cannot be told apart. names are this direction's devices;
+// all is every device on the machine, one entry each whatever its direction.
+//
+// Exact, because that is how sox compares: see the test for what was
+// measured. And counted over every device, because sox is given a name and
+// nothing else, and cannot be told which of two devices that share it to
+// open. An AIOC is two devices with one name, one for each direction, so each
+// direction's own list shows the name once and only the whole list shows the
+// clash. What is known of sox's choice is that one case: it resolved "AIOC
+// Audio" to the output device in both directions, so it could not capture
+// from an AIOC at all (see coreaudio_darwin_test.go). Which device it takes
+// in general was not measured.
+func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names, all []string) {
+	if want == "" {
+		return
+	}
+	count := func(in []string) (n int) {
+		for _, name := range in {
+			if name == want {
+				n++
+			}
+		}
+		return n
+	}
+	if count(names) == 0 {
+		have := append([]string(nil), names...)
+		sort.Slice(have, func(i, j int) bool { return strings.ToLower(have[i]) < strings.ToLower(have[j]) })
+		log.Warn(fmt.Sprintf("audio: no %s device has exactly that name — sox matches the whole name, "+
+			"capitals included, and answers a name it does not know by saying there is no default audio device", kind),
+			"flag", flag, "given", want, "have", strings.Join(have, ", "))
+		return
+	}
+	if n := count(all); n > 1 {
+		log.Warn(fmt.Sprintf("audio: %d devices share that name — sox cannot be told which one to open "+
+			"(an AIOC's shared name resolved to its output device in both directions); "+
+			"a build with the coreaudio backend selects a device by its UID", n),
+			"flag", flag, "given", want, "wanted_for", kind)
+	}
 }
 
 func (d *execDevice) Close() error {

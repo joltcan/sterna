@@ -62,13 +62,6 @@ var (
 const (
 	callbackEvent = 0x00050000 // CALLBACK_EVENT: signal an event handle, no callback thread
 	whdrDone      = 0x00000001 // WHDR_DONE: the driver is finished with this buffer
-
-	// waveInBuffers is how many capture buffers circulate. Each holds
-	// ChunkSamples (100 ms by default), so this is 800 ms of slack before
-	// audio is lost to a stalled reader — far more than the frame channel
-	// needs, and still under a tenth of a megabyte. Running out of it is
-	// logged: see ringRanDry.
-	waveInBuffers = 8
 )
 
 // The C declarations of these structs are byte-packed, but every field sits
@@ -217,7 +210,7 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	if err := mmErr("waveInOpen", callr(procWaveInOpen,
 		uintptr(unsafe.Pointer(&h)), uintptr(d.inID), uintptr(unsafe.Pointer(&format)),
 		uintptr(event), 0, callbackEvent)); err != nil {
-		syscall.CloseHandle(event)
+		closeEvent(event)
 		return nil, err
 	}
 
@@ -228,12 +221,7 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	bufs := make([][]byte, waveInBuffers)
 	hdrs := make([]waveHdr, waveInBuffers)
 	fail := func(prepared int, err error) error {
-		procWaveInReset.Call(h)
-		for i := 0; i < prepared; i++ {
-			procWaveInUnprepare.Call(h, uintptr(unsafe.Pointer(&hdrs[i])), unsafe.Sizeof(hdrs[i]))
-		}
-		procWaveInClose.Call(h)
-		syscall.CloseHandle(event)
+		closeWaveIn(h, hdrs[:prepared], event)
 		return err
 	}
 	for i := range hdrs {
@@ -252,18 +240,11 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		return nil, fail(len(hdrs), err)
 	}
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		defer func() {
-			// Reset returns every queued buffer marked done, which is what
-			// makes the unprepares legal.
-			procWaveInReset.Call(h)
-			for i := range hdrs {
-				procWaveInUnprepare.Call(h, uintptr(unsafe.Pointer(&hdrs[i])), unsafe.Sizeof(hdrs[i]))
-			}
-			procWaveInClose.Call(h)
-			syscall.CloseHandle(event)
+			closeWaveIn(h, hdrs, event)
 			runtime.KeepAlive(bufs)
 		}()
 		// Buffers complete in the order they were queued and are requeued in
@@ -281,7 +262,7 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 			}
 			// The timeout bounds how stale a cancellation can go unnoticed;
 			// completions themselves arrive via the event.
-			syscall.WaitForSingleObject(event, 200)
+			waitEvent(event, 200)
 			for hdrs[next].flags&whdrDone != 0 {
 				// Checked before this buffer goes back: once it has, the ring
 				// no longer shows that the driver was left with nothing to
@@ -301,14 +282,29 @@ func (d *winmmDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 				chunk := bytesToSamples(bufs[next][:n&^1])
 				hdrs[next].flags &^= whdrDone
 				hdrs[next].bytesRecorded = 0
-				procWaveInAddBuffer.Call(h, uintptr(unsafe.Pointer(&hdrs[next])), unsafe.Sizeof(hdrs[next]))
+				requeue := mmErr("waveInAddBuffer", callr(procWaveInAddBuffer,
+					h, uintptr(unsafe.Pointer(&hdrs[next])), unsafe.Sizeof(hdrs[next])))
 				next = (next + 1) % waveInBuffers
-				if len(chunk) == 0 {
-					continue
+				if len(chunk) > 0 {
+					select {
+					case out <- chunk:
+					case <-ctx.Done():
+						return
+					}
 				}
-				select {
-				case out <- chunk:
-				case <-ctx.Done():
+				if requeue != nil {
+					// A buffer the driver refused never comes back marked
+					// done. This loop consumes strictly in order, so a lap
+					// later it would wait on that buffer for good while the
+					// rest of the ring filled behind it, and ringRanDry could
+					// never fire because one buffer is never done: a station
+					// gone deaf with nothing in the log. End the stream and
+					// say so instead, as the ALSA backend does for a read it
+					// cannot recover; the chunk already read is delivered
+					// first, because that audio is good.
+					if ctx.Err() == nil {
+						d.cfg.Logger.Error("audio: capture stopped", "err", requeue)
+					}
 					return
 				}
 			}
@@ -332,7 +328,7 @@ func (d *winmmDevice) Play(samples []int16) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.CloseHandle(event)
+	defer closeEvent(event)
 
 	// The device is opened per call, mirroring the exec backends' process per
 	// playback: nothing is held between transmissions, so a monitor-only or
@@ -345,7 +341,10 @@ func (d *winmmDevice) Play(samples []int16) error {
 		uintptr(event), 0, callbackEvent)); err != nil {
 		return err
 	}
-	defer procWaveOutClose.Call(h)
+	// Deferred and its result dropped: by the time it runs Play already has
+	// its answer, the audio either left the card or the error says it did
+	// not, and a device that will not close has nothing further to be told.
+	defer func() { _ = callr(procWaveOutClose, h) }()
 
 	buf := samplesToBytes(samples)
 	hdr := waveHdr{data: uintptr(unsafe.Pointer(&buf[0])), bufferLength: uint32(len(buf))}
@@ -355,7 +354,9 @@ func (d *winmmDevice) Play(samples []int16) error {
 	}
 	if err := mmErr("waveOutWrite", callr(procWaveOutWrite,
 		h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))); err != nil {
-		procWaveOutUnprepare.Call(h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
+		// The write's error is the one worth returning; a failed unprepare
+		// after it would only replace the cause with a consequence.
+		_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
 		return err
 	}
 
@@ -365,11 +366,15 @@ func (d *winmmDevice) Play(samples []int16) error {
 	deadline := time.Now().Add(time.Duration(len(samples))*time.Second/SampleRate + 2*time.Second)
 	for hdr.flags&whdrDone == 0 {
 		if time.Now().After(deadline) {
-			procWaveOutReset.Call(h)
-			procWaveOutUnprepare.Call(h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
+			// Reset takes the buffer back from a driver that is not going to
+			// finish it, which is what makes the unprepare legal. Both are
+			// best effort: the stall is the error being returned, and the
+			// caller unkeys on it whatever these two answer.
+			_ = callr(procWaveOutReset, h)
+			_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
 			return fmt.Errorf("audio: playback stalled: driver did not finish %d samples in time", len(samples))
 		}
-		syscall.WaitForSingleObject(event, 100)
+		waitEvent(event, 100)
 	}
 	err = mmErr("waveOutUnprepareHeader", callr(procWaveOutUnprepare,
 		h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr)))
@@ -386,6 +391,12 @@ func (d *winmmDevice) Close() error {
 
 func (d *winmmDevice) logger() *slog.Logger { return d.cfg.Logger }
 
+// CaptureBacklog implements CaptureBacklogger. Known from the start: the ring
+// is this file's own, not something the driver sizes.
+func (d *winmmDevice) CaptureBacklog() (time.Duration, bool) {
+	return winmmCaptureBacklog(d.cfg.ChunkSamples), true
+}
+
 func (d *winmmDevice) String() string {
 	in, out := d.cfg.Capture, d.cfg.Playback
 	if in == "" {
@@ -395,6 +406,46 @@ func (d *winmmDevice) String() string {
 		out = "default"
 	}
 	return fmt.Sprintf("winmm in=%s out=%s @%d Hz", in, out, SampleRate)
+}
+
+// closeWaveIn takes a capture device down: reset, unprepare the headers that
+// were prepared, close, and release the event.
+//
+// Reset returns every queued buffer marked done, which is what makes the
+// unprepares legal.
+//
+// Every result is dropped, and on purpose. This runs when the stream is
+// already ending — cancelled, or failed with an error that has been reported
+// — and there is no second way to close a device that refuses: the cost is a
+// handle held until the process exits. Reporting it would put a consequence
+// in the log beside the cause, or an error after a clean shutdown.
+func closeWaveIn(h uintptr, prepared []waveHdr, event syscall.Handle) {
+	_ = callr(procWaveInReset, h)
+	for i := range prepared {
+		_ = callr(procWaveInUnprepare, h, uintptr(unsafe.Pointer(&prepared[i])), unsafe.Sizeof(prepared[i]))
+	}
+	_ = callr(procWaveInClose, h)
+	closeEvent(event)
+}
+
+// closeEvent releases an event handle on the way out. The result is dropped
+// for the same reason as in closeWaveIn: nothing can be done about a handle
+// that will not close, and it is never the error the caller needs.
+func closeEvent(event syscall.Handle) {
+	_ = syscall.CloseHandle(event)
+}
+
+// waitEvent waits for the driver to signal event, or for ms milliseconds.
+//
+// Both loops that call it poll a flag afterwards, so which of the two ended
+// the wait does not matter. A wait that fails outright does: it returns at
+// once, and a loop that expected to sleep here would spin a core for as long
+// as the stream ran. Sleeping the same time instead keeps the loop a poll,
+// and the buffers still complete whether or not the event can be waited on.
+func waitEvent(event syscall.Handle, ms uint32) {
+	if _, err := syscall.WaitForSingleObject(event, ms); err != nil {
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+	}
 }
 
 // callr wraps LazyProc.Call for functions returning an MMRESULT, discarding
