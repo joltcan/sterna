@@ -212,3 +212,55 @@ func TestAPTTRunStoppedOnAnInterfaceThatStayedReadsAsBefore(t *testing.T) {
 		}
 	}
 }
+
+// halfKeyer asserts the line and reports that keying failed, as rigctld does
+// when it obeys "T 1" and its reply is lost. stuck makes the release fail.
+type halfKeyer struct {
+	up     bool
+	unkeys int
+	stuck  bool
+}
+
+func (k *halfKeyer) Key() error {
+	k.up = true
+	return errors.New("rig: reading reply to \"T 1\": i/o timeout")
+}
+func (k *halfKeyer) Unkey() error {
+	k.unkeys++
+	if k.stuck {
+		return errors.New("rig: connecting to rigctld: connection refused")
+	}
+	k.up = false
+	return nil
+}
+func (k *halfKeyer) Close() error   { return nil }
+func (k *halfKeyer) String() string { return "half keyer" }
+
+// ptt-test opens its keyer without the guard, and on a key that failed it
+// returned with no release of its own, leaving that to the Close its caller
+// defers. A key that fails may have keyed, so it releases there and then, and
+// says which way the release went.
+func TestPTTCyclesReleaseAKeyThatFailed(t *testing.T) {
+	k := &halfKeyer{}
+	var out bytes.Buffer
+	err := pttCycles(context.Background(), &out, k, time.Millisecond, time.Millisecond, 3)
+	if err == nil || !strings.Contains(err.Error(), "keying on cycle 1 of 3") {
+		t.Fatalf("returned %v; want the keying error", err)
+	}
+	if k.up || k.unkeys != 1 {
+		t.Fatalf("after a key that failed: keyed=%v, %d releases", k.up, k.unkeys)
+	}
+	if strings.Contains(err.Error(), "CHECK YOUR RADIO") {
+		t.Errorf("the release went through and the error says to check the radio: %v", err)
+	}
+	if strings.Contains(out.String(), "Keyed") {
+		t.Errorf("a key that failed was announced as keyed:\n%s", out.String())
+	}
+
+	k = &halfKeyer{stuck: true}
+	err = pttCycles(context.Background(), &out, k, time.Millisecond, time.Millisecond, 1)
+	if err == nil || !strings.Contains(err.Error(), "CHECK YOUR RADIO") ||
+		!strings.Contains(err.Error(), "connection refused") || !strings.Contains(err.Error(), "i/o timeout") {
+		t.Errorf("a failed key that could not be released returned %v", err)
+	}
+}

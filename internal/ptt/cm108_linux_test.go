@@ -194,3 +194,35 @@ func TestACM108NodeThatIsAnotherDeviceIsNeverWritten(t *testing.T) {
 		t.Errorf("another device's node was sent % x", got)
 	}
 }
+
+// A key that fails is released as though it had worked: the guard sends the
+// release, and through the reopen Unkey already had it reaches a device that
+// came back. The guard used to take the error to mean nothing was keyed and
+// send nothing. The fake here cannot key and then report failure, so what
+// this shows is the release arriving; the guard's own tests show the line.
+func TestACM108KeyThatFailsIsReleased(t *testing.T) {
+	k, node := openFakeCM108(t)
+	g := NewGuarded(k, 0, nil)
+	replug(t, k, node, true)
+
+	err := g.Key()
+	if err == nil {
+		t.Fatal("key reported success on a dead handle")
+	}
+	if errors.Is(err, ErrTransmitterLost) || g.Lost() {
+		t.Fatalf("the release went through and the station latched: %v", err)
+	}
+	if got := reports(t, node); !bytes.Equal(got, cm108Unkeyed) {
+		t.Fatalf("after a key that failed the device was sent % x, want the report that unkeys, % x", got, cm108Unkeyed)
+	}
+	// The station carries on, on the node that answers.
+	if err := g.Key(); err != nil {
+		t.Fatalf("the next key: %v", err)
+	}
+	if got := reports(t, node); !bytes.Equal(got[len(got)-cm108ReportLen:], cm108Keyed) {
+		t.Errorf("the next key sent % x", got)
+	}
+	if err := g.Unkey(); err != nil {
+		t.Errorf("unkey: %v", err)
+	}
+}

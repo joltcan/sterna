@@ -33,11 +33,14 @@ func (y *fakeTTY) place(string, string) string { return y.at }
 // fakePort is one open of the port. high is which control lines are asserted
 // — what the radio sees.
 type fakePort struct {
-	t      *testing.T
-	high   int32
-	dead   bool // the device behind it has gone; every ioctl fails
-	closed bool
-	calls  int
+	t    *testing.T
+	high int32
+	dead bool // the device behind it has gone; every ioctl fails
+	// lostAck makes a line being raised take effect and report failure: the
+	// device acted and the acknowledgement was lost.
+	lostAck bool
+	closed  bool
+	calls   int
 }
 
 func (y *fakeTTY) open(string) (serialPort, error) {
@@ -69,6 +72,9 @@ func (p *fakePort) lines(req uintptr, bits int32) error {
 	switch req {
 	case syscall.TIOCMBIS:
 		p.high |= bits
+		if p.lostAck {
+			return syscall.ETIMEDOUT
+		}
 	case syscall.TIOCMBIC:
 		p.high &^= bits
 	}
@@ -332,4 +338,71 @@ func TestAClosedSerialKeyerOpensNothing(t *testing.T) {
 	if y.opens != opens {
 		t.Error("a closed keyer opened the device that came back")
 	}
+}
+
+// The same shape on a serial line: the ioctl that raises the keying line
+// reports failure after the device acted on it. A USB serial adapter sets its
+// lines by a control transfer, and one that timed out may still have arrived.
+// The guard used to take the error to mean nothing was keyed.
+func TestASerialKeyThatFailsEndsWithTheLinesLow(t *testing.T) {
+	for _, mode := range []string{"rts", "dtr", "dtr-rts"} {
+		y := &fakeTTY{t: t}
+		k, err := newSerialKeyer("/dev/ttyFAKE0", mode, y.open, y.place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := y.last()
+		p.lostAck = true
+		g := NewGuarded(k, 0, nil)
+
+		if err := g.Key(); err == nil {
+			t.Fatalf("%s: key reported success", mode)
+		} else if errors.Is(err, ErrTransmitterLost) {
+			t.Fatalf("%s: the release went through and the station latched: %v", mode, err)
+		}
+		if p.high != 0 {
+			t.Errorf("%s: a key that failed left lines %#x asserted", mode, p.high)
+		}
+		if err := g.Unkey(); err != nil {
+			t.Errorf("%s: unkey after a failed key: %v", mode, err)
+		}
+		p.lostAck = false
+		if err := g.Key(); err != nil || p.high == 0 {
+			t.Errorf("%s: the next key: %v, lines %#x", mode, err, p.high)
+		}
+		_ = g.Close()
+	}
+}
+
+// And where the port died as it was keyed, the release reaches the device
+// that came back, through the reopen Unkey already had.
+func TestASerialKeyThatFailsIsReleasedOnAReopenedPort(t *testing.T) {
+	y := &fakeTTY{t: t}
+	k, err := newSerialKeyer("/dev/ttyFAKE0", "rts", y.open, y.place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := y.last()
+	old.dead = true
+	g := NewGuarded(k, 0, nil)
+	if err := g.Key(); err == nil || errors.Is(err, ErrTransmitterLost) {
+		t.Fatalf("key returned %v; want the keyer's error and no latch", err)
+	}
+	if len(y.ports) != 2 || !old.closed {
+		t.Fatalf("the dead port was not replaced: %d ports, closed=%v", len(y.ports), old.closed)
+	}
+	if y.last().high != 0 {
+		t.Errorf("the reopened port was left with lines %#x asserted", y.last().high)
+	}
+	// The release counts as one that needed a reopen although nothing was
+	// keyed. The count cannot tell that from a drop while keyed; the radio
+	// can, because it knows the key failed, and words its warning by it
+	// (TestAKeyThatFailsOnADroppedInterfaceIsNotLoggedAsDroppedWhileKeyed).
+	if n := Recovered(g); n != 1 {
+		t.Errorf("the release on the reopened port was counted %d times, want 1", n)
+	}
+	if err := g.Key(); err != nil || y.last().high == 0 {
+		t.Errorf("the next key on the reopened port: %v, lines %#x", err, y.last().high)
+	}
+	_ = g.Close()
 }

@@ -1358,7 +1358,7 @@ func (r *Radio) AckRungIndex() (int, bool) {
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
-func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) error {
+func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) (err error) {
 	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {
 		return err
@@ -1385,9 +1385,31 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		r.onPTT(true)
 	}
 
+	// keyed is whether the keyer accepted the key. The release below runs
+	// either way; what a release that needed a reopen means depends on it.
+	keyed := false
 	defer func() {
 		time.Sleep(r.cfg.TXTail)
-		_ = r.key.Unkey()
+		// Whatever happened above, including a key or a playback that
+		// failed: a key that returned an error may still have keyed.
+		//
+		// The release's own error used to be discarded here, so a radio that
+		// may still be transmitting showed in the log as an ordinary
+		// transmission and the send returned nil. The guard's latch refuses
+		// the next key, but that is the next transmission's news.
+		if uerr := r.key.Unkey(); uerr != nil {
+			r.log.Error("the transmitter could not be released after this transmission: "+
+				"check the radio, it may still be keyed",
+				"ptt", r.key.String(), "err", uerr)
+			switch {
+			case err == nil:
+				err = fmt.Errorf("radio: releasing transmitter: %w", uerr)
+			case !errors.Is(err, ptt.ErrTransmitterLost):
+				// A key that failed and could not be released has already
+				// said so through the guard; once is enough.
+				err = fmt.Errorf("%w; and releasing transmitter: %w", err, uerr)
+			}
+		}
 		r.mu.Lock()
 		r.transmitting = false
 		// A release that went through only after the keyer reopened its
@@ -1397,11 +1419,31 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		rose := recovered > r.pttRecovered
 		r.pttRecovered = recovered
 		r.mu.Unlock()
-		if rose {
+		switch {
+		case rose && errors.Is(err, ptt.ErrTransmitterLost):
+			// The guard had latched, in an earlier transmission or on this
+			// one's failed key, and the one attempt each later release
+			// makes found the device back. Asked first: this key failed
+			// too, but the transmitter behind it may have been keyed since
+			// the release that could not get through.
+			r.log.Warn("a transmitter that could not be released earlier has now been released, "+
+				"on its PTT device reopened: it may have been keyed until now. The station "+
+				"stays stopped until it is restarted",
+				"ptt", r.key.String(), "recovered_releases", recovered)
+		case rose && keyed:
 			r.log.Warn("the PTT interface dropped while the transmitter was keyed and came back: "+
 				"this transmission was released only after its device was reopened. RF from the "+
 				"station's own transmission getting into the interface cable is the usual cause, "+
 				"and the next drop may be the one the device does not return from",
+				"ptt", r.key.String(), "recovered_releases", recovered)
+		case rose:
+			// The key failed on the device and not on the latch, so the
+			// device was already gone when this transmission began, and
+			// the reopen was the release a failed key gets. Nothing was
+			// keyed as far as the keyer knows and no audio was played, so
+			// the sentence above would be untrue.
+			r.log.Warn("the PTT interface had dropped before this transmission was keyed: "+
+				"the key failed, the device was reopened and released, and nothing was sent",
 				"ptt", r.key.String(), "recovered_releases", recovered)
 		}
 		r.echoMu.Lock()
@@ -1423,6 +1465,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 	if err := r.key.Key(); err != nil {
 		return fmt.Errorf("radio: keying transmitter: %w", err)
 	}
+	keyed = true
 	time.Sleep(lead)
 	total := 0
 	for _, p := range payloads {

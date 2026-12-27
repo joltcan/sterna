@@ -36,6 +36,12 @@ import (
 // Keyer keys and unkeys a transmitter.
 type Keyer interface {
 	// Key asserts PTT. It must be safe to call when already keyed.
+	//
+	// An error from Key does not say the line is down. The command may have
+	// been obeyed and only its acknowledgement lost — rigctld's reply to
+	// "T 1", a USB control transfer that timed out after the device acted on
+	// it — so whoever gets the error must release as though the key had
+	// worked. Guarded does.
 	Key() error
 	// Unkey releases PTT. It must be safe to call when already unkeyed, and
 	// must make a best effort even if the underlying device is misbehaving.
@@ -120,6 +126,9 @@ type Guarded struct {
 	// cannot prove it is able to stop transmitting must not start.
 	lost    bool
 	lostErr error
+	// released is set when, after the latch, a later release did go through:
+	// there is then nothing left for Unkey to try.
+	released bool
 }
 
 // ErrTransmitterLost reports that PTT was asserted and could not be released,
@@ -137,11 +146,19 @@ func (g *Guarded) Lost() bool {
 }
 
 // Recovered reports how many times k released the transmitter only after
-// reopening its device: each one is an interface that dropped off USB while
-// the radio was keyed and came back. The release succeeded, so nothing else
-// says it happened, and it is worth saying: RF from the station's own
-// transmission getting into the cable is the usual cause, and the next drop
-// may be the one the device does not return from.
+// reopening its device: each one is an interface that dropped off USB and
+// came back. After a key that succeeded it dropped while the radio was
+// keyed. The release succeeded, so nothing else says it happened, and it is
+// worth saying: RF from the station's own transmission getting into the
+// cable is the usual cause, and the next drop may be the one the device does
+// not return from.
+//
+// After a key that failed on the device it is another case: the device had
+// gone while idle, the key failed on the dead handle, and the release a
+// failed key gets reopened it. Nothing was keyed. And after a key a latched
+// Guarded refused, it is the late release Unkey still attempts, of a
+// transmitter that may have been keyed since the latch. The count alone does
+// not tell the three apart; the caller knows what preceded the rise.
 //
 // Zero for a backend that does not count: none, rigctld, and any keyer that
 // has never had to reopen. A Guarded reports its inner keyer's count.
@@ -171,6 +188,17 @@ func (g *Guarded) Key() error {
 		return nil
 	}
 	if err := g.inner.Key(); err != nil {
+		// A key that failed may have keyed: see Keyer.Key. This used to
+		// return the error with nothing remembered and no timer armed, so the
+		// caller's Unkey stopped at "not keyed" below and never reached the
+		// keyer. With rigctld that was a rig left transmitting by a "T 1"
+		// whose reply was lost, until the next full transmission or Close
+		// (found by audit, 2026-12-27). So release here and now, with the
+		// same attempts and the same latch as any other release: a station
+		// that cannot show its transmitter is down does not key again.
+		if rerr := g.releaseLocked(); rerr != nil {
+			return fmt.Errorf("%w; and after that failed key: %w", err, rerr)
+		}
 		return err
 	}
 	g.keyed = true
@@ -218,12 +246,30 @@ func (g *Guarded) Unkey() error {
 		g.cancel = nil
 	}
 	if !g.keyed {
+		if !g.lost || g.released {
+			return nil
+		}
+		// Latched, and the release has never gone through: the transmitter
+		// may be keyed this minute, and the device may have come back since
+		// the spaced attempts ran out. So every Unkey still reaches the
+		// keyer, once and without waiting, where it used to return nil
+		// without trying. A release that goes through now is worth having
+		// and changes nothing else: the latch stays, because what it records
+		// is that this station lost control of its transmitter, and that is
+		// answered by someone looking at the hardware.
+		if err := g.inner.Unkey(); err != nil {
+			g.lostErr = err
+			return fmt.Errorf("%w: %v", ErrTransmitterLost, err)
+		}
+		g.released = true
 		return nil
 	}
 	return g.releaseLocked()
 }
 
 // releaseLocked releases the transmitter, retrying briefly before giving up.
+// It is the one release there is: Unkey's, the timer's, and the one a failed
+// Key gets.
 //
 // The retries are here because the failure this exists for is a USB device
 // that re-enumerates: the handle dies, and for a second or so afterwards

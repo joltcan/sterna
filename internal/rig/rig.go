@@ -205,8 +205,31 @@ func (c *Controller) Keyed() (bool, error) {
 }
 
 // Key asserts PTT, satisfying the modem's keyer interface.
+//
+// A key that fails is released before the error is returned, because the
+// error does not say the rig is unkeyed. rigctld can obey "T 1" and its
+// reply be lost: the read times out, the connection is reset, and the rig
+// is transmitting. That used to be returned as a plain failure with no
+// "T 0" sent (found by audit, 2026-12-27). A hamlib refusal gets the same
+// release, since it says the command failed, not where the rig was left.
+//
+// The "T 0" goes down a fresh connection where the reply was lost or the
+// write failed, because the old one has been reset by then. After a refusal
+// the connection is still good and carries it; Unkey moves to a fresh one
+// only if that first "T 0" fails.
+//
+// What this cannot cover: a rigctld that has not yet acted on the "T 1" when
+// the "T 0" arrives on the new connection, and acts on it afterwards. And a
+// rigctld that refuses both (radio off, CAT cable out) fails this release
+// and the guard's after it, which ends in the guard's latch.
 func (c *Controller) Key() error {
 	_, err := c.exchange("T 1", 0)
+	if err == nil {
+		return nil
+	}
+	if rerr := c.Unkey(); rerr != nil {
+		return fmt.Errorf("%w; and the release sent after it failed too, so the transmitter may still be keyed: %w", err, rerr)
+	}
 	return err
 }
 
