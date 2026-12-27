@@ -2137,9 +2137,9 @@ The reference chain, in order, with the reason each stage exists:
    through stages 2 to 9 by itself, provided it is long enough for a frame
    and holds a preamble's length over the gate's threshold; and so on down.
    The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
-   that no frame straddles one, and a look tries each frame start once, so
-   that a frame between them is one trial against its CRCs (§20.9.3) and
-   one count when it fails.
+   that no frame straddles one, and a look does not try again a frame
+   start whose header it has judged, so that a frame between them is one
+   trial against its block CRCs (§20.9.3) and one count when it fails.
 4. **Fine timing by matched filter** against the profile's known
    time-domain sync symbol, searched asymmetrically (the correlation
    plateau extends up to 212 samples early — prefix plus cyclic ramp),
