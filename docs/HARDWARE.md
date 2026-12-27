@@ -345,8 +345,8 @@ a useful one contains.
 | Digirig Mobile | Codec `0d8c:013c` on the unit measured, `0d8c:0012` on others; serial bridge CP2102N `10c4:ea60` (H3) | `serial:/dev/ttyUSB0:rts`. `cm108:auto` does not key it: 0 of 3 frames decoded at the far station, against 3 of 3 with RTS (H2) | Transmit audio must be on the left channel (H1) | About 15 dB more sensitive than the AIOC it replaced. With Auto Gain Control on, the capture was pinned at −0.6 dBFS with the mixer at minimum, 241 samples at full scale, and nothing decoded (H2). At the Digirig Mobile test station, `sterna levels` live on 2026-11-14: 94 of 175 readings "good — -28 dBFS" (R3) | |
 
 One sample-clock figure belongs to no row, because the document that has it
-says "one fob" and not which kind: it read about 200 ppm against the bench
-cards on one host and about 1000 on another (S1).
+says "one fob" and not which kind: it read about 200 ppm on one host and
+about 1000 on another (S1).
 
 ### Matrix: radios
 
