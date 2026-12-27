@@ -290,6 +290,10 @@ type Radio struct {
 	ownN         int
 	idleMean     float64
 	silentKeyups int
+	// pttRecovered is the keyer's count of releases that succeeded only after
+	// its device was reopened (ptt.Recovered), as of the last unkey: a rise is
+	// an interface that dropped while keyed and came back, said once each.
+	pttRecovered int
 	// captureBacklog is how far behind the clock the capture pipeline may be
 	// running, in seconds of audio: the oldest audio still deliverable while
 	// keyed, captured before the keydown. A keyup shorter than it is measured
@@ -1367,7 +1371,20 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		_ = r.key.Unkey()
 		r.mu.Lock()
 		r.transmitting = false
+		// A release that went through only after the keyer reopened its
+		// device is a success to everything above it, so the count is read
+		// here or the station log shows an ordinary transmission.
+		recovered := ptt.Recovered(r.key)
+		rose := recovered > r.pttRecovered
+		r.pttRecovered = recovered
 		r.mu.Unlock()
+		if rose {
+			r.log.Warn("the PTT interface dropped while the transmitter was keyed and came back: "+
+				"this transmission was released only after its device was reopened. RF from the "+
+				"station's own transmission getting into the interface cable is the usual cause, "+
+				"and the next drop may be the one the device does not return from",
+				"ptt", r.key.String(), "recovered_releases", recovered)
+		}
 		r.echoMu.Lock()
 		r.echoLeft = echoWindowSeconds * r.modem.SampleRate()
 		r.echoMu.Unlock()

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/audio"
-
 	"github.com/joltcan/sterna/phy"
 )
 

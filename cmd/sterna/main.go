@@ -14,6 +14,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -1793,12 +1794,21 @@ func cmdPTTTest(args []string) error {
 	// Through the watched stdout, so that losing whoever reads it stops the
 	// test as a hangup does, rather than leaving a long -cycles run keying a
 	// carrier with nobody watching.
-	out := operatorStdout
 	key, err := ptt.Open(*spec)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
+	// Through the watched stdout, so that losing whoever reads it stops the
+	// test as a hangup does, rather than leaving a long -cycles run keying a
+	// carrier with nobody watching.
+	return pttCycles(ctx, operatorStdout, key, *hold, *gap, *cycles)
+}
+
+// pttCycles is ptt-test once the keyer is open: it keys and releases cycles
+// times and says what happened to each. Every wait ends on ctx, falls through
+// to Unkey and returns, so the caller's deferred Close runs too.
+func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time.Duration, cycles int) error {
 	wait := func(d time.Duration) bool {
 		select {
 		case <-ctx.Done():
@@ -1815,64 +1825,99 @@ func cmdPTTTest(args []string) error {
 	// emission keyed blind.
 	fmt.Fprintln(out, "Make sure the radio is on a dummy load: this keys a bare carrier, "+
 		"which carries no identification and does not listen before keying.")
-	if *cycles > 1 {
+	if cycles > 1 {
 		// Repeated cycling is the discriminator for an interface that hangs
 		// after working for a while. Run it with the radio off or on a dummy
 		// load and no audio: if it still wedges with nothing being
 		// transmitted, the cause is the USB device or its driver, not RF
 		// getting back into the cable. Each cycle is timed and numbered so
 		// "it froze" becomes "it froze on cycle 47, after four minutes".
-		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
+		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", cycles, hold, gap)
 	}
 
 	started := time.Now()
-	for i := 1; i <= *cycles; i++ {
+	// What the keyer had already counted is not this run's.
+	recovered, droppedCycles := ptt.Recovered(key), 0
+	for i := 1; i <= cycles; i++ {
 		if ctx.Err() != nil {
-			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
 			return nil
 		}
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
 		}
-		if *cycles == 1 {
+		if cycles == 1 {
 			// Said once the keyer has accepted the key, which is the moment
 			// worth watching the radio's TX lamp for.
-			fmt.Fprintf(out, "Keyed; holding for %s.\n", *hold)
+			fmt.Fprintf(out, "Keyed; holding for %s.\n", hold)
 		}
-		held := wait(*hold)
+		held := wait(hold)
 		if err := key.Unkey(); err != nil {
 			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
 				"(CHECK YOUR RADIO — it may still be transmitting): %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
+		}
+		// A release that went through only after the keyer reopened its
+		// device returns nil like any other, so the count is the one thing
+		// that says the interface dropped off USB while keyed and came back.
+		// That is the fault -cycles exists to find, and the cycle it happened
+		// on must not read as one that was fine.
+		dropped := false
+		if n := ptt.Recovered(key); n > recovered {
+			recovered, dropped = n, true
+			droppedCycles++
 		}
 		if !held {
 			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond))
+				i, cycles, time.Since(keyedAt).Round(time.Millisecond))
 			return nil
 		}
-		if *cycles > 1 {
+		if cycles > 1 {
 			// Printed every cycle rather than at the end, because the failure
 			// being hunted is a freeze: the last line to appear is the
 			// evidence, and it has to have already been flushed.
-			fmt.Fprintf(out, "  cycle %d/%d ok  (keyed %s, %s into the run)\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
+			verdict := "ok"
+			if dropped {
+				verdict = "INTERFACE DROPPED AND CAME BACK: unkeyed only after its device was reopened"
+			}
+			fmt.Fprintf(out, "  cycle %d/%d %s  (keyed %s, %s into the run)\n",
+				i, cycles, verdict, time.Since(keyedAt).Round(time.Millisecond),
 				time.Since(started).Round(time.Second))
-			if i < *cycles && !wait(*gap) {
-				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			if i < cycles && !wait(gap) {
+				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
 				return nil
 			}
 		}
 	}
-	if *cycles > 1 {
+	if cycles > 1 {
+		if droppedCycles > 0 {
+			fmt.Fprintf(out, "All %d cycles completed in %s, but on %d of them the interface dropped "+
+				"while keyed and came back.\n%s", cycles, time.Since(started).Round(time.Second),
+				droppedCycles, pttDroppedAdvice)
+			return nil
+		}
 		fmt.Fprintf(out, "All %d cycles completed in %s with no hang.\n",
-			*cycles, time.Since(started).Round(time.Second))
+			cycles, time.Since(started).Round(time.Second))
+		return nil
+	}
+	if droppedCycles > 0 {
+		fmt.Fprint(out, "Unkeyed, but the interface dropped while keyed and came back: the release "+
+			"went through only after its device was reopened.\n"+pttDroppedAdvice)
 		return nil
 	}
 	fmt.Fprintln(out, "Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
 	return nil
 }
+
+// pttDroppedAdvice follows a ptt-test in which a release succeeded only after
+// the keyer reopened its device (ptt.Recovered). The cause it names first is
+// the one that package's own account gives as usual; ptt-test cannot tell.
+const pttDroppedAdvice = "The transmitter was released each time, so this is a warning and not a failure. " +
+	"RF from the\nstation's own transmission getting into the interface cable is the usual cause " +
+	"of an interface\nthat drops off USB while the radio is keyed, and the next drop may be the one " +
+	"the device does\nnot return from.\n"
 
 func cmdRig(args []string) error {
 	fs := newFlagSet("rig")
