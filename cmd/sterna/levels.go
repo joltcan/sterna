@@ -588,9 +588,9 @@ const (
 	//   - those two transfers read 133 and 87 of their 499 and 564 readings
 	//     as a signal where they read none, and a third of that day 133
 	//     where it read 14;
-	//   - no recording lost a signal reading, and the six seconds each one
-	//     starts with, idle hiss in nearly all, gained one only in four cuts
-	//     that begin inside a transmission;
+	//   - no recording lost a signal reading, and the six seconds each of
+	//     the 398 starts with, idle hiss in nearly all, gained one only in
+	//     four cuts that begin inside a transmission;
 	//   - 39 recordings of a far carrier keyed with nothing on it read no
 	//     signal either way. One recording did gain a signal that is not a
 	//     frame: 300 s of a carrier keyed by hand on 2026-10-06 read one, at
@@ -754,6 +754,31 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// to this meter: it names the carrier and no more. On 2026-11-05 the
 	// frames stood well clear at both stations: -27.3 to -29.9 at birch, and
 	// -21.7 to -22.9 on alder's meter.
+	//
+	// How often that happens was measured on 2026-12-27 (TestLevelsReplay):
+	// each of the 398 kept recordings read again with its gain moved to put
+	// the idle hiss on hissTarget. Three lose every signal reading, all of
+	// that one lightly driven path: the two captures of 2026-09-28 and a
+	// CONNACK of 2026-09-26, whose lowest frames peak 19 to 23 dB under the
+	// hiss reading. In debug/ the two FSK captures of August do as well, 27
+	// and 31 dB under. Every other recording keeps signal readings.
+	//
+	// Two ways out were tried on the same recordings, while shapeStep was
+	// still 6 dB, and neither is taken. A lower absolute bar, -55, brings
+	// back what the bar is there against: as recorded, 15 recordings gained
+	// signal readings where they had none, 13 of them a station's capture
+	// of its own bare carrier. A bar that follows the hiss instead, a chunk
+	// with a frame's shape counting down to 13 or 16 dB under the idle RMS
+	// where the idle channel is hiss, changes no signal reading of the 398
+	// as recorded and gives the captures of 2026-09-28 back once centred
+	// (at 20 dB two recordings of a bare carrier read as a signal). But the
+	// verdict for a signal under -45 dBFS is "turn up N dB", and on those
+	// recordings it said "-46 dBFS — turn up 31 dB" over hiss already
+	// centred on -25: advice that would put the hiss through the
+	// converter's rail, where the meter now names the carrier and no more.
+	// What it should say of a far station that drives lightly is a decision
+	// about the verdict, not about the bar, and until it is made the bar
+	// stays.
 	cand := dbfsOf(held) > signalFloorDBFS && (over || shaped)
 	if cand {
 		c.run++
