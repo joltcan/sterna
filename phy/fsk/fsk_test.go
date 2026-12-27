@@ -75,8 +75,7 @@ func TestRoundTripWithLeadingSilence(t *testing.T) {
 }
 
 // A noisy but usable channel should still decode. This is a sanity check on the
-// detector, not a performance claim: the waveform built for performance is
-// phy/ofdm.
+// detector, not a performance claim: the real waveform work happens in M2.
 func TestRoundTripWithNoise(t *testing.T) {
 	payload := []byte("noise tolerance check")
 	rng := rand.New(rand.NewSource(1))
