@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/phy/ofdm"
 )
 
@@ -98,6 +99,61 @@ func TestPTTTestRefusesALineItCannotKey(t *testing.T) {
 		err := cmdPTTTest([]string{"-ptt", spec})
 		if err == nil || !strings.Contains(err.Error(), "VOX") || !strings.Contains(err.Error(), "dummy load") {
 			t.Errorf("ptt-test -ptt %q: got %v, want a refusal that says VOX keys from audio", spec, err)
+		}
+	}
+}
+
+// The -in and -out help says what leaving the flag off means. It differs by
+// backend and the difference is the one that matters on the air: alsa and
+// coreaudio look for the radio interface, winmm takes Windows' default device,
+// which with a radio attached is usually the speakers. The README said so and
+// the help, which is what an operator at a prompt reads, said "playback
+// device" and nothing else.
+func TestDeviceHelpSaysWhatLeavingItOffMeans(t *testing.T) {
+	for _, c := range []struct {
+		backend string
+		capture bool
+		want    string
+		radio   bool
+	}{
+		{"alsa", true, "the card -out names", true},
+		{"alsa", false, "the card -in names", true},
+		{"alsa", false, "first card that can do 48 kHz 16-bit", true},
+		{"alsa-exec", true, "ALSA's default device", false},
+		{"alsa-exec", false, "ALSA's default device", false},
+		{"coreaudio", true, "this Mac's default input", true},
+		{"coreaudio", false, "this Mac's default output", true},
+		{"null", true, "hears nothing", false},
+		{"null", false, "discards", false},
+		{"sox", true, "this machine's default input", false},
+		{"sox", false, "this machine's default output", false},
+		{"wav", true, "nothing to read", false},
+		{"wav", false, "discards", false},
+		{"winmm", true, "Windows' default recording device", false},
+		{"winmm", false, "Windows' default playback device", false},
+	} {
+		got := deviceDefault(c.backend, c.capture)
+		if !strings.HasPrefix(got, c.backend+" ") || !strings.Contains(got, c.want) {
+			t.Errorf("%s capture=%v: %q does not say %q", c.backend, c.capture, got, c.want)
+		}
+		// Only the two native backends look for a radio interface. Claiming
+		// it of another sends an operator on the air through the speakers.
+		if radio := strings.Contains(got, "looks like a radio"); radio != c.radio {
+			t.Errorf("%s capture=%v: %q claims a radio-looking device is chosen: %v, want %v",
+				c.backend, c.capture, got, radio, c.radio)
+		}
+	}
+	// What the flags print is the sentence for the backend this binary
+	// defaults to, named, so it stays true for an operator who reads it
+	// beside another -audio.
+	for name, capture := range map[string]bool{"in": true, "out": false} {
+		help := radioHelp(t, name)
+		want := "left off, " + deviceDefault(audio.DefaultBackend(), capture)
+		if !strings.Contains(help, want) {
+			t.Errorf("the -%s help does not say %q:\n%s", name, want, help)
+		}
+		if !strings.Contains(help, "sterna devices") {
+			t.Errorf("the -%s help does not say where the names come from:\n%s", name, help)
 		}
 	}
 }
