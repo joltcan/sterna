@@ -152,6 +152,15 @@ directions.
   in every identification, not only here. `go test ./internal/tnc -run
   TestWhatTheGeneralCallIntervalCosts -v` prints the figure for every profile
   and mode.
+
+  The table is not an upper bound for every station: it is at the default
+  500 ms lead. The lead can be as long as 2 seconds, set with `-txdelay` or
+  lengthened by the link layer during a session for a far station that needs
+  it (it goes back to the configured lead when the session ends), and a
+  general call made then keys for that much longer: 3.10 s in the slowest
+  case for a callsign of up to ten characters, 9.4% of the time. A station
+  whose `-max-transmit` is too short for the identification and the call
+  together sends them as two transmissions, each with its own lead.
 - **`<sourcecall>` does not choose who transmits.** As in `CONNECT`, the call
   goes out under `MYCALL`; a client cannot pick a different callsign to
   transmit under by naming one in an argument.

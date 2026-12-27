@@ -409,6 +409,15 @@ const cqNotSent = "CQ NOTSENT"
 //     the wire's 255 on the other two): 9.67 s on anyradio at BPSK-1/2,
 //     24.4%. At QAM16-3/4 the same callsign keys for 2.27 s, 7.0%.
 //
+// Those are at the default lead. The lead is the one part of the keyed time
+// that differs between stations: -txdelay sets it and the link layer
+// lengthens it during a session for a far station that needs it, both up to
+// radio.MaxLeadTime, 2 s, and a general call is taken during a session. At
+// that lead the slowest call for a callsign of up to ten characters keys for
+// 3.10 s, 9.4% of the time. A station whose transmit-time limit is too short
+// for the identification and the call together sends them as two
+// transmissions, each with its own lead.
+//
 // So the interval bounds how often a call goes out, and its share of the
 // channel grows with the callsign. That is accepted, not overlooked: a
 // station with an identifier that long pays for it in every identification it

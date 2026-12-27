@@ -171,6 +171,19 @@ func TestWhatTheGeneralCallIntervalCosts(t *testing.T) {
 		t.Errorf("anyradio at QAM16-3/4, %d characters: %.2f s and %.1f%%; the comment says 2.27 s and 7.0%%",
 			wantLongestAnyradio, sec(d), share(d))
 	}
+	// The lead is the one part of the keyed time that is not the radio's
+	// default on every station: -txdelay sets it and the link layer lengthens
+	// it during a session, both up to radio.MaxLeadTime, and a general call
+	// is not refused during a session. The documents give the figures at the
+	// default lead and this one at the longest.
+	stretched := upTo10.keyed - radio.DefaultConfig().TXDelay + radio.MaxLeadTime
+	t.Logf("callsigns up to 10 characters, slowest case, at the longest lead (%s): %.2f s keyed, %.1f%% of the time",
+		radio.MaxLeadTime, sec(stretched), share(stretched))
+	if radio.MaxLeadTime != 2*time.Second || sec(stretched) != 3.10 || math.Round(share(stretched)*10)/10 != 9.4 {
+		t.Errorf("at the longest lead, %s, the slowest ordinary call keys for %.2f s, %.1f%% of the time; "+
+			"cqMinInterval's comment and docs/TNC.md say 3.10 s and 9.4%% at a 2 s lead",
+			radio.MaxLeadTime, sec(stretched), share(stretched))
+	}
 	if sec(ceilMin) != 0.86 || sec(ceilMax) != 0.94 {
 		t.Errorf("at QAM16-3/4, callsigns up to 10 characters: %.2f to %.2f s; the documents say 0.86 to 0.94 s",
 			sec(ceilMin), sec(ceilMax))
