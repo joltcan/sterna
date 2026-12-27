@@ -183,6 +183,16 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
+	// cqEndedAt is when the last general call handed to the link layer came
+	// back, sent or not; zero before the first. cqInterval is how long after
+	// it the next is refused, and cqRefusalLogged keeps that refusal to one
+	// log line per call. See cqMinInterval.
+	cqEndedAt       time.Time
+	cqInterval      time.Duration
+	cqRefusalLogged bool
+	// now is time.Now, except in a test that has to move the clock past
+	// cqInterval without sleeping through it.
+	now func() time.Time
 	// callInFlight is true while a CONNECT or a PROBE is with the link
 	// layer, which serves requests one at a time. A second one used to queue
 	// behind the first, and a queue of calls is transmissions nobody can
@@ -243,6 +253,11 @@ type Server struct {
 	snLast   float64
 	snSeen   bool
 	snSentAt time.Time
+	// chat is true from a client's CHAT ON until its CHAT OFF or until it
+	// goes, closed or displaced by another client: while it is, each
+	// received data block is followed by an SN line.
+	// See reportBlockSN.
+	chat bool
 }
 
 // SetPathSource wires the diagnostic queries to the radio. Called once at
@@ -331,8 +346,43 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
-		dataWait: 30 * time.Second}
+		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now}
 }
+
+// cqNotSent tells the host that a general call it was answered OK for did
+// not go on the air. See the CQFRAME handler.
+const cqNotSent = "CQ NOTSENT"
+
+// cqMinInterval is the shortest time between the end of one general call and
+// the acceptance of the next, whoever asks: the bound belongs to the station,
+// so a client that reconnects does not start it again.
+//
+// One call at a time (cqInFlight) bounds how many are queued and nothing
+// else: a client that sends CQFRAME each time the last one finishes keeps the
+// transmitter keyed for as long as the channel lets it, every call with an
+// identification in front. A general call is addressed to everyone on the
+// channel, so that is everyone's problem, and a program calling on a timer is
+// the ordinary way to use it, not an attack.
+//
+// What the figure costs, computed from the waveform's own frame durations for
+// an identification and a general call in one transmission, for callsigns of
+// six and of nine characters (the same in both), from key to unkey at the
+// radio's defaults: the 500 ms PTT lead, the 50 ms gap between the two frames
+// and the 30 ms tail. That is 1.60 s keyed on anyradio at BPSK-1/2, the
+// slowest case in the catalogue (1.38 s on dataport, 1.07 s on
+// dataport-wide; 0.86 to 0.94 s at QAM16-3/4). A client calling as often as
+// it is allowed therefore keys 5.1% of the time at 30 s, where 10 s would
+// allow 13.8% and 60 s would hold it to 2.6%. A longer callsign makes a
+// longer frame; the wire allows 255 octets, and those figures were not
+// computed. Thirty seconds is also about the least a caller can usefully
+// listen for: an answer needs a person at the far end to see the call and
+// decide to connect.
+//
+// Fixed, not a setting, unlike the probe budget it is modelled on. That one
+// is the operator's bound on what strangers can make the station transmit,
+// and a host command adjusts it; this one bounds the host itself, and a limit
+// the limited party can lower is not one.
+const cqMinInterval = 30 * time.Second
 
 // Listeners are the host interface's two ports, bound and not yet served.
 type Listeners struct {
@@ -651,6 +701,13 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// A new client's refusals are worth logging even where an earlier
 	// client's identical ones were: it may be a different program.
 	s.refusedVerbs = map[string]bool{}
+	// Nor has it asked for a line per block. hostGone clears this for a
+	// client that closes; one that is displaced never reaches hostGone, so
+	// it is cleared here. The answering that CHAT ON turned on is left as it
+	// is, as LISTEN ON's is and as everything else hostGone would put back
+	// is: the newer connection has taken the state over (see the deferred
+	// function below).
+	s.chat = false
 	s.mu.Unlock()
 
 	if prev != nil {
@@ -974,10 +1031,17 @@ func (s *Server) handleCommand(line string) {
 		s.reply("OK")
 
 	case "CHAT":
-		// CHAT ON implies LISTEN ON. This is a hard dependency, not a
-		// convenience: chat clients issue no separate LISTEN, so treating CHAT
-		// as a no-op leaves them permanently unable to receive a call, which
-		// looks to the operator like the modem is deaf.
+		// CHAT ON implies LISTEN ON: the published command document says of
+		// CHAT ON that it "Includes the LISTEN ON command", so a client
+		// written to it need send no LISTEN, and treating CHAT as a no-op
+		// would leave such a client unable to receive a call, which looks to
+		// the operator like the modem is deaf.
+		//
+		// The document gives CHAT ON further properties. One is acted on
+		// here: an SN line for each data block received (see reportBlockSN).
+		// The others, among them an idle session that is never timed out, a
+		// handover suited to typing and support for high latency, are link
+		// timing, and this server changes none of it: docs/TNC.md says so.
 		if len(args) == 0 {
 			s.reply("WRONG")
 			return
@@ -989,23 +1053,42 @@ func (s *Server) handleCommand(line string) {
 			return
 		}
 		s.sess.SetListen(on)
+		s.mu.Lock()
+		s.chat = on
+		s.mu.Unlock()
 		s.reply("OK")
 
 	case "CQFRAME":
-		// The discovery half of the chat applications. Without it a chat client
-		// never learns that anybody is out there, so the whole ecosystem is
-		// deaf on this modem however well the link layer works.
+		// The general call: how a station announces itself to anyone
+		// listening. It used to be accepted and ignored, so a client could
+		// send it all day and nothing went on the air.
 		//
-		// "CQFRAME <sourcecall> <bandwidth>" is the form the clients send. The
-		// callsign argument does not choose who transmits, exactly as it does
-		// not in CONNECT: this station calls under MYCALL, and a client cannot
-		// pick a different callsign to transmit under by naming one in an
-		// argument.
-		// Exactly two arguments. CONNECT in this same switch goes to the
-		// trouble of refusing a VIA clause it cannot honour rather than
-		// dropping it silently, and a command that quietly does something
-		// other than what was asked is the worse failure either way.
-		if len(args) != 2 {
+		// Two forms are taken. "CQFRAME <sourcecall>" is the published FM form
+		// (EA5HVK's command document prints it as "CQFRAME Source Digi1
+		// Digi2") with no digipeater; that the digipeaters may be left out is
+		// this project's reading of the document, not its text. "CQFRAME
+		// <sourcecall> <bandwidth>" is the document's HF form, kept because
+		// this server has always taken it. Which of the two any client sends
+		// to an FM modem has not been established from a source.
+		//
+		// The callsign argument does not choose who transmits, exactly as it
+		// does not in CONNECT: this station calls under MYCALL, and a client
+		// cannot pick a different callsign to transmit under by naming one in
+		// an argument.
+		//
+		// Told apart by the second argument: one that reads as a bandwidth is
+		// taken as a bandwidth; anything else there, and any third argument,
+		// is a digipeater. The wire allows a station to be named all digits
+		// or NARROW or WIDE (wire.ValidCallsign); a digipeater so named is
+		// read as a bandwidth and the call is sent direct. No amateur
+		// callsign has that form.
+		// A general call carries no route on the air (SPEC, the CQ frame), so
+		// the digipeater form cannot be honoured, and it is refused rather
+		// than sent direct: CONNECT in this same switch goes to the trouble
+		// of refusing a VIA clause it cannot honour rather than dropping it
+		// silently, and a command that quietly does something other than
+		// what was asked is the worse failure either way.
+		if len(args) < 1 || len(args) > 3 {
 			s.reply("WRONG")
 			return
 		}
@@ -1016,11 +1099,23 @@ func (s *Server) handleCommand(line string) {
 			s.reply("WRONG")
 			return
 		}
-		asked, ok := parseBandwidth(args[1])
-		if !ok {
-			s.log.Debug("refused CQFRAME: unrecognised bandwidth token", "token", args[1])
-			s.reply("WRONG")
-			return
+		s.mu.Lock()
+		asked := s.bandwidth // the bare form asks for nothing
+		s.mu.Unlock()
+		if len(args) >= 2 {
+			bw, ok := parseBandwidth(args[1])
+			if !ok || len(args) == 3 {
+				// Once per client at the default level, as any refused verb
+				// is: this line is the evidence that a client wants a routed
+				// general call, and a client retrying in a loop must not
+				// fill the log with it.
+				s.logRefusedVerb(verb, "refused CQFRAME: an argument after the callsign that is "+
+					"not a bandwidth names a digipeater, and a general call cannot be routed",
+					"arguments", len(args))
+				s.reply("WRONG")
+				return
+			}
+			asked = bw
 		}
 		// Accepted on input, then discarded in favour of the station's own
 		// profile. What goes on the air has to be the carrier this modem is
@@ -1043,8 +1138,21 @@ func (s *Server) handleCommand(line string) {
 		s.mu.Lock()
 		bw := s.bandwidth
 		busy := s.cqInFlight
-		if !busy {
+		// How long the last call has still to stand alone; see
+		// cqMinInterval. Refused rather than held back and sent later: a
+		// call delayed by the modem goes out when nobody is expecting it,
+		// perhaps after the client that asked has gone.
+		var wait time.Duration
+		if !busy && !s.cqEndedAt.IsZero() {
+			wait = s.cqInterval - s.now().Sub(s.cqEndedAt)
+		}
+		sayWait := wait > 0 && !s.cqRefusalLogged
+		if wait > 0 {
+			s.cqRefusalLogged = true
+		}
+		if !busy && wait <= 0 {
 			s.cqInFlight = true
+			s.cqRefusalLogged = false
 		}
 		s.mu.Unlock()
 		// One at a time. The send runs on its own goroutine so the command
@@ -1058,6 +1166,16 @@ func (s *Server) handleCommand(line string) {
 			s.reply("WRONG")
 			return
 		}
+		if wait > 0 {
+			// Once per call, not once per refusal: a client that asks again
+			// every second would otherwise write thirty lines per call.
+			if sayWait {
+				s.log.Info("refused CQFRAME: too soon after the last general call",
+					"interval", s.cqInterval, "wait", wait.Round(time.Second))
+			}
+			s.reply("WRONG")
+			return
+		}
 		if asked != bw {
 			s.log.Info("CQFRAME asked for a bandwidth this station does not run; "+
 				"transmitting its own", "asked", asked, "transmitting", bw)
@@ -1067,12 +1185,24 @@ func (s *Server) handleCommand(line string) {
 			defer func() {
 				s.mu.Lock()
 				s.cqInFlight = false
+				s.cqEndedAt = s.now()
 				s.mu.Unlock()
 			}()
 			s.txMu.Lock()
 			defer s.txMu.Unlock()
 			if err := s.sess.SendCQ(bw); err != nil {
 				s.log.Info("CQ was not transmitted", "err", err)
+				// The client has had its OK, and PENDING and CANCELPENDING
+				// bracket a call that failed exactly as they do one that
+				// went, so without this line it cannot tell the two apart.
+				// A sterna extension. It is not among the modem-to-host lines
+				// the published command document lists, so it starts with a
+				// word none of them starts with: a client that does not know
+				// it drops the whole line, where a "CQFRAME ..." line would be read as a call
+				// heard from a station of that name. A fixed string for the
+				// same reason the probe result is typed: nothing of the
+				// error's text goes to the socket.
+				s.reply(cqNotSent)
 			}
 		}()
 
@@ -1274,8 +1404,17 @@ func (s *Server) handleCommand(line string) {
 			// The callsign came off the air, but wire.Decode has already
 			// refused whitespace and control characters in it — the same
 			// guarantee the CQFRAME notification relies on.
-			s.reply(fmt.Sprintf("HEARD %s %s %s %d",
-				st.Call, formatAge(now.Sub(st.Last)), formatAge(now.Sub(st.First)), st.Frames))
+			line := fmt.Sprintf("HEARD %s %s %s %d",
+				st.Call, formatAge(now.Sub(st.Last)), formatAge(now.Sub(st.First)), st.Frames)
+			// The signal-to-noise figure of the station's last frame, in
+			// SN's form, when the link layer has one. Left off rather than
+			// filled with a placeholder when it has not: the line had four
+			// fields before this one existed, and a reader of those four is
+			// not handed a token it has to learn to skip.
+			if st.SNRValid {
+				line += fmt.Sprintf(" %.1f", st.SNRdB)
+			}
+			s.reply(line)
 		}
 
 	default:
@@ -1733,6 +1872,37 @@ func (s *Server) maybeNotifySN() {
 	s.reply(fmt.Sprintf("SN %.1f", v))
 }
 
+// reportBlockSN follows a received data block with an SN line while CHAT ON
+// is in force. The published command document gives CHAT ON this property,
+// an S/N report for each data block received, and says the SN line is sent
+// only while CHAT ON is active; a client written to it expects a figure per
+// block, where the damped notification above gives one per change.
+//
+// The figure is the SN query's own, with its own staleness gate: a block
+// with no measurement younger than path.MaxAge behind it gets no line, since
+// a line here cannot say WRONG and an old or invented number would be read
+// as this block's. It is the receiver's newest measurement, not one tied to
+// this block; nothing in the tree pairs a measurement with its frame yet.
+//
+// It also counts as the damped notification's last word, so the two do not
+// both report one figure.
+//
+// Called from pumpEvents only, as maybeNotifySN is: the SN state has no lock.
+func (s *Server) reportBlockSN() {
+	s.mu.Lock()
+	chat := s.chat
+	s.mu.Unlock()
+	if !chat {
+		return
+	}
+	v, ok := s.freshSN()
+	if !ok {
+		return
+	}
+	s.snLast, s.snSeen, s.snSentAt = v, true, time.Now()
+	s.reply(fmt.Sprintf("SN %.1f", v))
+}
+
 // The unsolicited-SN damping, on the BUSY/BUFFER precedent of suppressing
 // repeated identical values: ~1 dB of hysteresis, and never more than one
 // notification per interval however fast the channel moves.
@@ -1764,6 +1934,11 @@ func (s *Server) hostGone(stopping bool) {
 	s.callOverridden = false
 	restoreProbes := s.probeOverridden && !stopping
 	s.probeOverridden = false
+	// CHAT ON's line per block ends here with the listening it implied: the
+	// next client has not asked for a line per block. For a client that is
+	// displaced the line ends in serveCommand's takeover and the listening
+	// carries over.
+	s.chat = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
 
@@ -2078,6 +2253,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply("DISCONNECTED")
 			case arq.EventData:
 				s.writeData(ev.Data)
+				s.reportBlockSN()
 			case arq.EventPending:
 				// Tells the host to pause scanning while a call is answered.
 				s.reply("PENDING")

@@ -67,6 +67,9 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		// so demanding it of the command table would be demanding the wrong
 		// thing.
 		"VIA": true,
+		// Lines of the published command document that this station never
+		// sends, named in the table of published chat commands to say so.
+		"REGISTERED": true, "LINK": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
@@ -93,8 +96,8 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"LISTEN":  " OFF",
 		"CONNECT": " N0CALL W1AW",
 		"CHAT":    " OFF", // CHAT now takes an argument: it implies LISTEN
-		// CQFRAME is implemented rather than accepted-and-ignored, so it now
-		// takes the callsign and bandwidth the dialect specifies.
+		// CQFRAME is implemented rather than accepted-and-ignored, so it
+		// takes arguments: here the callsign and a bandwidth.
 		"CQFRAME": " N0CALL NARROW",
 		// PROBE transmits, so the sweep gives it a callsign to name. OFF for
 		// the responder switch: this sweep must not leave a station answering
@@ -144,6 +147,7 @@ func TestDocumentedNotificationsMatchTheCode(t *testing.T) {
 		// tolerates that. It was the only notification in the dialect with no
 		// drift guard, which is exactly the one a typo would reach.
 		"CQFRAME",
+		cqNotSent,
 	} {
 		if !strings.Contains(doc, n) {
 			t.Errorf("docs/TNC.md does not document the %q notification", n)

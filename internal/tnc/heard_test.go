@@ -125,3 +125,28 @@ func TestHeardEmptyListAnswersZero(t *testing.T) {
 	send(t, c, "BUFFER")
 	expect(t, r, "BUFFER 0")
 }
+
+// The heard list said who and when and never how well. A station whose last
+// frame was measured gets the figure as a fifth field, in SN's own form; one
+// whose last frame was not keeps the four-field line, so the field is there
+// only when there is something true to put in it.
+func TestHeardReportsTheSNRWhereThereIsOne(t *testing.T) {
+	sess := newFakeSession()
+	now := time.Now()
+	sess.setHeard([]arq.HeardStation{
+		{Call: "SM0XYZ", First: now, Last: now, Frames: 2, SNRdB: 11.34, SNRValid: true},
+		{Call: "SM5NEG", First: now, Last: now, Frames: 1, SNRdB: -3.06, SNRValid: true},
+		// A measured 0.0 dB is a figure, and is not the same as none.
+		{Call: "SM7ZERO", First: now, Last: now, Frames: 1, SNRValid: true},
+		{Call: "W1AW", First: now, Last: now, Frames: 3, SNRdB: 99},
+	})
+	port := start(t, sess, false)
+	c, r := dialCmd(t, port)
+	defer c.Close()
+
+	send(t, c, "HEARD")
+	expect(t, r, "HEARD 4")
+	for _, want := range []string{"SM0XYZ 0s 0s 2 11.3", "SM5NEG 0s 0s 1 -3.1", "SM7ZERO 0s 0s 1 0.0", "W1AW 0s 0s 3"} {
+		expect(t, r, "HEARD "+want)
+	}
+}
