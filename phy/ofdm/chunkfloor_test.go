@@ -362,15 +362,15 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 // that insists on a period over 200 ms, or a whole recording handed to
 // Process at once. The capture backends ask for 100 ms.
 //
-// Off unless STERNA_LONGPERIOD is set. It takes most of a minute, and while
-// the fault stands its 22 dB level can only log or skip, so a plain run got
-// a skip for its minute: TestAKeyupInARegionThatBeganInHiss asserts the same
+// Off unless STERNA_LONGPERIOD is set. It takes 32 s on an idle machine and
+// took 51 s in a loaded run of the package, and while the fault stands its
+// 22 dB level can only log or skip, so a plain run got a skip for that: TestAKeyupInARegionThatBeganInHiss asserts the same
 // fault and its controls in a few seconds on every run. What a plain run
 // gives up is this test's own control, the three scenes with the frames
 // level with the hiss at all seven sizes.
 func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 	if os.Getenv("STERNA_LONGPERIOD") == "" {
-		t.Skip("most of a minute of scanning hiss in long periods, to end in a skip while the fault " +
+		t.Skip("32 s or more of scanning hiss in long periods, to end in a skip while the fault " +
 			"TestAKeyupInARegionThatBeganInHiss asserts stands; STERNA_LONGPERIOD=1 runs it")
 	}
 	if raceEnabled {
