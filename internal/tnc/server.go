@@ -1253,8 +1253,12 @@ func (s *Server) handleCommand(line string) {
 				}
 				say("CQ was not transmitted", "err", err, "nothing_keyed", silent)
 				// The client has had its OK, and PENDING and CANCELPENDING
-				// bracket a call that failed exactly as they do one that
-				// went, so without this line it cannot tell the two apart.
+				// bracket every call the link layer takes up, whatever
+				// becomes of it, and none it never took up: without this
+				// line a client cannot tell a call that failed from one that
+				// went. They are the link layer's events and this line is
+				// the request's answer, so it may reach the client before,
+				// between or after them.
 				// A sterna extension. It is not among the modem-to-host lines
 				// the published command document lists, so it starts with a
 				// word none of them starts with: a client that does not know

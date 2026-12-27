@@ -247,9 +247,10 @@ what bears on transmitting safely:
   never cleared for transmitted nothing and may be made again at once.
 - `CQ NOTSENT`, a sterna extension, follows a `CQFRAME` that was answered
   `OK` and then could not be transmitted. A call that was transmitted has no
-  line of its own: `PENDING` and `CANCELPENDING` bracket it, as they do a
-  call the channel never cleared for, and `CQ NOTSENT` may arrive on either
-  side of `CANCELPENDING`.
+  line of its own. `PENDING` and `CANCELPENDING` bracket every general call
+  the link layer takes up, one the channel never cleared for as much as one
+  that went; a call it never took up, because the station was stopping, has
+  no bracket. `CQ NOTSENT` may arrive before, between or after the two.
 - With `CHAT ON`, each data block received is followed by an `SN` line, as
   the published command document describes, until `CHAT OFF` or until the
   client goes or is displaced. `docs/TNC.md` has a table of the published

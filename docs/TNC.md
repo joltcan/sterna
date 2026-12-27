@@ -51,7 +51,7 @@ upstream is not yet known: see
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). The line per block lasts until `CHAT OFF` or until the client goes, whether it closes or another client displaces it. A client that displaces it is left the answering it turned on, as with `LISTEN ON`, and gets no `SN` per block until it sends `CHAT ON` itself. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
-| `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
+| `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission; `PENDING` and `CANCELPENDING` then bracket the call from the moment the link layer takes it up, so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
 | `ABORT` | Drop the session — queue discarded, no DISC frame, far end left to time out. The one thing it may transmit is the station's identification, once and best effort, when anything has gone out since the station last identified, as when a link is lost (see [Accepted but not acted on](#accepted-but-not-acted-on)). `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start, without transmitting at all, wherever it waits: behind this station's own general call, or behind anything else the link layer is doing (an identification, a frame being answered). A probe is stopped the same way, in flight or waiting, and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a general call) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
@@ -172,13 +172,21 @@ directions.
 - **A general call is a transmission.** It waits for a clear channel like
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
 - **A call that could not be transmitted is reported: `CQ NOTSENT`, a sterna
-  extension.** `OK` is answered before anything is transmitted, and `PENDING`
-  and `CANCELPENDING` bracket a call that failed exactly as they bracket one
-  that went, so without this line a client cannot tell the two apart. It is
-  sent once, after the `OK`, when the link layer gives the call back
+  extension.** `OK` is answered before anything is transmitted, so without
+  this line a client cannot tell a call that failed from one that went. It
+  is sent once, after the `OK`, when the link layer gives the call back
   untransmitted: for example because the channel did not clear within the 30
-  seconds carrier sense waits. It may arrive on either side of
-  `CANCELPENDING`. It is not among the modem-to-host lines the published
+  seconds carrier sense waits. `PENDING` and `CANCELPENDING` say nothing
+  about the outcome. `PENDING` is sent as the link layer takes the call up,
+  before it waits for a clear channel and before anything is keyed, and
+  `CANCELPENDING` when it is done with it, so the pair brackets a call the
+  channel never cleared for exactly as it brackets one that went. A call the
+  link layer never took up, because the station was stopping, has no bracket
+  at all: `OK`, then `CQ NOTSENT`. `CQ NOTSENT` answers the request and the
+  bracket reports the link layer's progress, on separate paths, so the line
+  may arrive before `PENDING`, between the two or after `CANCELPENDING`; a
+  call that waited for the channel has long since sent its `PENDING`.
+  `CQ NOTSENT` is not among the modem-to-host lines the published
   command document lists, so it begins with a word none of those lines
   begins with, and a client that does not know it can drop it. A call that was transmitted is followed by nothing: there
   is no line for success. Whether the 30-second interval above runs from a
@@ -609,8 +617,8 @@ is told `BUFFER` within about half a second of it.
 
 | Notification | Meaning |
 |---|---|
-| `PENDING` | A call addressed to us has been decoded, **or** a general call of ours has started transmitting. Hosts pause channel scanning on this. |
-| `CANCELPENDING` | That call did not complete, or the general call has finished transmitting. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
+| `PENDING` | A call addressed to us has been decoded, **or** the link layer has taken up a general call of ours: before it waits for a clear channel, so before anything is keyed, and also ahead of a call that then cannot be sent. Hosts pause channel scanning on this. |
+| `CANCELPENDING` | That call did not complete, or the link layer is done with the general call, sent or not. **Releases** the pause above — a host that never sees it stays parked. Always bare, with no callsign: the dialect specifies the exact string, and a client matching it exactly would never release its scan pause if anything were appended. (An earlier revision of this table showed a callsign argument; the code has never sent one.) |
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
 | `CQ NOTSENT` | A **sterna extension**: a general call answered `OK` was not transmitted. It goes to the client connected when the call comes back, which after a reconnect is not the one that asked. See [the general call](#the-general-call). |
@@ -679,7 +687,8 @@ nobody answers.
 **Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
 `PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
 (bare, no callsign). If the call could not be transmitted, `CQ NOTSENT`
-follows the `OK`. Another station's call arrives unsolicited as `CQFRAME <their call>
+follows the `OK`, with `PENDING` and `CANCELPENDING` only if the link layer
+had taken the call up. Another station's call arrives unsolicited as `CQFRAME <their call>
 <their bandwidth>`.
 
 ## Robustness
