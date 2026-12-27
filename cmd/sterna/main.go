@@ -1663,16 +1663,24 @@ func cmdRX(args []string) error {
 			return nil
 		case f, ok := <-r.Frames():
 			if !ok {
-				// The audio ran out — a WAV replay reaching the end of the
-				// file. It used to return here in silence, which made
-				// offline replay a frame counter rather than a diagnosis:
-				// the chart, the verdict and the level are exactly what
-				// somebody replaying a capture is looking for, and the
+				// The audio ran out. It used to return here in silence,
+				// which made offline replay a frame counter rather than a
+				// diagnosis: the chart, the verdict and the level are exactly
+				// what somebody replaying a capture is looking for, and the
 				// 5-second status ticker never fires because the file is
 				// consumed far faster than real time. Report the same way a
 				// Ctrl-C does.
 				printPathChart(r, from)
 				logger.Info("stopped", "frames", n)
+				// A WAV replay reaching the end of its file is the run
+				// finishing. On any other backend nobody asked the capture
+				// to end: the interface was unplugged or its helper died,
+				// and a receiver that has stopped receiving must not exit
+				// with the status of one that was stopped.
+				if err := r.CaptureErr(); err != nil && !strings.EqualFold(rf.backend, "wav") {
+					return fmt.Errorf("%w with nobody stopping it: the audio device is no longer "+
+						"delivering samples (%s)", err, rf.backend)
+				}
 				return nil
 			}
 			if wf, err := wire.Decode(f); err == nil && wf.Src != "" {

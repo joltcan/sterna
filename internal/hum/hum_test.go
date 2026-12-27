@@ -1,8 +1,10 @@
 package hum
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -516,5 +518,168 @@ func TestHumMeterForgets(t *testing.T) {
 	}
 	if got, ok := m.Report(from); ok != wantOK || got != want {
 		t.Errorf("the report over the kept span changed when the rest was forgotten: %+v then %+v", want, got)
+	}
+}
+
+// A comb that is not the grid's lines up with part of it: a comb at two
+// thirds of the grid's fundamental with every even harmonic, one at four
+// thirds with every other even one, and one of closely spaced lines with
+// whatever falls inside the three bins a harmonic is scored over. The grid
+// fit read each of these as mains, at a fundamental the audio does not hold:
+// 33.3 Hz as 49.94, 40 as 59.98, 47.7 as 59.96, 66.7 as 50.02, 80 as 59.96.
+// A CTCSS tone's harmonics are such a comb, 67.0 and 79.7 Hz among them.
+// What such a comb has and mains hum has not is lines the grid does not
+// account for, at least as many as the grid's own that it lights.
+func TestHumMeterDoesNotNameAnotherCombMains(t *testing.T) {
+	for _, f := range []float64{31.5, 33.3, 36.4, 40, 43.6, 47.6, 47.7, 47.8, 66.7, 67.0, 79.7, 80} {
+		for seed := int64(1); seed <= 3; seed++ {
+			for _, a := range []float64{15, 40, 300} {
+				rng := rand.New(rand.NewSource(seed))
+				if rep, ok := run(New(), keyUp(rng, 2, mains(f, a, rng))).Report(0); ok {
+					t.Errorf("a %.1f Hz comb (seed %d, amplitude %.0f) was reported: %.2f Hz, off-grid %v, %.1f dB in %d windows",
+						f, seed, a, rep.F0, rep.OffGrid, rep.Score, rep.Hits)
+				}
+			}
+		}
+	}
+}
+
+// Two combs at once, neither on the grid, are two sets of lines, and the
+// grid fit found a third comb between them: 51 with 52.5 Hz read as 49.90 Hz
+// mains, 52 with 48 as 59.98, 51.2 with 48.7 as 59.80. The report names one
+// of the two or nothing.
+func TestHumMeterNamesNoCombBetweenTwo(t *testing.T) {
+	for _, c := range [][2]float64{{51, 52.5}, {52, 48}, {51.2, 48.7}, {48.5, 51.5}, {58.5, 61.5}} {
+		for seed := int64(1); seed <= 3; seed++ {
+			rng := rand.New(rand.NewSource(seed))
+			m1, m2 := mains(c[0], 15, rng), mains(c[1], 15, rng)
+			rep, ok := run(New(), keyUp(rng, 2, func(i int) float64 { return m1(i) + m2(i) })).Report(0)
+			if ok && math.Abs(rep.F0-c[0]) > 0.05 && math.Abs(rep.F0-c[1]) > 0.05 {
+				t.Errorf("%.1f with %.1f Hz (seed %d): report %.2f Hz, off-grid %v; want one of the two or none",
+					c[0], c[1], seed, rep.F0, rep.OffGrid)
+			}
+		}
+	}
+}
+
+// A vowel held steady at 98 Hz was reported as 50.11 Hz mains: its harmonics
+// near 2.2 kHz fall on the grid's. It has more lines the grid does not
+// account for than lines it does.
+func TestHumMeterDoesNotNameAVoiceMains(t *testing.T) {
+	for _, pitch := range []float64{96, 97, 98, 99, 101, 103, 104} {
+		rng := rand.New(rand.NewSource(1))
+		if rep, ok := run(New(), over(rng, heldVowel(1, pitch, 8000))).Report(0); ok {
+			t.Errorf("a vowel held at %.0f Hz was reported: %.2f Hz, off-grid %v, %.1f dB", pitch, rep.F0, rep.OffGrid, rep.Score)
+		}
+	}
+}
+
+// What the meter still gets wrong, pinned so that it is known and so that a
+// change which cures one of these says so. Each case fails when its misread
+// goes away: delete the case then, and its sentence in Meter's comment.
+//
+//   - A vowel held steady at 102 Hz reads as 49.84 Hz mains. Its harmonics
+//     near 1.1 and 2.2 kHz light ten of the grid's lines and leave eight to
+//     ten lines over, a few short of what sets another comb aside.
+//   - A vowel at 100 Hz, or any even-only comb within 0.4 Hz of 100 or 120,
+//     is a rectifier's ripple on the grid to this meter, and nothing in the
+//     spectrum says otherwise.
+//   - A chord held in exact tune over a root inside the off-grid ranges is a
+//     comb at that root, and is named a generator's.
+func TestHumMeterKnownMisreads(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	if rep, ok := run(New(), over(rng, heldVowel(1, 102, 8000))).Report(0); !ok || rep.OffGrid || rep.Grid != 50 {
+		t.Errorf("a vowel held at 102 Hz: report %.2f Hz, off-grid %v, ok %v; it used to read as 50 Hz mains", rep.F0, rep.OffGrid, ok)
+	}
+	rng = rand.New(rand.NewSource(1))
+	if rep, ok := run(New(), over(rng, heldVowel(1, 100, 8000))).Report(0); !ok || rep.OffGrid || rep.Grid != 50 {
+		t.Errorf("a vowel held at 100 Hz: report %.2f Hz, off-grid %v, ok %v; it used to read as 50 Hz mains", rep.F0, rep.OffGrid, ok)
+	}
+	// A 2:3:4:5:6 chord over a 51 Hz root: every note's harmonics are
+	// harmonics of the root.
+	rng = rand.New(rand.NewSource(1))
+	var notes []func(int) float64
+	for _, n := range []float64{2, 3, 4, 5, 6} {
+		notes = append(notes, mains(51*n, 15, rng))
+	}
+	chord := func(i int) float64 {
+		var v float64
+		for _, n := range notes {
+			v += n(i)
+		}
+		return v
+	}
+	if rep, ok := run(New(), keyUp(rng, 2, chord)).Report(0); !ok || !rep.OffGrid || math.Abs(rep.F0-51) > 0.05 {
+		t.Errorf("a chord in tune over 51 Hz: report %.2f Hz, off-grid %v, ok %v; it used to be named a generator's comb at its root",
+			rep.F0, rep.OffGrid, ok)
+	}
+}
+
+// The measurement behind anotherComb's figures. Not a test of anything: it
+// puts a true comb, every harmonic, under a two-second keyup at each
+// fundamental from 30 to 130 Hz in 0.1 Hz steps, once at each of the three
+// amplitudes the tests above use, and prints how many the meter names at a
+// fundamental they do not have. It runs only when asked:
+//
+//	STERNA_HUM_SWEEP=1 go test -run TestHumAliasSweep -v ./internal/hum
+//
+// A report is right when it names the comb's fundamental, or half of it, to
+// 0.1 Hz: a comb at 100.0 Hz is the even half of a 50 Hz grid's, and the
+// meter says 50. Anything else it reports is misnamed, on the grid or off it.
+//
+// The counts hang on that 0.1 Hz. Combs at 99.4, 100.6, 119.4 and 120.6 Hz
+// are reported at the end of the fit's reach, 49.80, 50.20, 59.80 and 60.20,
+// which is 0.1 Hz from half their fundamental exactly, and they count as
+// right. Judged to 0.05 Hz they and five more (99.5, 100.5, 119.5, 120.2
+// and 120.5) count as misnamed: 15, 20 and 21 on this rule where 0.1 Hz
+// gives 6, 11 and 12, and 125, 184 and 257 before the rule where it gives
+// 116, 175 and 248. The rule's effect is the same 109, 164 and 236 either
+// way.
+// The combs it has to report, whatever else changes, are the ones on a grid:
+// within the 0.2 Hz the fit reaches of 50 or 60 Hz, or of twice that of 100
+// or 120.
+func TestHumAliasSweep(t *testing.T) {
+	if os.Getenv("STERNA_HUM_SWEEP") == "" {
+		t.Skip("a measurement, not a test: set STERNA_HUM_SWEEP=1")
+	}
+	for _, a := range []float64{15, 40, 300} {
+		reported, misnamed, asMains, onGrid, onGridNamed := 0, 0, 0, 0, 0
+		var which, unnamed []string
+		for step := 300; step <= 1300; step++ {
+			f := float64(step) / 10
+			grid := math.Abs(f-50) <= 0.2 || math.Abs(f-60) <= 0.2 || math.Abs(f-100) <= 0.4 || math.Abs(f-120) <= 0.4
+			if grid {
+				onGrid++
+			}
+			rng := rand.New(rand.NewSource(1))
+			rep, ok := run(New(), keyUp(rng, 2, mains(f, a, rng))).Report(0)
+			// A hair over 0.1, so that the four combs reported exactly 0.1 Hz
+			// from half their fundamental do not fall either side by rounding.
+			const tol = 0.1 + 1e-6
+			right := ok && (math.Abs(rep.F0-f) <= tol || math.Abs(rep.F0-f/2) <= tol)
+			if grid && right {
+				onGridNamed++
+			} else if grid {
+				unnamed = append(unnamed, fmt.Sprintf("%.1f", f))
+			}
+			if !ok {
+				continue
+			}
+			reported++
+			if right {
+				continue
+			}
+			misnamed++
+			kind := "off-grid"
+			if !rep.OffGrid {
+				asMains++
+				kind = "mains"
+			}
+			which = append(which, fmt.Sprintf("%.1f as %.2f %s", f, rep.F0, kind))
+		}
+		t.Logf("amplitude %.0f: 1001 combs, %d reported, %d misnamed (%d of them as mains); on a grid %d, named right %d",
+			a, reported, misnamed, asMains, onGrid, onGridNamed)
+		t.Logf("amplitude %.0f misnamed: %s", a, strings.Join(which, "; "))
+		t.Logf("amplitude %.0f on a grid and not named right: %s", a, strings.Join(unnamed, ", "))
 	}
 }

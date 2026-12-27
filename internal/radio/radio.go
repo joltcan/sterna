@@ -244,6 +244,12 @@ type Radio struct {
 	modem phy.Modem
 	rx    phy.Receiver
 
+	// gate is the burst gate's counters as the capture loop last left them;
+	// see noteGate. The receiver itself has one caller, the capture loop, and
+	// its counters are plain fields.
+	gateMu sync.Mutex
+	gate   gateSnapshot
+
 	// ladderMu guards the modem's transmit rung. A waveform steps its rung in
 	// place and is not safe for a concurrent reader. The session's goroutine
 	// steps it — rate control, the calling and probe rungs, the
@@ -309,6 +315,9 @@ type Radio struct {
 	// whose own Level feeds the hold instead.
 	meter     *peakMeter
 	resetWant atomic.Bool
+	// captureEnded: the device's stream closed with the context still live.
+	// See CaptureErr.
+	captureEnded atomic.Bool
 
 	// echo is the exact bytes of the most recent transmission, kept so this
 	// station can recognise its own signal arriving back through its own
@@ -414,6 +423,9 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		r.sq.override(cfg.BusyThreshold)
 	}
 	r.band = noiseBandFor(r.rx, modem.SampleRate())
+	// A gate that has heard nothing is still a gate: without this a status
+	// line printed before the first chunk would say the modem has none.
+	r.noteGate()
 	return r
 }
 
@@ -524,6 +536,7 @@ func (r *Radio) Start(ctx context.Context) error {
 				r.sq.ownKeyupEnded()
 			}
 			frames := r.rx.Process(chunk)
+			r.noteGate()
 			if len(frames) > 0 {
 				deadRun = 0
 			}
@@ -593,6 +606,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			if r.busy.Load() {
 				busySamples += len(chunk)
 			}
+			// Carrier sense reads the sample peak, pops and all, and the hold
+			// below reads the click-free one. Feeding carrier sense the held
+			// peak was measured (TestBusyLevelReplay, 316 kept recordings,
+			// 3.5 hours): it spares 0.1 to 0.4 of a busy reading per
+			// turnover, and hears 30 of 1,718 transmissions one reading
+			// later, because a keyup that begins in the last millisecond of
+			// a chunk is a click to it. Carrier sense errs busy.
 			lvl := r.rx.Level()
 			r.level.Store(math.Float64bits(lvl))
 			if r.meter != nil {
@@ -668,12 +688,39 @@ func (r *Radio) Start(ctx context.Context) error {
 			// as it stood when the chunk arrived.
 			r.drainEcho(len(chunk))
 		}
+		// Before the deferred close, so whoever the close wakes can already
+		// ask why. A device that ends its stream because the context was
+		// cancelled is doing what it was told.
+		if ctx.Err() == nil {
+			r.captureEnded.Store(true)
+		}
 	}()
 	return nil
 }
 
 // Frames returns received frames.
 func (r *Radio) Frames() <-chan []byte { return r.frames }
+
+// ErrCaptureEnded is CaptureErr's answer when the audio device stopped
+// delivering samples without being asked to.
+var ErrCaptureEnded = errors.New("the audio capture ended")
+
+// CaptureErr says why Frames closed: nil while it is open and when the
+// context given to Start was cancelled, ErrCaptureEnded when the device's
+// stream ended with the context still live.
+//
+// A closed channel alone cannot say, and the difference is a station that was
+// told to stop against one whose sound card was unplugged. The radio cannot
+// take it further than that: audio.Device has no error to give, and a
+// recording replayed to its end closes its stream the same way a dead
+// interface does. The caller knows which kind of device it opened, so it
+// decides whether an ended capture is a failure.
+func (r *Radio) CaptureErr() error {
+	if r.captureEnded.Load() {
+		return ErrCaptureEnded
+	}
+	return nil
+}
 
 // Soundings returns the receiver's per-frame measurements, including the
 // frames whose payloads died — those never reach Frames and are the
@@ -1861,22 +1908,47 @@ func (r *Radio) HeaderFails() (int, bool) {
 // the hiss they sit under — so the deaf-receiver warning needs to know how
 // many there were. ok is false on a receiver without a departure gate.
 func (r *Radio) QuietedBursts() (int, bool) {
-	r.mu.Lock()
-	rx := r.rx
-	r.mu.Unlock()
-	return gatediag.QuietedBursts(rx)
+	r.gateMu.Lock()
+	defer r.gateMu.Unlock()
+	return r.gate.quieted, r.gate.quietedOK
 }
 
 func (r *Radio) gateStateFull() (bursts int, floor float64, learned bool, hdrFails int, ok bool) {
-	r.mu.Lock()
-	rx := r.rx
-	r.mu.Unlock()
-	g, is := rx.(gateReporter)
-	if !is {
-		return 0, 0, false, 0, false
+	r.gateMu.Lock()
+	defer r.gateMu.Unlock()
+	g := r.gate
+	return g.bursts, g.floor, g.learned, g.hdrFails, g.ok
+}
+
+// gateSnapshot is what GateState, HeaderFails and QuietedBursts serve.
+type gateSnapshot struct {
+	bursts, hdrFails, quieted int
+	floor                     float64
+	learned                   bool
+	ok, quietedOK             bool // the receiver has a gate; a departure gate
+}
+
+// noteGate copies the burst gate's counters to where another goroutine may
+// read them. Called by the goroutine that drives the receiver, after each
+// Process, and by New before there is one.
+//
+// A copy rather than atomics in the receiver: the floor is a mean square and
+// a learned flag that only mean something together, and the status line that
+// prints them beside the burst counts — and the deaf-receiver warning that
+// subtracts the quieted bursts from the total — want all of them from the same
+// chunk. Until this existed the heartbeat goroutine read the receiver's fields
+// directly while the capture loop was writing them.
+func (r *Radio) noteGate() {
+	var s gateSnapshot
+	if g, is := r.rx.(gateReporter); is {
+		s.ok = true
+		s.bursts, s.hdrFails = g.Bursts(), g.HeaderFails()
+		s.floor, s.learned = g.Floor()
 	}
-	f, l := g.Floor()
-	return g.Bursts(), f, l, g.HeaderFails(), true
+	s.quieted, s.quietedOK = gatediag.QuietedBursts(r.rx)
+	r.gateMu.Lock()
+	r.gate = s
+	r.gateMu.Unlock()
 }
 
 // TxMode names the modem's current transmit mode, or "" for a modem with no
