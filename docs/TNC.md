@@ -171,6 +171,11 @@ against sterna.**
 | `REGISTERED <call>`, `LINK REGISTERED`, `LINK UNREGISTERED` | modem to host | **Never sent**, a deliberate difference. sterna has no registration, and a line saying a callsign is registered would read as a claim to be licensed VARA software. |
 | `SN <value>` | modem to host | **Implemented, with a deliberate difference.** With `CHAT ON` one follows each data block received, as published. The document sends `SN` only while `CHAT ON` is active; sterna also sends a damped `SN` with `CHAT OFF`, on a change of about 1 dB and at most every 10 seconds (see [Notifications](#notifications)), kept so that a host which never sends `CHAT` is still told when the figure moves without polling for it. `SN` as a query from the host is not in the document; sterna answers it. |
 
+Two things on this path are sterna's own and not in the document: the
+30-second interval between general calls, and the `CQ NOTSENT` line for a
+call that could not be transmitted. Both are described under
+[the general call](#the-general-call).
+
 ### The heard list (sterna extension)
 
 `HEARD` is not VARA dialect: no VARA modem answers it and no existing client

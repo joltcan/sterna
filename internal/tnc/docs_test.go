@@ -96,8 +96,8 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"LISTEN":  " OFF",
 		"CONNECT": " N0CALL W1AW",
 		"CHAT":    " OFF", // CHAT now takes an argument: it implies LISTEN
-		// CQFRAME is implemented rather than accepted-and-ignored, so it now
-		// takes the callsign and bandwidth the dialect specifies.
+		// CQFRAME is implemented rather than accepted-and-ignored, so it
+		// takes arguments: here the callsign and a bandwidth.
 		"CQFRAME": " N0CALL NARROW",
 		// PROBE transmits, so the sweep gives it a callsign to name. OFF for
 		// the responder switch: this sweep must not leave a station answering
