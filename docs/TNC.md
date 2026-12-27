@@ -357,9 +357,9 @@ as the renderer prints them:
 ```
   measured with 6.5 dB of converter headroom  — under the waveform's 14.5 dB crest factor, so its input may be overloaded
   the answer arrived here with 16.0 dB of converter headroom
-  LEVELS DIFFER by 9.5 dB between the two directions: W1AW's input ran that much
-    closer to full scale hearing you than this station's input did hearing W1AW.
-    It is short of headroom. Either W1AW's receive gain is high or your transmit audio
+  LEVELS DIFFER by 9.5 dB between the two directions: N0PEER's input ran that much
+    closer to full scale hearing you than this station's input did hearing N0PEER.
+    It is short of headroom. Either N0PEER's receive gain is high or your transmit audio
     is: have one turned down and probe again before believing a verdict.
     The figure is the loudest thing each input held, so it cannot say which.
 ```
@@ -652,10 +652,12 @@ follows the `OK`. Another station's call arrives unsolicited as `CQFRAME <their 
   socket can never lock the modem out — the failure this dialect is otherwise
   prone to. Waiting for the first command is what stops a connection that is
   not a client — a port scan, a health check, a web page's request — from
-  pushing the working client off. A takeover releases nothing the old client
-  held: a session, a call or a probe in flight, listening, a callsign set
-  with `MYCALL`, the probe settings and the data connection all pass to the
-  new client as they are. Only `CHAT ON`'s `SN` line per block ends.
+  pushing the working client off, and from releasing everything that client
+  held by leaving in its turn. The takeover itself releases nothing: a
+  session, a call or a probe in flight, listening, a callsign set with
+  `MYCALL`, the probe settings and the data connection all pass to the new
+  client as they are, and only `CHAT ON`'s `SN` line per block ends. They
+  are released when the client that took them over goes, as below.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
   one at once, since a receive-only client may never write a byte. Anything
