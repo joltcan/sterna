@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/internal/audio"
 )
 
 // A failing session test's recordings are the only record of that failure,
@@ -94,6 +96,41 @@ func TestSaveEvidenceRefusesToOverwrite(t *testing.T) {
 	for _, name := range []string{"a_tx.wav", "b_tx.wav", "a_capture.wav"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			t.Errorf("a refused save still wrote %s", name)
+		}
+	}
+}
+
+// The refusal has to hold against a save that starts at the same moment, not
+// only against a file that was already there when this one looked: of several
+// saves into one directory exactly one may write, and the rest are refused.
+func TestSaveEvidenceLetsOnlyOneOfSeveralWrite(t *testing.T) {
+	c := newTestCable(t, nil)
+	c.Start(testCtx(t))
+	time.Sleep(50 * time.Millisecond)
+
+	dir := t.TempDir()
+	const savers = 8
+	errs := make(chan error, savers)
+	start := make(chan struct{})
+	for i := 0; i < savers; i++ {
+		go func() {
+			<-start
+			errs <- c.SaveEvidence(dir)
+		}()
+	}
+	close(start)
+	wrote := 0
+	for i := 0; i < savers; i++ {
+		if err := <-errs; err == nil {
+			wrote++
+		}
+	}
+	if wrote != 1 {
+		t.Errorf("%d of %d saves into one directory wrote, want exactly 1", wrote, savers)
+	}
+	for _, name := range []string{"a_tx.wav", "b_tx.wav", "a_capture.wav", "b_capture.wav"} {
+		if _, err := audio.ReadWAV(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s is not a whole recording after the contended save: %v", name, err)
 		}
 	}
 }
