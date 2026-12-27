@@ -192,6 +192,15 @@ type Config struct {
 	// falling", which is the one shape that separates the two sockets. Both may
 	// be set at once and they compose.
 	//
+	// They also overlap, at the carriers that decide the rate ladder, so a
+	// result taken with both set has to say which of them is doing the work.
+	// Recorded in the mode screen of 2026-08-07 and not re-measured since: a
+	// microphone path cost the 375 Hz carrier 9.85 dB of MER with no tilt set
+	// and 4.95 dB with PassbandTiltDB 6, so with the tilt on, the same path
+	// read as half the effect. To measure what a band edge costs, leave the
+	// tilt at zero; to model a path that has both, set both and name each
+	// one's share by running it alone as well.
+	//
 	// This matters before the wide profile exists, not only after. Every mode
 	// screened so far ran through a channel that passes 2671.875 Hz — the narrow
 	// profile's top carrier, and a pilot — completely unattenuated, which no
