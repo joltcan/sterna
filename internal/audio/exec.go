@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -202,8 +204,10 @@ func relayStderr(r io.Reader, log *slog.Logger, stream string) {
 // reportAudioToolLine classifies one line from arecord, aplay or sox.
 //
 // "overrun!!!" (capture) and "underrun!!!" (playback) are the sound card
-// telling us samples were lost. Everything else is startup chatter, which is
-// worth Debug because it states the format the card actually accepted.
+// telling us samples were lost. A sox FAIL is the helper giving up: it could
+// not open the device, and for a capture nothing else will say so — the
+// stream just ends. Everything else is startup chatter, which is worth Debug
+// because it states the format the card actually accepted.
 func reportAudioToolLine(log *slog.Logger, stream, line string) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -215,7 +219,65 @@ func reportAudioToolLine(log *slog.Logger, stream, line string) {
 			"stream", stream, "detail", line)
 		return
 	}
+	// sox writes "<program> FAIL <module>: <reason>". Matched as that second
+	// word and not as a substring, so a file or device with the letters in its
+	// name does not turn startup chatter into an error.
+	if f := strings.Fields(line); len(f) > 1 && f[1] == "FAIL" {
+		log.Error("audio: the audio helper failed — this stream is not running",
+			"stream", stream, "detail", line)
+		return
+	}
 	log.Debug("audio helper", "stream", stream, "detail", line)
+}
+
+// checkSoxDeviceNames compares the names given for a sox device with the
+// devices this machine has, and warns about one sox will not find.
+//
+// macOS only. There the listing holds the names sox selects by (see
+// devices_darwin.go); on Linux sox takes an ALSA device string, which the
+// listing does not hold, and a check against it would warn about every
+// correct name.
+//
+// A warning and never a refusal: the list comes from another tool than the
+// one that opens the device, and a station that sox could have opened must
+// not be stopped by a listing that was merely incomplete.
+func checkSoxDeviceNames(cfg Config) {
+	if runtime.GOOS != "darwin" || (cfg.Capture == "" && cfg.Playback == "") {
+		return
+	}
+	capture, playback, ok := ListDevices()
+	if !ok {
+		return
+	}
+	warnSoxDeviceName(cfg.Logger, "capture", "-in", cfg.Capture, capture)
+	warnSoxDeviceName(cfg.Logger, "playback", "-out", cfg.Playback, playback)
+}
+
+// warnSoxDeviceName warns when want is not the exact name of one device among
+// names. Exact, because that is how sox compares: see the test for what was
+// measured.
+func warnSoxDeviceName(log *slog.Logger, kind, flag, want string, names []string) {
+	if want == "" {
+		return
+	}
+	n := 0
+	for _, name := range names {
+		if name == want {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		have := append([]string(nil), names...)
+		sort.Slice(have, func(i, j int) bool { return strings.ToLower(have[i]) < strings.ToLower(have[j]) })
+		log.Warn(fmt.Sprintf("audio: no %s device has exactly that name — sox matches the whole name, "+
+			"capitals included, and answers a name it does not know by saying there is no default audio device", kind),
+			"flag", flag, "given", want, "have", strings.Join(have, ", "))
+	case n > 1:
+		log.Warn(fmt.Sprintf("audio: %d %s devices share that name — sox opens one of them and cannot be "+
+			"told which; a build with the coreaudio backend selects a device by its UID", n, kind),
+			"flag", flag, "given", want)
+	}
 }
 
 func (d *execDevice) Close() error {

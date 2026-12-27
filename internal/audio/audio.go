@@ -124,6 +124,7 @@ func Open(cfg Config) (Device, error) {
 	case "coreaudio":
 		return openCoreAudio(cfg)
 	case "sox":
+		checkSoxDeviceNames(cfg)
 		return openExec(cfg, soxCommands)
 	case "wav":
 		return openWAV(cfg)
