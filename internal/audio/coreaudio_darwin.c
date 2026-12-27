@@ -11,14 +11,16 @@
 //
 // Both go away here. A device is chosen by UID, which is unique, and the
 // direction is known, so the right one of a duplicated name is picked without
-// the operator having to rename anything. The queues are opened once.
+// the operator having to rename anything. The capture queue and the output
+// unit are each opened once.
 //
-// AudioQueue rather than AUHAL deliberately. AUHAL callbacks run on a realtime
-// thread where a cgo transition into Go is a hazard; AudioQueue's run on an
-// internal worker thread and are allowed to block, which is what lets the ring
-// below use an ordinary mutex. AudioQueue also converts sample rate and
-// channel count to the client format, so a card that is not natively 48 kHz
-// mono still works instead of failing to open.
+// Capture is an AudioQueue rather than AUHAL deliberately. AUHAL callbacks run
+// on a realtime thread where a cgo transition into Go is a hazard;
+// AudioQueue's run on an internal worker thread and are allowed to block,
+// which is what lets the ring below use an ordinary mutex. AudioQueue also
+// converts sample rate and channel count to the client format, so a card that
+// is not natively 48 kHz mono still works instead of failing to open. Playback
+// could not stay on one; the playback section below says why.
 //
 // No Go pointer is ever stored on the C side: playback copies its samples into
 // malloc'd memory for the duration of the call. That is one memcpy per
@@ -30,7 +32,6 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <AudioUnit/AudioUnit.h>
 #include <unistd.h>
-#include <stdio.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
@@ -50,12 +51,6 @@
 // is about a second and a half of slack, which covers a garbage-collection
 // pause without pretending a stalled reader is survivable.
 #define CA_RING_CHUNKS 16
-
-// Playback recycles three buffers of an eighth of a second. Small enough that
-// the tail of a transmission is not padded with silence, large enough that the
-// refill callback is not called thousands of times per transmission.
-#define CA_PLAY_BUFFERS 3
-#define CA_PLAY_FRAMES (48000 / 8)
 
 static void ca_asbd(AudioStreamBasicDescription *a) {
 	memset(a, 0, sizeof(*a));
@@ -196,7 +191,6 @@ static int ca_set_volume(const char *uid, AudioObjectPropertyScope scope, float 
 float ca_output_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeOutput); }
 float ca_input_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeInput); }
 int ca_set_output_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeOutput, vol); }
-int ca_set_input_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeInput, vol); }
 
 int ca_device_count(void) {
 	AudioObjectID *ids = NULL;

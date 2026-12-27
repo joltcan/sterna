@@ -91,10 +91,6 @@ type execDevice struct {
 
 func openExec(cfg Config, cmds commandSet) (Device, error) {
 	// Fail at startup rather than at the first transmission.
-	probe := cmds.play("").Path
-	if probe == "" {
-		return nil, fmt.Errorf("audio: %s backend unavailable: %s", cmds.name, cmds.hint)
-	}
 	if _, err := exec.LookPath(cmds.play("").Args[0]); err != nil {
 		return nil, fmt.Errorf("audio: %s backend needs %q: %s", cmds.name, cmds.play("").Args[0], cmds.hint)
 	}

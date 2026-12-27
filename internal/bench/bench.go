@@ -168,9 +168,6 @@ func Summarise(results []Result) Capability {
 		if cur, seen := c.Waveforms[r.Waveform]; !seen || r.RealTimeFactor < cur {
 			c.Waveforms[r.Waveform] = r.RealTimeFactor
 		}
-		if !r.Sustainable() {
-			c.Waveforms[r.Waveform] = min(c.Waveforms[r.Waveform], r.RealTimeFactor)
-		}
 	}
 	for name, rtf := range c.Waveforms {
 		if rtf >= MinRealTimeFactor {

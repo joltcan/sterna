@@ -9,13 +9,14 @@ import (
 	"time"
 )
 
-// Device enumeration on macOS, without cgo.
+// Device enumeration on macOS for a build without cgo.
 //
-// CoreAudio itself is a C API and reaching it would mean cgo, which would end
-// single-command cross-compilation for every target — too high a price for a
-// listing. `system_profiler` ships with every macOS install, speaks JSON, and
-// reports exactly the names CoreAudio uses, which are the names that matter:
-// the sox backend selects a device by putting one in AUDIODEV, verbatim.
+// CoreAudio itself is a C API, so a darwin binary built with CGO_ENABLED=0
+// has no CoreAudio backend and falls back to sox; the cgo build lists devices
+// through CoreAudio in coreaudio_darwin.go instead. `system_profiler` ships
+// with every macOS install, speaks JSON, and reports exactly the names
+// CoreAudio uses, which are the names that matter: the sox backend selects a
+// device by putting one in AUDIODEV, verbatim.
 //
 // So the strings returned here are directly usable as -in and -out. Names
 // contain spaces ("USB PnP Sound Device"), so they need quoting in a shell.

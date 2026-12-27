@@ -40,8 +40,8 @@ import (
 	"strings"
 )
 
-// SampleRate is fixed for now. 48 kHz is what every USB sound card supports
-// natively, and matches the OFDM waveform planned for M2.
+// SampleRate is fixed. 48 kHz is what every USB sound card supports natively,
+// and it is the rate the OFDM waveform is built for.
 const SampleRate = 48000
 
 // Device is a half-duplex mono audio interface.

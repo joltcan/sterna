@@ -18,7 +18,6 @@ import (
 type wavDevice struct {
 	cfg Config
 	mu  sync.Mutex
-	out *os.File
 }
 
 func openWAV(cfg Config) (Device, error) {
@@ -60,14 +59,7 @@ func (d *wavDevice) Play(samples []int16) error {
 	return WriteWAV(d.cfg.Playback, samples)
 }
 
-func (d *wavDevice) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.out != nil {
-		return d.out.Close()
-	}
-	return nil
-}
+func (d *wavDevice) Close() error { return nil }
 
 func (d *wavDevice) String() string {
 	return fmt.Sprintf("wav in=%s out=%s", d.cfg.Capture, d.cfg.Playback)
