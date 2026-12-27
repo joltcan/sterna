@@ -211,16 +211,21 @@ func (g *Guarded) Unkey() error {
 // nothing can be reopened because the device is not back yet. A single attempt
 // at that moment gives up while the situation is still recoverable.
 //
-// Only some backends can use the retries. The Windows serial backend closes
-// and reopens its COM port on a failed release, and rigctld resets its
-// connection, so a retry there reaches a device that has come back. The Unix
-// serial and Linux CM108 backends do not reopen: every retry goes to the same
-// dead descriptor, and the station latches lost below — the safe outcome,
-// though a device that returned is then never reached. Reopening by name
-// would not reliably reach it either: while the old node is still held open, a
-// returning device normally enumerates under a new one (ttyACM1, a new
-// hidrawN). Doing it properly means re-running cm108:auto's search, or a
-// stable name such as /dev/serial/by-id for serial.
+// Every backend with a device behind it reopens that device on a failed
+// release — the serial ones on every system, Linux's CM108, and rigctld,
+// which resets its connection — so a retry reaches a device that has come
+// back. The Unix backends could not until they closed the dead handle first:
+// while it is held the kernel keeps its name taken, and a returning device is
+// given the next one. Closed at the first failure, the name is free again for
+// the attempts that follow.
+//
+// What is still not reached: a device that had already returned under
+// another name before the first attempt (ttyACM1, a new hidrawN), unless the
+// station was given a name that follows the device, such as
+// /dev/serial/by-id/... for serial. The other names are deliberately not
+// searched, and cm108:auto's search is not run again; a name that now belongs
+// to a different device is not opened at all (see place.go). Each of those
+// ends in the latch below.
 //
 // If it never returns, the release has definitively failed and the station
 // latches: it will not key again. That is deliberately unrecoverable at
