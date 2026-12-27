@@ -80,6 +80,7 @@ variable so a normal run never pays for them.
 | `STERNA_ADAPT_SWEEP` | rate adaptation across SNR, in `internal/link` |
 | `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
 | `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
+| `STERNA_ERRORFLOOR` | error floors the waveform ratchet's sample is too small to see, in `phy/ofdm`: the ratchet's own frames, 200 a point instead of 20, at QAM16-3/4 and both QAM64 modes (see below) |
 | `STERNA_FIRSTRUNG_CAL`, `_AB` | the first data rung, in `internal/link` (`firstrung_ab_test.go`). `_CAL=1` calibrates the two one-way paths the comparison runs on, offline: frames decoded per rung at each clip level (`_CLIPS=0.2,0.17`, a comma-separated list; `_PAIRS`, frame pairs per seed, default 10). `_AB=1` moves one transfer in real time and prints one `FIRSTRUNG-AB` line of JSON, to be run alternately from two trees: `_PATH` is required (`gm`, `mg` or `clean`), and `_CEIL` (default `QAM16-3/4`), `_BYTES` (2000), `_SEED` (1), `_WARM=1` (score the second of two transfers between the same stations) and `_ARM` (a label copied into the result) are optional |
 | `STERNA_MICWIDE` | the wide microphone profile |
 | `STERNA_POLLRUNG_AB`, `_SWEEP`, `_RESULTS` | the poll-one-rung-down comparison and its impairment search, in `internal/link` (the header of `pollrung_ab_test.go` has the rest) |
@@ -90,6 +91,40 @@ variable so a normal run never pays for them.
 ```bash
 STERNA_WHERE=1 go test ./internal/link/ -run Where -v
 ```
+
+**What twenty frames a point cannot see.** `sterna eval -check` (The waveform
+ratchet, below) sends four frames in each of five seeds at every point and
+compares the *median* seed. That is the right design for noticing a point that
+moved, and it is blind to an error floor, a mode that loses a few frames in a
+hundred however strong the signal:
+
+- Twenty clean frames are what a mode with a 10 % frame error rate produces
+  one time in eight (0.9^20 = 0.12). Twenty of twenty only says the rate is
+  under about 14 % (0.86^20 = 0.05); forty of forty, under about 7 %.
+- The median hides more than the count does. A point reads 1.00 whenever three
+  of the five seeds deliver four of four, which a mode losing 11 % of its
+  frames does 73 times in 100.
+- More seeds do not fix it. `-seeds 50` is two hundred frames and still
+  reports the median seed, which is 1.00 for any error rate under about 16 %.
+
+This has happened: in the mode screen of 2026-08-07, QAM64-1/2 on one arm read
+40 of 40 and was 11 % at 200 trials, flat against signal-to-noise ratio. So a
+1.00 from the ratchet, or a ten-of-ten bench bar, is evidence that a mode
+works and not that it is clean, and a mode whose way of failing is a floor
+needs a count. `STERNA_ERRORFLOOR=1` takes one: the ratchet's own frames,
+fifty seeds of four, the mean with a 95 % interval, at 18, 25 and 40 dB.
+
+```bash
+STERNA_ERRORFLOOR=1 go test ./phy/ofdm/ -run ErrorFloor -v
+```
+
+Measured 2026-12-27: on the ratchet's flat channel, and on the same channel
+with a microphone path's 300 and 3000 Hz edges, the anyradio profile lost no
+frame of 200 at any of the three modes, which puts each floor under 1.5 %. The
+dataport profile through that microphone path lost 10 of 200 at QAM64-3/4 at
+all three signal-to-noise ratios, 5 % (2 to 8), with 40 or 41 of the 50 seeds
+perfect: a floor the ratchet reads as 1.00. Zero lost of 200 is still only
+"under 1.5 %"; a floor of one in a thousand needs three thousand frames.
 
 ### Contracts that wait out real timers
 
