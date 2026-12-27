@@ -315,6 +315,9 @@ type Radio struct {
 	// whose own Level feeds the hold instead.
 	meter     *peakMeter
 	resetWant atomic.Bool
+	// captureEnded: the device's stream closed with the context still live.
+	// See CaptureErr.
+	captureEnded atomic.Bool
 
 	// echo is the exact bytes of the most recent transmission, kept so this
 	// station can recognise its own signal arriving back through its own
@@ -678,12 +681,39 @@ func (r *Radio) Start(ctx context.Context) error {
 			// as it stood when the chunk arrived.
 			r.drainEcho(len(chunk))
 		}
+		// Before the deferred close, so whoever the close wakes can already
+		// ask why. A device that ends its stream because the context was
+		// cancelled is doing what it was told.
+		if ctx.Err() == nil {
+			r.captureEnded.Store(true)
+		}
 	}()
 	return nil
 }
 
 // Frames returns received frames.
 func (r *Radio) Frames() <-chan []byte { return r.frames }
+
+// ErrCaptureEnded is CaptureErr's answer when the audio device stopped
+// delivering samples without being asked to.
+var ErrCaptureEnded = errors.New("the audio capture ended")
+
+// CaptureErr says why Frames closed: nil while it is open and when the
+// context given to Start was cancelled, ErrCaptureEnded when the device's
+// stream ended with the context still live.
+//
+// A closed channel alone cannot say, and the difference is a station that was
+// told to stop against one whose sound card was unplugged. The radio cannot
+// take it further than that: audio.Device has no error to give, and a
+// recording replayed to its end closes its stream the same way a dead
+// interface does. The caller knows which kind of device it opened, so it
+// decides whether an ended capture is a failure.
+func (r *Radio) CaptureErr() error {
+	if r.captureEnded.Load() {
+		return ErrCaptureEnded
+	}
+	return nil
+}
 
 // Soundings returns the receiver's per-frame measurements, including the
 // frames whose payloads died — those never reach Frames and are the
