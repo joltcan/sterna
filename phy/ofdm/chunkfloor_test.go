@@ -370,15 +370,12 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 // cannot meet this: it would take a card whose first period held the whole
 // exchange. A caller handing a whole recording to Process at once can.
 //
-// Off unless STERNA_LONGPERIOD is set: it takes 35 s, and while that cell
-// stands it ends in a skip that names it. TestAKeyupInARegionThatBeganInHiss
-// and TestAFrameThatSharesALookWithHiss assert the fixed fault on every run.
+// A plain run takes the level the fault was at and the sizes from 100 ms up,
+// which is every cell that lost frames, and ends in a skip that names the
+// one that still does. STERNA_LONGPERIOD=1 adds the three shorter periods
+// and the level control, 35 s in all.
 func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
-	if os.Getenv("STERNA_LONGPERIOD") == "" {
-		t.Skip("35 s of scanning hiss in long periods, to end in a skip while a receiver handed " +
-			"its first hiss and its first keyups in one call takes its floor from the carriers; " +
-			"STERNA_LONGPERIOD=1 runs it")
-	}
+	full := os.Getenv("STERNA_LONGPERIOD") != ""
 	if raceEnabled {
 		t.Skip("ten times as long under -race, on one goroutine")
 	}
@@ -395,6 +392,9 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 		{"frames 22 dB under the hiss", -30, -40, -61, -52, true},
 		{"frames level with the hiss", -36, -36, -55, -36, false},
 	} {
+		if !full && !lv.lostToday {
+			continue
+		}
 		// keyup is the caller's ID and CONNECT over its quieted carrier.
 		keyup := func(rng *rand.Rand, air []int16) []int16 {
 			air = append(air, levelAt(rng, ms(430), lv.carrier)...)
@@ -445,6 +445,9 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 		for _, s := range scenes {
 			line := ""
 			for _, chunk := range []int{256, 1024, 4800, 9600, 19200, 48000, oneShot} {
+				if !full && chunk != oneShot && (chunk < 4800 || chunk == 9600) {
+					continue
+				}
 				delivered, sent, tried := 0, 0, 0
 				for a := 0; a < 3; a++ {
 					air, want := s.make(a)

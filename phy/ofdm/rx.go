@@ -130,6 +130,7 @@ type Rx struct {
 	// which bounds what acquisition looks at under a region's own level;
 	// see quieterSpans.
 	gate        float64
+	lookTried   []int64 // absolute starts demod has tried in this look; see decodeSpan
 	needRel     int
 	pendingNeed int64
 	// pendingFrom is the absolute sample index the next pending scan may
@@ -1554,6 +1555,7 @@ func scMetric(x []float64) []float64 {
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needRel = 0
+	r.lookTried = r.lookTried[:0]
 	return r.decodeSpan(lo, lo, hi, hi)
 }
 
@@ -1594,8 +1596,20 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 			total += f
 			attempt = derotate(region, -f)
 		}
+		// One try a look for one frame. The two lines overlap (see
+		// underLevelFraction), so a frame 3 to 6 dB under its region's level
+		// is a candidate at that level and lies in a stretch under it as
+		// well; when its payload fails, the stretch would try it again and
+		// count it again. Measured before this: twelve frames with their
+		// payloads destroyed, 4.5 or 5.5 dB under a second of hiss, read
+		// Undecoded 24.
+		at := r.base + int64(lo+start)
+		if slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
+			continue
+		}
+		r.lookTried = append(r.lookTried, at)
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
-		r.attemptAt = r.base + int64(lo+start)
+		r.attemptAt = at
 		p := r.demod(attempt, start, total)
 		if p == nil && r.hum.last != nil {
 			p = r.humRetry(attempt, total)

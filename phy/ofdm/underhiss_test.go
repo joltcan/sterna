@@ -2,6 +2,7 @@ package ofdm
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -38,12 +39,12 @@ import (
 // 13 dB under the loudest window, which the same hiss fails the same frames
 // on; a stretch looked at by itself goes through both.
 //
-// Not covered, and still lost: frames 20 Hz off with less than a preamble's
-// length of hiss in their look. In 400 ms periods with the hiss back 280 ms
-// after the frames, 20 of 40 were lost from 16 dB under the hiss down,
-// before and after alike. The hiss there is too short to be the level
-// syncCandidates judges by, so nothing is looked at under it, and it is
-// still the loudest window precorrectCFO judges by.
+// Not this fault, and not changed by looking under a region's level: frames
+// 20 Hz off with less than a preamble's length of hiss in their look. In
+// 400 ms periods with the hiss back 280 ms after the frames, 20 of 40 were
+// lost from 16 dB under the hiss down, before and after alike. Hiss that
+// short is not the level syncCandidates judges by, so there is nothing under
+// it to look at; it is a matter for precorrectCFO's own level test.
 func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 	if raceEnabled {
 		t.Skip("a count over six alignments on one goroutine; the plain suite runs it")
@@ -141,6 +142,9 @@ func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 // header and no undecodable frame in any of these, in 256-sample periods,
 // 100 ms chunks or one call, for either profile.
 func TestHissThatChangesLevelDecodesAsNothing(t *testing.T) {
+	if raceEnabled {
+		t.Skip("80 s of scanning on one goroutine; the plain suite runs it")
+	}
 	ms := func(n int) int { return n * sampleRate / 1000 }
 	scenes := []struct {
 		name string
@@ -203,6 +207,9 @@ func TestHissThatChangesLevelDecodesAsNothing(t *testing.T) {
 // none, before stretches were looked at and since they stopped making
 // appointments they cannot keep.
 func TestAStretchUnderARegionsLevelMakesNoAppointmentItCannotKeep(t *testing.T) {
+	if raceEnabled {
+		t.Skip("31 s of scanning on one goroutine; the plain suite runs it")
+	}
 	path := "../../debug/2048.wav"
 	pcm, err := readWAVForTest(path)
 	if err != nil {
@@ -225,5 +232,65 @@ func TestAStretchUnderARegionsLevelMakesNoAppointmentItCannotKeep(t *testing.T) 
 	if overdue != 0 {
 		t.Errorf("an appointment for audio that arrived more than a second before stood at %d looks; "+
 			"each of them reads the region again from where the scan last marked it", overdue)
+	}
+}
+
+// A frame under the hiss whose payload does not decode is counted, once.
+//
+// Before a region was looked at under its own level, a frame the level test
+// refused was never tried, so it could not be counted either: twelve frames
+// with their payloads destroyed, 9 or 22 dB under a second of hiss and
+// handed over with it, read Undecoded 0. Tried, they read 12. And because
+// the two lines overlap, a frame 3 to 6 dB under the hiss is a candidate at
+// the hiss's level and lies in a stretch under it too: the same twelve at
+// 4.5 and at 5.5 dB read 24 until a look tried each start once.
+func TestADeadFrameUnderTheHissIsCountedOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("a count over six alignments on one goroutine; the plain suite runs it")
+	}
+	w, _, clean := idAndConnect(t)
+	ms := func(n int) int { return n * sampleRate / 1000 }
+	const frame, carrier, mute = -52.0, -61.0, -92.0
+	for _, over := range []float64{4.5, 5.5, 9, 22} {
+		delivered, undecoded, failed, sent := 0, 0, 0, 0
+		for a := 0; a < 6; a++ {
+			rng := rand.New(rand.NewSource(int64(a + 1)))
+			rx := w.NewRx()
+			feed(rx, levelAt(rng, 3*sampleRate+a*240, mute), 4800)
+			keyup := levelAt(rng, ms(430), carrier)
+			for i, f := range clean {
+				if i > 0 {
+					keyup = append(keyup, levelAt(rng, ms(50), carrier)...)
+				}
+				// The preamble and the header as sent, the data symbols
+				// replaced by noise at the frame's own level.
+				dead := append([]int16(nil), f...)
+				var e float64
+				for _, v := range dead {
+					e += float64(v) * float64(v)
+				}
+				sd := math.Sqrt(e / float64(len(dead)))
+				for j := rampLen + (preambleSyms+1)*symLen; j < len(dead)-2*symLen; j++ {
+					dead[j] = int16(rng.NormFloat64() * sd)
+				}
+				keyup = append(keyup, onCarrier(rng, dead, frame, carrier)...)
+				sent++
+			}
+			keyup = append(keyup, levelAt(rng, ms(230), carrier)...)
+			keyup = append(keyup, levelAt(rng, ms(900), mute)...)
+			got := feed(rx, levelAt(rng, ms(1000), frame+over), 4800)
+			got = append(got, rx.Process(keyup)...)
+			got = append(got, feed(rx, levelAt(rng, sampleRate, mute), 4800)...)
+			delivered += len(got)
+			undecoded += rx.Undecoded()
+			failed += rx.HeaderFails()
+		}
+		t.Logf("hiss %.1f dB over %d frames whose payloads were destroyed: Undecoded %d, HeaderFails %d, delivered %d",
+			over, sent, undecoded, failed, delivered)
+		if delivered != 0 || undecoded != sent || failed != 0 {
+			t.Errorf("hiss %.1f dB over %d frames whose payloads were destroyed, handed over in one call: "+
+				"Undecoded %d, HeaderFails %d, %d delivered; each should be one undecodable frame",
+				over, sent, undecoded, failed, delivered)
+		}
 	}
 }
