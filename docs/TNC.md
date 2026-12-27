@@ -379,9 +379,11 @@ prints no line and compares nothing.
 An answer that had to shed its level curve to fit (below) prints "no
 per-carrier shape in that answer" and neither level line. At the shipped
 QAM16-3/4 ceiling nothing is shed; a responder run with `-mode BPSK-1/2` on
-`anyradio` sheds from thirteen characters between the two callsigns. The 8 dB
-rests on one fault, of 2026-09-03, and neither it nor the wording has been
-confirmed on the air.
+`anyradio` drops the block map from eleven characters between the two
+callsigns and the level curve, and with it both level lines, from thirteen
+(twelve and fourteen for an answer that states no headroom). The 8 dB rests on
+one fault, of 2026-09-03, and neither it nor the wording has been confirmed on
+the air.
 
 **What the caller may ask for, in full:** a measurement, from one named
 station. No field in the probe payload says where the answer should go, how
