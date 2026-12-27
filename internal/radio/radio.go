@@ -294,8 +294,9 @@ type Radio struct {
 	// running, in seconds of audio: the oldest audio still deliverable while
 	// keyed, captured before the keydown. A keyup shorter than it is measured
 	// mostly on pre-keyup audio and is inconclusive: see verifyTransmission.
-	// New sets the worst case any backend here can reach; a capture path that
-	// knows its own depth can say so.
+	// New sets echoWindowSeconds (3 s), which covers ALSA, winmm and CoreAudio
+	// alone (2.9 s at most) but not CoreAudio with -record (3.8 s); a capture
+	// path that knows its own depth can say so.
 	captureBacklog time.Duration
 
 	// The demodulator is owned exclusively by the capture goroutine. Other
@@ -413,8 +414,10 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		// wants the latest, not a backlog. See Soundings.
 		soundings: make(chan phy.Sounding, 8),
 		pathAcc:   path.NewAccumulator(),
-		// The deepest reachable backlog, from the echoWindowSeconds arithmetic:
-		// a keyup shorter than it cannot have measured its own audio.
+		// echoWindowSeconds (3 s), which covers ALSA, winmm and CoreAudio alone
+		// (2.9 s at most) but not CoreAudio with -record (3.8 s): see the
+		// arithmetic there. A keyup shorter than the backlog cannot have
+		// measured its own audio.
 		captureBacklog: echoWindowSeconds * time.Second,
 		lead:           cfg.TXDelay,
 	}
@@ -1129,8 +1132,9 @@ const silentKeyupsBeforeWarning = 3
 // Three seconds, and the number was chosen as a ceiling on the deepest buffer
 // any backend here can hand over — not a tuned value. Nothing about a link
 // changes it, and no length performs better; it either covers the hardware or
-// it does not. It covers every backend alone, and does not cover CoreAudio
-// with -record: see below.
+// it does not. It covers ALSA with the eight periods asked for, winmm and
+// CoreAudio each alone; it does not cover CoreAudio with -record, and exec/sox
+// cannot be bounded: see below.
 //
 // The arithmetic, per backend, is the ring plus the tail every one of them
 // shares: the eight-deep Go channel (alsa_linux.go, coreaudio_darwin.go,

@@ -64,22 +64,26 @@ func TestOwnEcho(t *testing.T) {
 		}
 	})
 
-	t.Run("the budget covers the deepest backend", func(t *testing.T) {
+	t.Run("the budget covers CoreAudio alone", func(t *testing.T) {
 		r := newRadio()
 		// CoreAudio is the deep one and it is the reason the constant is what
-		// it is: a 16-chunk ring at 100 ms plus the 8-chunk Go channel behind
-		// every backend is 2.4 s, and unlike ALSA -- which stops the stream on
-		// overrun, destroying anything older than its ring -- CoreAudio drops
-		// its oldest chunk and keeps running, so stale audio really is
-		// delivered there. A budget that did not reach 2.4 s would admit a
-		// station's own frame on a Mac while covering it on a Pi.
-		for spent := 0; spent < 24*4800; spent += 4800 {
+		// it is: at 100 ms a chunk its backlog is 2.9 s (16 ring + 4 queue
+		// buffers + 8 + 1 chunks: the Go channel behind every backend and the
+		// chunk its reader has in hand), and unlike ALSA -- which stops the
+		// stream on overrun, destroying anything older than its ring --
+		// CoreAudio drops its oldest chunk and keeps running, so stale audio
+		// really is delivered there. A budget that did not reach 2.9 s would
+		// admit a station's own frame on a Mac while covering it on a Pi.
+		//
+		// CoreAudio with -record (3.8 s) is not covered, by this test or by
+		// the constant: that is an open decision, see echoWindowSeconds.
+		for spent := 0; spent < 29*4800; spent += 4800 {
 			r.drainEcho(4800)
 		}
 		if !r.ownEcho([]byte{1, 2, 3}) {
-			t.Error("after 2.4 s of captured audio -- the deepest a supported backend " +
-				"can deliver -- a frame this station transmitted was no longer " +
-				"recognised as its own")
+			t.Error("after 2.9 s of captured audio (16 ring + 4 queue buffers + " +
+				"8 + 1 chunks), the deepest CoreAudio alone can deliver, a frame " +
+				"this station transmitted was no longer recognised as its own")
 		}
 	})
 
