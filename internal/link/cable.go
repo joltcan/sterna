@@ -78,6 +78,14 @@ type EndpointSpec struct {
 	// t+latency. The zero value means 100 ms — one chunk, one ALSA period.
 	// This is the knob that puts audio recorded during Play into the chunks
 	// that arrive after unkey.
+	//
+	// No latency at all cannot be asked for, and deliberately: there is no
+	// such cable. Delivery is in whole chunks and a chunk is not handed over
+	// before its last sample is recorded, so the least there is is one chunk,
+	// and every positive value up to one chunk gives exactly that. At the
+	// default 100 ms chunk the default is already the least; on a finer
+	// cable, ask for one chunk. TestCaptureLatencyFloorIsOneChunk measures
+	// it in mixer ticks.
 	CaptureLatency time.Duration
 	// DeafAfterTX models a radio slow to return to receive after it unkeys:
 	// throughout this end's own playout and for this long after it, its
