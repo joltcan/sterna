@@ -51,7 +51,18 @@ type serialKeyer struct {
 	// its answer when the port was first opened. See place.go.
 	place func(class, dev string) string
 	was   string
+
+	// closed is set by Close and never cleared. Without it a closed keyer
+	// looks exactly like one whose port was lost (p is nil in both), and an
+	// Unkey after Close would take the recovery path: open the device again,
+	// which raises DTR and RTS and keys a Digirig until they are cleared,
+	// and leave that port open with nobody to close it.
+	closed bool
 }
+
+// errClosed is what Key and Unkey report after Close. Nothing is opened to
+// find out whether the device is still there.
+var errClosed = errors.New("ptt: the keyer is closed")
 
 // errNoPort is what keying or releasing reports once the port has been closed
 // after a failed release and could not be reopened.
@@ -159,6 +170,9 @@ func (k *serialKeyer) ioctl(req uintptr, bits int32) error {
 func (k *serialKeyer) Key() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	// Clear first: on a composite mode the "low" line must already be low
 	// before the "high" line goes up, or the radio sees a brief invalid state.
 	if err := k.ioctl(syscall.TIOCMBIC, k.keyClear); err != nil {
@@ -170,6 +184,9 @@ func (k *serialKeyer) Key() error {
 func (k *serialKeyer) Unkey() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	err := k.release()
 	if err == nil {
 		return nil
@@ -234,6 +251,7 @@ func (k *serialKeyer) closePort() {
 func (k *serialKeyer) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.closed = true
 	if k.p == nil {
 		return nil
 	}

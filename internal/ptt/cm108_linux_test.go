@@ -106,9 +106,6 @@ func TestACM108ThatNeverReturnsStillLatches(t *testing.T) {
 	if _, err := os.Stat(node); err == nil {
 		t.Error("something was created where the device used to be")
 	}
-	if err := g.Close(); err != nil {
-		t.Errorf("close after a lost device: %v", err)
-	}
 
 	// It comes back after all, and the operator's next release reaches it.
 	if err := os.WriteFile(node, nil, 0o600); err != nil {
@@ -119,6 +116,34 @@ func TestACM108ThatNeverReturnsStillLatches(t *testing.T) {
 	}
 	if got := reports(t, node); !bytes.Equal(got, cm108Unkeyed) {
 		t.Errorf("the device was sent % x", got)
+	}
+	if err := g.Close(); err != nil {
+		t.Errorf("close after a lost device: %v", err)
+	}
+}
+
+// Closed is not lost. A release asked of a closed keyer must not go looking
+// for the device: the node is not opened again and nothing is written to it.
+func TestAClosedCM108KeyerOpensNothing(t *testing.T) {
+	k, node := openFakeCM108(t)
+	if err := k.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := reports(t, node)
+	if err := k.Unkey(); !errors.Is(err, errClosed) {
+		t.Errorf("unkey after close returned %v; want errClosed", err)
+	}
+	if err := k.Key(); !errors.Is(err, errClosed) {
+		t.Errorf("key after close returned %v; want errClosed", err)
+	}
+	if k.f != nil {
+		t.Error("the node was opened again after close")
+	}
+	if got := reports(t, node); !bytes.Equal(got, before) {
+		t.Errorf("a closed keyer wrote % x to the node", got[len(before):])
+	}
+	if err := k.Close(); err != nil {
+		t.Errorf("a second close: %v", err)
 	}
 }
 

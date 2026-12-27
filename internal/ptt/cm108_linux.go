@@ -51,6 +51,11 @@ type cm108Keyer struct {
 	// its answer when the node was first opened. See place.go.
 	place func(class, dev string) string
 	was   string
+
+	// closed is set by Close and never cleared, so that an Unkey after Close
+	// is refused and does not reopen the node as a lost one would be. See
+	// serialKeyer.closed.
+	closed bool
 }
 
 func openCM108(rest string) (Keyer, error) {
@@ -110,12 +115,18 @@ func (k *cm108Keyer) set(on bool) error {
 func (k *cm108Keyer) Key() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	return k.set(true)
 }
 
 func (k *cm108Keyer) Unkey() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	err := k.set(false)
 	if err == nil {
 		return nil
@@ -158,6 +169,7 @@ func (k *cm108Keyer) closeNode() {
 func (k *cm108Keyer) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.closed = true
 	if k.f == nil {
 		return nil
 	}

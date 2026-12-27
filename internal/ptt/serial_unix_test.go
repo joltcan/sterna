@@ -262,3 +262,48 @@ func TestAReturnedNameThatIsAnotherDeviceIsNeverOpened(t *testing.T) {
 		t.Errorf("a device that could not be placed was opened (%d opens, err %v)", y.opens-1, err)
 	}
 }
+
+// Closed is not lost. With the port forgotten in both cases, an Unkey after
+// Close used to take the recovery path: it opened the device again — which
+// raises DTR and RTS, a keyed Digirig until they are cleared — and left that
+// port open for the rest of the process. A closed keyer opens nothing.
+func TestAClosedSerialKeyerOpensNothing(t *testing.T) {
+	y := &fakeTTY{t: t}
+	k, err := newSerialKeyer("/dev/ttyFAKE0", "rts", y.open, y.place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Unkey(); !errors.Is(err, errClosed) {
+		t.Errorf("unkey after close returned %v; want errClosed", err)
+	}
+	if err := k.Key(); !errors.Is(err, errClosed) {
+		t.Errorf("key after close returned %v; want errClosed", err)
+	}
+	if y.opens != 1 || len(y.ports) != 1 {
+		t.Errorf("the port was opened %d times; want only the first", y.opens)
+	}
+	if err := k.Close(); err != nil {
+		t.Errorf("a second close: %v", err)
+	}
+
+	// The same after the port was lost and then closed: the state that was
+	// indistinguishable from plain lost.
+	g, k, y := keyedFake(t, "rts", "")
+	y.last().dead = true
+	y.openErr, y.failOpens = syscall.ENOENT, -1
+	_ = g.Unkey()
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	y.openErr = nil
+	opens := y.opens
+	if err := k.Unkey(); !errors.Is(err, errClosed) {
+		t.Errorf("unkey after losing the port and closing returned %v; want errClosed", err)
+	}
+	if y.opens != opens {
+		t.Error("a closed keyer opened the device that came back")
+	}
+}
