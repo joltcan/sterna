@@ -362,13 +362,19 @@ as the relay once did, the relayed CONNACK followed a carrier drop by
 0.5–0.6 s, inside the 0.86–0.93 s for which one bench radio stays deaf after
 any incoming carrier drop — a figure measured between two stations on
 2026-09-25, not through a relay. **That grouping is only as good as carrier
-sense, and with the relay's squelch open it is not good:** an FM carrier
-arriving through an open squelch makes the audio quieter, not louder, so the
-relay finds the channel clear after the first frame it decodes and keys over
-the rest of the sender's transmission. Close the relay radio's squelch, as
-`docs/FIELD-TEST.md` step 11 advises for every radio; a relay on a data port,
-which has no squelch to close, has this limit today. The relay itself has not
-been tried on the air — it needs a third station.
+sense.** An FM carrier arriving through an open squelch makes the audio
+quieter, not louder, and carrier sense once read that as a clear channel: the
+relay keyed over the rest of the sender's transmission after the first frame
+it decoded. Carrier sense now reads that quiet as a busy channel too.
+Replayed over the open-squelch recordings of 2026-09-25 to 28, made between
+two stations, a relay that had decoded a frame with more of the same
+transmission to come would have waited it out in 76 of 76 cases, against 2
+before. One limit remains, on the data-port profiles: a far station whose
+frames arrive as loud as the hiss reads clear while they play, because those
+profiles leave no band under the lowest carrier to hear the quiet in, as
+`anyradio` does, and a data port has no squelch to close (`docs/FIELD-TEST.md`
+step 11). The relay itself has not been tried on the air — it needs a third
+station.
 
 Every routed frame names the station that first sent it, so a station hearing
 its own traffic come back off a relay recognises it and does not act on it —

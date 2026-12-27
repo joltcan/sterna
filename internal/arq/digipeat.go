@@ -119,10 +119,16 @@ func (s *Session) repeatOf(f *wire.Frame) (r *repeat, mine bool) {
 // incoming transmission has ended. The relay decodes a frame while the rest of
 // the sender's keyup is still arriving, so waiting for the channel is waiting
 // for that rest, and whatever is on the receive channel by then came in it or
-// before it. The grouping is therefore exactly as good as carrier sense:
-// through an open squelch an FM carrier reads as quieting rather than
-// occupancy, and the relay keys after the first frame it decodes, as it did
-// frame by frame.
+// before it. The grouping is therefore exactly as good as carrier sense.
+// Through an open squelch an FM carrier arrives as quieting, and while the
+// radio's carrier sense read only a level above its floor as busy, the relay
+// keyed after the first frame it decoded, as it had frame by frame. The
+// radio now reads that quiet as busy too (internal/radio/squelch.go):
+// replayed over the two-station open-squelch recordings of 2026-09-25 to 28,
+// a relay holding a decoded frame with more of the same keyup to come waited
+// it out in 76 of 76 cases, against 2. What is left is the data-port
+// profiles, which have no band under the lowest carrier to hear the quiet
+// in: there, frames that arrive as loud as the hiss still read clear.
 //
 // The identification goes at the front, so the transmission ends on a frame
 // the far station is waiting for. Where a transmit-time limit will not let it

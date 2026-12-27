@@ -918,8 +918,15 @@ the one carrying the poll (§30.5.7), or the CONNACK a caller is waiting for.
 > inside the 0.86–0.93 s for which a measured radio stays deaf after any
 > incoming carrier drops (§30.7). The grouping is only as good as the relay's
 > carrier sense. Through an open squelch an FM carrier arrives as quieting,
-> not as added energy, and a relay whose carrier sense measures energy finds
-> the channel clear after the first frame it decodes and keys over the rest.
+> not as added energy, and a relay whose carrier sense measures only added
+> energy finds the channel clear after the first frame it decodes and keys
+> over the rest. The reference's did, until its carrier sense took quieting
+> as occupancy too, as its receiver's gate does (§20.9.2): replayed over
+> two-station open-squelch recordings, a relay holding one decoded frame
+> with more of the same transmission to come waited it out in 76 of 76
+> cases, against 2 before. It still reads clear where frames arrive as loud
+> as the hiss on a profile that leaves no band under its lowest carrier to
+> hear the quieting in.
 
 **Obligations of a relaying station.** Repeating another station's traffic is
 a transmission by the relay, made under its operator's licence. Carrier sense,
