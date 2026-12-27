@@ -238,7 +238,7 @@ func newFRStation(t *testing.T, call, ceiling string, dev audio.Device) *abStati
 		}
 		_ = rad.Close()
 	})
-	return &abStation{sess: sess, radio: rad, modem: modem, tx: x, log: lg, events: events}
+	return &abStation{sess: sess, radio: rad, tx: x, log: lg, events: events}
 }
 
 // frResult is abResult with the rung the data opened at and the ceiling.
@@ -313,7 +313,6 @@ func TestFirstRungAB(t *testing.T) {
 	b.sess.SetListen(true)
 
 	res := frResult{Path: pathName, Ceiling: ceiling, Sessions: 1}
-	res.Arm = os.Getenv("STERNA_FIRSTRUNG_ARM")
 	if warm {
 		// A station that has already talked to this peer, as a service does:
 		// the first transfer is not scored, and its records are dropped so

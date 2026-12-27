@@ -190,7 +190,6 @@ func (v Verdict) Token() string {
 // the station's own mid-band median — never absolute, which lives on the SNR
 // line and nowhere else.
 type Carrier struct {
-	Bin     int
 	Hz      float64
 	Pilot   bool
 	LevelDB float64 // relative, cross-frame median of per-frame medians
@@ -214,9 +213,8 @@ type Report struct {
 	ProfName     string
 	CarLo, CarHi int
 
-	Frames   int       // measurement-bearing soundings ever accumulated
-	LastAt   time.Time // when the newest arrived; zero if none ever has
-	ModeName string    // the newest sounding's mode
+	Frames int       // measurement-bearing soundings ever accumulated
+	LastAt time.Time // when the newest arrived; zero if none ever has
 
 	SNRdB         float64 // in-band; subtract WidebandGapDB for the wideband figure
 	SNRValid      bool
@@ -315,7 +313,6 @@ type Accumulator struct {
 
 	frames   int
 	lastAt   time.Time
-	lastMode string
 	snrDB    float64
 	snrValid bool
 	snrAt    time.Time
@@ -365,7 +362,6 @@ func (a *Accumulator) Add(s phy.Sounding) {
 	a.profName = s.ProfName
 	a.frames++
 	a.lastAt = s.At
-	a.lastMode = s.ModeName
 	if s.SNRValid {
 		a.snrDB, a.snrValid, a.snrAt = s.SNRdB, true, s.At
 	}
@@ -497,7 +493,6 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 		CarHi:    a.carHi,
 		Frames:   a.frames,
 		LastAt:   a.lastAt,
-		ModeName: a.lastMode,
 		SNRdB:    a.snrDB,
 		SNRValid: a.snrValid,
 		SNRAt:    a.snrAt,
@@ -533,7 +528,7 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 		}
 		mer[i], lvl[i] = median(mi), median(li)
 		rep.Carriers = append(rep.Carriers, Carrier{
-			Bin: a.carLo + i, Hz: Hz(a.carLo + i), Pilot: a.pilot[i],
+			Hz: Hz(a.carLo + i), Pilot: a.pilot[i],
 			LevelDB: lvl[i], MERdB: mer[i],
 		})
 	}

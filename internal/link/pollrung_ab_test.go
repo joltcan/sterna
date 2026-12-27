@@ -491,7 +491,6 @@ func (h *abLog) airtime(minBytes int) (all, big time.Duration) {
 type abStation struct {
 	sess   *arq.Session
 	radio  *radio.Radio
-	modem  *ofdm.Waveform
 	tx     *abTx
 	log    *abLog
 	events *eventLog
@@ -549,7 +548,7 @@ func newABStation(t *testing.T, call string, dev audio.Device, hide bool) *abSta
 		}
 		_ = rad.Close()
 	})
-	return &abStation{sess: sess, radio: rad, modem: modem, tx: x, log: lg, events: events}
+	return &abStation{sess: sess, radio: rad, tx: x, log: lg, events: events}
 }
 
 func (s *abStation) waitClear(t *testing.T) {
