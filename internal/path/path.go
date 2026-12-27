@@ -250,16 +250,66 @@ type Report struct {
 	// normalised to full scale; zero means the caller did not say. See
 	// HeadroomDB and CrestGuardDB.
 	InputPeak float64
+
+	// ReturnPeak is the other direction of a probe: the asking station's own
+	// converter level while the answer arrived, normalised to full scale.
+	// Zero means nobody said, and is what every passive report carries, since
+	// a passive report is about one receiver and has one direction.
+	//
+	// It is set by whoever ran the probe, after the analysis and beside it:
+	// it takes no part in the verdict, which is about the direction the far
+	// station measured. It is here so that the one report that has both
+	// stations' levels in one place can show them together. See LevelGapDB.
+	ReturnPeak float64
 }
 
 // HeadroomDB is how far this receiver's converter stayed below full scale.
 // Positive, larger is safer; zero when InputPeak was never reported.
-func (r Report) HeadroomDB() float64 {
-	if r.InputPeak <= 0 {
+func (r Report) HeadroomDB() float64 { return headroomDB(r.InputPeak) }
+
+// ReturnHeadroomDB is HeadroomDB for the other direction of a probe: how far
+// the asking station's own converter stayed below full scale while the answer
+// arrived. Zero when ReturnPeak was never reported.
+func (r Report) ReturnHeadroomDB() float64 { return headroomDB(r.ReturnPeak) }
+
+func headroomDB(peak float64) float64 {
+	if peak <= 0 {
 		return 0
 	}
-	return -20 * math.Log10(r.InputPeak)
+	return -20 * math.Log10(peak)
 }
+
+// LevelGapDB is how far the two directions of a probe may differ in converter
+// headroom before the report says so in words.
+//
+// It rests on one fault and is a choice, not a calibration. 2026-09-03: one
+// station's converter peaked 6.5 dB under full scale and the other's 16.0.
+// Each printed its own figure every five seconds, neither could see the
+// 9.5 dB between them, and an evening went to the shaped verdict the
+// overloaded one produced. Eight is under that by more than the figures
+// themselves wander: the far one crosses the air in half-decibel steps, and
+// on the simulated cable, set 10 dB apart, 23 probes read 8.4 to 10.8. What
+// would move it is what nobody has yet collected, the headroom pairs of
+// probes between stations that work.
+//
+// What is compared is each converter's held peak: the loudest thing it has
+// heard since the status line last reset the hold, read when the frame has
+// been decoded. That bounds what a difference can mean, and the report is
+// worded to the bound:
+//
+//   - With an open squelch the loudest thing can be the hiss and not the far
+//     station's audio, so a difference says the two inputs are set
+//     differently and does not, by itself, say whose transmit audio is hot.
+//   - Neither figure is latched to its frame. A reset that lands after the
+//     frame's audio and before the read leaves the hold holding whatever came
+//     next. Reset twenty times a second on the cable, one probe in eight read
+//     an empty hold, which is reported as unsaid and compares nothing; a hold
+//     refilled by an idle channel in that gap would read as a large
+//     difference that is not there. At the status line's five seconds the gap
+//     is a small part of the period, and it is the same for the figure a
+//     probe answer has always stated. Latching the peak with the sounding, in
+//     the radio, closes it.
+const LevelGapDB = 8.0
 
 // entry is one accepted sounding, already median-referenced. Per-frame
 // referencing happens here, before anything is combined across frames: every

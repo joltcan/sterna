@@ -257,6 +257,17 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop
 		// suggestion, which is the honest answer rather than a filled field.
 		rep, analysed := probe.Analyse(m, time.Now(), s.probeCatalogue())
 		if analysed {
+			// The other direction: this station's own converter level as the
+			// answer arrived, set beside the far station's so the report can
+			// show a difference between the two that neither station sees
+			// alone (path.LevelGapDB). It is read the way the responder read
+			// its own, and takes no part in the verdict. A transceiver that
+			// takes no measurements leaves it unsaid.
+			if pr, ok := s.tx.(Prober); ok {
+				if own, ok := pr.ProbeMeasurement(); ok {
+					rep.ReturnPeak = own.InputPeak
+				}
+			}
 			out.Rep = rep
 		}
 		s.emit(Event{
