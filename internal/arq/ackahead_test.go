@@ -1,0 +1,466 @@
+package arq
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/joltcan/sterna/wire"
+)
+
+// An acknowledgement is a claim about frames, and a sender can check one part
+// of it alone: whether the frames were ever transmitted. Nothing did. A far
+// end that answered the first poll of a six-frame message with ACK 6 was
+// believed, and Send returned nil with two frames on the air — the host told
+// that data went which never did, which is "a delivered frame was really
+// sent" broken from the sender's side.
+//
+// A conforming receiver cannot produce such a frame: its Ack is its
+// contiguous delivery point, which only a frame that was sent can advance. So
+// what sends one is a faulty implementation or a forgery, and these tests are
+// a station of that kind: a far end written out by hand, since two honest
+// sessions will not do it.
+
+// scriptedPeer is the far end of a session, played by the test. It accepts
+// the call and from then on records every DATA sequence number it hears and
+// answers each poll: honestly (a cumulative ACK, or a SREJ naming the holes,
+// as SPEC §30.5.4-5 has a receiver do) unless onPoll returns a reply of its
+// own.
+type scriptedPeer struct {
+	ep *endpoint
+
+	mu      sync.Mutex
+	session uint32
+	base    uint16          // the sequence number before the first one of the message
+	held    map[uint16]bool // DATA sequence numbers taken in
+	onAir   map[uint16]bool // every DATA sequence number heard, lost or not
+	lose    map[uint16]int  // hear this sequence number, and do not take it in, this many times
+	polls   int
+	// onPoll may answer the n-th poll (from 1) itself; nil means answer
+	// honestly, and a non-nil empty slice means say nothing.
+	onPoll func(n int, poll *wire.Frame, honest *wire.Frame) []*wire.Frame
+}
+
+func newScriptedPeer(ep *endpoint, base uint16) *scriptedPeer {
+	p := &scriptedPeer{ep: ep, base: base,
+		held: map[uint16]bool{}, onAir: map[uint16]bool{}, lose: map[uint16]int{}}
+	go p.run()
+	return p
+}
+
+func (p *scriptedPeer) run() {
+	for raw := range p.ep.Frames() {
+		f, err := wire.Decode(raw)
+		if err != nil {
+			continue
+		}
+		switch f.Type {
+		case wire.TypeConnect:
+			p.mu.Lock()
+			p.session = f.Session
+			p.mu.Unlock()
+			p.send(&wire.Frame{Type: wire.TypeConnAck, Version: 1,
+				Src: f.Dst, Dst: f.Src, Session: f.Session, Reason: wire.ReasonNormal})
+		case wire.TypeData:
+			p.mu.Lock()
+			p.onAir[f.Seq] = true
+			if p.lose[f.Seq] > 0 {
+				p.lose[f.Seq]--
+			} else {
+				p.held[f.Seq] = true
+			}
+			if f.Flags&wire.FlagPoll == 0 {
+				p.mu.Unlock()
+				continue
+			}
+			p.polls++
+			n, honest, onPoll := p.polls, p.honest(), p.onPoll
+			p.mu.Unlock()
+			replies := []*wire.Frame{honest}
+			if onPoll != nil {
+				if r := onPoll(n, f, honest); r != nil {
+					replies = r
+				}
+			}
+			for _, r := range replies {
+				p.send(r)
+			}
+		}
+	}
+}
+
+// honest is the reply a conforming receiver gives to a poll now. Called with
+// the lock held.
+func (p *scriptedPeer) honest() *wire.Frame {
+	point := p.base
+	for p.held[point+1] {
+		point++
+	}
+	// The bitmap runs to the highest frame held above the hole. A message
+	// here is a handful of frames, so sixty-four is past any of them.
+	top := 0
+	for i := 1; i <= 64; i++ {
+		if p.held[point+uint16(i)] { //nolint:gosec // bounded by the loop
+			top = i
+		}
+	}
+	if top == 0 {
+		return &wire.Frame{Type: wire.TypeAck, Version: 1, Session: p.session, Ack: point}
+	}
+	bitmap := make([]byte, (top+7)/8)
+	for i := 0; i < top; i++ {
+		if !p.held[point+1+uint16(i)] { //nolint:gosec // bounded by the loop
+			bitmap[i/8] |= 1 << (i % 8)
+		}
+	}
+	return &wire.Frame{Type: wire.TypeSREJ, Version: 1, Session: p.session, Ack: point, Payload: bitmap}
+}
+
+func (p *scriptedPeer) send(f *wire.Frame) {
+	if raw, err := f.Encode(); err == nil {
+		_ = p.ep.Send(context.Background(), raw)
+	}
+}
+
+// aired is how many of the message's n sequence numbers were ever heard.
+func (p *scriptedPeer) aired(n int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	got := 0
+	for i := 1; i <= n; i++ {
+		if p.onAir[p.base+uint16(i)] { //nolint:gosec // bounded by the loop
+			got++
+		}
+	}
+	return got
+}
+
+func (p *scriptedPeer) sessionID() uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.session
+}
+
+// callScripted connects a real session, window as given, to a scripted far
+// end, with the sequence space moved to start just after base: 0 is a fresh
+// session, and a base near 65535 puts the message across the wrap.
+func callScripted(t *testing.T, tx Transceiver, eb *endpoint, window int, base uint16) (*station, *scriptedPeer) {
+	t.Helper()
+	peer := newScriptedPeer(eb, base)
+	caller := newStationWindow(t, "N0CALL", tx, false, window)
+	if err := caller.sess.Connect("W1AW"); err != nil {
+		t.Fatal(err)
+	}
+	// As a session that has already moved base frames, every one of them sent
+	// and acknowledged.
+	caller.sess.mu.Lock()
+	caller.sess.txSeq, caller.sess.txSent = base, base
+	caller.sess.mu.Unlock()
+	return caller, peer
+}
+
+// sixChunks is a message of exactly six DATA frames at the default payload.
+func sixChunks() []byte { return bytes.Repeat([]byte("sixchunk"), 6*128/8) }
+
+// sendWithin runs Send and fails the test if it does not return.
+func sendWithin(t *testing.T, s *Session, msg []byte, within time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- s.Send(msg) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(within):
+		t.Fatal("Send never returned")
+		return nil
+	}
+}
+
+// The reproduction, on the ACK frame: Window 2, six chunks, and the first poll
+// answered with ACK seq+4. One such frame and an honest far end after it: the
+// frame is ignored, so the wait goes on to the real reply and the whole
+// message goes out. Across the wrap as well, where "ahead" is decided in
+// serial-number arithmetic or not at all.
+func TestAnAcknowledgementOfFramesNeverSentIsIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		base uint16
+	}{
+		{"from the start of a session", 0},
+		{"across the sequence-number wrap", 65533},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ea, eb, _ := newPair()
+			caller, peer := callScripted(t, ea, eb, 2, tc.base)
+			peer.onPoll = func(n int, poll, honest *wire.Frame) []*wire.Frame {
+				if n != 1 {
+					return nil
+				}
+				// The violation, and then what the far end really has: the
+				// first must not be taken for the answer to the poll.
+				return []*wire.Frame{
+					{Type: wire.TypeAck, Version: 1, Session: honest.Session, Ack: poll.Seq + 4},
+					honest,
+				}
+			}
+			err := sendWithin(t, caller.sess, sixChunks(), 20*time.Second)
+			if got := peer.aired(6); got != 6 {
+				t.Fatalf("Send returned %v with %d of 6 DATA sequence numbers ever on the air: "+
+					"the host was told data went that was never transmitted", err, got)
+			}
+			if err != nil {
+				t.Fatalf("one acknowledgement of unsent frames ended a transfer "+
+					"the far end went on to acknowledge honestly: %v", err)
+			}
+			if got := caller.sess.State(); got != StateConnected {
+				t.Fatalf("state is %v after one ignored acknowledgement; "+
+					"a forged frame must not be a way to end a session", got)
+			}
+		})
+	}
+}
+
+// And a far end that does nothing else: every poll is answered ahead. Nothing
+// it says is believed, so to the sender it is a station that never answers,
+// and the session ends the way that one does: the retry budget, and an error
+// out of Send. What must never happen is the nil.
+func TestAFarEndThatOnlyAcknowledgesAheadIsALostLinkNotADelivery(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller, peer := callScripted(t, ea, eb, 2, 0)
+	peer.onPoll = func(_ int, poll, honest *wire.Frame) []*wire.Frame {
+		return []*wire.Frame{{Type: wire.TypeAck, Version: 1, Session: honest.Session, Ack: poll.Seq + 4}}
+	}
+	err := sendWithin(t, caller.sess, sixChunks(), 30*time.Second)
+	if err == nil {
+		t.Fatalf("Send returned nil with %d of 6 DATA sequence numbers ever on the air",
+			peer.aired(6))
+	}
+	if got := peer.aired(6); got != 2 {
+		t.Errorf("%d sequence numbers went out; only the first group of 2 was ever due", got)
+	}
+}
+
+// The same on the acknowledgement that rides the far end's own DATA. No ACK
+// frame at all for the first poll, only a DATA frame saying Ack seq+4: the
+// wait times out, the piggyback is consulted, and it used to confirm the
+// whole message. The frame is ignored whole, so its payload does not reach the
+// host either.
+func TestAPiggybackedAcknowledgementOfFramesNeverSentIsIgnored(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller, peer := callScripted(t, ea, eb, 2, 0)
+	peer.onPoll = func(n int, poll, honest *wire.Frame) []*wire.Frame {
+		if n != 1 {
+			return nil
+		}
+		return []*wire.Frame{{Type: wire.TypeData, Version: 1, Session: honest.Session,
+			Seq: 1, Ack: poll.Seq + 4, Payload: []byte("from a station that acknowledges ahead")}}
+	}
+	err := sendWithin(t, caller.sess, sixChunks(), 20*time.Second)
+	if got := peer.aired(6); got != 6 {
+		t.Fatalf("Send returned %v with %d of 6 DATA sequence numbers ever on the air: "+
+			"an acknowledgement riding on data confirmed frames never transmitted", err, got)
+	}
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	for {
+		select {
+		case ev := <-caller.events:
+			if ev.Kind == EventData {
+				t.Errorf("the payload of the ignored frame reached the host: %q", ev.Data)
+			}
+			continue
+		default:
+		}
+		break
+	}
+}
+
+// What made the piggyback the worse of the two: the highest value heard is
+// kept, so one that was ahead when it arrived would wait for transmission to
+// catch up and confirm those frames then, in range by that time and long after
+// the frame that carried it. It has to be refused on the way in.
+func TestAnAcknowledgementAheadIsNotKeptUntilItComesTrue(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+	s.mu.Lock()
+	s.state, s.peer, s.sessID = StateConnected, "W1AW", 7
+	s.txSeq, s.txSent = 6, 2 // six frames numbered, two of them sent
+	s.mu.Unlock()
+
+	raw, err := (&wire.Frame{Type: wire.TypeData, Version: 1, Session: 7,
+		Seq: 1, Ack: 6, Payload: []byte("x")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.handleIncoming(context.Background(), raw)
+
+	s.noteSent(6) // and now the rest has gone out, unanswered
+	confirmed := make([]bool, 6)
+	if s.foldPeerAck(1, []int{2, 3, 4, 5}, confirmed) {
+		t.Error("an acknowledgement heard before the frames were sent confirmed them once they were")
+	}
+	s.mu.Lock()
+	rx := s.rxSeq
+	s.mu.Unlock()
+	if rx != 0 {
+		t.Errorf("the ignored frame's data was taken in: receive point %d", rx)
+	}
+}
+
+// Ahead is a serial-number comparison against the highest sequence number
+// sent, on both sides of the wrap, and at or below that number nothing is
+// refused: a stale acknowledgement is an ordinary thing to hear.
+func TestAheadIsDecidedInSerialNumberArithmetic(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+	for _, tc := range []struct {
+		sent, ack uint16
+		ahead     bool
+	}{
+		{0, 0, false}, // nothing sent, nothing acknowledged: every session's first frames
+		{0, 1, true},
+		{2, 2, false},
+		{2, 3, true},
+		{2, 6, true},
+		{6, 2, false}, // stale
+		{65534, 65534, false},
+		{65534, 65535, true},
+		{65534, 0, true}, // ahead, through the wrap
+		{65534, 3, true},
+		{1, 65535, false}, // behind, through the wrap
+		{1, 0, false},
+		{1, 1, false},
+		{1, 2, true},
+	} {
+		s.mu.Lock()
+		s.txSent = tc.sent
+		s.mu.Unlock()
+		for _, typ := range []wire.Type{wire.TypeAck, wire.TypeSREJ, wire.TypeData} {
+			if got := s.acksUnsent(&wire.Frame{Type: typ, Ack: tc.ack}); got != tc.ahead {
+				t.Errorf("%v with Ack %d, highest sent %d: refused=%v, want %v",
+					typ, tc.ack, tc.sent, got, tc.ahead)
+			}
+		}
+		// The field is on every session frame, and only where it is read is
+		// it judged: a teardown is not refused for what its Ack says.
+		if s.acksUnsent(&wire.Frame{Type: wire.TypeDisc, Ack: tc.ack}) {
+			t.Errorf("a DISC with Ack %d, highest sent %d, was refused", tc.ack, tc.sent)
+		}
+	}
+}
+
+// In range, an acknowledgement means what it always meant, and the bound is
+// the highest sequence number sent, not the group just sent: with 1-4 on the
+// air and only frame 1 repeated, ACK 4 is the honest answer and confirms all
+// four. Across the wrap as well.
+func TestAnAcknowledgementInRangeConfirmsExactlyWhatItCovers(t *testing.T) {
+	ea, _, _ := newPair()
+	s := newSessionPiggyback(t, "N0CALL", ea)
+	for _, first := range []uint16{1, 65534} {
+		s.mu.Lock()
+		s.txSent = first + 3 // four of eight sent
+		s.mu.Unlock()
+
+		confirmed := make([]bool, 8)
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 1}, first, confirmed)
+		for i, want := range []bool{true, true, false, false, false, false, false, false} {
+			if confirmed[i] != want {
+				t.Errorf("first %d, ACK +1: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
+			}
+		}
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 3}, first, confirmed)
+		for i, want := range []bool{true, true, true, true, false, false, false, false} {
+			if confirmed[i] != want {
+				t.Errorf("first %d, ACK +3: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
+			}
+		}
+
+		// A SREJ: the run below Ack, the clear bits above it as far as was
+		// sent, and no further. Ack +0 with one octet 0x02 names the third
+		// frame; the fourth is a clear bit, and the bits past it are padding.
+		confirmed = make([]bool, 8)
+		s.applyAck(&wire.Frame{Type: wire.TypeSREJ, Ack: first, Payload: []byte{0x02}}, first, confirmed)
+		for i, want := range []bool{true, true, false, true, false, false, false, false} {
+			if confirmed[i] != want {
+				t.Errorf("first %d, SREJ: chunk %d confirmed=%v, want %v", first, i, confirmed[i], want)
+			}
+		}
+
+		// And ahead, handed straight to applyAck, confirms nothing at all.
+		confirmed = make([]bool, 8)
+		s.applyAck(&wire.Frame{Type: wire.TypeAck, Ack: first + 4}, first, confirmed)
+		for i, c := range confirmed {
+			if c {
+				t.Errorf("first %d: chunk %d confirmed by an acknowledgement of a frame never sent", first, i)
+			}
+		}
+	}
+}
+
+// trimAfter is a transceiver whose transmit-time limit stops fitting more
+// than one frame after a number of transmissions, as a radio's does when the
+// modem has walked to a slower rung mid-message.
+type trimAfter struct {
+	*endpoint
+	mu    sync.Mutex
+	after int
+	keyed int
+}
+
+func (r *trimAfter) SendBatch(ctx context.Context, frames [][]byte) error {
+	// Transmissions of data only: the call and the identification are keyed
+	// through here as well.
+	for _, raw := range frames {
+		if f, err := wire.Decode(raw); err == nil && f.Type == wire.TypeData {
+			r.mu.Lock()
+			r.keyed++
+			r.mu.Unlock()
+			break
+		}
+	}
+	for _, f := range frames {
+		if err := r.endpoint.Send(ctx, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *trimAfter) MaxBatch(sizes []int) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.keyed >= r.after {
+		return 1
+	}
+	return len(sizes)
+}
+
+// The SREJ's bound had the same hole from the other side, and it needs no
+// faulty peer. The bitmap was bounded by the poll of the group just sent, and
+// a group cut short by the transmit-time limit can have a poll below the
+// reply's Ack: frames 1-7 sent, 1 and 6 outstanding, the group trimmed to
+// frame 1 alone, and a conforming far end answers SREJ Ack=5 with one octet
+// naming 6. "highest - Ack" is then 1 - 5 in sixteen bits, 65532, so the bound
+// was the bitmap's own length and its six pad bits confirmed frames 8-12,
+// which were never sent.
+func TestASelectiveRejectAboveATrimmedGroupDoesNotTrustItsPadBits(t *testing.T) {
+	ea, eb, _ := newPair()
+	radio := &trimAfter{endpoint: ea, after: 2}
+	caller, peer := callScripted(t, radio, eb, 4, 0)
+	peer.mu.Lock()
+	peer.lose[1], peer.lose[6] = 2, 1
+	peer.mu.Unlock()
+
+	msg := bytes.Repeat([]byte("pad-bits"), 12*128/8)
+	err := sendWithin(t, caller.sess, msg, 30*time.Second)
+	if got := peer.aired(12); got != 12 {
+		t.Fatalf("Send returned %v with %d of 12 DATA sequence numbers ever on the air: "+
+			"the pad bits of a selective reject confirmed frames never transmitted", err, got)
+	}
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+}

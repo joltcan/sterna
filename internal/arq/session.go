@@ -329,8 +329,15 @@ type Session struct {
 	// cleared when the session ends.
 	lastPath wire.Path
 	txSeq    uint16
-	pending  map[uint16][]byte // received out of order, waiting for the gap before them
-	rxSeq    uint16
+	// txSent is the highest DATA sequence number this session has handed to
+	// the transmitter, 0 before the first. txSeq is not that: Send reserves a
+	// whole message's numbers before its first frame goes out, so txSeq runs
+	// ahead of the air by everything still waiting its turn. txSent is what
+	// an acknowledgement is checked against (acksUnsent) and what bounds a
+	// SREJ's bitmap (applyAck). It restarts with the sequence space.
+	txSent  uint16
+	pending map[uint16][]byte // received out of order, waiting for the gap before them
+	rxSeq   uint16
 	// peerAck is the highest cumulative acknowledgement the far end has
 	// piggybacked on data of its own, and peerAckSet says whether it has sent
 	// any at all this session. Every session frame carries the field —
@@ -988,7 +995,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	}
 	s.mu.Lock()
 	s.sessID = newSessionID()
-	s.txSeq, s.rxSeq = 0, 0
+	s.txSeq, s.txSent, s.rxSeq = 0, 0, 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
 	s.calledAs = ""
@@ -1819,6 +1826,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// stage, whose rationale is the one that applies here too: that rate
 		// carries the frames the link is set up with, so if it is not working
 		// the link is going away regardless.
+		// Before the group is keyed, not after: the reply can be in hand
+		// before the call that transmitted the group returns, and it must
+		// find these frames counted as sent. The poll is the group's highest
+		// sequence number.
+		s.noteSent(first + uint16(idx[len(idx)-1])) //nolint:gosec // bounded above
+
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {
@@ -1959,11 +1972,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				continue
 			}
 			replied = true
-			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+			s.applyAck(f, first, confirmed)
 			for _, i := range idx {
 				// Whatever this group sent that the reply did not confirm, the
-				// reply named missing: the poll is the group's highest sequence
-				// number and bounds the bitmap. See groupRungs.
+				// reply named missing: the bitmap is read as far as the highest
+				// sequence number sent, which is this group's poll or above it.
+				// See groupRungs.
 				if !confirmed[i] {
 					missed[i] = true
 				}
@@ -2092,12 +2106,18 @@ func (s *Session) routedPathOverhead() int {
 // notePeerAck remembers the cumulative acknowledgement riding on a frame the
 // far end sent for its own reasons.
 //
-// Cumulative acknowledgements cannot lie, only go stale: the field is stamped
-// from rxSeq, which advances strictly in order, so it never claims a frame the
-// far end has not actually reassembled. That is what makes it safe to believe
-// one arriving on a data frame — and why only a higher value is kept, since a
-// frame encoded before an earlier one but decoded after it would otherwise
-// walk the knowledge backwards.
+// A conforming station's cumulative acknowledgement cannot lie, only go
+// stale: the field is stamped from rxSeq, which advances strictly in order, so
+// it never claims a frame the far end has not actually reassembled. That is
+// what makes it safe to believe one arriving on a data frame — and why only a
+// higher value is kept, since a frame encoded before an earlier one but
+// decoded after it would otherwise walk the knowledge backwards.
+//
+// Keeping only the highest is also why a value from a station that is not
+// conforming must never get this far. One that acknowledges frames not yet
+// sent would sit here until transmission caught up with it and confirm them
+// then, so both receive paths drop such a frame before it is dispatched
+// (acksUnsent).
 func (s *Session) notePeerAck(ack uint16) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2149,13 +2169,30 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 // anything in the covered range that is *not* flagged has arrived too and must
 // not be sent again.
 //
-// highest is the last sequence number this group actually put on the air, and
-// it is what bounds the bitmap. A bitmap is a whole number of bytes, so its
-// final byte is padded with zeros — and a zero means "arrived". Trusting those
-// pad bits marks frames that were never sent as delivered, and the transfer
-// then stops early believing itself finished. Found by the test below, which
-// hung rather than failing loudly.
-func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []bool) {
+// The highest sequence number this session has put on the air (txSent) is
+// what bounds the bitmap. A bitmap is a whole number of bytes, so its final
+// byte is padded with zeros — and a zero means "arrived". Trusting those pad
+// bits marks frames that were never sent as delivered, and the transfer then
+// stops early believing itself finished. Found by a test that hung rather than
+// failing loudly.
+//
+// The bound was the poll of the group just sent, and that is not the same
+// number. A group cut short by the transmit-time limit can end below frames
+// sent before it, and the reply's Ack can then be above its poll: frames 1-7
+// sent, 1 and 6 outstanding, frame 1 sent alone, and the answer is SREJ Ack=5
+// naming 6. Poll minus Ack is then 1 - 5 in sixteen bits, 65532, which bounded
+// nothing, and the pad bits confirmed frames 8 and up. Ack is never above
+// txSent here — acksUnsent dropped the frame if it was — so this difference
+// cannot wrap.
+func (s *Session) applyAck(f *wire.Frame, first uint16, confirmed []bool) {
+	s.mu.Lock()
+	sent := s.txSent
+	s.mu.Unlock()
+	if !seqLE(f.Ack, sent) {
+		// Not reachable through awaitAny, which has dropped such a frame.
+		// Checked again because everything below takes it as given.
+		return
+	}
 	for i := range confirmed {
 		if seqLE(first+uint16(i), f.Ack) { //nolint:gosec // bounded by the slice
 			confirmed[i] = true
@@ -2164,7 +2201,7 @@ func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []boo
 	if f.Type != wire.TypeSREJ {
 		return
 	}
-	bits := min(len(f.Payload)*8, int(highest-f.Ack))
+	bits := min(len(f.Payload)*8, int(sent-f.Ack))
 	for bit := 0; bit < bits; bit++ {
 		seq := f.Ack + 1 + uint16(bit) //nolint:gosec // bounded by bits
 		i := int(seq - first)
@@ -2400,6 +2437,56 @@ func (s *Session) sendGroup(ctx context.Context, frames [][]byte) error {
 	return nil
 }
 
+// noteSent records that DATA up to seq is on the air, or about to be.
+func (s *Session) noteSent(seq uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seqLE(s.txSent, seq) {
+		s.txSent = seq
+	}
+}
+
+// acksUnsent reports, and logs, a frame whose acknowledgement cites a DATA
+// sequence number this session has not transmitted. Such a frame is not to be
+// acted on at all (SPEC §30.5.4): not taken as the answer to a poll, not
+// remembered as a piggybacked acknowledgement, its payload not delivered, and
+// nothing transmitted for it.
+//
+// A conforming receiver cannot send one. Its Ack is its contiguous delivery
+// point, which only a frame that was transmitted can advance. So the frame
+// comes from a faulty implementation or from a third party citing the session
+// identifier, and in either case it has shown that what it says about this
+// station's frames is not knowledge of them. Reading it as an acknowledgement
+// of everything that was sent would give the one frame known to be wrong the
+// most credit a frame can have: Send would report delivered what nobody has
+// said arrived.
+//
+// Ignored, it costs the sender nothing it had. The wait it arrived in goes on
+// to its deadline, so an honest reply behind it is still heard, and a far end
+// that sends nothing else is a far end that never answers: the retry budget
+// ends the session with the error that always has. There is deliberately no
+// count of violations that ends it sooner. That would be a new way for a
+// third party to take a session down, where today it has to forge a DISC.
+//
+// Only the frames whose Ack is read are judged: ACK, SREJ and DATA. Every
+// session frame carries the field, and a DISC is a DISC whatever its Ack says.
+func (s *Session) acksUnsent(f *wire.Frame) bool {
+	switch f.Type {
+	case wire.TypeAck, wire.TypeSREJ, wire.TypeData:
+	default:
+		return false
+	}
+	s.mu.Lock()
+	sent := s.txSent
+	s.mu.Unlock()
+	if seqLE(f.Ack, sent) {
+		return false
+	}
+	s.log.Warn("ignored a frame acknowledging data that was never sent",
+		"type", f.Type, "session", f.Session, "ack", f.Ack, "highest_sent", sent)
+	return true
+}
+
 // seqLE compares sequence numbers that wrap, so a session may run past 65535
 // frames without the comparison inverting.
 func seqLE(a, b uint16) bool { return int16(b-a) >= 0 } //nolint:gosec // wraparound is the point
@@ -2478,6 +2565,14 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			// an ACK carrying a critical extension this build does not
 			// implement may mean something other than what an ACK means here.
 			if s.unknownCritical(f) {
+				continue
+			}
+			// Nor one acknowledging frames that were never sent. Dropped
+			// here, with the wait left running, rather than returned and
+			// refused by the caller: the reply this is waiting for may be
+			// right behind it, and a wait cut short would be a silence the
+			// rate control steps down over.
+			if s.acksUnsent(f) {
 				continue
 			}
 			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
@@ -2699,6 +2794,10 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	// a digipeater drop exactly the frames a newer pair of endpoints relies on
 	// it to carry.
 	if s.unknownCritical(f) {
+		return
+	}
+	// Before it counts as heard from the peer, as in awaitAny.
+	if s.acksUnsent(f) {
 		return
 	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
@@ -2997,7 +3096,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
 		wasID, wasCalledAs, wasPath := s.sessID, s.calledAs, s.path
-		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
+		s.sessID, s.txSeq, s.txSent, s.rxSeq = f.Session, 0, 0, 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called
