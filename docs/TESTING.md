@@ -256,6 +256,7 @@ model and compares the result to a recorded baseline.
 sterna eval                 # measure and print
 sterna eval -check          # fail if anything regressed against the baseline
 sterna eval -accept -note "what I was trying"   # record a new baseline
+sterna eval -profile dataport -check            # the same, for another profile
 ```
 
 It is **a ratchet, not a target**. There is no fixed performance figure to hit
@@ -267,10 +268,18 @@ Each point runs across several seeds (`-seeds`, default 5) and the **median**
 is compared, so seed noise cannot trip it. That design is a direct response to
 a day spent making changes on one measurement each, against a path whose
 run-to-run spread covered the entire range of results, and retracting several
-conclusions the same evening.
+conclusions the same evening. A 1.00 here is the median seed of five and
+cannot show an error floor; see [What twenty frames a point cannot
+see](#sweeps-off-by-default) under the sweep table.
 
-`eval/baselines.json` is committed — it *is* the ratchet. `eval/results/` is
-gitignored: each run's output is an artefact, not a record.
+Each profile has its own baseline, because a grid measured over one set of
+carriers says nothing about another: `eval/baselines.json` for the default
+profile, `eval/baselines-PROFILE.json` for any other, the one `-profile`
+names. `-check` against a profile with no baseline fails and says which
+`-accept` would record one. The two in the tree, `eval/baselines.json` and
+`eval/baselines-dataport.json`, are committed — they *are* the ratchet.
+`eval/results/` is gitignored: each run's output is an artefact, not a
+record. Nothing runs `-check` for you: the hook, `make check` and CI do not.
 
 Deliberately offline. No sound card, no radio, no transmitter — this is the
 measurement an autonomous session may take on its own. The on-air ones are the
@@ -304,7 +313,12 @@ harness that can lie is worse than no harness.
 `Cable.SaveEvidence(dir)` writes four WAVs — each end's transmit timeline and
 each end's capture — which is what splits a loss in two. A frame that decodes
 from the capture but was not delivered live indicts the capture path; one that
-does not decode indicts the waveform or the levels.
+does not decode indicts the waveform or the levels. It never replaces a
+recording already in `dir`: the call fails and leaves the directory as it
+was. A link test that fails saves them into a directory of its own,
+`debug/link/TEST/UTCSTAMP-PID` in the checkout, or under `LINK_EVIDENCE_DIR`
+when that is set, with `stations.log` beside the WAVs: what both stations
+said at debug level. `LINK_KEEP_WAV=1` keeps the same from a run that passes.
 
 **`SNRdB: 0` is not a channel at 0 dB.** `channel.Config`'s zero value is a
 perfect wire, so a test that asks for 0 dB gets no added noise and every mode
@@ -420,7 +434,7 @@ The recordings, by what they pin:
 | `phy/ofdm` | the 2026-08-04 acknowledgement pair (one decodes, one never does); the August 2026 bench sessions (a long frame through clock wander, a 1000 ppm pacing, an acknowledgement session that would not decode); the 2026-09-25 and 09-26 scan, receive-step and post-keyup losses; the first keyup over hiss, 2026-09-28 |
 | `internal/radio` | carrier sense at hiss level (2026-09-28); the held peak and the keyup transients a dataport station hears; a foreign profile's short keyups, named from their header (2026-10-07) |
 | `internal/hum` | six cuts: four from the stations that had the 50 Hz comb in their keyups, two from August with none |
-| `cmd/sterna` | `sterna levels` on the air: the Digirig bench station hearing eight keyups of the far station (2026-11-05), the AIOC one hearing a five-second carrier with nothing on it (2026-10-06), and, from the rows above, carrier sense at hiss level and the two first keyups over hiss (2026-09-28); and, off the air, the August acknowledgement session from the first row (2026-08-07), which sits on a DC offset that the meter has to read as rumble from its second reading |
+| `cmd/sterna` | `sterna levels` on the air: the Digirig bench station hearing eight keyups of the far station (2026-11-05), the AIOC one hearing a five-second carrier with nothing on it (2026-10-06), and, from the rows above, carrier sense at hiss level and the two first keyups over hiss (2026-09-28); a 2000-byte transfer into the Digirig bench station with mains hum on the path into it (2026-11-02, `levels-frames-under-hum-20261102.wav`), whose frames the meter has to judge; and, off the air, the August acknowledgement session from the first row (2026-08-07), which sits on a DC offset that the meter has to read as rumble from its second reading |
 
 ### Diagnosing a hardware fault from a capture
 
