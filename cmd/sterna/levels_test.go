@@ -786,9 +786,10 @@ const (
 // -30.2 dBFS, the carrier taking it down the same 30 dB, and frames at -51.9
 // — 21.7 dB under the hiss and only 9 over what the carrier leaves of it,
 // peaking at -41 dBFS, 4 dB clear of the meter's absolute bar. It is the
-// thinnest a frame the meter makes out has stood from hiss: 6.1 to 8.1 dB
-// over the idle shape, where the meter asks for 6. The frames of 2026-11-02
-// stood 1.5 to 4.2 dB over it and are not made out (see shapeStep).
+// thinnest a frame the meter made out stood from hiss while it asked for 6
+// dB: 6.1 to 8.1 dB over the idle shape. It asks for 3 now, and of the frames
+// of 2026-11-02, which stood 1.5 to 4.2 dB over it, makes out those that
+// reach that (see shapeStep).
 const (
 	weakHissDB  = -30.2
 	weakFrameDB = -51.9
@@ -1270,8 +1271,9 @@ func TestAFrameUnderTheHissIsTheSignal(t *testing.T) {
 // With its shape so little over the hiss's, a weakly driven frame is a signal
 // only in a chunk it nearly fills, and a signal takes two chunks. From a
 // quarter of a second it has them wherever it falls. Shorter, it depends on
-// where: synthesised at the levels of 2026-09-28, a 180 ms frame was heard at
-// 74 of 100 placements against the meter's chunks and a 130.5 ms one at 29,
+// where: synthesised at the levels of 2026-09-28, a 130.5 ms frame was heard
+// at 90 of 100 placements against the meter's chunks (and a 180 ms one at
+// every one; 29 and 74 while the shape had to stand 6 dB over the hiss's),
 // and the rest read as their carrier and nothing more. That is the meter
 // saying less than there is, never something else, and it is not fixed here;
 // -v measures the two counts again.
@@ -2008,4 +2010,54 @@ func TestLevelsDoesNotTakeARecordingsFirstChunkForItsChannel(t *testing.T) {
 			t.Errorf("-interval 1s, reading %d: %s", i+1, l)
 		}
 	}
+}
+
+// A frame's shape 3.6 dB over the idle channel's is a signal, and 2.6 dB is
+// not. The first is what a frame leaves of its shape on a path with hum on
+// it; the second is inside what idle hiss does by itself, whose chunks run to
+// 2.1 dB over the median of their recording.
+func TestAFrameThreeDecibelsOverTheHisssShapeIsASignal(t *testing.T) {
+	for _, c := range []struct {
+		overDB float64
+		want   chunkKind
+	}{{3.6, chunkSignal}, {2.6, chunkQuiet}} {
+		var ch idleChannel
+		hissChunks(&ch, 20, 1000)
+		shape := 3.5 * math.Pow(10, c.overDB/10)
+		// Under the hiss, as a frame on a quieted receiver is, and well over
+		// the absolute bar.
+		ch.observe(300, 900, 900, shape)
+		if kind, _ := ch.observe(300, 900, 900, shape); kind != c.want {
+			t.Errorf("two chunks running with a shape %.1f dB over the idle channel's: kind %d, want %d", c.overDB, kind, c.want)
+		}
+	}
+}
+
+// The Digirig station on 2026-11-02, mains hum on the path into it, taking a
+// 2000-byte transfer whose frames stood 1.5 to 4.2 dB over the idle channel's
+// shape. Every one of the recording's 499 readings said hiss or "hiss down N
+// dB — carrier?", through a transfer the modem decoded frames of. The far
+// carrier first arrives 6.8 s in, in the 28th reading; before it there is
+// only hiss.
+func TestLevelsHearsFramesOnAPathWithHum(t *testing.T) {
+	const fixture = "levels-frames-under-hum-20261102.wav"
+	lines := levelsOn(t, fixture)(fixture)
+	good := 0
+	for i, l := range lines {
+		for _, bad := range []string{"CLIPPING", "clipping", "rumble", "over floor", "turn"} {
+			if strings.Contains(l, bad) {
+				t.Errorf("reading %d: %s", i+1, l)
+			}
+		}
+		if regexp.MustCompile(`^good — -2[3-7] dBFS$`).MatchString(verdictOf(l)) {
+			good++
+			if i < 27 {
+				t.Errorf("reading %d, %s: a signal in the idle hiss before the transfer", i+1, l)
+			}
+		}
+	}
+	if good < 100 {
+		t.Errorf("%d of %d readings judge the far station's frames, at -24 to -27 dBFS; want 100 at least", good, len(lines))
+	}
+	t.Logf("%d of %d readings judge a frame", good, len(lines))
 }

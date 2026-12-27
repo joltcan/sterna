@@ -569,21 +569,40 @@ const (
 	// shallowest and by 22 to 31 in the rest.
 	quietRatio = 2.0
 	// shapeStep is how far over the idle channel's shape a chunk's has to be
-	// to be a modem's signal: 4x in power, 6 dB, the ratio carrier sense
-	// uses on the same band the other way up (squelchBandRatio). In those
-	// recordings the chunks of idle hiss ran 3.8 to 7.3 dB, medians 5.2 to
-	// 5.6, and what a carrier left of the hiss had medians of 4.2 to 5.8.
-	// Chunks that were all frame ran 15.2 to 18.9 dB from a far station
+	// to be a modem's signal: 2x in power, 3 dB. In five recordings of the
+	// two bench stations the chunks of idle hiss ran 3.8 to 7.3 dB, medians
+	// 5.2 to 5.6, so the highest stood 2.1 dB over the median of its
+	// recording, and what a carrier left of the hiss had medians of 4.2 to
+	// 5.8. Chunks that were all frame ran 15.2 to 18.9 dB from a far station
 	// driven as usual, and 13.1 to 13.8 from one driven lightly on
-	// 2026-09-28. The chunks of those weak frames that the meter made out
-	// ran 11.8 to 13.8, the lowest of them 58 ms of frame and the gap before
-	// it: 6.1 to 8.1 dB over the idle shape, the thinnest the meter has made
-	// out. Thinner has been seen, and is not made out. On
-	// 2026-11-02, with mains hum on the path into the Digirig station, the
-	// chunks of two transfers that stood at their frames' level ran 7.1 to
-	// 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: all 540 read as the
-	// carrier or as hiss, and eleven of those frames decoded.
-	shapeStep = 4.0
+	// 2026-09-28.
+	//
+	// It was 4x, 6 dB, the ratio carrier sense uses on the same band the
+	// other way up (squelchBandRatio), until a path was measured that left
+	// less. On 2026-11-02, with mains hum on the path into the Digirig
+	// station, the chunks of two transfers that stood at their frames' level
+	// ran 7.1 to 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: at 6 dB all
+	// 540 read as the carrier or as hiss, and eleven of those frames decoded.
+	// Replayed over the 398 recordings kept on 2026-12-27 and the 62 in
+	// debug/, at 3 dB against 6:
+	//   - those two transfers read 133 and 87 of their 499 and 564 readings
+	//     as a signal where they read none, and a third of that day 133
+	//     where it read 14;
+	//   - no recording lost a signal reading, and the six seconds each one
+	//     starts with, idle hiss in nearly all, gained one only in four cuts
+	//     that begin inside a transmission;
+	//   - 39 recordings of a far carrier keyed with nothing on it read no
+	//     signal either way. One recording did gain a signal that is not a
+	//     frame: 300 s of a carrier keyed by hand on 2026-10-06 read one, at
+	//     -36 dBFS, held for 11 of its 1000 readings;
+	//   - the others that gained are transmissions the meter had read as
+	//     their carrier: two transfers and six keyups on the dataport
+	//     profile, two VARA FM calls and a CONNACK of 2026-09-26.
+	// At 4 dB the two transfers still read as their carrier, and at 2 dB two
+	// of the 39 bare carriers read as a signal. Not everything is made out
+	// at 3 dB either: a fourth transfer of 2026-11-02 still reads as carrier
+	// throughout.
+	shapeStep = 2.0
 	// signalChunks is how many chunks running have to look like a signal
 	// before one is. A pop, a thump and a keying edge are each one chunk. The
 	// shortest frame of the default profile is six symbols, 130.5 ms, and
