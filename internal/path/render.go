@@ -44,7 +44,7 @@ func Render(rep Report, from string, age time.Duration) string {
 	if h := rep.HeadroomDB(); h > 0 {
 		note := ""
 		if h < CrestGuardDB {
-			note = fmt.Sprintf("  — under the waveform's %.0f dB crest factor, so its input may be overloaded", CrestGuardDB)
+			note = fmt.Sprintf("  — under the waveform's %.1f dB crest factor, so its input may be overloaded", CrestGuardDB)
 		}
 		fmt.Fprintf(&b, "  measured with %.1f dB of converter headroom%s\n", h, note)
 	}
@@ -112,6 +112,18 @@ func Render(rep Report, from string, age time.Duration) string {
 //
 // Silent unless ReturnPeak is known, and the comparison is silent unless both
 // are: a level nobody reported must not read as a good one, or as a gap.
+//
+// A limit that is not this function's and that an operator will meet: these
+// lines are part of the shaped report, and `sterna run -probe` prints that
+// only when the answer carried its level curve. The responder sheds the curve
+// when the answer does not fit its frame (probe.Shed). On a 36-carrier
+// waveform with a 64-octet frame limit, which is what arq's fitAnswer gives
+// for the default profile, an answer with the headroom octet is 52 octets
+// plus the two callsigns: 64 at twelve characters between them, 65 at
+// thirteen. So two six-character calls get both lines and an SSID on either
+// loses them, although both figures were measured. The remedy is outside
+// this package: carry the return peak on arq.ProbeOutcome and print the two
+// level lines where runProbe reports an answer without a shape.
 func directionsText(rep Report, from string) string {
 	near := rep.ReturnHeadroomDB()
 	if near <= 0 {
@@ -124,7 +136,7 @@ func directionsText(rep Report, from string) string {
 	}
 	note := ""
 	if near < CrestGuardDB {
-		note = fmt.Sprintf("  — under the waveform's %.0f dB crest factor, so this station's input may be overloaded", CrestGuardDB)
+		note = fmt.Sprintf("  — under the waveform's %.1f dB crest factor, so this station's input may be overloaded", CrestGuardDB)
 	}
 	out := fmt.Sprintf("  the answer arrived here with %.1f dB of converter headroom%s\n", near, note)
 	if far <= 0 {
