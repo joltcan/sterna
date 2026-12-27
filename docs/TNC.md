@@ -48,7 +48,7 @@ upstream is not yet known: see
 | Command | Effect |
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. |
-| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included. Chat clients send this instead of `LISTEN`, and send no separate `LISTEN`, so `CHAT ON` implying `LISTEN ON` is a hard dependency: without it they would never receive a call. |
+| `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). It lasts until `CHAT OFF` or until the client goes. The session timing the document also gives `CHAT ON` is not implemented: see [the published chat commands](#the-published-chat-commands). |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission, then brackets the send with `PENDING` and `CANCELPENDING` so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
@@ -123,6 +123,27 @@ directions.
   everything else, and `-monitor` refuses it with `WRONG` and a logged reason.
 
 Hearing another station's call produces the `CQFRAME` notification below.
+
+### The published chat commands
+
+EA5HVK's published command document, "VARA Protocol Native TNC Commands"
+(the 2022-02-13 edition, with the 2021-11-01 edition where the two differ),
+defines the lines below for chat applications. Each is listed with what this
+station does with it, and every deliberate difference from the document is
+written in its row. The document is the only source used: nothing here rests
+on what any client was seen to send, and **no chat client has been run
+against sterna.**
+
+| Published line | Direction | What sterna does |
+|---|---|---|
+| `CHAT ON` / `OFF` | host to modem | **Implemented in part.** Listening is switched as the document says (`CHAT ON` includes `LISTEN ON`), and each data block received is followed by an `SN` line while it is on. **Accepted and not acted on:** the session timing the document gives `CHAT ON`, an idle session that is kept indefinitely, a handover suited to keyboard-to-keyboard use, and high latency. A session runs on the same timers with `CHAT ON` as without; what they amount to for a typed conversation has not been measured. |
+| `CQFRAME <source>` | host to modem | **Implemented**, as the published FM form with no digipeater. That the digipeaters may be left out is sterna's reading; the document prints `CQFRAME Source Digi1 Digi2` for FM and the bare form for satellite only. |
+| `CQFRAME <source> <bandwidth>` | host to modem | **Implemented.** The published HF form. The bandwidth is checked and not transmitted: the call goes out at this station's own profile. |
+| `CQFRAME <source> <digi1> [<digi2>]` | host to modem | **Refused** with `WRONG` and a logged reason: a general call carries no route on the air, so it cannot be sent through a digipeater. |
+| `CQFRAME <source> …` | modem to host | **Implemented, with a deliberate difference.** sterna reports `CQFRAME <source> <bandwidth>`, the bandwidth as `NARROW` or `WIDE`. The published FM form has digipeaters in those positions and no bandwidth, so a client reading by the document may take the word for a digipeater. Which form to emit is an open decision; a routed general call does not exist here, so there is never a digipeater to report. |
+| `LISTEN CQ` | host to modem | **Accepted as `LISTEN ON`**: any argument but `OFF` turns listening on. It is in the 2021 edition only. |
+| `REGISTERED <call>`, `LINK REGISTERED`, `LINK UNREGISTERED` | modem to host | **Never sent**, a deliberate difference. sterna has no registration, and a line saying a callsign is registered would read as a claim to be licensed VARA software. |
+| `SN <value>` | modem to host | **Implemented, with a deliberate difference.** With `CHAT ON` one follows each data block received, as published. The document sends `SN` only while `CHAT ON` is active; sterna also sends a damped `SN` with `CHAT OFF`, on a change of about 1 dB and at most every 10 seconds (see [Notifications](#notifications)), kept so that a host which never sends `CHAT` is still told when the figure moves without polling for it. `SN` as a query from the host is not in the document; sterna answers it. |
 
 ### The heard list (sterna extension)
 
@@ -446,7 +467,7 @@ Sent unsolicited on the command socket, interleaved with command replies.
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client connects. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. The one exception is a client 64 or more edges behind on reading, which is sent the current state when it catches up rather than every edge it missed: see [Robustness](#robustness). |
-| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. Sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client connects, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. |
+| `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. **While `CHAT ON` is in force**, one follows every data block received in a session, as the published command document describes; a block with no measurement younger than 60 seconds behind it gets no line, where the query would answer `WRONG`. The figure is the receiver's newest measurement, which is not tied to that block. **Otherwise**, and between blocks, it is sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client connects, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. The damped line with `CHAT OFF` is a deliberate difference from the published document, which sends `SN` only while `CHAT ON` is active: see [the published chat commands](#the-published-chat-commands). |
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
 
 ## The data socket

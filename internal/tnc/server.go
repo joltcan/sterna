@@ -243,6 +243,10 @@ type Server struct {
 	snLast   float64
 	snSeen   bool
 	snSentAt time.Time
+	// chat is true from a client's CHAT ON until its CHAT OFF or until it
+	// goes: while it is, each received data block is followed by an SN line.
+	// See reportBlockSN.
+	chat bool
 }
 
 // SetPathSource wires the diagnostic queries to the radio. Called once at
@@ -974,10 +978,17 @@ func (s *Server) handleCommand(line string) {
 		s.reply("OK")
 
 	case "CHAT":
-		// CHAT ON implies LISTEN ON. This is a hard dependency, not a
-		// convenience: chat clients issue no separate LISTEN, so treating CHAT
-		// as a no-op leaves them permanently unable to receive a call, which
-		// looks to the operator like the modem is deaf.
+		// CHAT ON implies LISTEN ON: the published command document says of
+		// CHAT ON that it "Includes the LISTEN ON command", so a client
+		// written to it need send no LISTEN, and treating CHAT as a no-op
+		// would leave such a client unable to receive a call, which looks to
+		// the operator like the modem is deaf.
+		//
+		// The document gives CHAT ON four more properties. One is acted on
+		// here: an SN line for each data block received (see reportBlockSN).
+		// The other three, an idle session that is never timed out, a
+		// handover suited to typing and "high latency", are link timing, and
+		// this server changes none of it: docs/TNC.md says so.
 		if len(args) == 0 {
 			s.reply("WRONG")
 			return
@@ -989,6 +1000,9 @@ func (s *Server) handleCommand(line string) {
 			return
 		}
 		s.sess.SetListen(on)
+		s.mu.Lock()
+		s.chat = on
+		s.mu.Unlock()
 		s.reply("OK")
 
 	case "CQFRAME":
@@ -1758,6 +1772,37 @@ func (s *Server) maybeNotifySN() {
 	s.reply(fmt.Sprintf("SN %.1f", v))
 }
 
+// reportBlockSN follows a received data block with an SN line while CHAT ON
+// is in force. The published command document gives CHAT ON this property,
+// an S/N report for each data block received, and says the SN line is sent
+// only while CHAT ON is active; a client written to it expects a figure per
+// block, where the damped notification above gives one per change.
+//
+// The figure is the SN query's own, with its own staleness gate: a block
+// with no measurement younger than path.MaxAge behind it gets no line, since
+// a line here cannot say WRONG and an old or invented number would be read
+// as this block's. It is the receiver's newest measurement, not one tied to
+// this block; nothing in the tree pairs a measurement with its frame yet.
+//
+// It also counts as the damped notification's last word, so the two do not
+// both report one figure.
+//
+// Called from pumpEvents only, as maybeNotifySN is: the SN state has no lock.
+func (s *Server) reportBlockSN() {
+	s.mu.Lock()
+	chat := s.chat
+	s.mu.Unlock()
+	if !chat {
+		return
+	}
+	v, ok := s.freshSN()
+	if !ok {
+		return
+	}
+	s.snLast, s.snSeen, s.snSentAt = v, true, time.Now()
+	s.reply(fmt.Sprintf("SN %.1f", v))
+}
+
 // The unsolicited-SN damping, on the BUSY/BUFFER precedent of suppressing
 // repeated identical values: ~1 dB of hysteresis, and never more than one
 // notification per interval however fast the channel moves.
@@ -1789,6 +1834,9 @@ func (s *Server) hostGone(stopping bool) {
 	s.callOverridden = false
 	restoreProbes := s.probeOverridden && !stopping
 	s.probeOverridden = false
+	// CHAT ON goes with the listening it implies: the next client has not
+	// asked for a line per block.
+	s.chat = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
 
@@ -2103,6 +2151,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply("DISCONNECTED")
 			case arq.EventData:
 				s.writeData(ev.Data)
+				s.reportBlockSN()
 			case arq.EventPending:
 				// Tells the host to pause scanning while a call is answered.
 				s.reply("PENDING")

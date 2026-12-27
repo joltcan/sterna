@@ -67,6 +67,9 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		// so demanding it of the command table would be demanding the wrong
 		// thing.
 		"VIA": true,
+		// Lines of the published command document that this station never
+		// sends, named in the table of published chat commands to say so.
+		"REGISTERED": true, "LINK": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
