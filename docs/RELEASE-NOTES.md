@@ -195,9 +195,9 @@ what bears on transmitting safely:
   any failed release gets, and `ptt-test` releases and says whether that
   went through. A release that fails at the end of a transmission is logged
   as an error and returned to the sender; it used to be discarded. An
-  interface that had dropped while idle is reopened by that release, and the
-  station log says it had dropped before the transmission was keyed and that
-  nothing was sent. Shown with stand-ins, not on a radio.
+  interface that had dropped while idle is reopened by the release a failed
+  key gets, and the station log says it had dropped before the transmission
+  was keyed and that nothing was sent. Shown with stand-ins, not on a radio.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the

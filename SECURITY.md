@@ -76,9 +76,10 @@ that it exists is not news.
   stayed keyed until the cable was unplugged.
   After that refusal each later release (the one every further send attempt
   ends with, and the one at shutdown) is tried once more on the device, and
-  one that goes through releases the transmitter, with a warning in the
-  station log where it took reopening the device; the station stays stopped
-  until it is restarted all the same.
+  one that goes through releases the transmitter; the station stays stopped
+  until it is restarted all the same. Where the release after a send attempt
+  took reopening the device, the station log carries a warning that says so;
+  a reopen by the release at shutdown is not reported.
 - **A key that fails is treated as a transmitter that may be keyed.** An
   error from keying does not say the line is down: rigctld can obey `T 1` and
   its reply be lost. So a failed key gets the same release at once, with the
