@@ -273,14 +273,18 @@ func (h *Meter) score() {
 // at 101.9 to 102.0 Hz; all 20 of its combs that are on a grid are named
 // right, before and after.
 //
-// What the rule cost real hum is margin, not a report. A report takes two
-// windows, and two kept recordings of a real 50 Hz comb now stand at exactly
-// two where they had more: hum/2026-11-02-charging/t8/ptt/1-birch-keys-far.wav,
-// from 4 of 79 windows to 2, and
-// hum/2026-11-02-charger-out/runs/cout-01/tx-capture-alder.wav, from 5 windows
-// to 2 in every line `sterna levels -detail` prints for it. The radio asks
-// about the last minute, not the whole file, so a change to this rule is to
-// be measured against those two a minute at a time.
+// What the rule cost real hum is margin, and in one place a report. A
+// report takes two windows, and two kept recordings of a real 50 Hz comb now
+// stand at exactly two where they had more:
+// hum/2026-11-02-charging/t8/ptt/1-birch-keys-far.wav, from 4 of 79 windows
+// to 2, and hum/2026-11-02-charger-out/runs/cout-01/tx-capture-alder.wav, from
+// 5 of 697 to 2. Neither lost its report over the whole file. But the radio
+// and `sterna levels -detail` ask about a recent span, not the whole file,
+// and of the eight hum lines levels prints through the second recording the
+// seventh, which read the comb in 3 of 480 windows before the rule, reads
+// "hum: none in the last 1m0s" after it; the other seven still name the
+// comb, in 2 windows where six of them had 5. A change to the rule is to
+// be measured against those two recordings line by line, not per file.
 func anotherComb(p []float64, f0 float64) bool {
 	df := float64(audio.SampleRate) / humFFT
 	lo, hi := int(math.Ceil(5/df)), int(20/df)

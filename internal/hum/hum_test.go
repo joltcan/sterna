@@ -626,6 +626,15 @@ func TestHumMeterKnownMisreads(t *testing.T) {
 // A report is right when it names the comb's fundamental, or half of it, to
 // 0.1 Hz: a comb at 100.0 Hz is the even half of a 50 Hz grid's, and the
 // meter says 50. Anything else it reports is misnamed, on the grid or off it.
+//
+// The counts hang on that 0.1 Hz. Combs at 99.4, 100.6, 119.4 and 120.6 Hz
+// are reported at the end of the fit's reach, 49.80, 50.20, 59.80 and 60.20,
+// which is 0.1 Hz from half their fundamental exactly, and they count as
+// right. Judged to 0.05 Hz they and five more (99.5, 100.5, 119.5, 120.2
+// and 120.5) count as misnamed: 15, 20 and 21 on this rule where 0.1 Hz
+// gives 6, 11 and 12, and 125, 184 and 257 before the rule where it gives
+// 116, 175 and 248. The rule's effect is the same 109, 164 and 236 either
+// way.
 // The combs it has to report, whatever else changes, are the ones on a grid:
 // within the 0.2 Hz the fit reaches of 50 or 60 Hz, or of twice that of 100
 // or 120.
@@ -644,7 +653,10 @@ func TestHumAliasSweep(t *testing.T) {
 			}
 			rng := rand.New(rand.NewSource(1))
 			rep, ok := run(New(), keyUp(rng, 2, mains(f, a, rng))).Report(0)
-			right := ok && (math.Abs(rep.F0-f) <= 0.1 || math.Abs(rep.F0-f/2) <= 0.1)
+			// A hair over 0.1, so that the four combs reported exactly 0.1 Hz
+			// from half their fundamental do not fall either side by rounding.
+			const tol = 0.1 + 1e-6
+			right := ok && (math.Abs(rep.F0-f) <= tol || math.Abs(rep.F0-f/2) <= tol)
 			if grid && right {
 				onGridNamed++
 			} else if grid {
