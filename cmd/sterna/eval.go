@@ -35,7 +35,8 @@ func cmdEval(args []string) error {
 	accept := fs.Bool("accept", false, "record the current results as the baseline")
 	check := fs.Bool("check", false, "compare against the baseline and fail on a regression")
 	note := fs.String("note", "", "what was being tried, recorded alongside the results")
-	dir := fs.String("dir", "eval", "where baselines and results live")
+	dir := fs.String("dir", "eval", "where baselines and results live: baselines.json for the default "+
+		"profile, baselines-PROFILE.json for any other")
 	seeds := fs.Int("seeds", 5, "runs per point; the median is compared, so seed noise does not trip the ratchet")
 	profile := fs.String("profile", defaultOFDMProfile.Name(), "carrier profile to measure")
 	if err := parseFlags(fs, args); err != nil {
@@ -60,7 +61,7 @@ func cmdEval(args []string) error {
 		return err
 	}
 
-	base := filepath.Join(*dir, "baselines.json")
+	base := evalBaselinePath(*dir, prof.Name())
 	if *accept {
 		if err := writeJSON(base, run); err != nil {
 			return err
@@ -74,6 +75,26 @@ func cmdEval(args []string) error {
 	fmt.Printf("\nnothing compared. -check judges against %s, -accept records a new one.\n", base)
 	return nil
 }
+
+// evalBaselinePath is the baseline a profile is held to: one file per
+// profile, because a grid measured over one set of carriers says nothing
+// about another, which is why checkAgainst refuses to compare them.
+//
+// With one file for everything, only the default profile could be held at
+// all: dataport's table was measured and had nothing to be compared with.
+// The default profile keeps the unsuffixed name, the one every checkout and
+// the documents already have. If the default profile ever changes, that file
+// then holds another profile's grid and -check refuses it by name rather
+// than comparing the wrong numbers.
+func evalBaselinePath(dir, profile string) string {
+	if profile == defaultOFDMProfile.Name() {
+		return filepath.Join(dir, "baselines.json")
+	}
+	return filepath.Join(dir, "baselines-"+profile+".json")
+}
+
+// evalKey names a grid point, for matching a run against a baseline.
+func evalKey(p evalPoint) string { return fmt.Sprintf("%s@%.0f", p.Mode, p.SNR) }
 
 // evalPoint is one mode at one signal-to-noise ratio.
 type evalPoint struct {
@@ -202,8 +223,8 @@ func (r *evalResult) checkAgainst(path string) error {
 	var base evalResult
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("no baseline at %s: run 'sterna eval -accept' once to record "+
-			"what the code does today (%w)", path, err)
+		return fmt.Errorf("no baseline at %s: run 'sterna eval -profile %s -accept' once to "+
+			"record what the code does today (%w)", path, r.Profile, err)
 	}
 	if err := json.Unmarshal(b, &base); err != nil {
 		return err
@@ -215,13 +236,12 @@ func (r *evalResult) checkAgainst(path string) error {
 
 	was := map[string]float64{}
 	for _, p := range base.Points {
-		was[fmt.Sprintf("%s@%.0f", p.Mode, p.SNR)] = p.Delivered
+		was[evalKey(p)] = p.Delivered
 	}
 	var lost []string
 	var gained int
 	for _, p := range r.Points {
-		key := fmt.Sprintf("%s@%.0f", p.Mode, p.SNR)
-		before, known := was[key]
+		before, known := was[evalKey(p)]
 		if !known {
 			continue
 		}
@@ -234,7 +254,8 @@ func (r *evalResult) checkAgainst(path string) error {
 		}
 	}
 	if gained > 0 {
-		fmt.Printf("\n%d points improved. 'sterna eval -accept' to ratchet them in.\n", gained)
+		fmt.Printf("\n%d points improved. 'sterna eval -profile %s -accept' to ratchet them in.\n",
+			gained, r.Profile)
 	}
 	if len(lost) > 0 {
 		return fmt.Errorf("%d points regressed against %s:\n%s\n\nIf this is a deliberate "+
