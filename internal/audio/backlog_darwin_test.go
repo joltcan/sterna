@@ -42,6 +42,13 @@ func TestCoreAudioBacklogCountsTheRingTheQueueAndTheTail(t *testing.T) {
 //
 // The samples are counted and discarded. A virtual loopback device is enough;
 // what is measured is the buffering, not the sound.
+//
+// Measured on 2026-12-27 on a virtual loopback device: 2.5 to 2.6 s held (25
+// or 26 chunks) against 2.9 s reported, and with the recorder 3.4 to 3.5 s
+// (34 or 35 chunks) against 3.8 s. The count is not constant from run to run.
+// It also cannot tell a held queue buffer from one fresh chunk, since the gap
+// rule below lets through a chunk that happened to be ready, so it supports
+// the ceiling and nothing about which stage held the last chunk.
 func TestCoreAudioHoldsNoMoreThanItReports(t *testing.T) {
 	name := os.Getenv("STERNA_CAPTURE_DEPTH_DEVICE")
 	if name == "" {
