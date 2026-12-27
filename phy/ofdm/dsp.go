@@ -196,7 +196,7 @@ func (h *hilbert) process(x []float64) (re, im []float64) {
 // the profile uses while still removing the rumble: 515 Hz for anyradio, 187
 // for dataport. Two poles is enough — the offending energy is an octave or
 // more below the corner, where even a gentle slope has taken it out.
-// highpassCornerFor picks the corner, or zero for profiles that must not have
+// HighpassCornerFor picks the corner, or zero for profiles that must not have
 // one at all.
 //
 // This is the catch, and it is the same physics the mic path taught us: a

@@ -2,7 +2,7 @@ package ofdm
 
 import (
 	"bytes"
-
+	"math"
 	"testing"
 )
 
@@ -122,7 +122,7 @@ func newFloorNoise(w *Waveform, t *testing.T) func(n int) []int16 {
 	}
 	rms := 0.0
 	if len(probe) > 0 {
-		rms = sqrt(acc / float64(len(probe)))
+		rms = math.Sqrt(acc / float64(len(probe)))
 	}
 	level := rms / 100
 
@@ -137,15 +137,4 @@ func newFloorNoise(w *Waveform, t *testing.T) func(n int) []int16 {
 		}
 		return out
 	}
-}
-
-func sqrt(x float64) float64 {
-	if x <= 0 {
-		return 0
-	}
-	g := x
-	for i := 0; i < 40; i++ {
-		g = 0.5 * (g + x/g)
-	}
-	return g
 }

@@ -52,8 +52,9 @@ func convEncode(info []uint8) []uint8 {
 	return out
 }
 
-// puncture34 keeps 4 of every 6 mother-code bits (X0 Y0 Y1 X2).
-// keepMask indexes into the mother stream modulo 6.
+// keep34 is the rate-3/4 puncturing pattern: puncture keeps 4 of every 6
+// mother-code bits (X0 Y0 Y1 X2). It is indexed by position in the mother
+// stream modulo 6.
 var keep34 = [6]bool{true, true, false, true, true, false}
 
 func puncture(coded []uint8, rate34 bool) []uint8 {
