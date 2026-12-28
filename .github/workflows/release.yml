@@ -47,6 +47,10 @@ jobs:
           # it, because GODEBUG defaults follow go.mod's go line.
           go-version: '1.x'
           check-latest: true
+          # No cache in the jobs a release is tested and built in: a cache
+          # written by an earlier run on main would be restored here, and a
+          # release should be compiled from the tag and the toolchain alone.
+          cache: false
       - run: go vet ./...
       # A tag that fails its own tests should never become a release.
       #
@@ -100,6 +104,7 @@ jobs:
         with:
           go-version: '1.x' # the toolchain verify tested; see the comment there
           check-latest: true
+          cache: false # as in verify: nothing from an earlier run goes into a release
 
       # This job produces only the binary. The archives are assembled once, on
       # one OS, in the publish job, so that they come out byte-for-byte the
@@ -165,7 +170,14 @@ jobs:
             "$bin" version
           fi
 
-      - uses: actions/upload-artifact@v7
+      # Pinned by commit, because a tag can be moved. The commit was read
+      # from another project's workflow in the Go module cache on the
+      # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
+      # it carries the version beside it; it has not been checked against
+      # GitHub. Check it before the first run:
+      #   git ls-remote https://github.com/actions/upload-artifact refs/tags/v7.0.1
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # The name carries the target, and the publish job names the archive
           # from it. armv7, not arm7: one character should not be all that
@@ -186,7 +198,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false # the release goes through the API, not git
-      - uses: actions/download-artifact@v8
+      # Pinned by commit, because a tag can be moved. The commit was read
+      # from another project's workflow in the Go module cache on the
+      # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
+      # it carries the version beside it; it has not been checked against
+      # GitHub. Check it before the first run:
+      #   git ls-remote https://github.com/actions/download-artifact refs/tags/v8.0.1
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: staging # one directory per target: staging/build-linux-amd64/
           pattern: build-*
