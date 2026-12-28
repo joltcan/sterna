@@ -742,11 +742,16 @@ func checkProbeBudget(d time.Duration) error {
 	return nil
 }
 
-// runOptions is what run's own flags decide about the link layer and the host
-// interface, gathered so that the two configurations are built in one place
-// each, from the same values, where a test can read what they come to.
+// runOptions is what run's own flags decide, gathered by runFlags so that the
+// link layer's configuration and the host interface's are built in one place
+// each, from the same values, where a test can read what a command line
+// comes to.
 type runOptions struct {
 	call         string // from stationCall: checked and upper-cased
+	bind         string
+	port         int // the command port; the data port is the next
+	listen       bool
+	probeCall    string
 	window       int
 	adapt        bool
 	monitor      bool
@@ -821,7 +826,11 @@ func hostConfig(tcfg tnc.Config, o runOptions, modem phy.Modem) tnc.Config {
 	return tcfg
 }
 
-func cmdRun(args []string) error {
+// runFlags reads run's command line: the radio's flags and run's own, the
+// refusals that need nothing opened to judge, and the callsign checked. It
+// opens and binds nothing, so what a command line comes to can be read
+// without starting a station.
+func runFlags(args []string) (radioFlags, runOptions, error) {
 	fs := newFlagSet("run")
 	var rf radioFlags
 	rf.register(fs)
@@ -886,7 +895,7 @@ func cmdRun(args []string) error {
 		"probe one station at startup and print what it heard: a measurement of this "+
 			"station's own transmit path, which no receiver here can make of itself")
 	if err := parseFlags(fs, args); err != nil {
-		return err
+		return rf, runOptions{}, err
 	}
 	// The host interface authenticates nothing — by design, because the
 	// clients this dialect exists for cannot speak a handshake we invent —
@@ -904,24 +913,37 @@ func cmdRun(args []string) error {
 	// answer followed as printed broke every client and pushed the operator
 	// back towards -expose-tnc.
 	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
-		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
+		return rf, runOptions{}, fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
 			"authentication: anything that can reach them can key your transmitter. "+
 			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d user@station), or pass "+
 			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port, *port+1, *port+1)
 	}
 	call, err := stationCall(*mycall)
 	if err != nil {
-		return err
+		return rf, runOptions{}, err
 	}
 	// Checked whether or not -answer-probes is set, because a client can turn
 	// answering on later.
 	if err := checkProbeBudget(*probeBudget); err != nil {
+		return rf, runOptions{}, err
+	}
+	return rf, runOptions{
+		call: call, bind: *bind, port: *port, listen: *listen, probeCall: *probeCall,
+		window: *window, adapt: *adapt, monitor: rf.monitor,
+		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
+	}, nil
+}
+
+func cmdRun(args []string) error {
+	rf, opts, err := runFlags(args)
+	if err != nil {
 		return err
 	}
+	call := opts.call
 	// The TNC ports are bound before the radio is opened, so a port another
 	// program holds stops the start here, with nothing touched: see tnc.Listen.
 	tcfg := tnc.DefaultConfig()
-	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
 	ports, err := tnc.Listen(tcfg)
 	if err != nil {
 		return err
@@ -961,10 +983,6 @@ func cmdRun(args []string) error {
 		}
 	})
 
-	opts := runOptions{
-		call: call, window: *window, adapt: *adapt, monitor: rf.monitor,
-		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
-	}
 	lcfg, err := linkConfig(opts, r.Modem())
 	if err != nil {
 		return err
@@ -979,7 +997,7 @@ func cmdRun(args []string) error {
 	// PENDING and withdrew it with CANCELPENDING once the interlock refused the
 	// answer, for calls the TNC tells that client it cannot take, and its
 	// startup line said listen=true.
-	answering := *listen && !rf.monitor
+	answering := opts.listen && !rf.monitor
 	sess.SetListen(answering)
 
 	tcfg = hostConfig(tcfg, opts, r.Modem())
@@ -1033,20 +1051,20 @@ func cmdRun(args []string) error {
 	// report answers it without anyone running `version` on that machine.
 	logger.Info(strings.Join(extensions.Report(), "; "))
 	logger.Info("modem running", "mycall", call, "listen", answering,
-		"answer_probes", *answerProbes, "digipeat", *digipeat)
+		"answer_probes", opts.answerProbes, "digipeat", opts.digipeat)
 	// The warning is about what this station will transmit, and under the
 	// monitor interlock it transmits nothing; saying otherwise is a startup
 	// log claiming a capability the interlock has removed.
 	switch {
-	case rf.monitor && (*answerProbes || *digipeat):
+	case rf.monitor && (opts.answerProbes || opts.digipeat):
 		logger.Info("monitor only: -answer-probes and -digipeat have no effect here, " +
 			"because the monitor interlock refuses every answer and every relay")
-	case *answerProbes:
+	case opts.answerProbes:
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
 			"station that names it, at most one answer per interval",
-			"budget", *probeBudget)
+			"budget", opts.probeBudget)
 	}
-	if call := strings.TrimSpace(*probeCall); call != "" {
+	if call := strings.TrimSpace(opts.probeCall); call != "" {
 		go runProbe(logger, sess, call, rf.ofdmProfile)
 	}
 	// The same path report `rx` prints. A station left running is where a
