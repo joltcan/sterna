@@ -19,13 +19,14 @@ func (e *sensingEndpoint) Busy() bool { return e.busy.Load() }
 
 // answeredBy starts a station on tx and has it answer a call from W1AW made by
 // the test itself, which is the far end from here on: it reads what the
-// station transmits from far and puts its own frames in near. The session
-// identifier is even, so the station that answered draws its backoff late
-// (retryBackoff): with the 800 ms timeout here, 300 to 400 ms after the
-// timeout, which is the window these tests work in.
+// station transmits from far and puts its own frames in near. Bit 1 of the
+// session identifier is clear, so the station that answered draws its backoff
+// late before its first retransmission (retryBackoff): with the 800 ms
+// timeout here, 300 to 400 ms after the timeout, which is the window these
+// tests work in.
 func answeredBy(t *testing.T, tx Transceiver, near, far chan []byte) (*station, uint32) {
 	t.Helper()
-	const session = 0x5EBA0002
+	const session = 0x5EBA0001
 	cfg := DefaultConfig()
 	cfg.MyCall = "N0CALL"
 	cfg.AckTimeout = 800 * time.Millisecond
@@ -42,8 +43,8 @@ func answeredBy(t *testing.T, tx Transceiver, near, far chan []byte) (*station, 
 	}
 	near <- call
 	st.await(t, EventConnected, 2*time.Second)
-	if !sess.backsOffLate() {
-		t.Fatal("the station that answered an even session should draw its backoff late")
+	if !sess.backsOffLate(1) {
+		t.Fatal("the station that answered this session should draw late before its first retransmission")
 	}
 	// The identification and the CONNACK: not what these tests read.
 	for drained := false; !drained; {

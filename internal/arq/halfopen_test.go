@@ -116,20 +116,24 @@ func readFrame(t *testing.T, ch chan []byte, want wire.Type) *wire.Frame {
 
 // The backoff before a retransmission is what stops two colliding stations
 // retrying in lockstep. It has to be random and it has to be bounded: within
-// the quarter of the span this end of the session draws from (see
-// TestTheTwoEndsOfASessionBackOffApart for which).
+// the quarter of the span this end of the session draws from before that
+// attempt (see TestTheTwoEndsOfASessionBackOffApart for which).
 func TestRetryBackoffIsRandomAndBounded(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MyCall = "N0CALL"
 	cfg.AckTimeout = 4 * time.Second
 	span := cfg.AckTimeout / 2
+	// Bit 1 of the identifier is clear and bit 2 is set, so the station that
+	// made the call draws early before its first retransmission and late
+	// before its second.
+	const session = 0x5EBA0004
 	for _, end := range []struct {
 		name     string
-		answered bool
+		attempt  int
 		from, to time.Duration
 	}{
-		{"the end that draws early", false, 0, span / 4},
-		{"the end that draws late", true, span - span/4, span},
+		{"an attempt it draws early before", 1, 0, span / 4},
+		{"an attempt it draws late before", 2, span - span/4, span},
 	} {
 		t.Run(end.name, func(t *testing.T) {
 			ea, _, _ := newPair()
@@ -138,13 +142,13 @@ func TestRetryBackoffIsRandomAndBounded(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.mu.Lock()
-			s.sessID, s.answered = 0x5EBA0002, end.answered
+			s.sessID = session
 			s.mu.Unlock()
 
 			seen := map[time.Duration]int{}
 			var widest time.Duration
 			for i := 0; i < 200; i++ {
-				d := s.retryBackoff()
+				d := s.retryBackoff(end.attempt)
 				if d < end.from || d >= end.to {
 					t.Fatalf("backoff %v is outside [%v, %v)", d, end.from, end.to)
 				}
@@ -164,15 +168,17 @@ func TestRetryBackoffIsRandomAndBounded(t *testing.T) {
 }
 
 // The two ends of one session never draw their backoff from the same end of
-// the span, and which end a station draws from does not change while the
-// session lasts.
+// the span before the same attempt, and which of them draws late moves from
+// one attempt to the next.
 //
 // One uniform draw for both left them within the 0.7 s a station is deaf to
 // the other's key-up (the 500 ms carrier before modulation, then the capture
 // latency) more often than not: internal/link TestCollisionAtShippedDefaults,
 // 2026-12-27, and docs/RELEASE-NOTES.md for the figures. What keeps them apart
 // is the one thing the two ends are certain to differ in, which of them
-// answered the call.
+// answered the call. The late end moves for the sake of two stations that
+// have nothing to tell them apart, those of different sessions: see
+// retryBackoff.
 func TestTheTwoEndsOfASessionBackOffApart(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AckTimeout = 4 * time.Second
@@ -190,43 +196,74 @@ func TestTheTwoEndsOfASessionBackOffApart(t *testing.T) {
 		s.mu.Unlock()
 		return s
 	}
-	callerLate := map[bool]int{}
 	for _, id := range []uint32{0, 0xFFFFFFFF, 0xA5A5A5A5, 0x5EBA0001, 0x5EBA0002, 1} {
 		caller, answerer := end("N0CALL", false, id), end("W1AW", true, id)
-		first := caller.retryBackoff() > answerer.retryBackoff()
-		callerLate[first]++
-		for i := 0; i < 64; i++ {
-			c, a := caller.retryBackoff(), answerer.retryBackoff()
+		var callerLate, answererLate int
+		for attempt := 1; attempt <= 64; attempt++ {
+			c, a := caller.retryBackoff(attempt), answerer.retryBackoff(attempt)
 			early, late := min(c, a), max(c, a)
 			if early >= span/4 || late < span-span/4 || late >= span {
-				t.Fatalf("session %#x: the caller waits %v and the answerer %v; want one in "+
-					"the first quarter of %v and the other in the last", id, c, a, span)
+				t.Fatalf("session %#x, attempt %d: the caller waits %v and the answerer %v; "+
+					"want one in the first quarter of %v and the other in the last",
+					id, attempt, c, a, span)
 			}
-			if (c > a) != first {
-				t.Fatalf("session %#x: the end that draws late changed between two "+
-					"retransmissions of one session", id)
+			if c > a {
+				callerLate++
+			} else {
+				answererLate++
 			}
 		}
-	}
-	// Neither role is the slow one: the session identifier decides.
-	if callerLate[true] == 0 || callerLate[false] == 0 {
-		t.Errorf("over six session identifiers the caller drew late in %d and early in %d; "+
-			"the identifier should decide", callerLate[true], callerLate[false])
+		// Only an identifier of one kind of bit pins a role to one end.
+		if id == 0xA5A5A5A5 && callerLate != answererLate {
+			t.Errorf("session %#x: over 64 attempts the caller drew late %d times and the "+
+				"answerer %d; the identifier's bits are half ones", id, callerLate, answererLate)
+		}
 	}
 }
 
-// Which end of a session a station is follows from how the session began.
+// Which end of a session a station is follows from how the session began,
+// also when both stations called at once and one of the two calls gave way.
 func TestTheStationThatAnswersIsTheOtherEnd(t *testing.T) {
-	ea, eb, _ := newPair()
-	caller := newStation(t, "N0CALL", ea, false)
-	answerer := newStation(t, "W1AW", eb, true)
-	if err := caller.sess.Connect("W1AW"); err != nil {
-		t.Fatal(err)
+	apart := func(t *testing.T, x, y *Session) {
+		t.Helper()
+		if x.SessionID() == 0 || x.SessionID() != y.SessionID() {
+			t.Fatalf("the two ends are in sessions %#x and %#x", x.SessionID(), y.SessionID())
+		}
+		for attempt := 1; attempt <= 32; attempt++ {
+			if x.backsOffLate(attempt) == y.backsOffLate(attempt) {
+				t.Fatalf("attempt %d: both ends of a connected session draw from the same "+
+					"end of the backoff span", attempt)
+			}
+		}
 	}
-	answerer.await(t, EventConnected, 2*time.Second)
-	if caller.sess.backsOffLate() == answerer.sess.backsOffLate() {
-		t.Fatal("both ends of a connected session draw from the same end of the backoff span")
-	}
+	t.Run("one calls, the other answers", func(t *testing.T) {
+		ea, eb, _ := newPair()
+		caller := newStation(t, "N0CALL", ea, false)
+		answerer := newStation(t, "W1AW", eb, true)
+		if err := caller.sess.Connect("W1AW"); err != nil {
+			t.Fatal(err)
+		}
+		answerer.await(t, EventConnected, 2*time.Second)
+		apart(t, caller.sess, answerer.sess)
+	})
+	t.Run("both call at once", func(t *testing.T) {
+		ea, eb, _ := newPair()
+		a := newStation(t, "N0CALL", ea, true)
+		b := newStation(t, "W1AW", eb, true)
+		done := make(chan error, 2)
+		go func() { done <- a.sess.Connect("W1AW") }()
+		go func() { done <- b.sess.Connect("N0CALL") }()
+		for i := 0; i < 2; i++ {
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the crossed calls never settled")
+			}
+		}
+		waitState(t, a.sess, StateConnected)
+		waitState(t, b.sess, StateConnected)
+		apart(t, a.sess, b.sess)
+	})
 }
 
 // waitState blocks until a session reaches a state, or fails the test.

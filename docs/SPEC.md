@@ -2928,13 +2928,14 @@ Before each retransmission the sender MUST delay a random interval, drawn
 from a cryptographically seeded source **[the randomness itself is
 REQUIRED]**. The reference takes a span of half the acknowledgement timeout
 and draws uniformly from its first quarter or from its last, and the two ends
-of a session take opposite quarters **[guidance]**: the station that sent the
-session's CONNECT draws from the last quarter when the least significant bit
-of the Session identifier is 1 and from the first when it is 0, and the
-station that answered it does the reverse, for as long as the session lasts.
-At the reference timeout the two retransmissions are therefore at least 1 s
-apart. A station whose peer draws some other way is no worse off than two
-stations drawing alike.
+of a session take opposite quarters **[guidance]**: before retransmission
+*n* of a group (1 for the first), take bit *n* mod 32 of the Session
+identifier, bit 0 being the least significant. The station that sent the
+session's CONNECT draws from the last quarter when the bit is 1 and from the
+first when it is 0; the station that answered it does the reverse. At the
+reference timeout the two retransmissions are therefore at least 1 s apart.
+A station whose peer draws some other way is no worse off than two stations
+drawing alike.
 
 The sender SHOULD spend that delay listening, and SHOULD NOT retransmit while
 it can hear a transmission arriving **[guidance]**. What it receives in that
@@ -2963,11 +2964,13 @@ in the meantime (§30.5.4).
 > `docs/RELEASE-NOTES.md`). The two ends of a session can do better than
 > chance because they are certain to differ in one thing, which of them
 > answered the call. The Session bit is there so that neither role is the one
-> that always retransmits late. It is one bit for the whole session and not a
-> different one each attempt: a station's delay runs from its own timeout,
-> and after a round in which the two transmitted one after the other those
-> timeouts are a frame apart, so exchanging the quarters puts the two
-> retransmissions back together (measured, same source).
+> that always retransmits late, and it is a different bit at each attempt for
+> the sake of the stations this rule cannot tell apart: two of *different*
+> sessions, which share no identifier. With one bit for a whole session such
+> a pair would draw from the same quarter, never more than a quarter of the
+> span apart and so inside each other's deaf time, for as long as both
+> sessions lasted; with the bit changing they do so, or not, by chance at
+> each attempt (measured by proxy, same source).
 >
 > **Why listen through the delay:** the station that draws late is, by
 > construction, waiting while the other's retransmission arrives. Asleep, it

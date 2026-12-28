@@ -1557,36 +1557,48 @@ func (s *Session) abort(ctx context.Context) error {
 // cable at the shipped defaults (internal/link TestCollisionAtShippedDefaults,
 // 2026-12-27; docs/RELEASE-NOTES.md has the figures).
 //
-// Which end draws late is settled for the session: the lowest bit of the
-// session identifier, turned over for the station that answered the call. The
-// two ends share the identifier and differ in who answered, so they always
-// disagree, and neither role is the slow one across sessions. It does not
-// change from one attempt to the next, and that was tried: each station's
-// backoff runs from its own timeout, and after a round in which the two
-// transmitted one after the other those timeouts are a frame apart, so
-// turning the order over put the two retransmissions back on top of each
-// other (2 of 10 such rounds collided at the shipped TXDelay and 4 of 10 at
-// 900 ms, none of 16 and 3 of 8 where the order held; same source). Two
-// stations of different sessions share nothing and land in the same quarter
-// or in opposite ones, one way or the other for as long as both sessions
-// last.
+// Which end draws late before a given attempt is the bit of the session
+// identifier that the attempt number selects, turned over for the station
+// that answered the call. The two ends share the identifier and, after a
+// collision, the attempt number, and differ in who answered, so they always
+// disagree; and neither role is the slow one, because the bit changes from
+// attempt to attempt and from session to session.
 //
-// The cost is to the end that draws late: 1.5 to 2 s before each of its
-// retransmissions at the shipped timeout, where the mean was 1 s, for the
-// whole session; the other end's are 0 to 0.5 s.
+// The attempt number is in it for the stations this cannot tell apart: two of
+// different sessions, which share no identifier. With one bit for the whole
+// session they would sit in the same quarter, or in opposite ones, for as long
+// as both sessions lasted, and two stations in the same quarter are never more
+// than half a second apart, inside the 0.7 s. Measured by proxy, both ends of
+// one session pinned to the early quarter: the first retransmissions collided
+// again in 10 of 12 runs and the session was lost in 8. With the bit moving,
+// such a pair is in the same quarter or not by chance at each attempt, which
+// is what an independent coin at each end gives: 1 of 12 lost, against 2 of 12
+// with the one uniform draw this replaced (internal/link
+// TestCollisionAtShippedDefaults, 2026-12-28; docs/RELEASE-NOTES.md).
+//
+// A bit that stayed put for the session was what this had first, because
+// turning the order over was measured to put two retransmissions back on top
+// of each other in the round after the two stations had transmitted one after
+// the other. That round no longer happens: the station that draws late
+// listens while it waits (hearOut), and the exchange ends in the round the
+// retransmissions first get clear of each other.
+//
+// The cost: before any one retransmission a station waits up to 0.5 s or 1.5
+// to 2 s at the shipped timeout, where it was anywhere up to 2 s. The mean
+// over attempts and sessions is what it was, 1 s.
 //
 // The draw is crypto/rand, which is not for secrecy. A generator seeded from
 // the clock is the one source that would fail in this exact case: two stations
 // started together seed alike and draw alike, which is lockstep with extra
 // steps.
-func (s *Session) retryBackoff() time.Duration {
+func (s *Session) retryBackoff(attempt int) time.Duration {
 	span := s.cfg.AckTimeout / 2
 	quarter := span / 4
 	if quarter <= 0 {
 		return 0
 	}
 	var late time.Duration
-	if s.backsOffLate() {
+	if s.backsOffLate(attempt) {
 		late = span - quarter
 	}
 	var b [8]byte
@@ -1652,12 +1664,14 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 // hearOutStep is how often hearOut looks at the channel while it is busy.
 const hearOutStep = 50 * time.Millisecond
 
-// backsOffLate reports which end of the backoff span this station draws
-// from: see retryBackoff.
-func (s *Session) backsOffLate() bool {
+// backsOffLate reports which end of the backoff span this station draws from
+// before the given attempt, counted from 1 for the first retransmission of a
+// group: see retryBackoff.
+func (s *Session) backsOffLate(attempt int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return (s.sessID&1 == 1) != s.answered
+	bit := s.sessID>>(uint(attempt)%32)&1 == 1 //nolint:gosec // an attempt is never negative
+	return bit != s.answered
 }
 
 func (s *Session) finishSession(peer string) {
@@ -1972,7 +1986,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					}
 					s.log.Info(where, "from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
 				}
-				wait := s.retryBackoff()
+				wait := s.retryBackoff(attempt)
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
 					"attempt", attempt+1,

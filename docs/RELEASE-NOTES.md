@@ -332,26 +332,46 @@ had been delivered by then.
   only way either end can say what it has received.
 - The two ends of a session wait different lengths before a retransmission:
   one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to
-  2 s. Which end waits longer is set by the session, not by who called. A
-  station does not hear the other key up until that station's TX delay and
-  its own capture latency have passed, about 0.7 s, and two draws from 0 to
-  2 s fall inside that more often than not. The end that waits longer does so
-  before every retransmission of the session, on a link that is losing frames
-  to noise as well: 1.75 s on average where it was 1 s.
+  2 s. Which end waits longer follows from the session's identifier and the
+  count of the attempt, not from who called, and changes from one
+  retransmission to the next. A station does not hear the other key up until
+  that station's TX delay and its own capture latency have passed, about
+  0.7 s, and two draws from 0 to 2 s fall inside that more often than not.
+  Before any one retransmission a station now waits 0.25 s or 1.75 s on
+  average, on a link that is losing frames to noise as well; over attempts
+  and sessions that is the 1 s it was.
 - A station listens through that wait, and for as long as it can then hear a
   transmission arriving, and acts on what it hears before it retransmits. It
   slept through the wait, so a reply that was only late was retransmitted
   over, and a frame from the far station that arrived in it was acknowledged
   after the retransmission and not by it.
 
+The two lines that back off apart were taken with the choice of which end
+waits longer fixed for the session. As released it changes at each attempt,
+and the last line taken again that way kept 19 of 19 sessions in a median
+12.8 s, against 18 of 18 in 12.6 s for the fixed choice in the same twenty
+rounds (load average 3.3 to 7.8).
+
 With the TX delay at 900 ms at both stations, which the modem reaches by
 itself for a far station that misses replies, the last two lines kept 12 of
 12 and 12 of 12 sessions, in 29 s and 15 s (medians; twelve runs of each,
 taken in turn, load average 3.8 to 6.9), and in one run of each the first
 retransmissions collided again: the second apart is then no longer more than
-a station's deaf time. Not measured: two stations of
-different sessions colliding, a collision under noise, and any of it over
-radios.
+a station's deaf time. As released, twelve more runs kept 12 of 12 in a
+median 15 s; the first retransmissions collided again in 2 of them, and the
+slowest took 34 s where the fixed choice's slowest took 15 s in the same
+rounds.
+
+Two stations of different sessions have nothing in common for the rule to
+use, and no pair of sessions was run. By proxy, with the two ends of one
+session made to draw as such a pair would, twelve runs of each in turn (load
+average 3.2 to 10.2): 1 of 12 sessions was lost with the choice left to
+chance at each attempt at both ends, which is what such a pair gets from this
+release; 2 of 12 with the single draw from 0 to 2 s of before; and 8 of 12
+with both ends in the same quarter throughout, which is what a choice fixed
+for the session would have given half of all such pairs, and why the choice
+is not fixed. Not measured at all: a collision under noise, a link that is
+only losing frames to noise, and any of this over radios.
 
 #### Audio and hardware
 
