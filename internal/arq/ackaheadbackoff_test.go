@@ -135,10 +135,11 @@ func TestAnAcknowledgementAheadDuringTheBackoffIsNotHeardAndConfirmsNothing(t *t
 			// looked at only when the station has said it ignored the second.
 			// The line is logged before the frame is dropped, so at the first
 			// line the station has not yet done whatever it is going to do
-			// with the frame: a guard that said so and acted on the frame all
-			// the same passed here one run in four for the ACK, looked at
-			// straight away. One loop reads every frame, in order, so by the
-			// second line the first frame is behind it.
+			// with the frame, and a guard that said so and acted on the frame
+			// all the same could pass, looked at straight away: for the ACK
+			// it did in one run of four in review, and in none of 20 when
+			// that was tried again. One loop reads every frame, in order, so
+			// by the second line the first frame is behind it.
 			ea.inbox <- encoded(t, c.ahead(first))
 			select {
 			case <-watch.ignored:
