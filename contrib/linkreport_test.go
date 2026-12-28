@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,39 +46,72 @@ func quality(snr, blocks string) string {
 // answers and its silence, each from logs whose counts are known: eight
 // frames sent one way and two decoded, with what did decode strong, weak, or
 // absent.
+//
+// Then each line the verdict is drawn on, from a case on either side of it.
+// The script's comment says where the lines are and what they were
+// calibrated on (30% delivered, 9 and 12 dB with a gap between, and three
+// frames before anything is said); cases well inside each answer, which was
+// all there was, let every one of the lines move a long way unseen.
 func TestLinkReportNamesWhichEndLostTheFrames(t *testing.T) {
 	// The reply direction is healthy throughout: four sent, four decoded.
 	replies := logLines(4, sentOne)
+	answers := []string{"RECEIVER:", "PATH:", "UNKNOWN:", "UNCLEAR:"}
+	// two of eight decoded, the better of them at this SNR
+	twoOfEightAt := func(best string) string {
+		return logLines(2, received) + quality("5.5", "4/4") + "\n" + quality(best, "4/4") + "\n"
+	}
 	for _, c := range []struct {
-		name        string
-		rx          string // what the receiving station logged of the eight frames sent to it
-		want, never []string
+		name string
+		sent string   // the sending station's keyups; empty for eight frames in four
+		rx   string   // what the receiving station logged of the frames sent to it
+		want []string // the lines the report must hold; of answers and VERDICT, only those named here
 	}{
-		{"strong frames, few of them: the receiver",
+		{"strong frames, few of them: the receiver", "",
 			logLines(2, received) + quality("15.0", "4/4") + "\n" + quality("13.5", "4/4") + "\n",
-			[]string{"sent   8  decoded   2 (25%)  payload-failed  0  SNR best 15.0 median 13.5", "RECEIVER:", "VERDICT:"},
-			[]string{"PATH:", "UNKNOWN:", "UNCLEAR:"}},
-		{"weak frames: the path",
+			[]string{"sent   8  decoded   2 (25%)  payload-failed  0  SNR best 15.0 median 13.5", "RECEIVER:", "VERDICT:"}},
+		{"weak frames: the path", "",
 			logLines(2, received) + quality("5.5", "4/4") + "\n" + quality("7.0", "2/4") + "\n",
-			[]string{"sent   8  decoded   2 (25%)  payload-failed  1  SNR best 7.0 median 5.5", "PATH:", "VERDICT:"},
-			[]string{"RECEIVER:", "UNKNOWN:", "UNCLEAR:"}},
-		{"nothing decoded at all: the logs cannot say",
+			[]string{"sent   8  decoded   2 (25%)  payload-failed  1  SNR best 7.0 median 5.5", "PATH:", "VERDICT:"}},
+		{"nothing decoded at all: the logs cannot say", "",
 			"",
-			[]string{"sent   8  decoded   0 (0%)  payload-failed  0  SNR best none median none", "UNKNOWN:", "VERDICT:"},
-			[]string{"RECEIVER:", "PATH:", "UNCLEAR:"}},
-		{"a direction that delivered: no verdict",
+			[]string{"sent   8  decoded   0 (0%)  payload-failed  0  SNR best none median none", "UNKNOWN:", "VERDICT:"}},
+		{"a direction that delivered: no verdict", "",
 			logLines(7, received) + logLines(7, quality("15.0", "4/4")),
-			[]string{"sent   8  decoded   7 (87%)"},
-			[]string{"RECEIVER:", "PATH:", "UNKNOWN:", "UNCLEAR:", "VERDICT:"}},
+			[]string{"sent   8  decoded   7 (87%)"}},
+
+		// Under 30% delivered is a degraded direction; 30% is not.
+		{"29 of 100 decoded", logLines(50, sentTwo),
+			logLines(29, received) + logLines(29, quality("15.0", "4/4")),
+			[]string{"sent 100  decoded  29 (29%)", "RECEIVER:", "VERDICT:"}},
+		{"30 of 100 decoded", logLines(50, sentTwo),
+			logLines(30, received) + logLines(30, quality("15.0", "4/4")),
+			[]string{"sent 100  decoded  30 (30%)"}},
+
+		// A best frame under 9 dB is the path, one of 12 dB or more the
+		// receiver, and between them the report says it cannot tell.
+		{"best frame 8.9 dB", "", twoOfEightAt("8.9"), []string{"SNR best 8.9 ", "PATH:", "VERDICT:"}},
+		{"best frame 9.0 dB", "", twoOfEightAt("9.0"), []string{"SNR best 9.0 ", "UNCLEAR:", "VERDICT:"}},
+		{"best frame 11.9 dB", "", twoOfEightAt("11.9"), []string{"SNR best 11.9 ", "UNCLEAR:", "VERDICT:"}},
+		{"best frame 12.0 dB", "", twoOfEightAt("12.0"), []string{"SNR best 12.0 ", "RECEIVER:", "VERDICT:"}},
+
+		// Two frames are too few to call a direction on; three are not.
+		{"two frames sent, none decoded", logLines(1, sentTwo), "",
+			[]string{"sent   2  decoded   0 (0%)"}},
+		{"three frames sent, none decoded", logLines(3, sentOne), "",
+			[]string{"sent   3  decoded   0 (0%)", "UNKNOWN:", "VERDICT:"}},
 	} {
-		out := linkReport(t, logLines(4, sentTwo)+logLines(4, received), c.rx+replies)
+		sent := c.sent
+		if sent == "" {
+			sent = logLines(4, sentTwo)
+		}
+		out := linkReport(t, sent+logLines(4, received), c.rx+replies)
 		for _, w := range c.want {
 			if !strings.Contains(out, w) {
 				t.Errorf("%s: the report does not say %q:\n%s", c.name, w, out)
 			}
 		}
-		for _, n := range c.never {
-			if strings.Contains(out, n) {
+		for _, n := range append(answers, "VERDICT:") {
+			if !slices.Contains(c.want, n) && strings.Contains(out, n) {
 				t.Errorf("%s: the report says %q:\n%s", c.name, n, out)
 			}
 		}
