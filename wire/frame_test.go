@@ -737,3 +737,32 @@ func TestTruncationInsideTheBodyIsRejected(t *testing.T) {
 		}
 	}
 }
+
+// SPEC 10.10.1: duplicate types are not rejected, and a lookup by type uses
+// the first occurrence. Nothing in the tree built a frame with one type twice,
+// so Extension returning the last passed every test. (PathOf has its own loop
+// and its own test, in path_test.go.)
+func TestOfTwoExtensionsOfOneTypeTheFirstIsUsed(t *testing.T) {
+	f, err := Decode(mustEncode(t, &Frame{Type: TypeConnect, Src: "A", Dst: "B", Extensions: []TLV{
+		{Type: ExtNonce, Value: []byte("first---")},
+		{Type: ExtARQWindow, Value: []byte{8}},
+		{Type: ExtNonce, Value: []byte("second--")},
+	}}))
+	if err != nil {
+		t.Fatalf("duplicate extension types are not a reason to refuse a frame: %v", err)
+	}
+	if len(f.Extensions) != 3 || string(f.Extensions[0].Value) != "first---" || string(f.Extensions[2].Value) != "second--" {
+		t.Fatalf("both occurrences must survive decoding, in order; got %+v", f.Extensions)
+	}
+	if v, ok := f.Extension(ExtNonce); !ok || string(v) != "first---" {
+		t.Errorf("Extension(ExtNonce) = %q, %v; SPEC 10.10.1 says the first occurrence", v, ok)
+	}
+	// Type identity is the whole octet (SPEC 10.10.3): the critical form of
+	// an assigned number is a different type, and an absent one is absent.
+	if v, ok := f.Extension(ExtNonce | 0x80); ok || v != nil {
+		t.Errorf("Extension(0x84) = %q, %v on a frame that carries 0x04 only", v, ok)
+	}
+	if v, ok := f.Extension(ExtDuration); ok || v != nil {
+		t.Errorf("Extension of a type the frame does not carry = %q, %v", v, ok)
+	}
+}

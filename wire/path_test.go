@@ -283,3 +283,54 @@ func TestPathSurvivesAFrameRoundTrip(t *testing.T) {
 		t.Errorf("a frame with no path reported ok=%v err=%v", ok, err)
 	}
 }
+
+// SPEC 10.10.1: duplicate extension types are not rejected, and a receiver
+// looking one up by type uses the first occurrence. For a path that sentence
+// decides which of two routes a station relays along and whose frame it takes
+// a routed one to be, and PathOf has its own loop for it, separate from
+// Frame.Extension. A sender never emits two (SetPath replaces), so the frames
+// here are what somebody else's encoder, or somebody hostile, would send.
+func TestOfTwoPathsTheFirstIsFollowed(t *testing.T) {
+	first, err := EncodePath(Path{Origin: "SM9ORG", Hops: []string{"SM0ABC"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := EncodePath(Path{Origin: "SM8EVL", Hops: []string{"SM1XYZ", "SM2DIG"}, Next: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := TLV{Type: ExtNonce, Value: []byte("12345678")}
+
+	f, err := Decode(mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "SM9ORG", Dst: "SM3DST",
+		Extensions: []TLV{nonce, first, second},
+	}))
+	if err != nil {
+		t.Fatalf("a frame carrying two paths must decode; duplicates are not rejected: %v", err)
+	}
+	if len(f.Extensions) != 3 {
+		t.Fatalf("%d of 3 extensions survived decoding", len(f.Extensions))
+	}
+	p, ok, err := PathOf(f)
+	if err != nil || !ok {
+		t.Fatalf("PathOf: ok=%v err=%v", ok, err)
+	}
+	if p.Origin != "SM9ORG" || p.Next != 0 || !slices.Equal(p.Hops, []string{"SM0ABC"}) {
+		t.Errorf("PathOf followed %+v; the first path on the frame is SM9ORG via SM0ABC", p)
+	}
+
+	// First means first even when it cannot be read: a station that skipped
+	// a malformed path to act on a well-formed one behind it would be
+	// choosing a route the SPEC's rule did not choose.
+	broken := TLV{Type: ExtPath, Value: []byte{3, 'O', 'R', 'G', 0, 0}}
+	f, err = Decode(mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "SM9ORG", Dst: "SM3DST",
+		Extensions: []TLV{broken, second},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok, err := PathOf(f); !ok || !errors.Is(err, ErrMalformed) {
+		t.Errorf("a malformed path ahead of a good one: PathOf gave %+v, ok=%v, err=%v; want the first one's refusal", p, ok, err)
+	}
+}
