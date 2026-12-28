@@ -583,6 +583,8 @@ func (s *Server) servePorts(ctx context.Context, cmdLn, dataLn, kissLn net.Liste
 	defer dataLn.Close()
 	if kissLn != nil {
 		defer kissLn.Close()
+		// The drops no line has said yet, before the log goes quiet.
+		defer s.kissSummary()
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -29,6 +29,14 @@ import (
 // Listen puts it is TestTheKISSPortIsBoundOnlyWhenAskedFor's to hold.
 func startKISS(t *testing.T, sess Session, monitor bool) (*Server, int, string) {
 	t.Helper()
+	return startKISSLogging(t, sess, monitor, io.Discard, 0)
+}
+
+// startKISSLogging is startKISS with the log kept, at Info and above as a
+// station run without -v writes it, and with the spacing of the port's
+// spaced lines set (0 leaves it the minute it is).
+func startKISSLogging(t *testing.T, sess Session, monitor bool, logs io.Writer, every time.Duration) (*Server, int, string) {
+	t.Helper()
 	cmdLn, dataLn := holdPortPair(t)
 	kissLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -37,8 +45,9 @@ func startKISS(t *testing.T, sess Session, monitor bool) (*Server, int, string) 
 	port := cmdLn.Addr().(*net.TCPAddr).Port
 	cfg := DefaultConfig()
 	cfg.CommandPort, cfg.DataPort, cfg.KISS, cfg.Monitor = port, port+1, true, monitor
-	srv := New(cfg, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(cfg, sess, slog.New(slog.NewTextHandler(logs, nil)))
 	srv.SetPathSource(freshFakePath())
+	srv.kiss.every = every
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() {
@@ -712,4 +721,132 @@ func TestTheKISSPortBindsWhereTheOthersDo(t *testing.T) {
 	if got := l.kiss.Addr().(*net.TCPAddr).Port; got != port+kissPortOffset {
 		t.Errorf("the KISS port is %d; want %d", got, port+kissPortOffset)
 	}
+}
+
+// infoLines is the log's lines that hold msg.
+func infoLines(logs *logBuffer, msg string) []string {
+	var out []string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, msg) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// A connection that does not begin a KISS frame writes nothing to the log
+// but the one spaced warning, however many there are: a page that retries
+// can open connections as fast as the machine lets it. Two hundred
+// requests are one line. A connection that comes and goes in silence
+// writes none.
+func TestConnectionsThatAreNotKISSCannotFillTheLog(t *testing.T) {
+	logs := &logBuffer{}
+	srv, _, addr := startKISSLogging(t, newFakeSession(), false, logs, 0)
+	waitFor(t, func() bool { return strings.Contains(logs.String(), "KISS port ready") }, "the port to be served")
+	before := strings.Count(logs.String(), "\n")
+	const n = 200
+	for i := 0; i < n; i++ {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			kissWrite(t, c, []byte("GET / HTTP/1.1\r\n\r\n"))
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, err := c.Read(make([]byte, 1)); err == nil {
+				t.Fatal("a request was answered")
+			}
+		}
+		c.Close()
+	}
+	// Every one of them has been through the port and gone: the 100
+	// requests are counted, and nobody is attached.
+	waitFor(t, func() bool {
+		srv.kiss.mu.Lock()
+		defer srv.kiss.mu.Unlock()
+		return srv.kiss.notKISS == n/2-1 && len(srv.kiss.clients) == 0
+	}, "the connections to be closed and counted")
+	if got := strings.Count(logs.String(), "\n") - before; got != 1 {
+		t.Errorf("%d connections that were not KISS wrote %d log lines; want the one warning:\n%s", n, got, logs.String())
+	}
+	if w := infoLines(logs, "is not the start of a KISS frame"); len(w) != 1 {
+		t.Errorf("%d warnings; want 1", len(w))
+	}
+}
+
+// A program that writes one frame and closes is gone before its frame is:
+// the frame may wait thirty seconds for a clear channel. Its totals say
+// the frame is still going, not that nothing was sent, and the frame's end
+// has a line of its own.
+func TestAKISSClientThatGoesBeforeItsFrameIsNotLoggedAsHavingSentNothing(t *testing.T) {
+	logs := &logBuffer{}
+	sess := newFakeSession()
+	sess.datagramHold = make(chan struct{})
+	srv, _, addr := startKISSLogging(t, sess, false, logs, 0)
+	k := dialKISS(t, addr)
+	kissWrite(t, k, testFrame(0x00, []byte("one shot")))
+	waitFor(t, func() bool { _, sent, _ := sess.datagramCounts(); return len(sent) == 1 }, "the frame to be admitted")
+	k.Close()
+	waitFor(t, func() bool { return len(infoLines(logs, "KISS client disconnected")) == 1 }, "the client's totals")
+	if l := infoLines(logs, "KISS client disconnected")[0]; !strings.Contains(l, "frames_from_client=1 sent=0 still_going=1 ") {
+		t.Errorf("the totals of a client whose frame is still going: %s", l)
+	}
+	if len(infoLines(logs, "client connected to KISS port")) != 1 {
+		t.Errorf("a client that began a frame was not announced:\n%s", logs.String())
+	}
+	close(sess.datagramHold)
+	waitFor(t, func() bool { return srv.KISSCounts().Sent == 1 }, "the frame to be sent")
+	waitFor(t, func() bool { return len(infoLines(logs, "client had already disconnected")) == 1 }, "the line for the frame's end")
+	if l := infoLines(logs, "client had already disconnected")[0]; !strings.Contains(l, "sent=true") {
+		t.Errorf("the frame was sent, and its line says: %s", l)
+	}
+}
+
+// Drops are said once each reason, and after that in a line of counts no
+// oftener than the spacing: fifty more inside the minute write no line.
+func TestKISSDropsAreSaidOnceAndThenSpaced(t *testing.T) {
+	logs := &logBuffer{}
+	sess := newFakeSession()
+	sess.datagramRefuse = arq.ErrDatagramRate
+	srv, _, addr := startKISSLogging(t, sess, false, logs, 0)
+	k := dialKISS(t, addr)
+	for i := 0; i < 51; i++ {
+		kissWrite(t, k, testFrame(0x00, []byte("x")))
+	}
+	waitFor(t, func() bool { return srv.KISSCounts().NotSent["RATE"] == 51 }, "51 frames to be counted RATE")
+	if first, counts := infoLines(logs, "a KISS frame was not sent"), infoLines(logs, "not sent since the last report"); len(first) != 1 || len(counts) != 0 {
+		t.Errorf("51 drops for one reason inside a minute wrote %d first lines and %d lines of counts; want 1 and 0", len(first), len(counts))
+	}
+	srv.kiss.mu.Lock()
+	armed := srv.kiss.summary != nil
+	srv.kiss.mu.Unlock()
+	if !armed {
+		t.Error("50 drops that no line has said, and nothing is set to say them")
+	}
+}
+
+// The drops after the last line are said too, when the spacing is up, with
+// no later drop to prompt it: a program that is refused fifty times and
+// then stops would otherwise leave fifty frames in no log line at all.
+func TestTheLastKISSDropsAreSaidWithoutALaterOne(t *testing.T) {
+	logs := &logBuffer{}
+	sess := newFakeSession()
+	sess.datagramRefuse = arq.ErrDatagramRate
+	srv, _, addr := startKISSLogging(t, sess, false, logs, 50*time.Millisecond)
+	k := dialKISS(t, addr)
+	for i := 0; i < 51; i++ {
+		kissWrite(t, k, testFrame(0x00, []byte("x")))
+	}
+	waitFor(t, func() bool { return srv.KISSCounts().NotSent["RATE"] == 51 }, "51 frames to be counted RATE")
+	waitFor(t, func() bool {
+		said := 0
+		for _, l := range infoLines(logs, "not sent since the last report") {
+			m := regexp.MustCompile(`RATE=(\d+)`).FindStringSubmatch(l)
+			if m != nil {
+				n, _ := strconv.Atoi(m[1])
+				said += n
+			}
+		}
+		return said == 50
+	}, "the 50 drops after the first to be said in lines of counts")
 }

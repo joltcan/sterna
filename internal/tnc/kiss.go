@@ -62,6 +62,13 @@ type kissClient struct {
 	// frames it wrote, how many of them were sent, frames written to it,
 	// and frames dropped for it because it was not reading.
 	fromClient, sent, toClient, toClientLost int
+	// going is its frames the link layer has admitted and not yet come back
+	// with: one waits for a clear channel for up to thirty seconds, and a
+	// program that writes one frame and closes is gone long before. gone
+	// says the totals line has been written, so that what such a frame came
+	// to is said in a line of its own and not lost.
+	going int
+	gone  bool
 }
 
 type kissState struct {
@@ -69,17 +76,30 @@ type kissState struct {
 	clients map[*kissClient]struct{}
 	// counts since the server started, by reason; and what the last
 	// summary line had got to.
-	sent      uint64
-	ignored   uint64
-	notSent   map[string]uint64
-	lastSaid  map[string]uint64
-	saidAt    time.Time
+	sent     uint64
+	ignored  uint64
+	notSent  map[string]uint64
+	lastSaid map[string]uint64
+	saidAt   time.Time
+	// summary is the timer that will say the drops no line has yet said,
+	// nil when there are none. every is kissLogEvery, a field so that a
+	// test can have the timer fire while it waits.
+	summary   *time.Timer
+	every     time.Duration
 	refusedAt time.Time
 	lostAt    time.Time
 	// connections closed for not beginning with FEND: since the last
 	// warning, and when that was.
 	notKISS   int
 	notKISSAt time.Time
+}
+
+// logEvery is the spacing of the lines that are spaced.
+func (k *kissState) logEvery() time.Duration {
+	if k.every > 0 {
+		return k.every
+	}
+	return kissLogEvery
 }
 
 // KISSCounts is what the KISS port has done since the station started.
@@ -131,7 +151,18 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 		}
 		return
 	}
-	s.log.Info("client connected to KISS port", "peer", conn.RemoteAddr())
+	// What a connection writes to the log at Info is bounded by what it has
+	// shown itself to be. Any program on the machine, and a page in a
+	// browser, can open connections as fast as it likes, so a line for each
+	// would be a log they could fill. A connection is announced when its
+	// first octet begins a KISS frame, and its totals are given at its going
+	// if it began one or was written one. One that did neither, a page's
+	// request or a connection that came and went in silence, is at Debug,
+	// and the page's has the one spaced warning below. The cost: a program
+	// that only listens is not in the log at Info until it has been written
+	// a frame and has gone.
+	s.log.Debug("connection to KISS port", "peer", conn.RemoteAddr())
+	began := false
 	writerDone := make(chan struct{})
 	go s.kissWriter(c, writerDone)
 	defer func() {
@@ -141,10 +172,19 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 		s.kiss.mu.Unlock()
 		<-writerDone
 		s.kiss.mu.Lock()
-		from, sent, to, lost := c.fromClient, c.sent, c.toClient, c.toClientLost
+		from, sent, to, lost, going := c.fromClient, c.sent, c.toClient, c.toClientLost, c.going
+		c.gone = true
 		s.kiss.mu.Unlock()
-		s.log.Info("KISS client disconnected", "peer", conn.RemoteAddr(),
-			"frames_from_client", from, "sent", sent, "frames_to_client", to, "not_delivered", lost)
+		say := s.log.Debug
+		if began || to > 0 {
+			say = s.log.Info
+		}
+		// still_going is frames admitted and not yet sent or given up: each
+		// gets a line of its own when it is (kissFrame), since this one
+		// could only have counted it as not sent.
+		say("KISS client disconnected", "peer", conn.RemoteAddr(),
+			"frames_from_client", from, "sent", sent, "still_going", going,
+			"frames_to_client", to, "not_delivered", lost)
 	}()
 
 	dec := kiss.NewDecoder(kissFrameMax)
@@ -181,13 +221,14 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 				// A decoder that skipped to the first FEND, as one on a
 				// noisy serial line must, would take a frame from the
 				// body of a page's POST and key the transmitter with it.
-				// At most one line in kissLogEvery, with the count: a page
-				// that retries would otherwise write the log as fast as it
-				// can open connections.
+				// At most one line in kissLogEvery, with the count, and no
+				// other line above Debug for such a connection: a page that
+				// retries would otherwise write the log as fast as it can
+				// open connections.
 				s.kiss.mu.Lock()
 				s.kiss.notKISS++
 				closed := s.kiss.notKISS
-				say := time.Since(s.kiss.notKISSAt) >= kissLogEvery
+				say := time.Since(s.kiss.notKISSAt) >= s.kiss.logEvery()
 				if say {
 					s.kiss.notKISSAt, s.kiss.notKISS = time.Now(), 0
 				}
@@ -199,7 +240,10 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 				}
 				return
 			}
-			first = false
+			if first {
+				first, began = false, true
+				s.log.Info("client connected to KISS port", "peer", conn.RemoteAddr())
+			}
 			dec.Write(buf[:n])
 		}
 		if err != nil {
@@ -312,16 +356,32 @@ func (s *Server) kissFrame(c *kissClient, f kiss.Frame) {
 	}
 	// One at a time: the link layer holds its gate until send returns, and
 	// what arrives meanwhile is refused BUSY above.
+	s.kiss.mu.Lock()
+	c.going++
+	s.kiss.mu.Unlock()
 	go func() {
-		if err := send(); err != nil {
-			s.kissNotSent(datagramReason(err))
-			return
-		}
+		err := send()
 		s.kiss.mu.Lock()
-		s.kiss.sent++
-		c.sent++
+		c.going--
+		gone := c.gone
+		if err == nil {
+			s.kiss.sent++
+			c.sent++
+		}
 		s.kiss.mu.Unlock()
-		s.log.Debug("KISS frame sent", "bytes", len(content))
+		if err != nil {
+			s.kissNotSent(datagramReason(err))
+		}
+		switch {
+		case gone:
+			// Its client's totals have been written, with this frame as
+			// still going. At Info, and bounded by the link layer's gate:
+			// one frame is admitted at a time.
+			s.log.Info("a KISS frame whose client had already disconnected came to its end",
+				"peer", c.conn.RemoteAddr(), "sent", err == nil, "bytes", len(content))
+		case err == nil:
+			s.log.Debug("KISS frame sent", "bytes", len(content))
+		}
 	}()
 }
 
@@ -334,34 +394,57 @@ func (s *Server) kissIgnored(c *kissClient, what string) {
 }
 
 // kissNotSent counts a frame that was dropped, and says so: the first time
-// for each reason at once, and after that in a summary at most once in
-// kissLogEvery.
+// for each reason at once, and every other one in a line of counts by
+// reason, written at most once in kissLogEvery. A drop that no line has
+// said arms a timer for that line, so the last drops before a program goes
+// quiet are said too, and not only when a later one arrives.
 func (s *Server) kissNotSent(reason string) {
 	s.kiss.mu.Lock()
 	s.kiss.notSent[reason]++
 	firstOfReason := s.kiss.notSent[reason] == 1
-	var summary []any
-	if !firstOfReason && time.Since(s.kiss.saidAt) >= kissLogEvery {
-		for _, r := range append(append([]string(nil), datagramReasons...), kissEmpty, kissMalformed, kissNotPortZero, kissUnknown) {
-			if n := s.kiss.notSent[r]; n != s.kiss.lastSaid[r] {
-				summary = append(summary, r, n-s.kiss.lastSaid[r])
-				s.kiss.lastSaid[r] = n
-			}
-		}
-	}
-	if firstOfReason || summary != nil {
-		s.kiss.saidAt = time.Now()
-	}
 	if firstOfReason {
-		s.kiss.lastSaid[reason] = s.kiss.notSent[reason]
+		// Its own line is this drop said, and a line: the counts wait
+		// their minute from it as from one of their own.
+		s.kiss.lastSaid[reason]++
+		s.kiss.saidAt = time.Now()
+	} else if s.kiss.summary == nil {
+		wait := s.kiss.logEvery() - time.Since(s.kiss.saidAt)
+		s.kiss.summary = time.AfterFunc(max(wait, 0), s.kissSummary)
 	}
 	sent := s.kiss.sent
 	s.kiss.mu.Unlock()
-	switch {
-	case firstOfReason:
+	if firstOfReason {
 		s.log.Info("a KISS frame was not sent; a KISS client cannot be told, so it is dropped and counted here",
 			"reason", reason, "sent_so_far", sent)
-	case summary != nil:
+	}
+}
+
+// kissSummary writes the line of drops no line has said yet. It is the
+// timer's, and the server's as it stops.
+func (s *Server) kissSummary() {
+	s.kiss.mu.Lock()
+	if s.kiss.summary != nil {
+		s.kiss.summary.Stop()
+		s.kiss.summary = nil
+	}
+	var summary []any
+	for _, r := range kissReasons() {
+		if n := s.kiss.notSent[r]; n != s.kiss.lastSaid[r] {
+			summary = append(summary, r, n-s.kiss.lastSaid[r])
+			s.kiss.lastSaid[r] = n
+		}
+	}
+	if summary != nil {
+		s.kiss.saidAt = time.Now()
+	}
+	s.kiss.mu.Unlock()
+	if summary != nil {
 		s.log.Info("KISS frames not sent since the last report, by reason", summary...)
 	}
+}
+
+// kissReasons is every reason a frame is dropped for, in the order a
+// summary gives them.
+func kissReasons() []string {
+	return append(append([]string(nil), datagramReasons...), kissEmpty, kissMalformed, kissNotPortZero, kissUnknown)
 }
