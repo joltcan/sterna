@@ -1,0 +1,105 @@
+package bench
+
+import (
+	"testing"
+	"time"
+
+	"github.com/joltcan/sterna/phy"
+)
+
+// stubModem is a waveform whose receiver hands back whatever the test says,
+// taking as long over each attempt as the test says, so that what Measure
+// makes of a decode can be seen without a decoder.
+type stubModem struct {
+	// answer builds the receiver's output from the payload that was sent.
+	answer func(sent []byte) [][]byte
+	// slow is how long each successive Process takes; the last entry repeats.
+	slow []time.Duration
+	sent []byte
+	runs int
+}
+
+func (m *stubModem) Name() string                      { return "stub" }
+func (m *stubModem) SampleRate() int                   { return 8000 }
+func (m *stubModem) MaxPayload() int                   { return 256 }
+func (m *stubModem) FrameDuration(n int) time.Duration { return time.Second }
+func (m *stubModem) NewReceiver() phy.Receiver         { return m }
+func (m *stubModem) Level() float64                    { return 0 }
+func (m *stubModem) Reset()                            {}
+
+// One second of audio whatever the payload, so a real-time factor is a
+// second over the time Process took.
+func (m *stubModem) Modulate(payload []byte) ([]int16, error) {
+	m.sent = append([]byte(nil), payload...)
+	return make([]int16, m.SampleRate()), nil
+}
+
+func (m *stubModem) Process([]int16) [][]byte {
+	if len(m.slow) > 0 {
+		time.Sleep(m.slow[min(m.runs, len(m.slow)-1)])
+	}
+	m.runs++
+	return m.answer(m.sent)
+}
+
+// A frame that did not come back is reported as not decoded, and so is one
+// that came back as something else. Every decode the suite measured
+// succeeded, so nothing saw the flag go false; and it was judged by length
+// alone, so a receiver returning the right number of wrong bytes, which is
+// the one thing a decoder must never do, was timed and called decoded.
+func TestMeasureReportsADecodeThatFailed(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answer  func(sent []byte) [][]byte
+		decoded bool
+	}{
+		{"the frame that was sent", func(sent []byte) [][]byte { return [][]byte{sent} }, true},
+		{"the frame, after another", func(sent []byte) [][]byte { return [][]byte{{1, 2, 3}, sent} }, true},
+		{"nothing", func([]byte) [][]byte { return nil }, false},
+		{"a frame of another length", func(sent []byte) [][]byte { return [][]byte{sent[:len(sent)-1]} }, false},
+		{"a frame of the right length and the wrong bytes", func(sent []byte) [][]byte {
+			wrong := append([]byte(nil), sent...)
+			wrong[len(wrong)/2] ^= 0x40
+			return [][]byte{wrong}
+		}, false},
+	} {
+		results := Measure(&stubModem{answer: c.answer}, []int{64}, 2)
+		if len(results) != 1 || results[0].Decoded != c.decoded {
+			t.Errorf("the receiver returned %s: Measure reports %+v, want decoded=%v", c.name, results, c.decoded)
+		}
+	}
+}
+
+// Summarise does not call a waveform sustainable when a frame of it failed
+// to decode, however fast the failure was. Result.Sustainable says so for
+// one measurement and has a test; the capability record, which is what is
+// cached and read at startup, was built from the real-time factor alone.
+func TestSummariseDropsAWaveformThatDidNotDecode(t *testing.T) {
+	c := Summarise([]Result{
+		{Waveform: "deaf", PayloadBytes: 128, RealTimeFactor: 50, Decoded: false},
+		{Waveform: "partly", PayloadBytes: 32, RealTimeFactor: 50, Decoded: true},
+		{Waveform: "partly", PayloadBytes: 1024, RealTimeFactor: 40, Decoded: false},
+		{Waveform: "sound", PayloadBytes: 128, RealTimeFactor: 40, Decoded: true},
+	})
+	if len(c.Sustainable) != 1 || c.Sustainable[0] != "sound" {
+		t.Errorf("sustainable = %v, want only the waveform whose every frame decoded", c.Sustainable)
+	}
+}
+
+// The fastest repeat is the one kept: the machine's capacity, with whatever
+// else was running at the time left out. A Pi that browns out mid-run is why
+// there are repeats at all. The slow runs here are slow by a wide margin, so
+// which was kept does not depend on how busy this machine is.
+func TestMeasureKeepsTheFastestRepeat(t *testing.T) {
+	m := &stubModem{
+		answer: func(sent []byte) [][]byte { return [][]byte{sent} },
+		slow:   []time.Duration{400 * time.Millisecond, 0, 400 * time.Millisecond},
+	}
+	results := Measure(m, []int{64}, 3)
+	if len(results) != 1 || m.runs != 3 {
+		t.Fatalf("%d results from %d runs, want 1 from 3", len(results), m.runs)
+	}
+	if got := results[0].Demodulate; got >= 400*time.Millisecond {
+		t.Errorf("Measure kept a repeat that took %s; one of the three took no time at all", got)
+	}
+}
