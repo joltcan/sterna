@@ -210,7 +210,11 @@ func (s *Session) transmitRepeats(ctx context.Context, first repeat) {
 			}
 			identified = !justIdentified && s.idLapsed()
 			if identified {
-				id, err := s.idFrame()
+				// Citing no session and by no route, whatever session this
+				// station may be in: anybody can draw it by naming the
+				// relay in a frame, and the session's identifier is not
+				// theirs to be told (answerCall).
+				id, err := s.frameBytesOn(0, wire.Path{}, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 				if err != nil {
 					return nil, err
 				}
@@ -225,7 +229,15 @@ func (s *Session) transmitRepeats(ctx context.Context, first repeat) {
 			took, keyed = queue[:n], s.keyedFor(repeats[:n]...)
 			return repeats[:n], nil
 		}
-		err := s.transmitBuilt(ctx, build)
+		// The session's own identification stays due, for the next look at
+		// the timers to send: it is what the peer listens for.
+		err := s.identifyingOutsideTheSession(func() error {
+			err := s.transmitBuilt(ctx, build)
+			if err == nil && identified {
+				s.markIdentified()
+			}
+			return err
+		})
 		s.relayAir.spend(keyed)
 		if err != nil {
 			s.log.Info("repeat failed", "src", queue[0].src, "dst", queue[0].dst,
@@ -240,9 +252,6 @@ func (s *Session) transmitRepeats(ctx context.Context, first repeat) {
 			return
 		}
 		justIdentified = identified
-		if identified {
-			s.markIdentified()
-		}
 		for _, r := range took {
 			s.log.Info("repeated a frame", "src", r.src, "dst", r.dst,
 				"type", r.typ, "hop", r.hop, "of", r.hops)

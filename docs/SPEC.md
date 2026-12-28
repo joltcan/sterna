@@ -3743,10 +3743,11 @@ reference clears the field when a session or a call ends, so the
 identification that closes a failed call cites 0). A CONNECTED station's
 identification MUST cite the session — the one it sends on its interval,
 with a data group or an acknowledgement, or with a CQ (§30.11) — because
-that frame is what tells its peer it is still there (§30.8). Two
+that frame is what tells its peer it is still there (§30.8). Three
 identifications are the exception, because a station that has not heard
-the session can draw them: the one sent with a refusal (§30.4.3) and the
-one sent with a re-answered DISCACK (§30.10.1) cite 0, whatever the
+the session can draw them: the one sent with a refusal (§30.4.3), the
+one sent with a re-answered DISCACK (§30.10.1) and the one a relay sends
+with what it repeats for others (§10.10.4) cite 0, whatever the
 station holds, and do not count as the interval's. A receiver MUST NOT require any particular value there in
 order to take an ID as an identification; only §30.8 reads the field.
 
@@ -3881,8 +3882,10 @@ identification travelled with.
 
 **Every transmission is followed by an identification, if it did not carry
 one.** A station that is not in a session and has transmitted anything since
-it last identified MUST identify no later than one interval after that last
-identification: a relay that repeated a frame (§10.10.4), a station that sent
+it last identified MUST identify once an interval has passed since that last
+identification, and in any case within the ten minutes below (the reference:
+at the first look at its timers, one every 30 s, that finds the interval run
+out and the channel clear): a relay that repeated a frame (§10.10.4), a station that sent
 or answered a probe (§30.13), one that answered a stranger. One that has
 transmitted nothing since stays silent. An identification owed at the end of a
 session or a call that could not be sent then, on a channel that stayed busy

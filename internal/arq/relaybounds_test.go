@@ -132,3 +132,29 @@ func TestARelaysAirtimeForOthersIsBounded(t *testing.T) {
 		t.Errorf("after a quiet spell %s is available, want all of %s", s.relayAir.left, relayAirCapacity)
 	}
 }
+
+// A relay that is itself in a session identifies ahead of what it repeats
+// citing no session, and still owes its peer the identification that does.
+// Anybody can draw the one by naming the relay in a frame.
+func TestARelaysIdentificationDoesNotTellItsSession(t *testing.T) {
+	const sess = 0x5EC2E7
+	tx := newDGRadio()
+	s := newRelay(t, tx)
+	putIn(s, StateConnected, "N0CALL", sess, "SM5RLY")
+	ctx := context.Background()
+	s.relay(ctx, through(t, &wire.Frame{Type: wire.TypeID, Src: "K9EVIL", Payload: []byte("K9EVIL")}, "K9EVIL"))
+	if got := shape(tx.sent()); got != "ID,ID" {
+		t.Fatalf("transmitted %q, want the relay's identification and the repeat", got)
+	}
+	own := tx.sent()[0][0].f
+	if _, routed, _ := wire.PathOf(own); own.Src != "SM2DIGI" || own.Session != 0 || routed {
+		t.Errorf("the relay identified as %s citing %#x, routed %v; want no session and no route", own.Src, own.Session, routed)
+	}
+	s.maybeIdentify(ctx)
+	if got := shape(tx.sent()); got != "ID,ID | ID" {
+		t.Fatalf("transmitted %q, want the session's own identification at the next look", got)
+	}
+	if f := tx.sent()[1][0].f; f.Session != sess {
+		t.Errorf("the identification the peer waits for cites %#x, want the session", f.Session)
+	}
+}

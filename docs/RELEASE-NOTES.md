@@ -306,7 +306,9 @@ both ends of a link, as before.
   minutes of its transmitter at once and one second in ten after that. It
   used to repeat any frame that named it, for anybody, without limit. A
   transfer of more than about 190 kB through a relay (`anyradio`,
-  QAM16-3/4) now fails part-way. Counted in tests of the link layer; no
+  QAM16-3/4) now fails part-way. The identification it sends with what it
+  repeats cites no session, where a relay that was in one itself told
+  anybody who named it which. Counted in tests of the link layer; no
   relay has been tried on the air.
 - Answers that anybody can draw are bounded: refused calls, a repeated call
   answered again, and a disconnect repeated for the session before this one
