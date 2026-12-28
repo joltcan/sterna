@@ -50,7 +50,8 @@ import (
 //	STERNA_CALLRUNG_PATH  clean, noise (STERNA_CALLRUNG_SNR dB), hum
 //	                      (STERNA_CALLRUNG_HUM dB) or fade
 //	                      (STERNA_CALLRUNG_FADE "hz,depth"), the same in both
-//	                      directions
+//	                      directions, unless STERNA_CALLRUNG_SNR_BACK gives
+//	                      the noise of the answering station's way back
 //	STERNA_CALLRUNG_SCEN  fresh: a station just started calls
 //	                      after: it has first made a call nobody answered
 //	                      unanswered: only the call nobody answers
@@ -234,8 +235,11 @@ type crResult struct {
 	Bytes int     `json:"bytes"`
 	Load  string  `json:"load"` // the machine's load averages as the run began
 	SNR   float64 `json:"snr_db,omitempty"`
-	Hum   float64 `json:"hum_db,omitempty"`
-	Fade  string  `json:"fade,omitempty"`
+	// The answering station's way back, where it differs from the way there.
+	Back    bool    `json:"back,omitempty"`
+	SNRBack float64 `json:"snr_back_db,omitempty"`
+	Hum     float64 `json:"hum_db,omitempty"`
+	Fade    string  `json:"fade,omitempty"`
 
 	// The call nobody answered, in the after and unanswered scenarios.
 	Before     []string `json:"before,omitempty"`
@@ -328,6 +332,13 @@ func TestCallRungAB(t *testing.T) {
 		t.Fatalf("no path named %q (clean, noise, hum or fade)", res.Path)
 	}
 	fwd, back := p, p
+	if v := os.Getenv("STERNA_CALLRUNG_SNR_BACK"); v != "" && res.Path == "noise" {
+		if _, err := fmt.Sscanf(v, "%g", &res.SNRBack); err != nil {
+			t.Fatal(err)
+		}
+		back.SNRdB = res.SNRBack
+		res.Back = true
+	}
 	fwd.Seed, back.Seed = 100+seed, 200+seed
 	c, err := New(Config{AtoB: fwd, BtoA: back, Seed: 300 + seed})
 	if err != nil {

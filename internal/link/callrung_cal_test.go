@@ -11,6 +11,7 @@ import (
 
 	"github.com/joltcan/sterna/channel"
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
 	"github.com/joltcan/sterna/wire"
 )
 
@@ -68,7 +69,19 @@ func crCallFrames(t *testing.T) (id, connect []byte) {
 // chunks, then the receiving card's -60 dBFS floor, as the cable does.
 func crDecoded(t *testing.T, p crPoint, mode string, n int, seed int64, withID bool) (connects, ids int) {
 	t.Helper()
-	w := abWaveformAt(t, mode)
+	connects, ids, _ = crDecodedBy(t, abWaveformAt(t, mode), p, n, seed, withID)
+	return connects, ids
+}
+
+// crGate is what the receiver's own counters say of a cell: the bursts its
+// energy gate opened on, the headers that failed their check and the frames
+// whose header was read and whose payload was not (ofdm.Rx has the three).
+type crGate struct{ bursts, headerFails, undecoded int }
+
+// crDecodedBy is crDecoded through a waveform already on its rung, of either
+// profile, with the receiver's counters.
+func crDecodedBy(t *testing.T, w *ofdm.Waveform, p crPoint, n int, seed int64, withID bool) (connects, ids int, g crGate) {
+	t.Helper()
 	id, connect := crCallFrames(t)
 	cpcm, err := w.Modulate(connect)
 	if err != nil {
@@ -120,7 +133,7 @@ func crDecoded(t *testing.T, p crPoint, mode string, n int, seed int64, withID b
 			}
 		}
 	}
-	return connects, ids
+	return connects, ids, crGate{rx.Bursts(), rx.HeaderFails(), rx.Undecoded()}
 }
 
 func crNoisePoints(snrs ...float64) (ps []crPoint) {
@@ -314,7 +327,41 @@ func TestCallRungCalibration(t *testing.T) {
 			alone[0], nf, shared[0], nf, alone[1], no, shared[1], no,
 			alone[0]+alone[1], nf+no, shared[0]+shared[1], nf+no)
 
+	case "cliff":
+		// Where noise ends a CONNECT, which the points table stops short of:
+		// its lowest noise point, -6 dB, still decodes nearly everything.
+		// Seeds 31 and 32, 100 CONNECTs alone each, both profiles, with the
+		// receiver's own counters, because a loss down here may be the
+		// energy gate never opening and not the rung (ALPHA-READINESS.md).
+		snrs := []float64{-6, -7, -8, -9, -10, -11, -12}
+		ps := append(crNoisePoints(snrs...), crWhitePoints(snrs...)...)
+		for _, prof := range []struct {
+			name string
+			p    *ofdm.Profile
+		}{{"anyradio", ofdm.AnyRadio}, {"dataport", ofdm.DataPort}} {
+			for _, p := range ps {
+				var got [2]int
+				var gate [2]crGate
+				for k, mode := range []string{"BPSK-1/2", "QPSK-1/2"} {
+					w, err := ofdm.NewWaveformProfile(mode, prof.p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for seed := int64(31); seed <= 32; seed++ {
+						c, _, g := crDecodedBy(t, w, p, 100, seed, false)
+						got[k] += c
+						gate[k].bursts += g.bursts
+						gate[k].headerFails += g.headerFails
+						gate[k].undecoded += g.undecoded
+					}
+				}
+				t.Logf("%-8s %-26s BPSK-1/2 %3d/200 (bursts %3d, header fails %3d, payload fails %3d)   QPSK-1/2 %3d/200 (bursts %3d, header fails %3d, payload fails %3d)",
+					prof.name, p.name, got[0], gate[0].bursts, gate[0].headerFails, gate[0].undecoded,
+					got[1], gate[1].bursts, gate[1].headerFails, gate[1].undecoded)
+			}
+		}
+
 	default:
-		t.Fatalf("STERNA_CALLRUNG_CAL=%q: want points, humseeds or share", os.Getenv("STERNA_CALLRUNG_CAL"))
+		t.Fatalf("STERNA_CALLRUNG_CAL=%q: want points, humseeds, share or cliff", os.Getenv("STERNA_CALLRUNG_CAL"))
 	}
 }
