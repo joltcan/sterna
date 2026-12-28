@@ -327,6 +327,10 @@ both ends of a link, as before.
   five seconds is now tried again every thirty until it goes out, where it
   used to be dropped, and a station being stopped identifies first if it owes
   one.
+- Data waiting to be sent again when a session closes is not sent in the next
+  one, also when that one has the same identifier, which the calling station
+  chooses. The count of a peer's repeats, which steps the mode down after two
+  in a row, starts again with each session.
 - The lead-in learned for each station is remembered for the 64 stations
   most recently worked, not for every callsign that ever called.
 

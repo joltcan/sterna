@@ -346,6 +346,10 @@ type Session struct {
 	path   wire.Path
 	listen bool
 	sessID uint32
+	// sessNo counts the sessions this station has been in. sessID is the
+	// calling station's to choose, and two sessions can have the same one;
+	// see sessionRef.
+	sessNo uint64
 	// answered says which end of the session this station is: true when it
 	// took the session identifier from the far station's CONNECT, false when
 	// it made the call. The two ends of a session always differ in it, which
@@ -700,6 +704,7 @@ func (s *Session) sessionOpened(peer string) {
 	s.state, s.peer = StateConnected, peer
 	s.lastHeard = time.Now()
 	s.peerCall = peerCall{}
+	s.sessNo++
 	s.mu.Unlock()
 }
 
@@ -1180,7 +1185,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.mu.Lock()
 	s.sessID, s.answered = newSessionID(), false
 	s.txSeq, s.txSent, s.rxSeq = 0, 0, 0
-	s.unheard, s.askedAt = 0, time.Time{}
+	s.unheard, s.askedAt, s.stale = 0, time.Time{}, 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
 	s.calledAs = ""
@@ -2155,7 +2160,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	s.mu.Lock()
 	first := s.txSeq + 1
 	s.txSeq += uint16(len(chunks)) //nolint:gosec // bounded by the caller's buffer
-	sess := s.sessID
+	sess := sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 
 	if err := s.sendChunks(ctx, chunks, first); err != nil {
@@ -2210,7 +2215,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 	// is read once for the opposite reason: see inSession.
 	s.mu.Lock()
 	hops := len(s.path.Hops)
-	sess := s.sessID
+	sess := sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 
 	for base < len(chunks) {
@@ -2604,18 +2609,29 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 // Before the retransmission was encoded per attempt it went out under the old
 // identifier, which the far end ignores, until the retry budget ran out; the
 // send then closed the new session for the old one's failure.
-func (s *Session) inSession(sess uint32) bool {
+//
+// The two are told apart by this station's own count of its sessions as well
+// as by the identifier, because the identifier is the caller's to choose: one
+// that closes a session and calls again under the same number, as a replayed
+// recording of it does, opened a session this could not tell from the first.
+func (s *Session) inSession(sess sessionRef) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state == StateConnected && s.sessID == sess
+	return s.state == StateConnected && sess == sessionRef{s.sessID, s.sessNo}
+}
+
+// sessionRef names one session of this station's and no other.
+type sessionRef struct {
+	id uint32
+	no uint64
 }
 
 // encodeIn is encodeSession for a frame that belongs to one session and must
 // not be sent in another: it encodes nothing once the station has left the
 // session the frame was built for. See inSession.
-func (s *Session) encodeIn(sess uint32, f *wire.Frame) ([]byte, error) {
+func (s *Session) encodeIn(sess sessionRef, f *wire.Frame) ([]byte, error) {
 	s.mu.Lock()
-	same := s.sessID == sess
+	same := sess == sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 	if !same {
 		return nil, ErrNotConnected
@@ -3825,7 +3841,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		wasID, wasCalledAs, wasPath, wasAnswered := s.sessID, s.calledAs, s.path, s.answered
 		s.sessID, s.txSeq, s.txSent, s.rxSeq = f.Session, 0, 0, 0
 		s.answered = true
-		s.unheard, s.askedAt = 0, time.Time{}
+		s.unheard, s.askedAt, s.stale = 0, time.Time{}, 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called

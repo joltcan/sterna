@@ -897,7 +897,7 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 			"transmitter to carry somebody else's contact, so your licence, your "+
 			"identification and your responsibility cover every frame it repeats. "+
 			"Carrier sense and the transmit guard apply unchanged, and whatever it "+
-			"repeats is followed by its own identification within nine minutes, "+
+			"repeats is followed by its own identification within ten minutes, "+
 			"in a session of its own or not. It repeats calls and sessions and "+
 			"nothing else, and gives them ten minutes of transmitting at once and "+
 			"one second in ten after that")

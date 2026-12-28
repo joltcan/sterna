@@ -3082,7 +3082,10 @@ Releasing the old session ends everything that was outstanding in it. DATA
 the receiver had sent in the old session and not yet seen acknowledged MUST
 NOT be transmitted again, in the old session or in the new one (§30.5.7):
 the new session numbers from 1, so a frame carried across arrives as that
-session's own data. The reference ends the send those frames belonged to
+session's own data. The same holds for any session that follows another,
+also when the two have the same identifier: it is the caller's to choose, so
+a station MUST NOT take an unchanged identifier to mean an unchanged
+session. The reference ends the send those frames belonged to
 with its data refused, as data handed over with no session is, and does not
 close the new session for it. What the host hands over next is sent in the
 session that exists by then: the reference's host interface is a stream of

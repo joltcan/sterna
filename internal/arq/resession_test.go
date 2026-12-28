@@ -1,6 +1,7 @@
 package arq
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -111,5 +112,64 @@ func TestDataOfOneSessionIsNeverSentInAnother(t *testing.T) {
 					"want session %#x seq 1 and the new payload", f.Session, f.Seq, f.Payload, uint32(fresh))
 			}
 		})
+	}
+}
+
+// Nor in the next session under the same identifier. The calling station
+// chooses the identifier, so a caller, or a recording of one, can close a
+// session and open another under the number it had, inside one wait for an
+// acknowledgement. Told apart by the number alone, the two were one session:
+// the group went out again, as the first frames of a session that had never
+// been handed it.
+func TestDataIsNotSentInASessionThatReusesTheIdentifier(t *testing.T) {
+	ea, eb, _ := newPair()
+	st, id := answeredBy(t, ea, ea.inbox, eb.inbox)
+	sent := make(chan error, 1)
+	go func() { sent <- st.sess.Send([]byte("data of the OLD session")) }()
+	if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+		t.Fatal("no data")
+	}
+	ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeDisc, Session: id, Src: "W1AW", Dst: "N0CALL"})
+	ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeConnect, Session: id, Src: "W1AW", Dst: "N0CALL"})
+	if err := callReturns(t, sent, 5*time.Second); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("the send returned %v, want ErrNotConnected", err)
+	}
+	for _, f := range sentSince(eb.inbox) {
+		if f.Type == wire.TypeData {
+			t.Errorf("data of the old session went out in the new one: seq %d payload %q", f.Seq, f.Payload)
+		}
+	}
+	if st.sess.State() != StateConnected || st.sess.SessionID() != id {
+		t.Errorf("the new session did not survive the old one's send: %s in %#x", st.sess.State(), st.sess.SessionID())
+	}
+}
+
+// The run of frames that say this station's replies go unheard belongs to the
+// session it was counted in. Carried over, one repeated frame at the end of a
+// session and one in the next stepped the ladder down for a peer that had
+// heard every reply but one.
+func TestTheCountOfUnheardRepliesEndsWithItsSession(t *testing.T) {
+	ctx := context.Background()
+	for _, next := range []string{"called", "calling"} {
+		tx := newDGRadio()
+		cfg := DefaultConfig()
+		cfg.MyCall = "W1AW"
+		cfg.AckTimeout, cfg.Retries = time.Millisecond, 0
+		s, err := New(cfg, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetListen(true)
+		s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeConnect, Session: 7, Src: "N0CALL", Dst: "W1AW"}))
+		s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeData, Session: 7, Seq: 0, Payload: []byte("x")}))
+		s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeDisc, Session: 7, Src: "N0CALL", Dst: "W1AW"}))
+		if next == "called" {
+			s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeConnect, Session: 8, Src: "SM0ABC", Dst: "W1AW"}))
+		} else {
+			_ = s.connect(ctx, "SM0ABC", nil, ctx)
+		}
+		if s.stale != 0 {
+			t.Errorf("%s next: the new session starts with %d replies counted unheard", next, s.stale)
+		}
 	}
 }
