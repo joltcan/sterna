@@ -256,16 +256,24 @@ func (c *Controller) Key() error {
 // Unkey releases PTT. Releasing the transmitter is the one operation worth
 // retrying on a fresh connection, because failing silently leaves the station
 // transmitting.
+//
+// Both attempts are under one lock, so no key gets between a release that
+// failed and its retry. After Close the release is still sent, on a
+// connection made for it, and that connection is dropped again here: Close
+// has already done its own reset and nothing else would, so it used to stay
+// open to rigctld for the life of the process (found in review, 2026-12-28).
 func (c *Controller) Unkey() error {
-	_, err := c.exchange("T 0", 0)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		defer c.reset()
+	}
+	_, err := c.exchangeLocked("T 0", 0)
 	if err == nil {
 		return nil
 	}
-	c.mu.Lock()
 	c.reset()
-	_, retryErr := c.exchangeLocked("T 0", 0)
-	c.mu.Unlock()
-	if retryErr == nil {
+	if _, retryErr := c.exchangeLocked("T 0", 0); retryErr == nil {
 		return nil
 	}
 	return err
