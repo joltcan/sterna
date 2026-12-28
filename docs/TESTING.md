@@ -77,6 +77,7 @@ variable so a normal run never pays for them.
 
 | variable | what it sweeps |
 |---|---|
+| `LINK_COLLISION_MEASURE` | not a sweep but a measurement, in `internal/link`: two stations at the shipped defaults sending at the same instant, one line a run (`TestCollisionAtShippedDefaults` has the fields; `LINK_COLLISION_TXDELAY` changes the TX delay and `LINK_COLLISION_LOGDIR` keeps each run's station log) |
 | `STERNA_ADAPT_SWEEP` | rate adaptation across SNR, in `internal/link` |
 | `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
 | `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |

@@ -212,51 +212,60 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // delivered. An earlier version of this test gave B a longer acknowledgement
 // timeout than A and passed, which showed only that differing timers break
 // the tie: the first station to retry does so while the other is still
-// listening. The protocol breaks it itself now. arq's retryBackoff waits a
-// random part of half an acknowledgement timeout before every retransmission
-// of a data group, which SPEC §30.5.7 requires of a sender, so the pair
-// recovers without two operators' configurations having to differ.
+// listening. The protocol breaks it itself now: before every retransmission
+// of a data group arq waits a random time that the two ends of a session
+// draw from opposite ends of half an acknowledgement timeout, listens while
+// it waits, and sends the retransmission with the acknowledgement as it then
+// stands (retryBackoff, hearOut and sendChunks' encode; SPEC §30.5.7). So the
+// pair recovers without two operators' configurations having to differ.
 //
-// NOT ALWAYS, and the failure this test shows now and then is that and not the
-// machine: an estimated one run in sixty to seventy, worked out below. It was
-// filed as a load flake for three months; the stations' own logs, kept with a
-// failing run's recordings since 2026-12-27, say otherwise. Two things, both
-// measured that day:
+// It did not always, and for three months the failure this test showed now
+// and then was filed as a load flake. The stations' own logs, kept with a
+// failing run's recordings since 2026-12-27, said otherwise. Until that day
+// both ends drew one uniform backoff over the whole span, the retransmission
+// repeated the acknowledgement of its first attempt, and the backoff was
+// slept through. Two things followed, both measured:
 //
-// A retry collides again when the two backoff draws put the stations within
-// about 0.15 to 0.2 s of each other, because that is about how long one
-// station's key-up takes to raise the other's busy latch through 100 ms of
-// capture latency and a chunk of quantisation. Over 120 runs with no added
-// load (three copies at a time, the machine's load average 6 to 20 on 12
-// cores from other work), 41 of the 162 retries both stations made collided
-// again (25 %). Every retry that collided again had the two intended starts
-// 204 ms apart or less, and none that cleared had them closer than 155 ms;
-// between 155 and 204 ms it went either way. Under the race detector and
-// twelve busy loops it was 43 of 123 (35 %) and that mixed stretch sat at
-// 220 to 270 ms. Load widens the window; it does not make it.
+// A retry collided again when the two draws put the stations within about
+// 0.15 to 0.2 s of each other here, which is how long one station's key-up
+// takes to raise the other's busy latch through 100 ms of capture latency
+// and a chunk of quantisation, with this harness's 20 ms TXDelay. And the
+// first round that did not collide never finished the job for both: the two
+// acknowledgements are the same bytes, since each station has received
+// exactly one frame, and the radio's own-echo ledger discards the one that
+// arrives just after its twin was sent (radio.echoWindowSeconds).
 //
-// And the first round that does not collide never finishes the job for both.
-// The two acknowledgements are the same bytes, since each station has
-// received exactly one frame, and the radio's own-echo ledger discards the
-// one that arrives within three seconds of having sent its twin: 120 runs
-// of 120. That is the ledger's stated trade (radio.echoWindowSeconds), it
-// costs the swallowed station one more attempt, and a passing run pays it
-// unnoticed.
+// Before and after, on this test as it stands (Retries 4, 20 ms TXDelay and
+// slot), 150 runs of each taken in turn one at a time on 2026-12-28, 00:24
+// to 01:49 UTC, load average 3.4 to 15.4, the "before" build being this
+// tree at 873d590:
 //
-// Together: five attempts, so a run fails when the first four all collide
-// and the fifth, clear, has its acknowledgement swallowed. Three retries
-// colliding one after another is 0.25 cubed, 1.6 %, with no added load and
-// 4.3 % with it. That is an estimate from the per-retry rate and not a
-// count: seen were 0 of those 120 runs, and 4 of 70 loaded ones, each of the
-// four after four or five collisions one after another and with no capture
-// chunk dropped and no late mixer tick; 1 of 34 and 2 of 34 in the October
-// runs. Whether that residual is acceptable, and whether to lower it in the
-// backoff's span or in what makes two acknowledgements alike, is a protocol
-// decision and not this test's. The test still fails on it, deliberately: it
-// is the protocol not doing what the test's name says, and a
-// retry-until-green would also hide the lockstep this test was written to
-// catch. The failure message counts the collisions the exchange began with,
-// so the two can be told apart at a glance.
+//	before  148 passed, 0 failed, 2 skipped (no collision). Retries that
+//	        collided again: 48 of 196. Both transfers done in 11.3 s
+//	        (median), 20.3 s at most; 2 to 5 data frames per station.
+//	after   149 passed, 0 failed, 1 skipped. Retries that collided again:
+//	        0 of 149. Done in 7.1 s (median), 7.4 s at most; 2 data frames
+//	        per station in every run, the collided one and one more.
+//
+// Neither build failed in 150, so those runs do not show a failure rate for
+// either: none in 148 leaves anything up to about 2 % open, which is where
+// the earlier estimate of one run in sixty to seventy sat (seen before that:
+// 4 of 70 under added load, 1 of 34 and 2 of 34 in the October runs). What
+// they show is the mechanism gone. A failure needed the first four attempts
+// to collide and the fifth to have its acknowledgement discarded; before, 6
+// of the 148 runs got as far as three collisions one after another, and
+// after, none had a second.
+//
+// This harness flatters the old behaviour. At what `sterna run` ships, a
+// station is deaf to the other's key-up for the 500 ms carrier it holds
+// before modulating as well, about 0.7 s in all, and the same collision lost
+// the session in 49 of 51 runs before and in none of 20 after:
+// TestCollisionAtShippedDefaults, and docs/RELEASE-NOTES.md for every arm.
+//
+// The test still fails on a session that does not recover, deliberately. A
+// retry-until-green would hide the lockstep it was written to catch. The
+// failure message counts the collisions the exchange began with: a second
+// one is now itself the thing to explain.
 func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
@@ -422,20 +431,23 @@ func leadingCollisions(since time.Time, need time.Duration, x, y []txSpan) int {
 // failure message.
 //
 // A failed recovery is one of two very different things and the count is
-// what separates them. Four or more collisions one after another from the
-// start is the measured residual of the randomised backoff, described at the
-// test. Fewer means the stations got clear of each other and the link was
-// lost anyway, which that residual does not explain and somebody should look
-// at.
+// what separates them. The two ends of a session draw their backoff from
+// opposite ends of the span, at least a quarter of the acknowledgement
+// timeout apart, so the retransmissions after the designed collision should
+// not collide: over 149 runs on 2026-12-28 none did. Two or more collisions
+// from the start means they did, and the two "no acknowledgement;
+// retransmitting" lines in stations.log say what each drew and when. One
+// means the stations got clear of each other and the link was lost anyway,
+// which the backoff does not explain and somebody should look at.
 func collisionStory(since time.Time, a, b *station) string {
 	n := collisions(since, a, b)
-	what := "fewer than the four one after another that the backoff's measured " +
-		"residual takes to end a link, so this is NOT that residual: read stations.log"
-	if n >= 4 {
-		what = "the backoff's measured residual (see the test's comment): each " +
-			"of those retries was drawn too close to the other station's to " +
-			"clear it, and the first clear round's acknowledgement goes to the " +
-			"own-echo ledger"
+	what := "the designed one alone, so the stations got clear of each other " +
+		"and the link was lost anyway: read stations.log"
+	if n >= 2 {
+		what = "more than the designed one: the retransmissions collided again, " +
+			"although the two ends of a session draw their backoff from opposite " +
+			"ends of the span (arq retryBackoff). The backoff each drew is in the " +
+			"\"no acknowledgement; retransmitting\" lines of stations.log"
 	}
 	return fmt.Sprintf("  collisions before the first clear round, the two stations "+
 		"transmitting over each other: %d. That is %s", n, what)
