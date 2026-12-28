@@ -117,8 +117,19 @@ stop_rx() {
   wait $RX_SSH 2>/dev/null
 }
 
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+RXDIR=$(ssh "$RX_HOST" 'mktemp -d /tmp/sterna-bench.XXXXXX')
+[ -n "$RXDIR" ] || die "$RX_HOST: mktemp could not make a directory under /tmp for this run's recording"
+RXWAV=$RXDIR/bench.wav
+
 # --- start the receiver and WAIT FOR IT TO BE READY --------------------------
-ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_RX -record /tmp/bench.wav" \
+ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio alsa -in $DEV_RX -record $RXWAV" \
   > "$WORK/rx.log" 2>&1 &
 RX_SSH=$!
 
@@ -163,9 +174,9 @@ echo "sent $SENT/$COUNT, received $GOT/$COUNT, overruns $(grep -c 'capture overr
 grep 'receive level' "$WORK/rx.log" | tail -1 | grep -o 'peak="[^"]*"' || true
 
 # --- offline decode of the same audio, which splits any loss in two ----------
-if ssh "$RX_HOST" "test -s /tmp/bench.wav"; then
-  OFF=$(ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in /tmp/bench.wav" 2>&1 | grep -c 'msg=frame ')
-  echo "offline decode of the recording: $OFF/$COUNT"
+if ssh "$RX_HOST" "test -s $RXWAV"; then
+  OFF=$(ssh "$RX_HOST" "$BIN rx -waveform $WAVE -mode '$MODE' -audio wav -in $RXWAV" 2>&1 | grep -c 'msg=frame ')
+  echo "offline decode of the recording ($RX_HOST:$RXWAV): $OFF/$COUNT"
   [ "$OFF" -gt "$GOT" ] && echo "  -> the audio was fine and the LIVE path lost frames"
   [ "$OFF" -eq "$GOT" ] && [ "$GOT" -lt "$COUNT" ] && echo "  -> the loss is in the waveform or the levels, not the capture path"
 fi

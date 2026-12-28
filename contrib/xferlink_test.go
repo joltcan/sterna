@@ -22,6 +22,9 @@ import (
 //	completes      present when the transfer finishes by itself; absent, the
 //	               receiver's file never grows and the sender never returns
 //
+// mktemp is answered with a directory named after the host, so a test can
+// see which of a run's files went where.
+//
 // The two clients stay up until the harness stops them (modem_stop_connect),
 // as the real ones do, or until "over" appears, which the test's cleanup
 // writes so that nothing outlives it.
@@ -36,6 +39,7 @@ held() { # stay up, as a client does, until this host's clients are stopped
 }
 case $cmd in
   true) ;;
+  mktemp*) echo "/tmp/sterna-stub.$host" ;;
   *" version") echo "sterna test-build" ;;
   sha256sum*xfer-dst.bin*) [ -e "$STUB/completes" ] && echo "feedface  /tmp/xfer-dst.bin" ;;
   sha256sum*) cat "$STUB/sha.$host" 2>/dev/null || echo 0123456789abcdef ;;

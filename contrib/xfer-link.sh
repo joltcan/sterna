@@ -125,8 +125,6 @@ TXDELAYFLAG=""
 [ -n "$TXDELAY" ] && TXDELAYFLAG="-txdelay $TXDELAY"
 [ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt=true"
 STAMP=$(date +%Y%m%d-%H%M%S)
-RXWAV=/tmp/xfer-rx-$STAMP.wav
-TXWAV=/tmp/xfer-tx-$STAMP.wav
 
 # The two bench hosts are not always on the same subnet as the machine running
 # this, and a laptop that moves between networks loses the route to one of them
@@ -209,6 +207,21 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 echo "$TX_HOST identifies as $TXCALL, $RX_HOST as $RXCALL"
 
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+RXDIR=$(rsh "$RX_HOST" 'mktemp -d /tmp/sterna-xfer.XXXXXX' </dev/null)
+TXDIR=$(rsh "$TX_HOST" 'mktemp -d /tmp/sterna-xfer.XXXXXX' </dev/null)
+[ -n "$RXDIR" ] && [ -n "$TXDIR" ] || die "mktemp could not make a directory under /tmp on both stations (rx: '$RXDIR', tx: '$TXDIR')"
+RXWAV=$RXDIR/xfer-rx-$STAMP.wav
+TXWAV=$TXDIR/xfer-tx-$STAMP.wav
+SRC=$TXDIR/xfer-src.bin
+DST=$RXDIR/xfer-dst.bin
+
 # --- both modems up ----------------------------------------------------------
 STARTED=1
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
@@ -240,7 +253,7 @@ done
 [ "${READY:-}" = 1 ] || die "squelch never settled on both ends; check audio levels (sterna rx prints peak)"
 
 # --- the transfer ------------------------------------------------------------
-rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/xfer-src.bin" \
+rsh "$TX_HOST" "head -c $BYTES /dev/urandom > $SRC; sha256sum $SRC" \
   </dev/null > "$WORK/src.sha" || die "could not create the source file"
 
 # The receiving client first: it sends LISTEN ON, and a CONNECT that arrives
@@ -252,7 +265,7 @@ rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/
 # that decoded nothing printed "received 8000/2000 bytes" and a throughput of
 # 250 bytes/s, both from an earlier run's file. The verdict was right, because
 # it compares checksums, and the numbers beside it were not.
-rsh "$RX_HOST" "rm -f /tmp/xfer-dst.bin /tmp/xfer-dst.bin.2 && $BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
+rsh "$RX_HOST" "rm -f $DST $DST.2 && $BIN connect -v -mycall $RXCALL -recv $DST" \
   </dev/null > "$WORK/rx-connect.log" 2>&1 &
 RXC_SSH=$!
 for _ in $(seq 1 30); do
@@ -284,7 +297,7 @@ grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null || die "the receiving 
 START=$(date +%s)
 rm -f "$WORK/tx.end"
 {
-  rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
+  rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send $SRC" \
     </dev/null > "$WORK/tx-connect.log" 2>&1
   rc=$?; date +%s > "$WORK/tx.end"; exit $rc
 } &
@@ -292,7 +305,7 @@ TXC=$!
 STALL=${STALL:-120}; STALLED=; last=0; lastt=$START
 while kill -0 $TXC 2>/dev/null; do
   sleep 5
-  n=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null || echo 0' </dev/null); now=$(date +%s)
+  n=$(rsh "$RX_HOST" "stat -c %s $DST 2>/dev/null || echo 0" </dev/null); now=$(date +%s)
   if [ "${n:-0}" -gt "$last" ]; then last=$n; lastt=$now; continue; fi
   [ $((now - lastt)) -ge "$STALL" ] || continue
   STALLED="no new byte at $RX_HOST for $((now - lastt)) s, $last of $BYTES received, $((now - START)) s after the call started"
@@ -311,7 +324,7 @@ ELAPSED=$(( $(cat "$WORK/tx.end" 2>/dev/null || date +%s) - START ))
 
 # The receiving client does not exit when the session ends: a listening
 # connect re-arms for the next caller (and would write a second session to
-# /tmp/xfer-dst.bin.2, never over this one). So wait, bounded, for it to report
+# xfer-dst.bin.2, never over this one). So wait, bounded, for it to report
 # the session over, say so if it never does, and then stop it in order either
 # way, waiting for it to exit before the ssh connection goes.
 for _ in $(seq 1 60); do
@@ -334,8 +347,8 @@ sed -n '/Sending/,$p' "$WORK/tx-connect.log"
 [ "$TX_RC" = 0 ] || echo "the sender exited $TX_RC"
 
 WANT=$(cut -d' ' -f1 < "$WORK/src.sha")
-GOT=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
-SIZE=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
+GOT=$(rsh "$RX_HOST" "sha256sum $DST 2>/dev/null" </dev/null | cut -d' ' -f1)
+SIZE=$(rsh "$RX_HOST" "stat -c %s $DST 2>/dev/null" </dev/null)
 
 echo
 if [ -n "$STALLED" ]; then

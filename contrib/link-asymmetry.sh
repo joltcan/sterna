@@ -228,17 +228,30 @@ one_cell() {
   CELL=$((after - before))
 }
 
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+ALOG=$(ssh "$A" 'mktemp -d /tmp/sterna-asym.XXXXXX')
+BLOG=$(ssh "$B" 'mktemp -d /tmp/sterna-asym.XXXXXX')
+[ -n "$ALOG" ] && [ -n "$BLOG" ] || die "mktemp could not make a directory under /tmp on both stations ($A: '$ALOG', $B: '$BLOG')"
+ALOG=$ALOG/rx.log
+BLOG=$BLOG/rx.log
+
 declare -a AB BA
 for r in $(seq 1 "$ROUNDS"); do
   # A -> B
-  rx_stop "$B"; rx_start "$B" /tmp/asym-b.log
-  one_cell "$A" "$B" /tmp/asym-b.log; ab=$CELL
-  qab=$(rx_quality "$B" /tmp/asym-b.log)
+  rx_stop "$B"; rx_start "$B" "$BLOG"
+  one_cell "$A" "$B" "$BLOG"; ab=$CELL
+  qab=$(rx_quality "$B" "$BLOG")
   rx_stop "$B"
   # B -> A
-  rx_stop "$A"; rx_start "$A" /tmp/asym-a.log
-  one_cell "$B" "$A" /tmp/asym-a.log; ba=$CELL
-  qba=$(rx_quality "$A" /tmp/asym-a.log)
+  rx_stop "$A"; rx_start "$A" "$ALOG"
+  one_cell "$B" "$A" "$ALOG"; ba=$CELL
+  qba=$(rx_quality "$A" "$ALOG")
   rx_stop "$A"
   AB+=("$ab"); BA+=("$ba")
   printf 'round %d:  A->B %2d/%d [peak %s dBFS, SNR %s dB]   B->A %2d/%d [peak %s dBFS, SNR %s dB]\n' \
