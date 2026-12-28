@@ -766,3 +766,156 @@ func TestOfTwoExtensionsOfOneTypeTheFirstIsUsed(t *testing.T) {
 		t.Errorf("Extension of a type the frame does not carry = %q, %v", v, ok)
 	}
 }
+
+// The encoder's bounds on what a one-octet length can state (SPEC 10.8.1,
+// 10.10.1). A 256-octet callsign or extension value that got past them would
+// go out with its length cast to uint8, which is 0: the length octet says
+// "absent" and every receiver reads the 256 octets as whatever comes next.
+// The accepting edge, exactly 255, was tested for callsigns; the refusing
+// edge was tested for neither inside this package.
+func TestEncodeRefusesWhatALengthOctetCannotState(t *testing.T) {
+	long := strings.Repeat("X", 256)
+	if err := ValidCallsign(long); !errors.Is(err, ErrCallsign) {
+		t.Errorf("ValidCallsign accepted 256 octets (%v)", err)
+	}
+	if _, err := (&Frame{Type: TypeConnect, Src: long, Dst: "B"}).Encode(); !errors.Is(err, ErrCallsign) {
+		t.Errorf("Encode took a 256-octet source (%v)", err)
+	}
+	if _, err := (&Frame{Type: TypeConnect, Src: "A", Dst: long}).Encode(); !errors.Is(err, ErrCallsign) {
+		t.Errorf("Encode took a 256-octet destination (%v)", err)
+	}
+	if _, err := (&Frame{Type: TypeConnect, Src: "A", Dst: "B", Extensions: []TLV{
+		{Type: 0x40, Value: make([]byte, 256)},
+	}}).Encode(); !errors.Is(err, ErrMalformed) {
+		t.Errorf("Encode took a 256-octet extension value (%v)", err)
+	}
+
+	val := bytes.Repeat([]byte{0xA5}, 255)
+	raw := mustEncode(t, &Frame{Type: TypeConnect, Src: "A", Dst: "B", Extensions: []TLV{{Type: 0x40, Value: val}}})
+	if raw[HeaderLen+4] != 0x01 || raw[HeaderLen+5] != 0x01 || raw[HeaderLen+7] != 0xFF {
+		t.Errorf("a 255-octet value: BlockSize % x, TLV length %#x; want 01 01 and 0xff", raw[HeaderLen+4:HeaderLen+6], raw[HeaderLen+7])
+	}
+	f, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := f.Extension(0x40); !ok || !bytes.Equal(v, val) {
+		t.Errorf("a 255-octet extension value did not survive the round trip (%d octets, %v)", len(v), ok)
+	}
+}
+
+// SPEC 10.5: FlagExt is set if and only if the frame carries an extension,
+// "overriding whatever the caller supplied", and a receiver MUST tolerate the
+// flag with an empty block. Only "set when there is one" was tested. The
+// other half is the dangerous one: FlagExt left standing on a frame with no
+// block makes every receiver read the first two payload octets as BlockSize.
+func TestFlagExtIsDerivedNotSupplied(t *testing.T) {
+	raw := mustEncode(t, &Frame{Type: TypeData, Flags: FlagExt | FlagPoll, Session: 7, Seq: 1, Ack: 2, Payload: []byte{0x00, 0x05, 'h', 'e', 'l', 'l', 'o'}})
+	want := []byte{0x04, 0x01, 0x00, 0x14, 0x04, 0, 0, 0, 7, 0, 1, 0, 2, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o'}
+	if !bytes.Equal(raw, want) {
+		t.Errorf("FlagExt supplied with no extensions encodes as\n  % x\nwant it cleared and no BlockSize written:\n  % x", raw, want)
+	}
+
+	// The frame a conforming sender never produces and a receiver tolerates:
+	// the flag, a BlockSize of zero, then the payload.
+	f, err := Decode(laid(TypeData, 0x40, 0, 1, 0, 2, 0x00, 0x00, 'h', 'i'))
+	if err != nil {
+		t.Fatalf("FlagExt with an empty block must be tolerated: %v", err)
+	}
+	if len(f.Extensions) != 0 || string(f.Payload) != "hi" || f.Seq != 1 || f.Ack != 2 {
+		t.Errorf("FlagExt with an empty block decoded as %+v; want no extensions and the payload \"hi\"", f)
+	}
+}
+
+// SPEC 10.2: a sender MUST NOT emit more than 8192 octets and a receiver
+// treats more as invalid. The tests beside this one stand 13 octets and 1
+// octet outside the bound, and nothing stood on it, so each side could move
+// by a few octets, in either direction, unnoticed.
+func TestMaxPDUIsExact(t *testing.T) {
+	const overhead = 9 + 4 // header, Seq and Ack
+	raw := mustEncode(t, &Frame{Type: TypeData, Session: 1, Payload: make([]byte, 8192-overhead)})
+	if len(raw) != 8192 {
+		t.Fatalf("a DATA frame with %d octets of payload is %d octets, want 8192", 8192-overhead, len(raw))
+	}
+	if f, err := Decode(raw); err != nil || len(f.Payload) != 8192-overhead {
+		t.Errorf("a frame of exactly 8192 octets must decode: %v", err)
+	}
+	if _, err := (&Frame{Type: TypeData, Session: 1, Payload: make([]byte, 8192-overhead+1)}).Encode(); !errors.Is(err, ErrMalformed) {
+		t.Errorf("Encode built a frame of 8193 octets (%v)", err)
+	}
+}
+
+// Decode's caller keeps the frame and reuses its receive buffer; the session
+// layer holds delivered payloads until the host has read them. So the Frame
+// must own its payload and its extension values: either one left as a view
+// into the input would change under the holder with the next burst received.
+func TestDecodedFrameDoesNotAliasItsInput(t *testing.T) {
+	raw := mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "N0CALL", Dst: "W1AW",
+		Extensions: []TLV{{Type: ExtNonce, Value: []byte("12345678")}},
+		Payload:    []byte("payload"),
+	})
+	f, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range raw {
+		raw[i] = 0xFF // the next burst arrives in the same buffer
+	}
+	if string(f.Payload) != "payload" {
+		t.Errorf("the payload changed with the input buffer: %q", f.Payload)
+	}
+	if v, _ := f.Extension(ExtNonce); string(v) != "12345678" {
+		t.Errorf("an extension value changed with the input buffer: %q", v)
+	}
+	if f.Src != "N0CALL" || f.Dst != "W1AW" {
+		t.Errorf("the callsigns changed with the input buffer: %q, %q", f.Src, f.Dst)
+	}
+}
+
+// SPEC 10.5.2: a version-1 decoder that has negotiated no authentication
+// treats the trailer as payload; the split is the authentication layer's.
+// So a FlagAuth frame decodes, keeps the flag, carries every trailing octet,
+// and goes back out as it came in. FlagAuth had no test anywhere: dropped
+// from the flags this build knows, it becomes an unknown critical bit and
+// every authenticated frame is refused, and a relay cannot pass one on.
+func TestFlagAuthFramesDecodeWithTheTrailerInThePayload(t *testing.T) {
+	raw := laid(TypeData, 0x80, 0, 9, 0, 3, 't', 'r', 'a', 'f', 'f', 'i', 'c', 0xDE, 0xAD, 0xBE, 0xEF)
+	f, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("a frame carrying FlagAuth was refused: %v", err)
+	}
+	if f.Flags != 0x80 {
+		t.Errorf("flags = %#02x; FlagAuth must survive decoding for the authentication layer to find", f.Flags)
+	}
+	if !bytes.Equal(f.Payload, raw[HeaderLen+4:]) {
+		t.Errorf("payload = % x; want the traffic and the trailer, % x", f.Payload, raw[HeaderLen+4:])
+	}
+	if again, err := f.Encode(); err != nil || !bytes.Equal(again, raw) {
+		t.Errorf("a FlagAuth frame re-encodes as % x (%v); want the octets it arrived as", again, err)
+	}
+}
+
+// PeekLength and PeekVersion are how a station skips a frame it cannot
+// otherwise read (SPEC 10.1), and their second result is what says there was
+// a field to read at all. A caller trusting ok on two octets of noise would
+// skip by a length that was never sent.
+func TestPeekingAtLessThanTheFieldSaysSo(t *testing.T) {
+	buf := []byte{0x04, 0x01, 0x12, 0x34}
+	for n := 0; n < 4; n++ {
+		if l, ok := PeekLength(buf[:n]); ok || l != 0 {
+			t.Errorf("PeekLength of %d octets = %d, %v; the Length field ends at octet 3", n, l, ok)
+		}
+	}
+	if l, ok := PeekLength(buf); !ok || l != 0x1234 {
+		t.Errorf("PeekLength of four octets = %#x, %v; want 0x1234", l, ok)
+	}
+	for n := 0; n < 2; n++ {
+		if v, ok := PeekVersion(buf[:n]); ok || v != 0 {
+			t.Errorf("PeekVersion of %d octets = %d, %v; the Version field is octet 1", n, v, ok)
+		}
+	}
+	if v, ok := PeekVersion(buf[:2]); !ok || v != 1 {
+		t.Errorf("PeekVersion of two octets = %d, %v; want 1", v, ok)
+	}
+}
