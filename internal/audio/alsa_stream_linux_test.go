@@ -56,6 +56,10 @@ type scriptedCard struct {
 type cardStep struct {
 	err    error
 	sample int16
+	// right, on a stereo step, is what the second channel of each frame
+	// carries; a step that is not stereo fills every sample alike.
+	right  int16
+	stereo bool
 }
 
 func (c *scriptedCard) readPeriod(buf []byte) error {
@@ -72,7 +76,11 @@ func (c *scriptedCard) readPeriod(buf []byte) error {
 		return step.err
 	}
 	for i := 0; i+1 < len(buf); i += 2 {
-		buf[i], buf[i+1] = byte(uint16(step.sample)), byte(uint16(step.sample)>>8)
+		v := step.sample
+		if step.stereo && i%4 == 2 {
+			v = step.right
+		}
+		buf[i], buf[i+1] = byte(uint16(v)), byte(uint16(v)>>8)
 	}
 	return nil
 }
@@ -213,11 +221,42 @@ func TestAStoppedCaptureEndsQuietly(t *testing.T) {
 }
 
 // On a card that only captures in stereo the chunk is the left channel, at
-// one sample a frame.
+// one sample a frame. The two channels carry different values here: with
+// both alike, as they were, taking the right one passed this test.
 func TestAStereoCaptureDeliversOneChannel(t *testing.T) {
-	_, stream, _, _ := runCapture(t, 2, &scriptedCard{steps: []cardStep{{sample: -7}}})
+	_, stream, _, _ := runCapture(t, 2, &scriptedCard{steps: []cardStep{{sample: -7, right: 900, stereo: true}}})
 	if c, _ := nextChunk(t, stream); !slices.Equal(c, []int16{-7, -7, -7, -7}) {
-		t.Errorf("a stereo period of four frames arrived as %v", c)
+		t.Errorf("a stereo period of four frames, -7 on the left and 900 on the right, arrived as %v", c)
+	}
+}
+
+// A device that is closed stops its capture even when the card goes on
+// delivering: the loop looks before each read and does not wait for a read
+// to fail. TestAStoppedCaptureEndsQuietly always fails the read after
+// closing, which ends the loop by itself, so the look could be removed
+// (review 2026-12-28).
+//
+// The card has more periods ready than the queue holds. Nothing is taken
+// until the device is marked closed, so the loop is at most one period past
+// a full queue when it next looks: more chunks than that means it read on.
+func TestAClosedDeviceStopsACaptureTheCardStillFeeds(t *testing.T) {
+	card := &scriptedCard{}
+	for i := 0; i < captureQueue+8; i++ {
+		card.steps = append(card.steps, cardStep{sample: int16(i)})
+	}
+	d, stream, log, _ := runCapture(t, 1, card)
+	d.closed.Store(true)
+	for n := 1; ; n++ {
+		if _, ok := nextChunk(t, stream); !ok {
+			break
+		}
+		if n > captureQueue+1 {
+			t.Fatalf("the capture went on reading a closed device: %d periods delivered, and the queue holds %d",
+				n, captureQueue)
+		}
+	}
+	if got := log.String(); got != "" {
+		t.Errorf("a capture stopped by Close logged:\n%s", got)
 	}
 }
 
@@ -308,35 +347,47 @@ func TestPlayOnAClosedALSADeviceOpensNothing(t *testing.T) {
 	}
 }
 
-// readPeriod and writeAll move whole buffers through a descriptor that gives
-// and takes less than was asked, and a read that returns nothing is an error
-// and not a period of whatever the buffer held: a pipe here, since the loop
-// around the system call is the same.
-func TestPeriodsAreReadAndWrittenWhole(t *testing.T) {
+// readPeriod fills its buffer from a descriptor that gives less than was
+// asked, and a read that returns nothing is an error and not a period of
+// whatever the buffer held: a pipe here, since the loop around the system
+// call is the same.
+//
+// The period is four times what a pipe holds, so no single read can return
+// it and the first is short for certain. It used to be eight bytes written
+// in two parts, which arrived together more often than not: a readPeriod
+// that returned after one read passed 300 runs of 300 (review 2026-12-28).
+//
+// writeAll's loop is not held here or anywhere. It is the writer below, but
+// a blocking pipe takes a write whole however large, so a writeAll that
+// stopped after its first write would pass; showing otherwise needs a
+// descriptor that writes short, which is the sound card.
+func TestAPeriodIsReadWhole(t *testing.T) {
 	var fds [2]int
 	if err := syscall.Pipe(fds[:]); err != nil {
 		t.Fatal(err)
 	}
 	rd, wr := &pcmStream{fd: fds[0]}, &pcmStream{fd: fds[1]}
 	defer syscall.Close(fds[0])
-	want := []byte{1, 2, 3, 4, 5, 6, 7, 8}
-	// In two writes, so the first read comes back short.
-	if err := wr.writeAll(want[:3]); err != nil {
-		t.Fatal(err)
+	want := make([]byte, 256<<10)
+	for i := range want {
+		want[i] = byte(i*31 + i>>8)
 	}
+	wrote := make(chan error, 1)
+	go func() { wrote <- wr.writeAll(want) }()
 	got := make([]byte, len(want))
 	done := make(chan error, 1)
 	go func() { done <- rd.readPeriod(got) }()
-	if err := wr.writeAll(want[3:]); err != nil {
-		t.Fatal(err)
-	}
 	select {
 	case err := <-done:
 		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("a period written in two parts was read as % x, %v", got, err)
+			t.Fatalf("a period larger than the pipe was read with error %v, the bytes as written: %v",
+				err, bytes.Equal(got, want))
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("a period written in two parts was never read whole")
+		t.Fatal("a period larger than the pipe was never read whole")
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
 	}
 	// The writer goes away: a read of nothing is not a period.
 	_ = syscall.Close(fds[1])
