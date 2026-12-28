@@ -72,20 +72,20 @@ that it exists is not news.
     rule exists because a receive volume turned up looks the same, and
     without it that read busy for a median of 53.0 and 51.5 s per recording
     at the two bench stations in replay. Shown on the squelch alone with a
-    constant level 20 dB over the floor, clear at the 49th reading of
-    100 ms, and on audio from the link simulator, where steady noise 50 dB
-    over a cable's floor was adopted 5.7 s into the recording, once it had
-    held for three seconds, and read clear in 220 of the readings that would otherwise have been busy. It is how
-    voice, another data mode or a steady carrier would be read through a
-    closed squelch or a data port's hiss if it stood over the floor that
-    long. None of the radio recordings replayed for this holds such a
-    signal, so it has not been measured on one: replayed, the 22 different station
-    recordings under `debug/` (13,074 readings, as either profile) and two
-    recordings of VARA FM calls (712 readings) never triggered the
-    rule, because in all of them the far station arrives under the hiss or
-    in bursts shorter than three seconds. A narrower rule was looked at and
-    not built: how steady the level is does not tell a turned-up volume from
-    a steady signal, and there is no recording to test anything finer on.
+    constant level 20 dB over the floor, clear at the 49th reading of 100 ms,
+    and on audio from the link simulator, where steady noise 50 dB over a
+    cable's floor was adopted 5.7 s into the recording and read clear in 220
+    of the readings that would otherwise have been busy. It is how voice,
+    another data mode or a steady carrier would be read through a closed
+    squelch or a data port's hiss if it stood over the floor that long. None
+    of the radio recordings replayed for this holds such a signal, so it has
+    not been measured on one: replayed, the 22 different station recordings
+    under `debug/` (13,074 readings, as either profile) and two recordings of
+    VARA FM calls (712 readings) never triggered the rule, because in all of
+    them the far station arrives under the hiss or in bursts shorter than
+    three seconds. A narrower rule was looked at and not built: how steady
+    the level is does not tell a turned-up volume from a steady signal, and
+    there is no recording to test anything finer on.
   - *With the squelch open, a signal that arrives about as loud as the hiss
     it replaces is not seen.* In the two VARA FM recordings, one station
     heard the other's call 7 to 13 dB under its hiss and its bare carrier 25

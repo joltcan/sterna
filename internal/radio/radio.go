@@ -1052,8 +1052,10 @@ func (r *Radio) readingStale() bool {
 // everything late, by up to 0.9 s with a queue of eight, and with each call
 // short enough to pass the age limit its readings used to look current for as
 // long as that lasted. Every backend here hands its chunks over through a
-// buffered channel that its reader refills at once, so an empty one means
-// there is nothing older behind it either.
+// buffered channel that its reader refills from the card's ring, so while
+// the receiver is behind, the channel is not empty. After a stall there is a
+// moment in which the reader has not yet moved the ring's next chunk up, and
+// a chunk judged in it is dated although it is old; the next replaces it.
 //
 // Measured with a stand-in device on the clock, carrier sense asked about
 // once a millisecond for 6 s: a receiver held to 150 and to 250 ms per 100 ms chunk
