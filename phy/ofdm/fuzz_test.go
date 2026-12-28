@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+
+	"github.com/joltcan/sterna/phy"
 )
 
 // Whatever the sound card hands over, the receiver neither falls over nor
@@ -119,9 +121,17 @@ func llrBytes(llr []float64) []byte {
 }
 
 // FuzzDecodeBlock hands the block decoder soft bits of any value and any
-// number. It must not panic, and what it accepts is a whole block, one that
-// is itself again after being encoded and decoded clean: an acceptance with
-// no block behind it is the one thing a decoder may never return.
+// number. It must not panic, and what it accepts is a whole block whose
+// check the soft bits themselves carry: an acceptance with no block behind
+// it is the one thing a decoder may never return.
+//
+// The check is worked out again here, from the same soft bits through the
+// same depuncturing and trellis, and compared in full. Asking instead that
+// an accepted block survive being encoded and decoded clean asks nothing:
+// any thirty-two octets do, and a decodeBlock that compared no CRC at all
+// passed these seeds and the fuzzer (review of 2026-12-28).
+// TestDecodeBlockChecksEveryCRCBit holds the compare bit by bit on one
+// block; this holds it on whatever the fuzzer finds.
 func FuzzDecodeBlock(f *testing.F) {
 	want := payload(blockBytes, 62)
 	for _, rate34 := range []bool{false, true} {
@@ -162,15 +172,33 @@ func FuzzDecodeBlock(f *testing.F) {
 		if len(got) != blockBytes {
 			t.Fatalf("accepted a block of %d octets, want %d", len(got), blockBytes)
 		}
-		if again, ok := decodeBlock(strongLLR(encodeBlock(got, rate34)), rate34); !ok || !bytes.Equal(again, got) {
-			t.Fatalf("accepted a block that does not survive being encoded and decoded again")
+		info := viterbi(depuncture(llrsOf(data), motherBits(rate34), rate34))
+		if len(info) < 8*(blockBytes+2) {
+			t.Fatalf("accepted a block from %d decoded bits, fewer than a block and its check", len(info))
+		}
+		octets := make([]byte, blockBytes+2)
+		for i := range 8 * len(octets) {
+			octets[i/8] |= info[i] << (7 - i%8)
+		}
+		if !bytes.Equal(got, octets[:blockBytes]) {
+			t.Fatalf("accepted a block that is not the one its soft bits decode to")
+		}
+		if sum, carried := phy.CRC16(got), uint16(octets[blockBytes])<<8|uint16(octets[blockBytes+1]); sum != carried {
+			t.Fatalf("accepted a block whose CRC is %04x under soft bits that carry %04x", sum, carried)
 		}
 	})
 }
 
 // FuzzDecodeHeader hands the header decoder cells and a channel estimate of
-// any value, on each profile. It must not panic, and what it accepts is a
-// 4-bit mode and a 12-bit length that say the same when sent clean.
+// any value, on each profile. It must not panic, and what it accepts is the
+// mode and length its cells decode to, under the check those cells carry.
+//
+// As in FuzzDecodeBlock the word and its check are worked out again here:
+// the cells to soft bits, the scrambler of SPEC 20.8.4 taken off, the
+// repeats folded, the trellis. A range check on the two fields and a clean
+// read-back hold for any sixteen bits, and with the header's CRC compare
+// removed this target accepted every input for 170,926 executions without
+// a failure (review of 2026-12-28).
 func FuzzDecodeHeader(f *testing.F) {
 	profs := Profiles()
 	for pi, p := range profs {
@@ -206,15 +234,29 @@ func FuzzDecodeHeader(f *testing.F) {
 		if !ok {
 			return
 		}
-		if mode < 0 || mode > 15 || length < 0 || length > maxFrameBytes {
-			t.Fatalf("accepted mode %d and length %d, outside the header's 4 and 12 bits", mode, length)
+		soft := make([]float64, 0, 2*p.nCar)
+		for i := range y {
+			soft = append(soft, cellLLR(constFor(2), y[i]/h[i], nv)...)
 		}
-		flat := make([]complex128, p.nCar)
-		for i := range flat {
-			flat[i] = 1
+		descrambleLLR(soft, 0x1B3D)
+		coded := make([]float64, 2*(16+16+tail))
+		for i, v := range soft {
+			coded[i%len(coded)] += v
 		}
-		if m, l, ok := rx.decodeHeader(headerCells(p, headerCodeword(mode, length)), flat, 0.1); !ok || m != mode || l != length {
-			t.Fatalf("accepted mode %d and length %d, which read back clean as %d, %d, ok %v", mode, length, m, l, ok)
+		bits := viterbi(coded)
+		if len(bits) < 32 {
+			t.Fatalf("accepted a header from %d decoded bits", len(bits))
+		}
+		var word, carried uint16
+		for i := range 16 {
+			word = word<<1 | uint16(bits[i])
+			carried = carried<<1 | uint16(bits[16+i])
+		}
+		if mode != int(word>>12) || length != int(word&0xFFF) {
+			t.Fatalf("accepted mode %d and length %d from cells that decode to the word %04x", mode, length, word)
+		}
+		if sum := phy.CRC16([]byte{byte(word >> 8), byte(word)}); sum != carried {
+			t.Fatalf("accepted mode %d and length %d: the word's CRC is %04x and the cells carry %04x", mode, length, sum, carried)
 		}
 	})
 }
