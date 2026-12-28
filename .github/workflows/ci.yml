@@ -15,9 +15,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request makes the run on the older one worthless, so
+# that one is cancelled. A push to main is never cancelled: each is a commit
+# that landed, and docs/RELEASING.md reads the run of the commit to be tagged.
+# cancel-in-progress alone would not see to that, because a group also holds
+# only one waiting run and drops the older when a newer one queues; so every
+# run that is not a pull request's is a group of its own, by its run id.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
