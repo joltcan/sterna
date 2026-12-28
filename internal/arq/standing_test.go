@@ -27,6 +27,17 @@ func TestStandingIsWhatTheSessionHolds(t *testing.T) {
 		if got := s.Standing(); got != want {
 			t.Errorf("after SetListen(true): %+v, want %+v", got, want)
 		}
+		// Listening is the offer to answer, which stands while the station is
+		// doing something else, and not the idle state that shows it.
+		s.mu.Lock()
+		s.state = StateConnected
+		s.mu.Unlock()
+		if got := s.Standing(); got != want {
+			t.Errorf("in a session, having been told to listen: %+v, want %+v", got, want)
+		}
+		s.mu.Lock()
+		s.state = StateListening
+		s.mu.Unlock()
 		s.SetAnswerProbes(!want.AnswerProbes)
 		want.AnswerProbes = !want.AnswerProbes
 		if err := s.SetCallsigns("N0CALL"); err != nil {
