@@ -91,4 +91,18 @@ func TestBindRefusalTunnelsBothPorts(t *testing.T) {
 			t.Errorf("the refusal's ssh tunnel lacks %q: %v", fwd, err)
 		}
 	}
+	// A tunnel for a port the station will not serve is not offered, and
+	// with -kiss the third port is: a KISS program at the far end of a
+	// tunnel that forwards two ports finds nothing to connect to.
+	const third = "-L 9002:127.0.0.1:9002"
+	if strings.Contains(err.Error(), third) {
+		t.Errorf("the refusal tunnels a KISS port that was not asked for: %v", err)
+	}
+	err = cmdRun([]string{"-mycall", "N0CALL", "-bind", "0.0.0.0", "-port", "9000", "-kiss"})
+	if err == nil {
+		t.Fatal("a non-loopback -bind with -kiss and without -expose-tnc was accepted")
+	}
+	if !strings.Contains(err.Error(), third) {
+		t.Errorf("with -kiss the refusal's ssh tunnel lacks %q: %v", third, err)
+	}
 }

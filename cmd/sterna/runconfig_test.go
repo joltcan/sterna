@@ -94,6 +94,14 @@ func TestRunsOptionsAreWhatTheCommandLineSaid(t *testing.T) {
 	if o.bind != "127.0.0.2" || o.port != 9100 || o.listen || o.probeCall != "SM0XYZ" || !o.monitor {
 		t.Errorf("run -bind 127.0.0.2 -port 9100 -listen=false -probe SM0XYZ -monitor: %+v", o)
 	}
+	// The KISS port is off unless -kiss is given, and the flag is all there
+	// is to it.
+	if o.kiss {
+		t.Error("run with no flags serves a KISS port")
+	}
+	if o := runOptionsFor(t, "-mycall", "W1AW", "-kiss"); !o.kiss || o.port != 8300 {
+		t.Errorf("run -kiss: %+v; want the KISS port on and the command port where it was", o)
+	}
 	// The refusals that need nothing opened are made here, before anything is.
 	for _, args := range [][]string{
 		{"-bind", "127.0.0.1"},                         // no callsign
