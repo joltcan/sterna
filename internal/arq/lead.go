@@ -106,7 +106,7 @@ type leadEvidence struct {
 func (s *Session) beginLead(peer string) {
 	s.mu.Lock()
 	s.lead = leadEvidence{probeAfter: leadProbeAfter}
-	d := s.leadFor[callKey(peer)]
+	d := s.leadFor.recall(callKey(peer))
 	s.mu.Unlock()
 	if ls, ok := s.tx.(LeadStretcher); ok {
 		ls.SetLeadTime(d) // zero restores the configured delay
@@ -304,15 +304,62 @@ func (s *Session) probeShorterLead(ls LeadStretcher) {
 		"peer", callKey(s.Peer()), "from", from, "to", to)
 }
 
-// rememberLead records d as what this session's peer needs, for the life of
-// the process. A probe that walks back to the configured delay records that
-// too, which applies as the configured delay would.
+// rememberLead records d as what this session's peer needs, until the process
+// ends or leadCap other stations have been learned since. A probe that walks
+// back to the configured delay records that too, which applies as the
+// configured delay would.
 func (s *Session) rememberLead(d time.Duration) {
 	peer := callKey(s.Peer())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.leadFor == nil {
-		s.leadFor = map[string]time.Duration{}
+	s.leadFor.learn(peer, d)
+}
+
+// leadCap bounds how many stations' leads are remembered. An entry is made by
+// a caller that repeats its call after it was answered, under whatever
+// callsign it gives, so without a bound any station on frequency could make
+// this one allocate for as long as it kept transmitting (L-6 of the
+// 2026-12-28 security review). It is heardCap, for heardCap's reason: more
+// stations than a channel can carry conversations with. What is lost with an
+// entry is a head start: the lead is learned again from that station's next
+// missed reply.
+const leadCap = heardCap
+
+// leadMemory is the lead learned for each station, most recently used first.
+// A station is used when it is learned from and when a session with it
+// begins, so one that is worked regularly is not the one evicted.
+type leadMemory []learnedLead
+
+type learnedLead struct {
+	peer string // callKey
+	lead time.Duration
+}
+
+// recall returns what peer was learned to need, zero when nothing was.
+func (m leadMemory) recall(peer string) time.Duration {
+	for i, e := range m {
+		if e.peer == peer {
+			copy(m[1:i+1], m[:i])
+			m[0] = e
+			return e.lead
+		}
 	}
-	s.leadFor[peer] = d
+	return 0
+}
+
+// learn records what peer needs, forgetting the station used longest ago when
+// there is no room.
+func (m *leadMemory) learn(peer string, d time.Duration) {
+	for _, e := range *m {
+		if e.peer == peer {
+			m.recall(peer)
+			(*m)[0].lead = d
+			return
+		}
+	}
+	if len(*m) < leadCap {
+		*m = append(*m, learnedLead{})
+	}
+	copy((*m)[1:], *m)
+	(*m)[0] = learnedLead{peer: peer, lead: d}
 }

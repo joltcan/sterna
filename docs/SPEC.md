@@ -4183,7 +4183,7 @@ Receiving — a CQ is information and nothing else:
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
-| TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
+| TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe); remembered for the 64 stations most recently worked | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
 ---
 

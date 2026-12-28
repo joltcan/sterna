@@ -391,9 +391,10 @@ type Session struct {
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
 	// leadFor is the lead-in each peer's radio was learned to need, by
-	// upper-cased callsign; see LeadStretcher. It outlives sessions, so a
-	// station calling again does not rediscover its turnaround on its budget.
-	leadFor  map[string]time.Duration
+	// callKey; see LeadStretcher. It outlives sessions, so a station calling
+	// again does not rediscover its turnaround on its budget, and it is
+	// bounded (leadCap).
+	leadFor  leadMemory
 	lead     leadEvidence
 	lastIDAt time.Time
 	// txSinceID says something has gone on the air since this station last

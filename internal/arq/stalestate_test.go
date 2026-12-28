@@ -195,7 +195,7 @@ func TestARefusedAnswerToACrossedCallLeavesOurCallIntact(t *testing.T) {
 	z := newStation(t, "TESTZ", tx, false) // TESTA < TESTZ: A's call wins
 	const learned = 900 * time.Millisecond
 	z.sess.mu.Lock()
-	z.sess.leadFor = map[string]time.Duration{"TESTA": learned} // learned on an earlier session
+	z.sess.leadFor = leadMemory{{peer: "TESTA", lead: learned}} // learned on an earlier session
 	z.sess.mu.Unlock()
 
 	done := make(chan error, 1)
