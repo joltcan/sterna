@@ -64,6 +64,12 @@ import (
 // in 10.6 s against 7.7 s on the fade. It was not adopted: it connected no
 // more calls, and the times are medians of the calls that connected.
 //
+// The figures rater.giveBack cites for the ladder given back are the second
+// arm against the third, so both called with every CONNECT at QPSK-1/2, which
+// a call's fifth and sixth no longer are. They were not run again with the
+// call as it is; one such call over the clean path moved its 1024 bytes in
+// 3.9 s, as the third arm did.
+//
 //	STERNA_CALLRUNG_PATH  clean, noise (STERNA_CALLRUNG_SNR dB), hum
 //	                      (STERNA_CALLRUNG_HUM dB) or fade
 //	                      (STERNA_CALLRUNG_FADE "hz,depth"), the same in both
