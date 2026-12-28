@@ -710,6 +710,15 @@ func TestTruncationInsideTheBodyIsRejected(t *testing.T) {
 		// that reads the value out of whatever follows has let the sender put
 		// payload octets into a negotiated parameter.
 		{"a TLV longer than its block, with a payload behind it", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 3, nonce, 3, 'x', 'p', 'q', 'r')},
+		// One octet over, the smallest overrun there is: the two cases above run
+		// two and three octets past, and a bound that had slipped by one (the
+		// TLV's own two-octet header counted as one) refused both of them and
+		// took these, as a slice out of range in a decoder that runs on
+		// whatever the air delivers. The second has an octet of payload where
+		// the missing octet of the value would be, so that there being
+		// something to read is no excuse either.
+		{"a TLV one octet longer than its block", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 4, nonce, 3, 'x', 'y')},
+		{"a TLV one octet longer than its block, with a payload behind it", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 4, nonce, 3, 'x', 'y', 'p')},
 	} {
 		if f, err := decodeHostile(t, tc.raw); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: Decode gave %+v, %v; want ErrMalformed", tc.name, f, err)
@@ -851,6 +860,9 @@ func TestMaxPDUIsExact(t *testing.T) {
 // payload and its extension values, which Decode copies out; either one left
 // as a view into the input would change under the holder the moment the
 // buffer was reused.
+//
+// The callsigns are not checked: Decode makes them with a string conversion,
+// which copies, so no assertion on them could fail short of package unsafe.
 func TestDecodedFrameDoesNotAliasItsInput(t *testing.T) {
 	raw := mustEncode(t, &Frame{
 		Type: TypeConnect, Src: "N0CALL", Dst: "W1AW",
@@ -869,9 +881,6 @@ func TestDecodedFrameDoesNotAliasItsInput(t *testing.T) {
 	}
 	if v, _ := f.Extension(ExtNonce); string(v) != "12345678" {
 		t.Errorf("an extension value changed with the input buffer: %q", v)
-	}
-	if f.Src != "N0CALL" || f.Dst != "W1AW" {
-		t.Errorf("the callsigns changed with the input buffer: %q, %q", f.Src, f.Dst)
 	}
 }
 
