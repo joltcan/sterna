@@ -1583,9 +1583,21 @@ func (s *Session) abort(ctx context.Context) error {
 // listens while it waits (hearOut), and the exchange ends in the round the
 // retransmissions first get clear of each other.
 //
+// The late quarter also starts no sooner than half the span plus this
+// station's own lead, which at the shipped 500 ms is where it starts anyway.
+// The second between the quarters is there to exceed the time a station is
+// deaf to the other's key-up, and most of that time is the other station's
+// lead, which a session lengthens by itself for a peer that misses replies,
+// to as much as 2 s (LeadStretcher). This station's lead stands in for the
+// other's, which it cannot know. Measured at a 1500 ms lead with the quarters
+// left where the shipped lead puts them: the first retransmissions collided
+// again in 10 of 12 runs and one session was lost. Following the lead: in
+// none of 12, and none lost (same source).
+//
 // The cost: before any one retransmission a station waits up to 0.5 s or 1.5
-// to 2 s at the shipped timeout, where it was anywhere up to 2 s. The mean
-// over attempts and sessions is what it was, 1 s.
+// to 2 s at the shipped timeout and lead, where it was anywhere up to 2 s.
+// The mean over attempts and sessions is what it was, 1 s. A station whose
+// lead has been lengthened waits that much longer when it draws late.
 //
 // The draw is crypto/rand, which is not for secrecy. A generator seeded from
 // the clock is the one source that would fail in this exact case: two stations
@@ -1600,6 +1612,11 @@ func (s *Session) retryBackoff(attempt int) time.Duration {
 	var late time.Duration
 	if s.backsOffLate(attempt) {
 		late = span - quarter
+		// Not before the other station's lead has had time to pass: see
+		// above.
+		if ls, ok := s.tx.(LeadStretcher); ok {
+			late = max(late, span/2+ls.LeadTime())
+		}
 	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {

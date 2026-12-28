@@ -350,17 +350,18 @@ The two lines that back off apart were taken with the choice of which end
 waits longer fixed for the session. As released it changes at each attempt,
 and the last line taken again that way kept 19 of 19 sessions in a median
 12.8 s, against 18 of 18 in 12.6 s for the fixed choice in the same twenty
-rounds (load average 3.3 to 7.8).
+rounds (load average 3.3 to 7.8), and 16 of 16 in 12.6 s with the next
+paragraph's change as well.
 
-With the TX delay at 900 ms at both stations, which the modem reaches by
-itself for a far station that misses replies, the last two lines kept 12 of
-12 and 12 of 12 sessions, in 29 s and 15 s (medians; twelve runs of each,
-taken in turn, load average 3.8 to 6.9), and in one run of each the first
-retransmissions collided again: the second apart is then no longer more than
-a station's deaf time. As released, twelve more runs kept 12 of 12 in a
-median 15 s; the first retransmissions collided again in 2 of them, and the
-slowest took 34 s where the fixed choice's slowest took 15 s in the same
-rounds.
+The TX delay is most of the time a station cannot hear the other key up,
+and the modem lengthens it by itself, to as much as 2 s, for a far station
+that misses replies. So the end that waits longer waits at least a second
+plus its own TX delay, which at 500 ms is the 1.5 s above. With the delay at
+900 ms and at 1500 ms at both stations, twelve runs of each (load average 3.9
+to 9.7): 12 of 12 sessions kept at each, in 15 s and 18 s (medians), and no
+first retransmissions collided again. With the longer wait left at 1.5 s,
+twelve earlier runs at 1500 ms lost one session and the first retransmissions
+collided again in 10.
 
 Two stations of different sessions have nothing in common for the rule to
 use, and no pair of sessions was run. By proxy, with the two ends of one

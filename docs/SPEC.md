@@ -2932,10 +2932,14 @@ of a session take opposite quarters **[guidance]**: before retransmission
 *n* of a group (1 for the first), take bit *n* mod 32 of the Session
 identifier, bit 0 being the least significant. The station that sent the
 session's CONNECT draws from the last quarter when the bit is 1 and from the
-first when it is 0; the station that answered it does the reverse. At the
-reference timeout the two retransmissions are therefore at least 1 s apart.
-A station whose peer draws some other way is no worse off than two stations
-drawing alike.
+first when it is 0; the station that answered it does the reverse. Two ends
+that are at the same attempt, as they are after transmitting over each other,
+therefore never draw from the same quarter, and at the reference timeout
+their retransmissions are at least 1 s apart. The reference starts its last
+quarter later than that when its own TX delay (§30.12) is longer than the
+500 ms default: no sooner than a quarter of the acknowledgement timeout plus
+that delay. A station whose peer draws some other way is no worse off than
+two stations drawing alike.
 
 The sender SHOULD spend that delay listening, and SHOULD NOT retransmit while
 it can hear a transmission arriving **[guidance]**. What it receives in that
@@ -2971,6 +2975,15 @@ in the meantime (§30.5.4).
 > span apart and so inside each other's deaf time, for as long as both
 > sessions lasted; with the bit changing they do so, or not, by chance at
 > each attempt (measured by proxy, same source).
+>
+> **Why the TX delay is in it:** the second between the quarters exists to
+> exceed the time a station cannot hear the other's key-up, and most of that
+> time is the other station's TX delay, which the reference lengthens by
+> itself, to as much as 2 s, for a peer that misses replies. A station cannot
+> know its peer's delay and uses its own. With the quarters left where the
+> default delay puts them and the delay at 1500 ms, the first retransmissions
+> collided again in 10 of 12 runs and one session was lost; following the
+> delay, in none of 12 (same source).
 >
 > **Why listen through the delay:** the station that draws late is, by
 > construction, waiting while the other's retransmission arrives. Asleep, it
@@ -3600,7 +3613,7 @@ Receiving — a CQ is information and nothing else:
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
-| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite; spent listening | randomness itself is REQUIRED (§30.5.7) |
+| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite, the last no sooner than timeout/4 + TX delay; spent listening | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |

@@ -251,6 +251,8 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // changes with the attempt (see retryBackoff for why), and 60 more runs of
 // that build, 03:15 to 03:29 UTC with the load average at 3.1 to 5.5, gave the
 // same: 60 passed, no retry collided again, 7.1 s, 2 data frames per station.
+// So did 40 of the build that also moves the late quarter with the lead,
+// which at this harness's 20 ms it does not: 40 passed, 7.2 s.
 //
 // Neither build failed in 150, so those runs do not show a failure rate for
 // either: none in 148 leaves anything up to about 2 % open, which is where

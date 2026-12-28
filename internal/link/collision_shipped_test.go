@@ -51,8 +51,9 @@ const shippedMode = "QAM16-3/4"
 // cable carries no path from a station's transmitter to its own receiver, so
 // every such discard here is a peer's frame); and recovered, from the release
 // of the two Sends to both having returned. LINK_COLLISION_LOGDIR, if set,
-// receives each run's stations.log, and LINK_COLLISION_TXDELAY (a duration)
-// replaces the shipped TXDelay at both stations.
+// receives each run's stations.log, LINK_COLLISION_TXDELAY (a duration)
+// replaces the shipped TXDelay at both stations, and LINK_COLLISION_STAGGER
+// (a duration) releases B's send that much after A's.
 func TestCollisionAtShippedDefaults(t *testing.T) {
 	if os.Getenv("LINK_COLLISION_MEASURE") == "" {
 		t.Skip("a measurement, not a gate: set LINK_COLLISION_MEASURE=1")
@@ -104,12 +105,27 @@ func TestCollisionAtShippedDefaults(t *testing.T) {
 	}
 	done := make(chan outcome, 2)
 	release := make(chan struct{})
+	// LINK_COLLISION_STAGGER holds B's send back by that long. Released
+	// together, the two stations key within a carrier-sense slot or two of
+	// each other; a collision can as well begin anywhere in the time a
+	// station is deaf to the other's key-up, and how far apart the two
+	// keyed is how far apart their timeouts then run out.
+	var stagger time.Duration
+	if v := os.Getenv("LINK_COLLISION_STAGGER"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatalf("LINK_COLLISION_STAGGER: %v", err)
+		}
+		stagger = d
+	}
 	for _, p := range []struct {
 		s    *station
 		data []byte
-	}{{a, toB}, {b, toA}} {
+		hold time.Duration
+	}{{a, toB, 0}, {b, toA, stagger}} {
 		go func() {
 			<-release
+			time.Sleep(p.hold)
 			done <- outcome{p.s.call, p.s.sess.Send(p.data)}
 		}()
 	}
@@ -137,7 +153,7 @@ func TestCollisionAtShippedDefaults(t *testing.T) {
 	}
 	recovered := time.Since(began)
 
-	if ov := overlap(began, a.keyer.spans(), b.keyer.spans()); ov < 3*frame/4 {
+	if ov := overlap(began, a.keyer.spans(), b.keyer.spans()); ov < 3*frame/4-stagger {
 		result = "nocollision"
 	}
 	if ov := c.Stats().Overruns; ov[EndA] != 0 || ov[EndB] != 0 {

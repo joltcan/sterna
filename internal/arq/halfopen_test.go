@@ -221,6 +221,54 @@ func TestTheTwoEndsOfASessionBackOffApart(t *testing.T) {
 	}
 }
 
+// The late quarter starts no sooner than half the span plus the station's own
+// lead, so the two ends stay further apart than a station is deaf to the
+// other's key-up when the lead is long.
+//
+// At the shipped 500 ms that is where the last quarter starts anyway. A
+// session lengthens its lead by itself for a peer that misses replies, up to
+// 2 s, and with the quarters left where they were the first retransmissions
+// collided again in 10 of 12 runs at a 1500 ms lead and one session was lost
+// (internal/link TestCollisionAtShippedDefaults with LINK_COLLISION_TXDELAY,
+// 2026-12-28; docs/RELEASE-NOTES.md).
+func TestTheLateQuarterFollowsTheLead(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MyCall = "N0CALL"
+	cfg.AckTimeout = 4 * time.Second
+	span := cfg.AckTimeout / 2
+	for _, tc := range []struct {
+		lead     time.Duration
+		from, to time.Duration
+	}{
+		{500 * time.Millisecond, span - span/4, span},
+		{900 * time.Millisecond, span/2 + 900*time.Millisecond, span/2 + 900*time.Millisecond + span/4},
+		{1500 * time.Millisecond, span/2 + 1500*time.Millisecond, span/2 + 1500*time.Millisecond + span/4},
+	} {
+		ea, _, _ := newPair()
+		s, err := New(cfg, newLeadEndpoint(ea, tc.lead))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.sessID, s.answered = 0, true // the end that draws late, at every attempt
+		s.mu.Unlock()
+		for i := 0; i < 100; i++ {
+			if d := s.retryBackoff(1 + i%8); d < tc.from || d >= tc.to {
+				t.Fatalf("with a %v lead the late end waits %v, outside [%v, %v)", tc.lead, d, tc.from, tc.to)
+			}
+		}
+		// The early end does not move: it is the one the other waits for.
+		s.mu.Lock()
+		s.answered = false
+		s.mu.Unlock()
+		for i := 0; i < 100; i++ {
+			if d := s.retryBackoff(1 + i%8); d >= span/4 {
+				t.Fatalf("with a %v lead the early end waits %v, past the first quarter of %v", tc.lead, d, span)
+			}
+		}
+	}
+}
+
 // Which end of a session a station is follows from how the session began,
 // also when both stations called at once and one of the two calls gave way.
 func TestTheStationThatAnswersIsTheOtherEnd(t *testing.T) {
