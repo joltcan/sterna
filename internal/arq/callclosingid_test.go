@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -381,5 +382,60 @@ func TestACallEndingAfterAFirstAttemptThatCouldNotShareIdentifies(t *testing.T) 
 				t.Errorf("the station was left %s, not idle", st)
 			}
 		})
+	}
+}
+
+// oneFrameLadder is a ladder endpoint whose transmit-time limit has room for
+// one frame a transmission.
+type oneFrameLadder struct{ *callLog }
+
+func (o *oneFrameLadder) MaxBatch([]int) int { return 1 }
+
+func (o *oneFrameLadder) BatchFitsAt(sizes []int, _ []string) bool { return len(sizes) <= 1 }
+
+// The identification that closes a call goes at the rung its last CONNECT
+// went at, and before the ladder is given back.
+//
+// At the shipped settings that is BPSK-1/2: four unanswered CONNECTs have
+// walked the ladder to the bottom, the fifth and sixth go there
+// (atTheCallingRung), and so does the identification, in the last CONNECT's
+// transmission where the two fit one and alone after it where they do not.
+// The call's own frames stay together on one rung; only then does the ladder
+// go back to where the call found it (rater.giveBack).
+func TestTheClosingIdentificationGoesWhereTheLastConnectWent(t *testing.T) {
+	ea, _, _ := newPair() // nobody answers: every attempt goes out
+	log := &callLog{openEndpoint: newOpen(ea, "QAM16-3/4", nil)}
+	cfg := DefaultConfig()
+	if cfg.Retries != 5 {
+		t.Fatalf("the default is %d retries: this test is written for the shipped 5", cfg.Retries)
+	}
+	cfg.MyCall = "SM0ABC"
+	cfg.AckTimeout = 40 * time.Millisecond
+	cfg.Adapt = true
+	cfg.MaxPayload = log.maximum
+	sess, err := New(cfg, &oneFrameLadder{log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := runStation(t, sess)
+
+	if err := caller.sess.Connect("W1AW"); err == nil {
+		t.Fatal("a call nobody answered succeeded")
+	}
+	want := []string{
+		"ID@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@BPSK-1/2",
+		"CONNECT@BPSK-1/2",
+		"ID@BPSK-1/2",
+	}
+	if got := log.taken(); strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("the call went out as\n  %s\nwant\n  %s", strings.Join(got, " | "), strings.Join(want, " | "))
+	}
+	if at := log.TxMode(); at != "QAM16-3/4" {
+		t.Errorf("the call left the ladder at %s, want the QAM16-3/4 it found it on", at)
 	}
 }

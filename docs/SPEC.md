@@ -3055,9 +3055,10 @@ Identification MUST be transmitted:
 - ahead of the first CONNECT of a call attempt (§30.4.1) — when
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
-- at the end of a call attempt that opened no session, when anything
-  has gone out since the station last identified — when adapting, at
-  the calling rung. The last CONNECT of a call's retry budget
+- at the end of a call attempt that opened no session, when a CONNECT
+  of it has gone out since the station last identified — when adapting,
+  at the rung the call's last CONNECT went at (§30.4.1: the calling
+  rung, or the station's own where that is below it). The last CONNECT of a call's retry budget
   (§30.4.2) shares its transmission with an identification as the first
   does, where the two fit one (below), so a call nobody answers ends on
   an identified transmission and none is added for it. A call that ends
@@ -3164,7 +3165,17 @@ identification travelled with.
 > 3466 times in 6000 and one sent alone 3599; the eight fading paths
 > carry the difference (1744 against 1865 of 3200) and the other seven
 > show none (1722 against 1734 of 2800). It is the sixth attempt of six
-> that pays it.
+> that pays it. Those figures were taken with every CONNECT of the call at
+> the calling rung. As the reference calls (§30.4.1: from its default
+> ceiling the fifth and sixth CONNECT at the most robust mode, and the
+> closing identification with them), measured again the same way
+> (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of
+> modulated audio and 31.0 s; an identification of its own, 7
+> transmissions, 3.14 s and 31.5 s. And at the most robust mode the
+> offline table of 82 path points (2026-12-27) shows no cost to the CONNECT:
+> over its 27 marginal points one behind an identification was decoded 2029 times in 2700 and
+> one sent alone 2029 (the six fading points among them: 298 and 289 of
+> 600).
 
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under

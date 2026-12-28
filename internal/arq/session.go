@@ -1108,6 +1108,17 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 				// identification was decoded 3466 times in 6000 against 3599
 				// alone, the difference all on the eight fading paths (1744
 				// against 1865 of 3200).
+				//
+				// Those were taken with every CONNECT at QPSK-1/2. As the
+				// call goes, its fifth and sixth at BPSK-1/2 and this
+				// identification with them (atTheCallingRung), the same
+				// comparison on 2026-12-28, 20 calls each: 6 transmissions,
+				// 3.19 s and a median 31.0 s (30.4 to 31.4) this way; 7,
+				// 3.14 s and 31.5 s (31.0 to 32.1) the other. At BPSK-1/2
+				// the points table of TestCallRungCalibration shows the
+				// CONNECT paying nothing for the company: 2029 of 2700
+				// behind an identification and 2029 alone over its 27
+				// marginal points.
 				if s.oneKeyupFits(id, raw) {
 					return s.sendWithID(ctx, id, raw, false)
 				}
