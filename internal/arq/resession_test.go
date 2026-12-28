@@ -178,3 +178,51 @@ func TestTheCountOfUnheardRepliesEndsWithItsSession(t *testing.T) {
 		}
 	}
 }
+
+// Each of the three things that hold a send to its session, by itself: any one
+// of them hides the lack of another in the tests above.
+func TestASessionIsKnownByMoreThanItsIdentifier(t *testing.T) {
+	const id = 0x1234
+	cfg := DefaultConfig()
+	cfg.MyCall = "W1AW"
+	tx := newDGRadio()
+	s, err := New(cfg, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetListen(true)
+	ctx := context.Background()
+	call := encoded(t, &wire.Frame{Type: wire.TypeConnect, Session: id, Src: "N0CALL", Dst: "W1AW"})
+	hangUp := encoded(t, &wire.Frame{Type: wire.TypeDisc, Session: id, Src: "N0CALL", Dst: "W1AW"})
+	s.handleIncoming(ctx, call)
+	first := sessionRef{s.sessID, s.sessNo}
+	if _, err := s.encodeIn(first, &wire.Frame{Type: wire.TypeData}); err != nil || !s.inSession(first) {
+		t.Fatalf("the session just opened is not the one the station is in (%v)", err)
+	}
+
+	// A wait for a reply ends with the session it began in, and not at its
+	// own deadline, which is an hour away here.
+	waited := make(chan error, 1)
+	go func() {
+		_, err := s.awaitAny(ctx, time.Hour, wire.TypeAck)
+		waited <- err
+	}()
+	tx.inbox <- hangUp
+	tx.inbox <- call
+	if err := callReturns(t, waited, 5*time.Second); !errors.Is(err, errSessionOver) {
+		t.Errorf("the wait ended with %v, want that its session is over", err)
+	}
+
+	if s.State() != StateConnected {
+		s.handleIncoming(ctx, <-tx.inbox) // the call, which the wait did not stay for
+	}
+	if s.State() != StateConnected || s.SessionID() != id {
+		t.Fatalf("not in a second session under the same identifier: %s in %#x", s.State(), s.SessionID())
+	}
+	if s.inSession(first) {
+		t.Error("the second session is taken for the first: they have the same identifier")
+	}
+	if _, err := s.encodeIn(first, &wire.Frame{Type: wire.TypeData}); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("a frame of the first session was encoded in the second (%v)", err)
+	}
+}

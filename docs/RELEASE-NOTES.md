@@ -310,19 +310,22 @@ both ends of a link, as before.
   repeats cites no session, where a relay that was in one itself told
   anybody who named it which. Counted in tests of the link layer; no
   relay has been tried on the air.
-- Answers that anybody can draw are bounded: refused calls, a repeated call
-  answered again, and a disconnect repeated for the session before this one
-  share ten seconds of transmitter time, which fills again at one second in
-  twenty. That is a refusal to every attempt of a call, and then one in
-  about 24 seconds. When it is spent the station stays silent and logs it. A
-  station that was not even listening used to answer every call it heard, and
-  one call every two seconds kept it keyed for half the time. Accepting calls
-  is not affected. No flag or command changes the figures.
+- What anybody can make a station transmit is bounded. Refused calls, and a
+  disconnect repeated for the session before this one, share ten seconds of
+  transmitter time, which fills again at one second in twenty: a refusal to
+  every attempt of a call, and then one in about 24 seconds. Calls a
+  listening station takes have ten minutes, filling at one second in ten:
+  some 250 sessions at once and then 150 an hour. When a store is empty the
+  station stays silent and logs it. A station that was not even listening
+  used to answer every call it heard, and one call every two seconds kept it
+  keyed for half the time; so did calling a listening one and hanging up.
+  Counted in tests of the link layer. No flag or command changes the figures.
 - A call under the callsign of the station a session is with no longer ends
   the session by itself. The station asks its peer first, and a peer that is
   still there says it made no such call. Before, any station could end a
-  session it had never heard with one call. A station that really has
-  restarted, or dropped its side, gets back in one round later: 9.1 to 9.5 s
+  session it had never heard with one call. It still can end an idle one if
+  it also keeps the peer from answering; `SECURITY.md` says how. A station that really has
+  restarted, or dropped its side, gets back in one round later: 9.1 to 10.1 s
   against 2.8 to 3.3 in the link simulator at the shipped defaults, five
   runs each. The callsign is compared without regard to case, as
   everywhere; a peer whose callsign came back in another case used to be

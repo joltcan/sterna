@@ -14,7 +14,7 @@ func TestTheLeadMemoryIsBounded(t *testing.T) {
 	_, eb, _ := newPair()
 	radio := newLeadEndpoint(eb, 500*time.Millisecond)
 	st := newStation(t, "W1AW", radio, true)
-	st.sess.answerAir = newAirBudget(time.Hour, 1) // every repeated call here is to be answered
+	st.sess.callerAir = newAirBudget(time.Hour, 1) // every call and every repeat of one here is to be answered
 	const callers = 80
 	for i := 0; i < callers; i++ {
 		call, id := fmt.Sprintf("X%dX", i), uint32(0x1000+i)

@@ -270,13 +270,12 @@ func TestAPeerThatCouldNotBeAskedIsNotGivenUp(t *testing.T) {
 		stop func(*Session, *dgRadio)
 	}{
 		{"the channel never cleared", func(_ *Session, r *dgRadio) { r.refuse = true }},
-		{"no airtime for it", func(s *Session, _ *dgRadio) { s.answerAir.left = -time.Hour }},
+		{"no airtime for it", func(s *Session, _ *dgRadio) { s.callerAir.left = -time.Hour }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tx := newDGRadio()
 			cfg := DefaultConfig()
 			cfg.MyCall = "W1AW"
-			cfg.AckTimeout = time.Nanosecond // any wait there is has run out
 			s, err := New(cfg, tx)
 			if err != nil {
 				t.Fatal(err)
@@ -286,9 +285,13 @@ func TestAPeerThatCouldNotBeAskedIsNotGivenUp(t *testing.T) {
 			c.stop(s, tx)
 			for i := 0; i < 5; i++ {
 				s.handleIncoming(context.Background(), encoded(t, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x5000}))
+				peerHadItsTime(s) // had it been asked
 			}
 			if s.SessionID() != 0x1234 {
 				t.Fatal("the session was released on an unanswered question that was never put")
+			}
+			if got := shape(tx.sent()); got != "" {
+				t.Errorf("transmitted %q", got)
 			}
 		})
 	}
@@ -359,9 +362,79 @@ func TestAStationThatStoppedListeningAsksItsPeerToo(t *testing.T) {
 	}
 }
 
+// The one frame that draws a denial is the peer's question about a call that
+// is not the session. A CONNACK with any other reason draws nothing. Nor does
+// a question citing the live session, which a stranger that has heard it could
+// send: the denial would be a DISC citing that session, and end it from here.
+func TestOnlyAQuestionAboutAnotherCallIsDenied(t *testing.T) {
+	const sess = 0x1234
+	for _, c := range []struct {
+		name   string
+		id     uint32
+		reason wire.Reason
+		want   string
+	}{
+		{"the question", 0x5000, wire.ReasonRetryLater, "DISC"},
+		{"citing the session itself", sess, wire.ReasonRetryLater, ""},
+		{"citing none", 0, wire.ReasonRetryLater, ""},
+		{"an acceptance", 0x5000, wire.ReasonNormal, ""},
+		{"a refusal", 0x5000, wire.ReasonBusy, ""},
+	} {
+		tx := newDGRadio()
+		cfg := DefaultConfig()
+		cfg.MyCall = "N0CALL"
+		s, err := New(cfg, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putIn(s, StateConnected, "W1AW", sess)
+		s.markIdentified()
+		s.handleIncoming(context.Background(), encoded(t, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL", Session: c.id, Reason: c.reason}))
+		if got := shape(tx.sent()); got != c.want {
+			t.Errorf("%s: drew %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A CONNECT answered `retry later` was heard, so the next one goes at the
+// same rung; one that drew nothing steps the ladder down as ever.
+func TestRetryLaterDoesNotStepTheCallDown(t *testing.T) {
+	for _, later := range []bool{true, false} {
+		tx := newDGRadio()
+		tx.rungs, tx.rung = []string{"BPSK-1/2", "QPSK-1/2"}, 1
+		cfg := DefaultConfig()
+		cfg.MyCall, cfg.Adapt = "N0CALL", true
+		cfg.AckTimeout, cfg.Retries = 200*time.Millisecond, 1
+		s, err := New(cfg, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.connect(context.Background(), "W1AW", nil, context.Background()) }()
+		waitUntil(t, "the first CONNECT", func() bool { return len(tx.sent()) == 1 })
+		if later {
+			k := tx.sent()[0]
+			tx.inbox <- encoded(t, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL",
+				Session: k[len(k)-1].f.Session, Reason: wire.ReasonRetryLater})
+		}
+		waitUntil(t, "the second CONNECT", func() bool { return len(tx.sent()) >= 2 })
+		want := "BPSK-1/2"
+		if later {
+			want = "QPSK-1/2"
+		}
+		if got := tx.sent()[1][0].rung; got != want {
+			t.Errorf("retry later %v: the second CONNECT went at %s, want %s", later, got, want)
+		}
+		if err := callReturns(t, done, 5*time.Second); err == nil {
+			t.Error("a call nobody accepted succeeded")
+		}
+	}
+}
+
 // A station denies calls made in its name for as long as it has airtime for
-// that, and a stranger that has spent its airtime for refusals has not
-// touched it.
+// that, and a stranger that has spent its airtime for refusals, or for the
+// calls it takes, has not touched it. How long that is:
+// TestEachStoreOfAirtimeIsTheSizeTheDocumentsSay.
 func TestDenialsHaveAirtimeOfTheirOwn(t *testing.T) {
 	tx := strangersRadio()
 	cfg := DefaultConfig()
@@ -370,20 +443,11 @@ func TestDenialsHaveAirtimeOfTheirOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := &fakeClock{t: time.Now()}
-	s.answerAir.now, s.denialAir.now = clock.now, clock.now
 	putIn(s, StateConnected, "W1AW", 0x1234)
-	s.answerAir.left = -time.Hour
-	n := uint64(0)
-	for ; ; n++ {
-		s.handleIncoming(context.Background(), encoded(t, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL",
-			Session: 0x5000 + uint32(n), Reason: wire.ReasonRetryLater}))
-		if tx.Keyups() == n {
-			break
-		}
-	}
-	t.Logf("%d questions denied at once, %s keyed", n, tx.keyed().Round(time.Millisecond))
-	if n < 60 || tx.keyed() > denialAirCapacity+2*time.Second {
-		t.Errorf("%d denials, %s keyed; want at least 60 and about %s", n, tx.keyed(), denialAirCapacity)
+	s.answerAir.left, s.callerAir.left = -time.Hour, -time.Hour
+	s.handleIncoming(context.Background(), encoded(t, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL",
+		Session: 0x5000, Reason: wire.ReasonRetryLater}))
+	if got := shape(tx.sent()); got != "DISC" {
+		t.Errorf("drew %q, want the denial", got)
 	}
 }

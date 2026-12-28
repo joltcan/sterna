@@ -12,8 +12,10 @@ import (
 // up to its capacity. So a run of transmissions goes out as asked while the
 // store lasts, and no run however long gets more than the share after it.
 //
-// Two of them exist, for the two things anybody can make a station do by
-// sending it frames: answer (answerAir) and repeat (relayAir). Both are
+// There is one for each thing anybody can make a station do by sending it
+// frames: answer a call it has not agreed to take (answerAir), take one
+// (callerAir), deny a call in its own name (denialAir) and repeat (relayAir).
+// Separate, so that spending one does not silence another. All are
 // constants and there is no setting, because the operator of an unattended
 // station has no figure to put in one: too low breaks honest calls in a way
 // nobody sees, and too high is the hole again.
@@ -80,11 +82,9 @@ const (
 	relayAirRefill   = 10
 
 	// answerAirCapacity and answerAirRefill bound the answers a station gives
-	// to frames that ask nothing it has agreed to: a refused call, a repeated
-	// call answered again, a disconnect repeated for the session before this
-	// one, and the question put to a peer that seems to have called again
-	// (askThePeer). Ten seconds keyed at once and a twentieth of the clock
-	// after that.
+	// to frames that ask nothing it has agreed to: a refused call, and a
+	// disconnect repeated for the session before this one. Ten seconds keyed
+	// at once and a twentieth of the clock after that.
 	//
 	// A refusal is an identification and a CONNACK in one transmission: at
 	// the calling rung 1.21 s on anyradio, 1.07 s on dataport and 0.94 s on
@@ -99,22 +99,39 @@ const (
 	// hour and 180 s of each one after, 5%. A datagram's sender is held to
 	// 14.3% and a probe responder at its operator's fastest setting to 13.6%.
 	//
-	// Not on it, because they are what the station was told to do: accepting
-	// a call while it listens, and answering the disconnect of the session it
-	// is in. A caller that connects and disconnects over and over is thereby
-	// not bounded, and LISTEN OFF is what stops it.
 	answerAirCapacity = 10 * time.Second
 	answerAirRefill   = 20
 
-	// denialAirCapacity bounds the answers to a peer's question about a call
-	// in this station's name (denyCall), refilled as answerAir is. A minute,
-	// because running it dry is a way to end a session: a stranger that puts
-	// the question to this station until it can say nothing more can then
-	// call the peer in its name. At 0.84 s a denial (anyradio, the calling
-	// rung) that takes 71 forged questions, and with the turnarounds more
-	// than three minutes of continuous transmitting. A station willing to do
-	// that can end the session by transmitting over it.
-	denialAirCapacity = time.Minute
+	// callerAirCapacity and callerAirRefill bound what a station transmits
+	// for the calls it takes: the acceptance, the acceptance repeated for a
+	// caller that missed it, the DISCACK that ends such a session, and the
+	// question put to a peer that seems to have called again (askThePeer).
+	// The relay's figures, ten minutes keyed at once and then a tenth of the
+	// clock.
+	//
+	// Listening is agreeing to all of it, and it had no bound for that
+	// reason. But a call and its disconnect cost a stranger two frames under
+	// any callsign, and one after the other, a frame every 2 s, they kept a
+	// station in its default configuration keyed for half of every hour, and
+	// two relays of the stranger's choosing with it. A session opened and
+	// closed is 2.4 s of this station's keying on anyradio, so the store is
+	// some 250 of them at once and then 150 an hour, which no gateway's
+	// honest callers come near. Its data is not counted: that goes by the
+	// host.
+	//
+	// Not on answerAir, whose ten seconds a stranger empties with a few
+	// calls that are refused. A caller whose CONNACK was lost was then not
+	// answered again and the station sat connected to nobody, and a peer that
+	// had restarted could not be asked about.
+	//
+	// denialAir has the same figures and is a store of its own, because
+	// running it dry is a way to end a session: a stranger that puts the
+	// question to this station until it can say nothing more can then call
+	// the peer in its name (denyCall). At 0.84 s a denial (anyradio, the
+	// calling rung) that takes some 700 forged questions; by a route with
+	// relays, which are charged for too, 350 with one and 240 with two.
+	callerAirCapacity = 10 * time.Minute
+	callerAirRefill   = 10
 
 	// nominalFrameKeyed stands for a frame's keyed time where the
 	// transceiver cannot give one (KeyedTimer): a simulated channel, with no
@@ -127,33 +144,33 @@ const (
 	overBudgetLogEvery = time.Minute
 )
 
-// mayAnswer reports whether the store for unasked answers has anything left
-// for the answer named, and logs that it has not. Nothing is transmitted in
+// mayAnswer reports whether the store b has anything left for the answer
+// named, and logs that it has not. Nothing is transmitted in
 // its place: a refusal to answer is a transmission too, and a limit that sends
 // one has not limited anything (the probe responder says the same). The cost
 // is the caller's, which cannot tell this station from an absent one for as
 // long as it lasts.
-func (s *Session) mayAnswer(what string, f *wire.Frame) bool {
-	if s.answerAir.open() {
+func (s *Session) mayAnswer(b *airBudget, what string, f *wire.Frame) bool {
+	if b.open() {
 		return true
 	}
 	s.answersHeldBack++
 	if s.answersHeldAt.IsZero() || time.Since(s.answersHeldAt) >= overBudgetLogEvery {
-		s.log.Warn("not answering: this station has used the airtime it gives to answers nobody arranged",
+		s.log.Warn("not answering: this station has used the airtime it gives to what other stations make it send",
 			"answer", what, "from", f.Src, "held_back", s.answersHeldBack,
-			"at_once", answerAirCapacity, "then_one_second_in", answerAirRefill*time.Second,
+			"at_once", b.capacity, "then_one_second_in", time.Duration(b.refill)*time.Second,
 			"next_report_after", overBudgetLogEvery)
 		s.answersHeldBack, s.answersHeldAt = 0, time.Now()
 	}
 	return false
 }
 
-// spendAnswer charges an answer of these frames, at the rung in use now. One
+// spendAnswer charges an answer of these frames to b, at the rung in use now. One
 // that goes by a route is charged once for itself and once for every relay on
 // it. The route is the calling frame's, reversed, so it is whoever wrote that
 // frame that names the relays, and each of them keys for as long as this
 // station does.
-func (s *Session) spendAnswer(hops int, frames ...[]byte) {
+func (s *Session) spendAnswer(b *airBudget, hops int, frames ...[]byte) {
 	var d time.Duration
 	if s.oneKeyupFits(frames...) {
 		d = s.keyedFor(frames...)
@@ -162,7 +179,24 @@ func (s *Session) spendAnswer(hops int, frames ...[]byte) {
 			d += s.keyedFor(f)
 		}
 	}
-	s.answerAir.spend(d * time.Duration(1+hops))
+	b.spend(d * time.Duration(1+hops))
+}
+
+// spendIdentified charges callerAir with a frame of this type to dst, by the
+// session's route, and the identification sent with it (sendIdentified).
+func (s *Session) spendIdentified(t wire.Type, dst string) {
+	s.mu.Lock()
+	hops := len(s.path.Hops)
+	s.mu.Unlock()
+	raw, err := s.frameBytes(t, dst, wire.ReasonNormal, nil)
+	if err != nil {
+		return // and so it will not be sent either
+	}
+	id, err := s.idFrame()
+	if err != nil {
+		return
+	}
+	s.spendAnswer(&s.callerAir, hops, id, raw)
 }
 
 // keyedFor is how long one transmission of these frames keys the

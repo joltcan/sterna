@@ -429,11 +429,12 @@ type Session struct {
 	// handles it before anything still waiting on the channel, which arrived
 	// later; see collectRepeats.
 	held [][]byte
-	// answerAir bounds the answers a stranger can draw (airBudget, mayAnswer),
-	// with a count and a time for the log as below.
-	// denialAir is the same for the one answer with a store of its own; see
-	// denyCall.
+	// answerAir bounds the refusals a stranger can draw (airBudget,
+	// mayAnswer), callerAir what is sent for the calls this station takes, and
+	// denialAir its denials of calls in its name (denyCall); with a count
+	// and a time for the log as below.
 	answerAir       airBudget
+	callerAir       airBudget
 	denialAir       airBudget
 	answersHeldBack int
 	answersHeldAt   time.Time
@@ -523,7 +524,8 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		timerCheck:    idCheckInterval,
 
 		answerAir: newAirBudget(answerAirCapacity, answerAirRefill),
-		denialAir: newAirBudget(denialAirCapacity, answerAirRefill),
+		callerAir: newAirBudget(callerAirCapacity, callerAirRefill),
+		denialAir: newAirBudget(callerAirCapacity, callerAirRefill),
 		relayAir:  newAirBudget(relayAirCapacity, relayAirRefill),
 
 		datagramGate:   datagramGate{now: time.Now},
@@ -3846,7 +3848,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				//
 				// Asked about the airtime first: a repeat that is not
 				// answered must not count as an answer that went unheard.
-				if !s.mayAnswer("a repeated call answered again", f) {
+				if !s.mayAnswer(&s.callerAir, "a repeated call answered again", f) {
 					return
 				}
 				heard := time.Now()
@@ -3965,6 +3967,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 
+		// Taking a call is on a bound too, a wide one (callerAir). Silent when
+		// it is spent, and the station stays free. Not where the call crossed
+		// one of ours: that session is one this station's host asked for.
+		if state != StateConnecting && !s.mayAnswer(&s.callerAir, "accepting a call", f) {
+			return
+		}
+
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
@@ -3990,6 +3999,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// caller's first data follows its end (see sendIdentified). A
 		// re-answer to a repeated call sends no second ID: this one did.
 		if err := s.atTheCallingRung(func() error {
+			s.spendIdentified(wire.TypeConnAck, f.Src)
 			return s.sendIdentified(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil, true)
 		}); err != nil {
 			// No session after all, so put back what the CONNECT displaced.
@@ -4081,7 +4091,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 		s.mu.Lock()
-		ours, last, connected := s.sessID, s.lastID, s.state == StateConnected
+		ours, last, connected, answered := s.sessID, s.lastID, s.state == StateConnected, s.answered
 		lastPath := s.lastPath
 		s.mu.Unlock()
 		switch {
@@ -4097,7 +4107,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// not after, and in one keyup: the disconnecting station keys its
 			// own closing identification as soon as the DISCACK decodes, and
 			// an ID keyed after the DISCACK would land on it.
+			//
+			// Always sent, and charged to the store its session was opened
+			// on: the bound is on opening the next.
 			_ = s.atTheCallingRung(func() error {
+				if answered {
+					s.spendIdentified(wire.TypeDiscAck, f.Src)
+				}
 				return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
 			})
 			s.finishSession(s.Peer())
@@ -4124,7 +4140,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			//
 			// Bounded, because whoever heard that DISC can send it again for
 			// as long as no other session has closed since.
-			if !s.mayAnswer("a disconnect repeated for a session already closed", f) {
+			if !s.mayAnswer(&s.answerAir, "a disconnect repeated for a session already closed", f) {
 				break
 			}
 			raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
@@ -4140,7 +4156,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// station may be in by now: it cites none (answerCall).
 			_ = s.identifyingOutsideTheSession(func() error {
 				return s.atTheCallingRung(func() error {
-					s.spendAnswer(len(lastPath.Hops), id, raw)
+					s.spendAnswer(&s.answerAir, len(lastPath.Hops), id, raw)
 					return s.sendWithID(ctx, id, raw, false)
 				})
 			})
@@ -4196,7 +4212,8 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // the session up with both stations still in it. The cost is an
 // identification sooner than the interval asked, after a refusal.
 //
-// Every answer made here is drawn on a bounded store of airtime (answerAir),
+// Every answer made here is drawn on a bounded store of airtime, a refusal on
+// answerAir and a repeated acceptance on callerAir with the acceptance itself,
 // and none is sent when that is spent: ErrNotKeyed says so. One CONNECT under
 // any callsign draws a transmission of about its own length from a station
 // that is not even listening, and by a route the CONNECT names, from up to
@@ -4204,8 +4221,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // a relay hears nothing that does not come back by it. It is charged for
 // instead (spendAnswer).
 func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
-	if !s.mayAnswer("a call", f) {
-		return notKeyed(errors.New("arq: no airtime left for answers nobody arranged"))
+	air := &s.answerAir
+	if reason == wire.ReasonNormal {
+		air = &s.callerAir
+	}
+	if !s.mayAnswer(air, "a call", f) {
+		return notKeyed(errors.New("arq: no airtime left to answer a call"))
 	}
 	raw, err := s.frameBytesOn(f.Session, back, wire.TypeConnAck, f.Src, reason, nil)
 	if err != nil {
@@ -4213,7 +4234,7 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 	}
 	if reason == wire.ReasonNormal {
 		return s.atTheCallingRung(func() error {
-			s.spendAnswer(len(back.Hops), raw)
+			s.spendAnswer(air, len(back.Hops), raw)
 			return s.send(ctx, raw)
 		})
 	}
@@ -4223,7 +4244,7 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 	}
 	return s.identifyingOutsideTheSession(func() error {
 		return s.atTheCallingRung(func() error {
-			s.spendAnswer(len(back.Hops), id, raw)
+			s.spendAnswer(air, len(back.Hops), id, raw)
 			return s.sendWithID(ctx, id, raw, true)
 		})
 	})
@@ -4232,9 +4253,10 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 // identifyingOutsideTheSession runs a transmission whose identification
 // cites no session, and in a session keeps that identification from counting
 // as the one the interval brings: lastIDAt is put back. answerCall says why.
-// There are two such transmissions, and a station that has never heard the
-// session can draw either: the refusal of a call, and the answer to a DISC
-// repeated for the session before this one.
+// There are three such transmissions, and a station that has never heard the
+// session can draw each of them: the refusal of a call, the answer to a DISC
+// repeated for the session before this one, and a frame repeated for others
+// when the interval has run out (transmitRepeats).
 func (s *Session) identifyingOutsideTheSession(send func() error) error {
 	s.mu.Lock()
 	inSession, identifiedAt := s.state == StateConnected, s.lastIDAt

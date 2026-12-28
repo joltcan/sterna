@@ -1014,7 +1014,9 @@ retries end the call or the session.
 
 > **Why, and why these figures:** nothing in a frame says who sent it that a
 > stranger could not write there too, so a relay cannot tell traffic from
-> abuse, only add up its own airtime. Unbounded, a station that feeds a relay
+> abuse, only add up its own airtime. Inside the bound it repeats whatever
+> frame of those types names it, an identification forged in another
+> station's name included. Unbounded, a station that feeds a relay
 > frames keeps it keyed for as long as it likes. What an ordinary transfer
 > takes, computed from the reference waveform and not timed on the air: at
 > anyradio and QAM16-3/4 a full group is 4.89 s keyed and its acknowledgement
@@ -2553,9 +2555,11 @@ reinterpreted by any conforming implementation:
   session's CONNECT and clear on every one from the station that sent
   it, and a station never acts on a session frame bearing its own mark
   (§30.3).
-- **A refusal is final.** A CONNACK with a non-zero reason code that
-  cites the call's session identifier ends the call attempt; the caller
-  MUST NOT retry it (§30.4.2).
+- **A refusal is final.** A CONNACK that cites the call's session
+  identifier with any reason code but `normal` (0x00) and `retry later`
+  (0x07) ends the call attempt; the caller MUST NOT retry it (§30.4.2).
+  `retry later` is a question to the station that has the caller's
+  callsign, and the call goes on (§30.4.4).
 - **A retransmission is never renumbered.** Sequence numbers are
   assigned once, before first transmission (§30.5.7).
 
@@ -2803,12 +2807,18 @@ bring the next CONNECT forward.
 > answer. That needed no forger: a station called a moment ago, whose
 > `busy` was held back by its carrier sense, ended the next call, reported
 > to the host as refused by the station called then. With the rule, a
-> station must have heard a call's CONNECT to end it.
+> station must have heard a call's CONNECT, or the question of §30.4.4, to
+> answer it with a CONNACK.
 >
 > **What is left:** a station that has heard the CONNECT can answer it in
 > the called station's place, accepting or refusing, and the caller cannot
-> tell. That is the absence of authentication, and the source callsign
-> would not help (below).
+> tell. And one that has not heard it, but knows or guesses whom this
+> station is calling, can send a CONNECT of its own under that callsign: it
+> is a crossed call (§30.4.3), and where the callsign called is the lower of
+> the two the caller gives up its own call, takes the identifier the CONNECT
+> proposes and reports the station called as connected, listening or not.
+> Both are the absence of authentication, and the source callsign would not
+> help (below).
 
 > **Flagged, not specified:** the reference caller does not check the source
 > callsign of a CONNACK — consistent with the protocol's deliberate absence of
@@ -2826,38 +2836,55 @@ open a session with no second party.
 ### 30.4.3 Answering rules
 
 A station receiving a CONNECT addressed to one of its callsigns MUST
-answer it or refuse it; it MUST NOT stay silent by policy, with one
-exception: when the airtime it gives to answers nobody arranged is spent
-(below).
+answer it or refuse it; it MUST NOT stay silent by policy. It is silent in
+these cases and no others:
+
+- the airtime it gives to such answers is spent (below), or a transmission
+  it tried to make failed;
+- the CONNECT bears FlagAuth (§10.5.2), or no source callsign (below);
+- the CONNECT has not completed its route (below);
+- the CONNECT crosses this station's own call and this station's call wins
+  (below): the CONNACK it is owed settles both;
+- the CONNECT bears the callsign of the peer of the current session, and the
+  peer's answer to the question about it is awaited or the question could not
+  be sent (§30.4.4);
+- the station is one its operator has set never to transmit (the reference's
+  `-monitor`).
 
 > **Why:** to a caller, an unwilling station and an absent one are
 > indistinguishable from silence, and the caller spends its whole retry
 > budget finding out. One frame with a reason code answers the
 > question at once.
 
-**Answers nobody arranged are bounded.** Any station can draw a
+**What other stations can draw is bounded.** Any station can draw a
 transmission from this one with a frame under any callsign, and by a route
 of its choosing from up to two relays as well. A station MUST bound the
-time its transmitter is keyed for the answers below, taken together, and
-MUST NOT leave that bound to a setting that removes it:
+time its transmitter is keyed for each of the two groups below, and
+MUST NOT leave a bound to a setting that removes it.
+
+*Answers nobody arranged:*
 
 - a refusal, whatever its reason and whatever the station is doing;
-- a repeated call answered again (rule 1);
-- the question put to a peer that seems to have called again (§30.4.4);
 - the DISCACK re-sent for the session closed before this one (§30.10.1).
 
-The reference keeps a store of 10 seconds of transmitter time, full when it
-starts: each such answer draws from it for as long as it keys, the
-identification included, and one sent by a route draws that again for every
-relay on the route. The store fills again at one second for every twenty that
-pass. An answer goes out while anything is left **[guidance as to the
-figures; having a bound is REQUIRED]**. When nothing is left the station
-transmits nothing, and nothing to say so.
+*What a station sends for the calls it takes:*
 
-Accepting a call (rule 5) and answering the DISC of the current session are
-not on the bound: they are what a listening station has agreed to do. A
-station that stops listening stops both. The answer to a PING has a bound of
-its own (§30.13).
+- the acceptance (rule 5), and the acceptance repeated (rule 1);
+- the DISCACK that answers the DISC of a session it accepted;
+- the question put to a peer that seems to have called again (§30.4.4).
+
+The two MUST NOT share a bound. The reference keeps a store of transmitter
+time for each, full when it starts: 10 seconds, filling again at one second
+for every twenty that pass, for the first; 10 minutes, filling at one second
+for every ten, for the second. Each transmission draws from its store for as
+long as it keys, the identification included, and one sent by a route draws
+that again for every relay on the route. It goes out while anything is left
+**[guidance as to the figures; having the bounds is REQUIRED]**. When nothing
+is left the station transmits nothing, and nothing to say so: a call that
+would be accepted is passed over and the station stays free. Two things draw
+from the second store and are never held back by it: the DISCACK of the
+current session, and the answer to a call that crossed the station's own.
+The answer to a PING has a bound of its own (§30.13).
 
 > **Why a bound, against the rule above:** the reference answered every
 > CONNECT, listening or not. Asked every 2 s it was keyed for 54% of the
@@ -2873,6 +2900,18 @@ its own (§30.13).
 > still answered unless somebody else takes that answer first. That is the
 > cost: while a stranger keeps the store empty, a station that is busy or not
 > listening looks absent.
+>
+> **Why taking calls is bounded too, and apart:** a listening station once
+> accepted every call it was free for, on the ground that it had been told
+> to. A CONNECT and a DISC under any callsign, one after the other every 2 s,
+> then kept it keyed for half of every hour, 186 minutes in six hours by the
+> frames' keyed time. A session opened and closed is 2.4 s of the answering
+> station's keying on anyradio, so ten minutes is some 250 sessions at once
+> and then 150 an hour; the same frames now key it for 46 minutes in six
+> hours. Apart, because the first store is emptied with ten refused calls:
+> while the two were one, that also stopped the station from answering again
+> a caller that had missed its CONNACK, and from asking about a peer that had
+> restarted.
 >
 > **Why the route is followed all the same:** a caller that came through a
 > relay hears only what comes back by it. The refusal is charged for what the
@@ -3041,26 +3080,28 @@ its peer first:
    `retry later` (0x07), citing the CONNECT's session identifier, addressed
    to the peer, along the session's own route and not the CONNECT's, at the
    calling rung. It MUST NOT cite the session, nor ask by any frame that
-   does. It counts against the airtime bound of §30.4.3, and it carries no
-   identification: a CONNECTED station identifies on its interval. A
+   does. It counts against the second airtime bound of §30.4.3, and it
+   carries no identification: a CONNECTED station identifies on its interval. A
    receiver that cannot send the question stays silent, and MUST NOT take
    the silence that follows for an answer.
 2. **The answer.** A CONNECTED station that receives a CONNACK with reason
    `retry later`, citing a non-zero identifier that is not its session's,
    MUST answer with a DISC citing that same identifier, reason `busy`,
    addressed to its own peer along its session's route, at the calling rung.
-   Its session is untouched. The answers are bounded like those of §30.4.3
-   but MUST NOT share that bound (reference: 60 seconds keyed at once,
-   filling at one second in twenty **[guidance]**).
+   Its session is untouched. It does not compare the question's source, which
+   is the callsign the asker answers under and need not be the one it was
+   called by. The answers are bounded like those of §30.4.3
+   but MUST NOT share a bound with them (reference: 10 minutes keyed at once,
+   filling at one second in ten **[guidance]**).
 3. **What the receiver does with it.** The peer is there if, since the
    CONNECT, the receiver has been sent a DISC citing the identifier it asked
    about, or has heard any frame citing the session (§30.8). The session
    then stands, that CONNECT when repeated is refused `busy`, and a CONNECT
    citing yet another identifier is a new question. The DISC closes nothing
-   and does not refresh the liveness clock.
+   and does not refresh the liveness clock, and its source is not compared.
 4. **Silence.** If neither has come within the wait for one reply to one
    frame (§30.5.7; the acknowledgement timeout, times one plus the number of
-   relays), the next CONNECT from the peer's callsign, whatever identifier
+   relays on the session's route), the next CONNECT from the peer's callsign, whatever identifier
    it cites, is the restarted peer's: the receiver MUST release the old
    session (locally, without transmitting a DISC) and process that CONNECT
    as a fresh call under rules 4–5 of §30.4.3 — including the listening
@@ -3116,17 +3157,44 @@ octets with no mark of which session they were meant for (`docs/TNC.md`).
 > **What it costs the honest case:** one more round. In the link simulator at
 > the reference's shipped defaults (anyradio, 500 ms TX delay, 4 s timeout) a
 > station that dropped its side and called again was back in after 9.1 to
-> 9.5 s, five runs, against 2.8 to 3.3 s before. It is the second CONNECT of
+> 10.1 s, five runs, against 2.8 to 3.3 s before. It is the second CONNECT of
 > six that is accepted.
 >
-> **What is left:** a question or an answer lost on the air reads as a peer
-> that is gone, so on a poor path a stranger may still end an idle session
-> by trying often enough; a session with traffic in it answers for itself.
-> The other way round, the question is paid for from a bounded store: a
-> stranger that keeps it empty keeps the question from being asked, and a peer
-> that really has restarted is then not let in until the store has something
-> again or the backstop (§30.8) ends the session. A
-> station that has heard the session needs none of this (§30.13).
+> **What is left:** silence is read as absence, and there are ways to make
+> a peer silent. A station that has never heard the session, only the two
+> callsigns, can still end one that is **idle**, and is then connected under
+> the peer's callsign:
+>
+> - It sends a CONNECT in the peer's name, keeps the channel occupied where
+>   the peer is for the three seconds the answer has (three quarters of a 4 s
+>   wait), so that the peer's carrier sense holds the answer back, and calls
+>   again. Nothing has to be lost. On a path that loses frames, trying often
+>   enough does the same. The answer, when it does come, cites what is now
+>   the new session and closes it; the peer is left in the old one until its
+>   own backstop or its next data.
+> - It puts the question itself to the peer until the peer has no airtime
+>   left to answer, and then calls twice. At the reference's figures and
+>   0.84 s an answer that is some 700 forged questions, 350 or 240 in a
+>   session with one relay or two, and then one in every eight seconds to
+>   keep the store empty.
+>
+> A frame citing the session, heard after the question, defeats both, so a
+> session that carries traffic is not open to them. A longer wait or a second
+> question would raise the price of the first and not close it, and the
+> honest peer would pay it at every restart.
+>
+> Each question, forged or not, has the peer transmit a DISC addressed to the
+> station it is connected to, by the session's route. So anybody can ask a
+> station whom it is connected to; the session it cannot learn that way.
+>
+> And a forged answer keeps a peer out that really has restarted: a station
+> that hears its call, or the question, sends a DISC citing it, and the call
+> is refused `busy`, each call in turn, while the station called stays in the
+> dead session until the backstop (§30.8) ends it. The answers do not put
+> that off. A station that hears a call can refuse it in the called station's
+> place without any of this (§30.4.2).
+>
+> A station that has heard the session needs none of it (§30.13).
 
 ### 30.4.5 Reason codes on CONNACK
 
@@ -4386,7 +4454,8 @@ Receiving — a CQ is information and nothing else:
 | Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
 | Airtime for unasked answers    | 10 s keyed at once, then 1 s in 20 | a bound MUST exist that no setting removes (§30.4.3) |
-| Airtime for denying a call in one's name | 60 s keyed at once, then 1 s in 20 | a bound MUST exist, apart from the one above (§30.4.4) |
+| Airtime for calls taken        | 10 min keyed at once, then 1 s in 10 | a bound MUST exist that no setting removes, apart from the one above (§30.4.3) |
+| Airtime for denying a call in one's name | 10 min keyed at once, then 1 s in 10 | a bound MUST exist, apart from the two above (§30.4.4) |
 | Airtime for relaying others    | 10 min keyed at once, then 1 s in 10 | a relay MUST have a bound no setting removes (§10.10.4) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
@@ -4439,8 +4508,11 @@ note):
   PING and PONG only (above).
 - **Reason codes:** a v1 station transmits `ReasonNormal`, `ReasonBusy`,
   `ReasonNotAccepting`, `ReasonProtocolError` (a Session-0 or malformed-path
-  CONNECT) and `ReasonUnsupportedCritical` (a CONNECT bearing an unimplemented
-  critical extension) in a CONNACK. `ReasonUnsupportedVersion` is still never
+  CONNECT), `ReasonUnsupportedCritical` (a CONNECT bearing an unimplemented
+  critical extension) and `ReasonRetryLater` (the question of §30.4.4, which
+  refuses nothing) in a CONNACK. In a DISC it transmits `ReasonNormal` when
+  it ends a session, and `ReasonBusy` when the DISC cites a call its peer
+  asked about, which ends none (§30.4.4). `ReasonUnsupportedVersion` is still never
   transmitted by a v1 station (§10.3, §10.4); the wire layer defines it for a
   future revision.
 - **Received payload octets** on types this layer assigns none — every
@@ -5187,9 +5259,9 @@ and close the link cleanly.
 
 As the called station:
 
-11. Answer or refuse every CONNECT addressed to you — silent only when
-    the airtime you allow for unasked answers is spent, and do have such
-    a bound (§30.4.3) — using the decision procedure of §30.4.3: the REQUIRED
+11. Answer or refuse every CONNECT addressed to you — silent only in the
+    cases §30.4.3 lists, one of them that the airtime you allow for such
+    answers is spent, and do have such bounds — using the decision procedure of §30.4.3: the REQUIRED
     crossed-call tiebreak (the call whose CONNECT's Src is lower octet
     by octet after upper-casing ASCII letters alone, §10.12, wins), the
     teardown rule, the numbered rules with the restarted-peer rule of

@@ -51,15 +51,23 @@ that it exists is not news.
   under the peer's callsign may be the peer having restarted, so the station
   asks its peer before it gives the session up, in frames that do not name
   the session ([docs/SPEC.md](docs/SPEC.md) §30.4.4). It gives it up when no
-  answer comes. On a path that loses frames an answer can be lost too, and a
-  station that calls in the peer's name often enough may then end an idle
-  session it has never heard; and one that uses up the airtime this station
-  has for such questions keeps a peer that really did restart from getting
-  back in, for as long as it goes on or until the session is given up as
-  dead. A call in flight is the same: an
+  answer comes, and that leaves a way to end an idle session without ever
+  having heard it: call in the peer's name, keep the peer from answering for
+  three seconds, by occupying the channel it listens to before it transmits,
+  and call again. The caller is then connected as the peer. So does putting
+  the question to the peer itself, some 700 times, until it has no airtime
+  left to answer with. A session with traffic in it is not open to either.
+  Each such question also makes a station name the station it is connected
+  to. And whoever hears a peer that really did restart calling can answer the
+  question falsely and keep it out until the session is given up as dead,
+  27 minutes after the last frame heard in it. A call in flight: an
   answer has to cite the call's identifier, so a station must have heard
-  the call to answer or refuse it, and one that has can do either in the
-  called station's place. A station does not take its own data frames or
+  the call to accept or refuse it, and one that has can do either in the
+  called station's place. A station that has not heard it, and knows whom
+  this one is calling, can send a call under that callsign instead. The two
+  are taken for calls that crossed, and where the callsign called sorts
+  before this station's own, this station gives up its call and is connected
+  to the forger, with `LISTEN OFF` too. A station does not take its own data frames or
   acknowledgements for its peer's when they are played back to it: each
   carries a mark of which end sent it. The mark is one bit in clear, so it
   stops a replay and not a forger who has heard the session. Authentication is reserved in the
@@ -75,20 +83,23 @@ that it exists is not news.
   probe budget. Answering is off unless `-answer-probes` or a client's
   `PROBERESPOND ON` turns it on. See the path probe in
   [docs/TNC.md](docs/TNC.md).
-- **Any station can make this one transmit, within bounds.** A call is
-  refused by a station that is busy or not listening (`LISTEN OFF`
-  included), and the refusal is a transmission. Refusals, a repeated call
-  answered again and a disconnect repeated for a closed session share ten
-  seconds of transmitter time, which comes back at one second in twenty; a
-  station in a session has a minute more, at the same rate, for telling its
-  peer that a call in its name was not its own; and a station run with
-  `-digipeat` gives what it repeats ten minutes, which come back at one second
-  in ten. Nothing configures any of them. Whoever uses them up
-  makes the station look absent to honest callers, or the relay to its users,
-  until the time is back. Two things are not bounded, because the operator
-  asked for them: a listening station accepts every call it is free for and
-  answers each disconnect. Only `-monitor` keeps a station from transmitting
-  at all.
+- **Any station can make this one transmit, within bounds.** A listening
+  station (the default) accepts a call under any callsign and answers its
+  disconnect; one that is busy or not listening (`LISTEN OFF` included)
+  refuses it, and the refusal is a transmission. What is sent for calls taken
+  has ten minutes of transmitter time, which come back at one second in ten:
+  at most 16 minutes in the first hour and 6 in each hour after, for whoever
+  goes on calling and hanging up. Refusals, and a disconnect answered again for a closed
+  session, share ten seconds, which come back at one second in twenty. A
+  station in a session has another ten minutes, at one second in ten, for
+  telling its peer that a call in its name was not its own, and a station run
+  with `-digipeat` the same for what it repeats, identifications forged in
+  another station's name included. An answer to a call that came by a route
+  goes back by it, so each relay it names keys as well, and is counted for.
+  Nothing configures any of these figures. Whoever uses
+  them up makes the station look absent to honest callers, or the relay to
+  its users, until the time is back. Only `-monitor` keeps a station from
+  transmitting at all.
 - **A datagram's source is not authenticated, and its content is a
   stranger's.** An unconnected datagram (`docs/SPEC.md` §30.15) is reported
   to a client that asked for datagrams under whatever callsign its frame

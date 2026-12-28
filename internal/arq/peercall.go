@@ -92,7 +92,7 @@ func (s *Session) peerIsBack(ctx context.Context, f *wire.Frame, back wire.Path)
 		return false
 	}
 
-	if !s.mayAnswer("a question to our peer about a call in its name", f) {
+	if !s.mayAnswer(&s.callerAir, "a question to our peer about a call in its name", f) {
 		return false
 	}
 	s.log.Info("our peer's callsign is calling under a new session; asking whether it is still in this one",
@@ -122,7 +122,7 @@ func (s *Session) askThePeer(ctx context.Context, id uint32) error {
 		return err
 	}
 	return s.atTheCallingRung(func() error {
-		s.spendAnswer(len(path.Hops), raw)
+		s.spendAnswer(&s.callerAir, len(path.Hops), raw)
 		return s.send(ctx, raw)
 	})
 }
@@ -135,7 +135,11 @@ func (s *Session) askThePeer(ctx context.Context, id uint32) error {
 //
 // It has a store of airtime of its own (denialAir). On the one for refusals,
 // a stranger could spend that first, with calls to this station, and then
-// call the peer in this station's name with nobody left to deny it.
+// call the peer in this station's name with nobody left to deny it. It can
+// still do so by asking the question itself until the store is empty: the
+// source of a question proves nothing, and one that proved the asker is in
+// the session would tell a listener the session. The size of the store is
+// what that costs.
 func (s *Session) denyCall(ctx context.Context, f *wire.Frame) {
 	s.mu.Lock()
 	inSession, sess, path, peer := s.state == StateConnected, s.sessID, s.path, s.peer
@@ -143,8 +147,7 @@ func (s *Session) denyCall(ctx context.Context, f *wire.Frame) {
 	if !inSession || f.Reason != wire.ReasonRetryLater || f.Session == 0 || f.Session == sess {
 		return
 	}
-	if !s.denialAir.open() {
-		s.log.Debug("not denying a call made in our name: no airtime left for it", "from", f.Src, "call", f.Session)
+	if !s.mayAnswer(&s.denialAir, "a denial of a call in our name", f) {
 		return
 	}
 	s.log.Info("our peer asks about a call in our name that we did not make; denying it", "peer", peer, "call", f.Session)
@@ -153,7 +156,7 @@ func (s *Session) denyCall(ctx context.Context, f *wire.Frame) {
 		return
 	}
 	err = s.atTheCallingRung(func() error {
-		s.denialAir.spend(s.keyedFor(raw) * time.Duration(1+len(path.Hops)))
+		s.spendAnswer(&s.denialAir, len(path.Hops), raw)
 		return s.send(ctx, raw)
 	})
 	if err != nil {
@@ -162,9 +165,15 @@ func (s *Session) denyCall(ctx context.Context, f *wire.Frame) {
 }
 
 // callDenied takes the peer's answer, and reports whether f was one. It does
-// not count as hearing the peer (heard): whoever made the call knows its
-// identifier and could have sent this too, which gains it nothing but its own
-// refusal.
+// not count as hearing the peer (heard), because anybody who heard the call or
+// the question knows the identifier it cites and could have sent this.
+//
+// Forged by the maker of the call, it gains nothing but a refusal. Forged by
+// a third station that hears a peer which really has restarted, it has that
+// peer refused, call after call, and this station stays in the dead session
+// until the backstop ends it (dropIfPeerHasGone), which nothing here puts
+// off. A station that hears a call can refuse it in the called station's
+// place in any case.
 func (s *Session) callDenied(f *wire.Frame) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
