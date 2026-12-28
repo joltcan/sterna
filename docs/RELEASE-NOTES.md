@@ -444,21 +444,41 @@ with both ends in the same quarter throughout, which is what a choice fixed
 for the session would have given half of all such pairs, and why the choice
 is not fixed.
 
-A link that only loses frames to noise pays for none of this on average,
-and was measured for it on 2026-12-28: a 2048-octet transfer one way at
--3 dB from the `QAM16-3/4` ceiling at the shipped defaults, twenty noise
-seeds, each run once before any of this (873d590) and once as released, one
-at a time, 10:38 to 11:13 UTC, load average 2.8 to 11.1. Before: 380 bit/s
-(median; 320 to 482). As released: 376 bit/s (282 to 588), faster in 10 of
-the 20 pairs and slower in 10, 5 bit/s slower on average. What does change
-is one session against another: with data going one way, the count that
-picks the wait is 1 before every first retransmission, so a session's
-sender draws the short wait every time or the long one every time, as its
-identifier has it. (`TestAdaptFallsBackAndStillDelivers` as it stands, on
-the one noise seed it has and its shortened timers, read slower for the
-release: 594 against 636 bit/s, medians of thirty runs each. Those thirty
-are one draw of the noise thirty times, which is why the seeds were
-varied.)
+A link that only loses frames to noise was measured for what this costs it
+on 2026-12-28: a 2048-octet transfer one way at -3 dB from the `QAM16-3/4`
+ceiling (`TestAdaptFallsBackAndStillDelivers`), each run once before any of
+this (873d590) and once as released, one at a time.
+
+| | before | as released | pairs faster, slower |
+|---|---|---|---|
+| shipped timers, 20 noise seeds, 10:38 to 11:13 UTC, load average 2.8 to 11.1 | 380 bit/s (320 to 482) | 376 bit/s (282 to 588) | 10, 10 |
+| the test's shortened timers, 20 noise seeds, 11:24 to 12:05 UTC, load average 2.3 to 10.4 | 632 bit/s (354 to 782) | 563 bit/s (476 to 804) | 8, 12 |
+| the test's shortened timers, its one noise seed, 30 runs each, 08:30 to 10:30 UTC, load average 2.6 to 24.1 | 636 bit/s (470 to 928) | 594 bit/s (384 to 802) | not paired |
+
+(medians, with the range). At the shipped timers no difference is shown; a
+pair differed by 87 bit/s either way (standard deviation), so twenty pairs
+cannot rule out some tens of bit/s. At the test's own timers (a 2.4 s
+acknowledgement timeout and a 20 ms TX delay) the release read slower in
+both sets, by 15 bit/s on average over the paired seeds and 66 over the
+thirty. What differs in the logs is one thing: a frame's first attempt at
+`QPSK-3/4` went unanswered in 68 of 280 transmissions as released against 47
+of 288 before. Those are first attempts that follow the far station's
+acknowledgement by the same 0.3 s in both, with the same octets, to the same
+receiver code, so no cause for them is known in the change, and whether it
+is chance (about one in fifty, for a difference picked after looking) is
+open. A session's sender does differ from another's: with data going one
+way, the count that picks the wait is 1 before every first retransmission,
+so one session draws the short wait every time and another the long one.
+
+One frame each way was run again on the final code, with the two changes
+for unequal groups and an identification no longer counted as a frame heard:
+10 of 10 sessions kept, and in one the first retransmissions collided again
+(20.6 s; the others 12.2 to 13.0 s). In that run the station that drew the
+short wait, 0.44 s, was then held 0.7 s by its own carrier sense's slots,
+which the second between the two waits does not cover; the code as it was
+before the identification change had 20 of 20 without it earlier that day. Three frames against one on the final
+code: 10 of 10 kept, none collided again, 12.6 s (11:24 to 11:52 UTC, load
+average 2.2 to 12.2).
 
 Not measured at all: a collision under noise, two sessions on one channel,
 and any of this over radios.
