@@ -91,30 +91,24 @@ func shippedCaller(t *testing.T, e *callLog) *station {
 // is left where it stands (atTheCallingRung). Sending all six at QPSK-1/2
 // instead was built and taken out again, 2026-12-28: where noise is what ends
 // a CONNECT the two at BPSK-1/2 are the ones that get through
-// (atTheCallingRung has the figures). The ladder itself comes back
-// (rater.giveBack), so the next call starts at QPSK-1/2 again.
+// (atTheCallingRung has the figures).
 func TestTheLastAttemptsOfACallGoAtTheBottomRung(t *testing.T) {
 	ea, _, _ := newPair() // nobody answers: every attempt goes out
 	tx := &callLog{openEndpoint: newOpen(ea, "QAM16-3/4", nil)}
 	caller := shippedCaller(t, tx)
 
-	for call := 1; call <= 2; call++ {
-		if err := caller.sess.Connect("W1AW"); err == nil {
-			t.Fatal("a call nobody answered succeeded")
-		}
-		want := []string{
-			"ID@QPSK-1/2,CONNECT@QPSK-1/2",
-			"CONNECT@QPSK-1/2",
-			"CONNECT@QPSK-1/2",
-			"CONNECT@QPSK-1/2",
-			"CONNECT@BPSK-1/2",
-			"ID@BPSK-1/2,CONNECT@BPSK-1/2",
-		}
-		if got := tx.taken(); strings.Join(got, " | ") != strings.Join(want, " | ") {
-			t.Errorf("call %d went out as\n  %s\nwant\n  %s", call, strings.Join(got, " | "), strings.Join(want, " | "))
-		}
-		if at := tx.TxMode(); at != "QAM16-3/4" {
-			t.Errorf("call %d left the ladder at %s, want the QAM16-3/4 it found it on", call, at)
-		}
+	if err := caller.sess.Connect("W1AW"); err == nil {
+		t.Fatal("a call nobody answered succeeded")
+	}
+	want := []string{
+		"ID@QPSK-1/2,CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@QPSK-1/2",
+		"CONNECT@BPSK-1/2",
+		"ID@BPSK-1/2,CONNECT@BPSK-1/2",
+	}
+	if got := tx.taken(); strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("the call went out as\n  %s\nwant\n  %s", strings.Join(got, " | "), strings.Join(want, " | "))
 	}
 }

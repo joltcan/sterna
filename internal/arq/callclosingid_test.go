@@ -393,19 +393,20 @@ func (o *oneFrameLadder) MaxBatch([]int) int { return 1 }
 
 func (o *oneFrameLadder) BatchFitsAt(sizes []int, _ []string) bool { return len(sizes) <= 1 }
 
-// The identification that closes a call goes before the ladder is given back,
-// at the rung the call's unanswered CONNECTs have left it on.
+// The identification that closes a call goes at the rung the call's
+// unanswered CONNECTs have left the ladder on, before a call that opened no
+// session gives the ladder back.
 //
 // At the shipped settings that is BPSK-1/2: four unanswered CONNECTs have
 // walked the ladder to the bottom, the fifth and sixth go there
 // (atTheCallingRung), and so does the identification, in the last CONNECT's
 // transmission where the two fit one and alone after it where they do not.
 // Only then does the ladder go back to where the call found it
-// (rater.giveBack). It is the ladder the identification follows and not the
+// (rater.giveBack; callladder_test.go holds that). It is the ladder the identification follows and not the
 // last CONNECT: with a budget of four attempts every CONNECT goes at
 // QPSK-1/2, the fourth silence steps the ladder to the bottom, and the
 // identification alone goes there.
-func TestTheClosingIdentificationGoesBeforeTheLadderIsGivenBack(t *testing.T) {
+func TestTheClosingIdentificationFollowsTheLadderTheCallWalked(t *testing.T) {
 	for _, c := range []struct {
 		retries int
 		want    []string
@@ -438,9 +439,6 @@ func TestTheClosingIdentificationGoesBeforeTheLadderIsGivenBack(t *testing.T) {
 			}
 			if got := log.taken(); strings.Join(got, " | ") != strings.Join(c.want, " | ") {
 				t.Errorf("the call went out as\n  %s\nwant\n  %s", strings.Join(got, " | "), strings.Join(c.want, " | "))
-			}
-			if at := log.TxMode(); at != "QAM16-3/4" {
-				t.Errorf("the call left the ladder at %s, want the QAM16-3/4 it found it on", at)
 			}
 		})
 	}
