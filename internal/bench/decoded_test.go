@@ -1,6 +1,8 @@
 package bench
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,5 +103,52 @@ func TestMeasureKeepsTheFastestRepeat(t *testing.T) {
 	}
 	if got := results[0].Demodulate; got >= 400*time.Millisecond {
 		t.Errorf("Measure kept a repeat that took %s; one of the three took no time at all", got)
+	}
+}
+
+// The capability record comes back as it was saved, from under the user's
+// own configuration directory, and a machine never measured has none: that
+// is not an error, and it is what run's headroom warning reads at every
+// start. The directory is pointed at a temporary one in each form the
+// platforms take it, so the developer's own record is neither read nor
+// replaced.
+func TestTheCapabilityRecordIsReadBackAsSaved(t *testing.T) {
+	home := t.TempDir()
+	for _, v := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(v, home)
+	}
+	// Checked before anything is written: on a platform that finds its
+	// configuration directory some other way, this would replace a real
+	// record.
+	if where, err := Path(); err != nil || !strings.HasPrefix(where, home) {
+		t.Skipf("the configuration directory here does not follow the environment: %s, %v", where, err)
+	}
+	if c, ok := Load(); ok {
+		t.Fatalf("a machine with no record loaded one: %+v", c)
+	}
+	saved := Summarise([]Result{
+		{Waveform: "slow", PayloadBytes: 128, RealTimeFactor: 1.5, Decoded: true},
+		{Waveform: "fast", PayloadBytes: 128, RealTimeFactor: 40, Decoded: true},
+	})
+	path, err := Save(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := Load()
+	if !ok {
+		t.Fatalf("the record just saved to %s was not found", path)
+	}
+	if !got.MeasuredAt.Equal(saved.MeasuredAt) || got.Host != saved.Host || got.CPUs != saved.CPUs ||
+		got.Waveforms["slow"] != 1.5 || got.Waveforms["fast"] != 40 ||
+		len(got.Sustainable) != 1 || got.Sustainable[0] != "fast" {
+		t.Errorf("saved %+v\nloaded %+v", saved, got)
+	}
+	// Half a file, as a power cut leaves it, is no record rather than a
+	// wrong one.
+	if err := os.WriteFile(path, []byte(`{"waveforms": {"fast": 4`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := Load(); ok {
+		t.Errorf("a truncated record was loaded: %+v", c)
 	}
 }
