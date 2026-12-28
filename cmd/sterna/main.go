@@ -22,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -826,6 +825,28 @@ func hostConfig(tcfg tnc.Config, o runOptions, modem phy.Modem) tnc.Config {
 	return tcfg
 }
 
+// warnOfHeadroom says so at startup when this machine's own measurement shows
+// it short of what the waveform in use needs. A waveform never measured is
+// passed over: the record may predate it, or hold one waveform only.
+func warnOfHeadroom(logger *slog.Logger, c bench.Capability, waveform string) {
+	rtf, measured := c.Waveforms[waveform]
+	switch {
+	case !measured || c.Sustains(waveform):
+	case rtf < bench.MinRealTimeFactor:
+		logger.Warn("this machine measured below the decode headroom this waveform needs; "+
+			"expect missed frames under load",
+			"real_time_factor", fmt.Sprintf("%.1fx", rtf),
+			"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
+	default:
+		// Fast and not sustainable: a frame failed to decode when it was
+		// measured. Judged on the factor alone, as this was, the station
+		// that could not receive its own waveform started without a word.
+		logger.Warn("a frame of this waveform failed to decode when this machine was measured; "+
+			"run 'sterna bench' again, and expect missed frames until it passes",
+			"waveform", waveform)
+	}
+}
+
 // runFlags reads run's command line: the radio's flags and run's own, the
 // refusals that need nothing opened to judge, and the callsign checked. It
 // opens and binds nothing, so what a command line comes to can be read
@@ -1037,12 +1058,7 @@ func cmdRun(args []string) error {
 	}()
 
 	if capability, ok := bench.Load(); ok {
-		if rtf, seen := capability.Waveforms[r.Modem().Name()]; seen && rtf < bench.MinRealTimeFactor {
-			logger.Warn("this machine measured below the decode headroom this waveform needs; "+
-				"expect missed frames under load",
-				"real_time_factor", fmt.Sprintf("%.1fx", rtf),
-				"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
-		}
+		warnOfHeadroom(logger, capability, r.Modem().Name())
 	} else {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
@@ -2249,20 +2265,8 @@ func cmdBench(args []string) error {
 			fmt.Println(bench.Describe(r))
 		}
 		fmt.Println()
-		// Sorted: with every OFDM mode measured this is nine lines, and a map's
-		// random order makes two runs on the same machine impossible to diff.
-		names := make([]string, 0, len(capability.Waveforms))
-		for name := range capability.Waveforms {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			rtf := capability.Waveforms[name]
-			verdict := "sustainable"
-			if rtf < bench.MinRealTimeFactor {
-				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
-			}
-			fmt.Printf("%s: %.1fx real time in the worst case — %s\n", name, rtf, verdict)
+		for _, line := range capability.Report() {
+			fmt.Println(line)
 		}
 		fmt.Println("\nThe real-time factor is how much faster than the audio's own duration")
 		fmt.Println("the receiver decoded it. The receiver runs continuously, and shares this")

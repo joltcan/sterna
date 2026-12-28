@@ -3,6 +3,7 @@ package bench
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,35 @@ func TestSummariseDropsAWaveformThatDidNotDecode(t *testing.T) {
 	})
 	if len(c.Sustainable) != 1 || c.Sustainable[0] != "sound" {
 		t.Errorf("sustainable = %v, want only the waveform whose every frame decoded", c.Sustainable)
+	}
+}
+
+// And the line bench prints for it says so. The capability record was put
+// right and the reader was not: bench printed its verdict from the real-time
+// factor alone, so a run whose every row ended DECODE FAILED closed with
+// "154.9x real time in the worst case — sustainable". A waveform that is
+// merely slow is still told what it needs.
+func TestTheVerdictLineDoesNotCallAFailedDecodeSustainable(t *testing.T) {
+	c := Summarise([]Result{
+		{Waveform: "deaf", PayloadBytes: 128, RealTimeFactor: 154.9, Decoded: false},
+		{Waveform: "partly", PayloadBytes: 32, RealTimeFactor: 50, Decoded: true},
+		{Waveform: "partly", PayloadBytes: 1024, RealTimeFactor: 40, Decoded: false},
+		{Waveform: "slow", PayloadBytes: 128, RealTimeFactor: 1.5, Decoded: true},
+		{Waveform: "sound", PayloadBytes: 128, RealTimeFactor: 40, Decoded: true},
+	})
+	want := []string{
+		"deaf: 154.9x real time in the worst case — NOT sustainable (a frame failed to decode)",
+		"partly: 40.0x real time in the worst case — NOT sustainable (a frame failed to decode)",
+		"slow: 1.5x real time in the worst case — NOT sustainable (needs 3x)",
+		"sound: 40.0x real time in the worst case — sustainable",
+	}
+	if got := c.Report(); !slices.Equal(got, want) {
+		t.Errorf("the report reads\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for name, sustains := range map[string]bool{"deaf": false, "partly": false, "slow": false, "sound": true, "never measured": false} {
+		if c.Sustains(name) != sustains {
+			t.Errorf("Sustains(%q) = %v", name, !sustains)
+		}
 	}
 }
 

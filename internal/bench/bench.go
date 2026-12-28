@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"time"
 
@@ -197,6 +198,44 @@ func Summarise(results []Result) Capability {
 	}
 	sort.Strings(c.Sustainable)
 	return c
+}
+
+// Sustains reports whether the record shows this machine receiving the named
+// waveform with headroom. This, and not the real-time factor in Waveforms, is
+// what to judge a waveform on: a decode that fails usually fails fast, so
+// the factor of a waveform this machine cannot receive at all is a large one.
+func (c Capability) Sustains(name string) bool {
+	return slices.Contains(c.Sustainable, name)
+}
+
+// Verdict is what the record says of one measured waveform, in the words
+// bench prints.
+func (c Capability) Verdict(name string) string {
+	switch {
+	case c.Sustains(name):
+		return "sustainable"
+	case c.Waveforms[name] < MinRealTimeFactor:
+		return fmt.Sprintf("NOT sustainable (needs %.0fx)", MinRealTimeFactor)
+	default:
+		return "NOT sustainable (a frame failed to decode)"
+	}
+}
+
+// Report is the record's conclusion, a line for each waveform measured.
+// Sorted: with every OFDM mode measured this is nine lines, and a map's
+// random order makes two runs on the same machine impossible to diff.
+func (c Capability) Report() []string {
+	names := make([]string, 0, len(c.Waveforms))
+	for name := range c.Waveforms {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("%s: %.1fx real time in the worst case — %s",
+			name, c.Waveforms[name], c.Verdict(name)))
+	}
+	return lines
 }
 
 // Path returns where the capability record is cached.
