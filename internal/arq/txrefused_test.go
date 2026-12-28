@@ -405,6 +405,12 @@ func TestARefusedRepeatIsDroppedAndTheRelayCarriesOn(t *testing.T) {
 // spent all the same: the budget is what bounds how often a stranger can
 // make this station try to key, and a stranger who could have it tried again
 // at once, for as long as the channel stayed busy, would not be bounded.
+//
+// That rule is the reference's own and is written down in one place, the
+// comment on probe.Responder.Admit ("The budget is spent at admission rather
+// than on a successful transmission, and deliberately"). docs/SPEC.md §30.13
+// and docs/TNC.md do not state it, so this holds a decision of this
+// implementation, not a requirement on another one.
 func TestARefusedProbeAnswerIdentifiesNobodyAndStillCostsTheBudget(t *testing.T) {
 	tx := &refusable{refuse: map[string]bool{"SendBatchAfterWait": true}}
 	cfg := DefaultConfig()
