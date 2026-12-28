@@ -199,8 +199,8 @@ request comes from a branch of this repository and is checked like anyone's
 when it comes from a fork. That is the
 same DCO check the pre-push hook makes locally, except that the job skips merge
 commits and the hook does not, and that the hook cannot tell a fork and passes
-the bot's identity wherever the push is headed. On a pull request it checks the commits between
-the pull request's base and its head; dispatched by hand on a branch, what that
+the bot's identity wherever the push is headed. On a pull request it checks the commits its
+head has that its base branch does not; dispatched by hand on a branch, what that
 branch has that `main` does not. The job runs on every pull request and when
 CI is dispatched, but never on a push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
