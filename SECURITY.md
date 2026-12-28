@@ -25,7 +25,19 @@ the network, not away from everything on the machine: any local program can
 reach them, and so can a web page if the browser lets it reach a local address.
 The command port closes a connection that speaks HTTP, and a connection that
 says nothing takes the port from a working client only after a minute; the
-data port carries binary data and cannot be screened that way. See
+data port carries binary data and cannot be screened that way. The KISS
+port is off unless the station is started with `-kiss`, and binds where the
+other two do. With it on, any local program can have 128 octets transmitted
+every 30 seconds under the station's callsign, which the command port
+already allows. It closes a connection whose first octet is not the KISS
+frame delimiter, 0xC0, which no request a browser makes begins with; that
+has been shown with a test's own connections and not with a browser. Four
+connections that send nothing, from a local program or a page, shut the KISS
+port to a fifth until they close; they transmit nothing. A frame written
+to the KISS port while the channel is busy holds the link layer for up to
+30 seconds, and a call the command client asks for meanwhile waits behind
+it, and behind that one frame only, since frames written after the call
+is asked for are dropped. See
 [docs/TNC.md](docs/TNC.md). Exposing the ports to a network without
 authentication lets anyone who can reach them transmit under the operator's
 licence; that is a documented consequence of overriding the default, not a
@@ -59,7 +71,13 @@ that it exists is not news.
   as a base64 token, so it cannot forge a line of the host protocol, but
   what a client does with the decoded octets (shows them, stores them,
   parses them) is the client's to make safe. A client that never sends
-  `DATAGRAM ON` is sent none of it.
+  `DATAGRAM ON` is sent none of it. A program connected to the KISS port of
+  a station started with `-kiss` is written the content of datagrams of
+  kind 3, and of no other kind, as binary: it is escaped, so it cannot end
+  a KISS frame or begin one, and it is otherwise what the stranger sent.
+  The addresses inside such a frame are not authenticated and are not
+  compared with the callsign the datagram came under, which a KISS program
+  is not shown.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer — nothing in it is left to unkey the radio, and

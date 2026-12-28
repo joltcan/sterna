@@ -4075,7 +4075,8 @@ Kind, one octet:
 |---|---|
 | 0x00, 0x01 | Reserved: MUST NOT be sent. Held for AX.25 carriage (Appendix B, Q27). |
 | 0x02 | Application-defined octets. The link layer attaches no meaning to them. |
-| 0x03–0xEF | Unassigned: MUST NOT be sent. |
+| 0x03 | The data of one KISS data frame (below). The link layer attaches no meaning to it. |
+| 0x04–0xEF | Unassigned: MUST NOT be sent. |
 | 0xF0–0xFF | Private and experimental. Never assigned by this specification, and MUST NOT be sent in this revision. |
 
 The content of kind 0x02 is the application's: to whom a line is
@@ -4083,13 +4084,31 @@ addressed, which group it belongs to and how a long bulletin is cut
 into several datagrams are all inside it. The link layer addresses a
 datagram to everyone and filters nothing.
 
+The content of kind 0x03 is the data of one KISS data frame: the octets
+a KISS host wrote after the frame's type octet and before its closing
+FEND, with the KISS escapes undone, 1 to 128 of them as sent. By that
+protocol's convention they are an AX.25 frame without its flags and
+frame check sequence, and neither the sender nor the receiver reads,
+checks or alters them. A receiver that hands one to a KISS host writes
+it as one data frame on KISS port 0, and hands a KISS host no kind
+that this specification has not defined as the data of a KISS frame
+(§30.15.3); in this revision 0x03 is the only one. **This is not AX.25
+on the air**: it is a BEACON of this protocol in this protocol's
+waveform, which no AX.25 station decodes.
+
+> **Why not kind 0x00:** the link layer does not read the content, so
+> it cannot vouch that the octets are AX.25, and what the two AX.25
+> forms that 0x00 and 0x01 are held for are, octet for octet, is not
+> established (Q27). A kind of its own says what is carried, the data
+> of a KISS frame as a host wrote it, and nothing about either.
+
 > **Why BEACON and not a new type:** a core type this revision does not
 > assign (0x0F–0x3F) is rejected by every version-1 decoder, and BEACON
 > already decodes everywhere, is accepted on a broadcast destination
 > (§30.3) and was acted on by nobody. §30.15.4 says exactly what a
 > station from before this section does with one.
 
-> **Why a kind octet:** one octet lets a chat program and a later
+> **Why a kind octet:** one octet lets a chat program and a
 > packet-radio port share the frame without either guessing what the
 > other sent, and a receiver that reports every kind with its number
 > (§30.15.3) needs no upgrade when a new one is assigned.
@@ -4098,7 +4117,7 @@ datagram to everyone and filters nothing.
 
 A station that sends a datagram:
 
-- MUST send Kind 0x02 and no other, with at least one content octet;
+- MUST send Kind 0x02 or 0x03 and no other, with at least one content octet;
   Session 0, the destination `ALL`, no flags, no extensions, and its own
   callsign as the source.
 - MUST NOT send more than **128** content octets. This cap binds senders
@@ -4229,7 +4248,30 @@ A received BEACON is a datagram, and is handed to the host, only if
 
 A receiver MUST deliver every kind value, with its number: the kind
 registry binds senders. It MUST NOT deliver a datagram to a host that
-has not asked for datagrams.
+has not asked for datagrams. How a host asks is the host interface's
+matter; in the reference it is the `DATAGRAM ON` command, or the
+station having been started with its KISS port on.
+
+The rule to deliver every kind is for an interface that can state the
+number beside the content. Through one that cannot, as KISS cannot, a
+receiver MUST hand over only kinds that this specification defines as
+the data of that interface's frames, and MUST NOT hand over a kind
+that is unassigned, reserved, private, or defined as something else:
+its host could not tell that content from its own. In this revision
+kind 0x03 is the only kind defined as the data of a KISS frame, so the
+reference's KISS port hands over 0x03 and no other, and a host that
+sent `DATAGRAM ON` is still told of every kind.
+
+> **Why "kinds defined as", and not "the one kind":** written for one
+> kind, the rule would forbid every station that follows it from ever
+> handing its KISS host a later kind, and a kind this specification
+> later defined as an AX.25 frame (0x00 and 0x01 are held for that,
+> Q27) could then not be read by the KISS ports already deployed: its
+> senders would have to go on sending 0x03 for ever. Written this way a
+> later revision may define another kind as the data of a KISS frame,
+> and a receiver of that revision hands it over. A receiver of this
+> revision does not, and need not: a sender that wants to be read by
+> KISS ports of this revision sends 0x03.
 
 Delivery MAY be dropped when the host is not keeping up: nothing was
 acknowledged, so nothing is owed, and a delivery that waits would let
@@ -4259,8 +4301,11 @@ and the repeat is delivered to no host (§30.15.4).
 A version-1 station from before this section decodes a datagram like
 any BEACON, and the reference's behaviour is pinned by test: it raises
 no host event and transmits nothing, and it enters the sender in its
-heard list. Two things about such a station cannot be changed from
-here:
+heard list. A station of the revision that defined kinds 0x00 to 0x02
+only, and not 0x03, cannot send kind 0x03; receiving one, it delivers
+it with its number to a host that asked for datagrams, as it delivers
+every kind (§30.15.3), and to nobody otherwise. Two things about a
+station from before this section cannot be changed from here:
 
 - it refreshes peer liveness from a BEACON bearing its session peer's
   callsign, as §30.8 stood then;
@@ -4644,6 +4689,14 @@ What this specification has to say about it:
   before being echoed into the line-oriented client protocol — the
   injection rationale of §10.12 and §30.11 — and the modem never claims
   to be another mode (`VERSION` replies `VERSION sterna FM <version>`).
+* The reference has an optional third listener, off unless asked for: a
+  KISS port, which carries the data of standard KISS data frames between
+  stations as datagrams of kind 0x03 (§30.15.1). It is no part of the
+  dialect, it is bound by §30.15.2 whole, and no KISS parameter frame
+  changes carrier sense, identification or the datagram bounds. What it
+  carries is not AX.25 on the air, and a KISS host is written the content
+  of a received datagram of that kind as the data of a KISS frame, escaped
+  by KISS's own rule. `docs/TNC.md` describes it.
 * The dialect adds six commands beyond the VARA vocabulary, all
   documented in `docs/TNC.md`: the queries `PATH` (the receive-path health
   report) and `HEARD` (a passive who-is-on-channel list); `PROBE`,
@@ -4814,6 +4867,9 @@ Housekeeping:
     holds — destination `ALL`, a source that is a station and not your
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
     content octets — and then with its kind number, whatever that is.
+    Through an interface with no field for the number, such as a KISS
+    port, hand over only kinds defined as the data of that interface's
+    frames, which in this revision is kind 0x03 alone (§30.15.3).
 
 ## A.4 Explicitly not required
 
@@ -5027,8 +5083,20 @@ one other open design for unconnected frames this project knows of, the
 `DATAGRAM` proposal in vardeFM's issue #26, numbers its types 0 (AX.25),
 1 (AX.25 with 8-byte addresses) and 2 (unformatted). Kind 0x02 here is
 that unformatted type. What the two AX.25 forms are, octet for octet, has
-not been established, so 0x00 and 0x01 are reserved and never sent;
-they are for the stage that adds a KISS port to define, or to release.
+not been established, so 0x00 and 0x01 are reserved and never sent. The
+stage that added the reference's KISS port did not need them: that port
+carries what a KISS host wrote without knowing it to be AX.25, so it has
+a kind of its own, 0x03. Kinds 0x00 and 0x01 stay held until the two
+forms are established with the other project, and are then defined
+here or released. Two things follow, and are open with them. A KISS
+port of this revision hands its host kind 0x03 only, so a kind defined
+later as an AX.25 frame reaches the KISS hosts of stations of that
+later revision and of no earlier one (§30.15.3 is worded so that they
+may hand it over); until every station that matters has moved, a
+sender that wants its KISS frames read sends 0x03. And kind 0x03 is a
+number the other project's proposal does not have: if the registry is
+shared, it is this project's to propose there or to move before a
+release carries it.
 
 ## Test vectors
 

@@ -36,6 +36,10 @@ type hostStation struct {
 	t    *testing.T
 	cmd  net.Conn
 	data net.Conn
+	// srv is the host interface itself, and kissAddr its KISS port, empty
+	// for a station started without one (withKISSPort).
+	srv      *tnc.Server
+	kissAddr string
 
 	mu    sync.Mutex
 	lines []string
@@ -44,8 +48,9 @@ type hostStation struct {
 
 // newHostStation wires a full stack onto dev with the host interface on top
 // and connects a client to it. The radio and link layer are configured as
-// newStationOn configures them for an unmeasured station.
-func newHostStation(t *testing.T, ctx context.Context, call, mode string, dev audio.Device) *hostStation {
+// newStationOn configures them for an unmeasured station. An option changes
+// the host interface's configuration before its ports are bound.
+func newHostStation(t *testing.T, ctx context.Context, call, mode string, dev audio.Device, opts ...func(*tnc.Config)) *hostStation {
 	t.Helper()
 	modem, err := ofdm.NewWaveformProfile(mode, nil)
 	if err != nil {
@@ -77,6 +82,9 @@ func newHostStation(t *testing.T, ctx context.Context, call, mode string, dev au
 	var ports *tnc.Listeners
 	tcfg := tnc.DefaultConfig()
 	tcfg.MyCall = call
+	for _, opt := range opts {
+		opt(&tcfg)
+	}
 	for attempt := 1; ; attempt++ {
 		tcfg.CommandPort = freeLoopbackPort(t)
 		tcfg.DataPort = tcfg.CommandPort + 1
@@ -126,6 +134,10 @@ func newHostStation(t *testing.T, ctx context.Context, call, mode string, dev au
 	h := &hostStation{
 		station: &station{call: call, radio: rad, sess: sess, modem: modem, keyer: k, events: events},
 		t:       t,
+		srv:     srv,
+	}
+	if tcfg.KISS {
+		h.kissAddr = "127.0.0.1:" + strconv.Itoa(tcfg.CommandPort+2)
 	}
 	if h.cmd, err = net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(tcfg.CommandPort)); err != nil {
 		cancel()

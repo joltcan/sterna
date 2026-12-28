@@ -321,12 +321,36 @@ func TestADatagramGoesAtTheCallingRung(t *testing.T) {
 	}
 }
 
-// Only kind 2 is sent, with at least one octet and at most 128: refused at
-// once, with nothing transmitted and the gate not taken.
+// The two kinds share the one gate: a KISS frame's datagram and a host's own
+// are the same station's transmissions, so one inside thirty seconds of the
+// other is refused whichever came first. A gate per kind would double what
+// a station may put on the channel.
+func TestTheTwoDatagramKindsShareTheInterval(t *testing.T) {
+	for _, order := range [][2]uint8{{DatagramKindKISS, DatagramKindOctets}, {DatagramKindOctets, DatagramKindKISS}} {
+		tx := newDGRadio()
+		st := newDGStation(t, "N0CALL", tx, false)
+		if err := st.s.SendDatagram(order[0], hi); err != nil {
+			t.Fatalf("kind %d: %v", order[0], err)
+		}
+		if err := st.s.SendDatagram(order[1], hi); !errors.Is(err, ErrDatagramRate) {
+			t.Errorf("kind %d at once after kind %d: %v; want ErrDatagramRate", order[1], order[0], err)
+		}
+		keyups := tx.sent()
+		if len(keyups) != 1 {
+			t.Fatalf("%d transmissions for two datagrams inside the interval", len(keyups))
+		}
+	}
+	if DatagramKindKISS != 3 {
+		t.Errorf("the KISS kind is %d; SPEC 30.15.1 says 0x03", DatagramKindKISS)
+	}
+}
+
+// Only kinds 2 and 3 are sent, with at least one octet and at most 128:
+// refused at once, with nothing transmitted and the gate not taken.
 func TestWhatADatagramIsRefusedForBeforeItIsAdmitted(t *testing.T) {
 	tx := newDGRadio()
 	st := newDGStation(t, "N0CALL", tx, false)
-	for _, kind := range []uint8{0x00, 0x01, 0x03, 0x7F, 0xEF, 0xF0, 0xFF} {
+	for _, kind := range []uint8{0x00, 0x01, 0x04, 0x7F, 0xEF, 0xF0, 0xFF} {
 		if err := st.s.SendDatagram(kind, hi); !errors.Is(err, ErrDatagramKind) {
 			t.Errorf("kind %#x: %v; want ErrDatagramKind", kind, err)
 		}

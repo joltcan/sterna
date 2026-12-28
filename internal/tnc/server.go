@@ -71,6 +71,8 @@ type Config struct {
 	// conventionally CommandPort+1.
 	CommandPort int
 	DataPort    int
+	// KISS turns the KISS port on, at CommandPort+2. See kiss.go.
+	KISS bool
 	// Version is reported to clients. It deliberately identifies this software
 	// by name so that no operator or directory can mistake it for another mode.
 	Version string
@@ -290,6 +292,11 @@ type Server struct {
 	// leave it queueing for a client that never asked. Taken before mu,
 	// never inside it, and never across a write to the client.
 	dgMu sync.Mutex
+	// kissOn says the KISS port is being served, and kiss holds its clients
+	// and counts. See kiss.go. kissOn is set once, before anything is
+	// served, and read under mu.
+	kissOn bool
+	kiss   kissState
 	// wmu is held for each line written to the command client. See
 	// writeLine. Taken before mu, and never together with dgMu.
 	wmu sync.Mutex
@@ -463,12 +470,15 @@ const cqNotSent = "CQ NOTSENT"
 // the limited party can lower is not one.
 const cqMinInterval = 30 * time.Second
 
-// Listeners are the host interface's two ports, bound and not yet served.
+// Listeners are the host interface's ports, bound and not yet served: the
+// command and data ports, and the KISS port when Config.KISS asks for it.
 type Listeners struct {
 	cmd, data net.Listener
+	kiss      net.Listener // nil unless Config.KISS
 }
 
-// Listen binds the command and data ports cfg names.
+// Listen binds the command and data ports cfg names, and with Config.KISS
+// the KISS port two above the command port.
 //
 // cmd/sterna calls it before it opens the radio, and that order is the point.
 // The ports used to be bound by Run (since removed) on a goroutine after the
@@ -488,14 +498,27 @@ func Listen(cfg Config) (*Listeners, error) {
 		cmd.Close()
 		return nil, err
 	}
-	return &Listeners{cmd: cmd, data: data}, nil
+	l := &Listeners{cmd: cmd, data: data}
+	if cfg.KISS {
+		// Bound here with the other two, and for their reason: a port
+		// somebody else holds stops the start before the radio is touched.
+		if l.kiss, err = listen(cfg.Bind, cfg.CommandPort+kissPortOffset, "KISS"); err != nil {
+			cmd.Close()
+			data.Close()
+			return nil, err
+		}
+	}
+	return l, nil
 }
 
-// Close releases both ports. Serve closes them itself when it returns; this
+// Close releases the ports. Serve closes them itself when it returns; this
 // is for a caller that bound them and then never got as far as serving.
 func (l *Listeners) Close() {
 	l.cmd.Close()
 	l.data.Close()
+	if l.kiss != nil {
+		l.kiss.Close()
+	}
 }
 
 func listen(bind string, port int, which string) (net.Listener, error) {
@@ -526,11 +549,18 @@ func addrInUse(err error) bool {
 
 // Serve serves on ports Listen bound, until ctx is cancelled, and closes them.
 func (s *Server) Serve(ctx context.Context, l *Listeners) error {
-	return s.serve(ctx, l.cmd, l.data)
+	return s.servePorts(ctx, l.cmd, l.data, l.kiss)
 }
 
-// serve serves on listeners already bound, until ctx is cancelled, and closes
-// them. Serve is the public face of it; the tests call it directly because
+// serve is servePorts with the KISS port off, which is what every test but
+// the KISS port's own wants.
+func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
+	return s.servePorts(ctx, cmdLn, dataLn, nil)
+}
+
+// servePorts serves on listeners already bound, until ctx is cancelled, and
+// closes them; kissLn is nil when the KISS port is off. Serve is the public
+// face of it; the tests call it, or serve, directly because
 // they have to hold their ports from the moment they choose them: a port
 // chosen, released and bound again is one any other process can take in
 // between. See holdPortPair.
@@ -548,9 +578,14 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 // stopping (see serveCommand): put back, the station's own callsign could be
 // what that last identification and DISC went out under, on a session the
 // client's callsign had carried.
-func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
+func (s *Server) servePorts(ctx context.Context, cmdLn, dataLn, kissLn net.Listener) error {
 	defer cmdLn.Close()
 	defer dataLn.Close()
+	if kissLn != nil {
+		defer kissLn.Close()
+		// The drops no line has said yet, before the log goes quiet.
+		defer s.kissSummary()
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -561,9 +596,35 @@ func (s *Server) serve(ctx context.Context, cmdLn, dataLn net.Listener) error {
 			"reach it can transmit under your callsign", "bind", cmdLn.Addr().String())
 	}
 
-	failed := make(chan error, 2)
+	if kissLn != nil {
+		s.log.Info("KISS port ready: it carries KISS data frames between sterna stations, "+
+			"and on the air they are not AX.25", "kiss", kissLn.Addr().String())
+		if exposed(kissLn.Addr()) {
+			s.log.Warn("KISS port is reachable beyond this machine; anyone who can "+
+				"reach it can transmit under your callsign", "bind", kissLn.Addr().String())
+		}
+		// Received datagrams are on for as long as the port is, whether or
+		// not a client is attached: its clients ask by connecting, and tying
+		// the switch to a count of them would race a command client's going.
+		//
+		// Before any port accepts, the command port included. A command
+		// client taking the port over calls syncDatagrams too, and one that
+		// read kissOn before it was set and reached the link layer after
+		// this call would switch the lane off under a port that is on.
+		s.dgMu.Lock()
+		s.mu.Lock()
+		s.kissOn = true
+		s.mu.Unlock()
+		s.syncDatagrams()
+		s.dgMu.Unlock()
+	}
+
+	failed := make(chan error, 3)
 	go func() { failed <- s.acceptLoop(ctx, cmdLn, "command", s.serveCommand) }()
 	go func() { failed <- s.acceptLoop(ctx, dataLn, "data", s.serveData) }()
+	if kissLn != nil {
+		go func() { failed <- s.acceptLoop(ctx, kissLn, "KISS", s.serveKISS) }()
+	}
 	go s.pumpEvents(ctx)
 	go s.pumpEdges(ctx)
 
@@ -793,7 +854,7 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// here the displaced connection's DATAGRAM lines do nothing (dgMu).
 	s.datagramConn = nil
 	s.mu.Unlock()
-	s.sess.SetDatagrams(false)
+	s.syncDatagrams()
 	s.dgMu.Unlock()
 
 	if prev != nil {
@@ -2064,7 +2125,7 @@ func (s *Server) hostGone(stopping bool) {
 	// them for a reader that has gone.
 	s.datagramConn = nil
 	s.mu.Unlock()
-	s.sess.SetDatagrams(false)
+	s.syncDatagrams()
 	s.dgMu.Unlock()
 	s.sess.SetListen(false)
 
@@ -2333,6 +2394,9 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			}
 
 		case d := <-s.sess.Datagrams():
+			// The KISS clients first: that hand-over never waits, and the
+			// line to the command client may, for cmdWait.
+			s.kissDeliver(d)
 			s.replyDatagram(d)
 
 		case ev, ok := <-s.sess.Events():

@@ -94,6 +94,22 @@ func TestRunsOptionsAreWhatTheCommandLineSaid(t *testing.T) {
 	if o.bind != "127.0.0.2" || o.port != 9100 || o.listen || o.probeCall != "SM0XYZ" || !o.monitor {
 		t.Errorf("run -bind 127.0.0.2 -port 9100 -listen=false -probe SM0XYZ -monitor: %+v", o)
 	}
+	// The KISS port is off unless -kiss is given, and the flag is all there
+	// is to it.
+	if o.kiss {
+		t.Error("run with no flags serves a KISS port")
+	}
+	if o := runOptionsFor(t, "-mycall", "W1AW", "-kiss"); !o.kiss || o.port != 8300 {
+		t.Errorf("run -kiss: %+v; want the KISS port on and the command port where it was", o)
+	}
+	// And the options reach the host interface's configuration: where it
+	// binds, its two ports, and the KISS port only when asked for.
+	if c := listenConfig(runOptionsFor(t, "-mycall", "W1AW")); c.Bind != "127.0.0.1" || c.CommandPort != 8300 || c.DataPort != 8301 || c.KISS {
+		t.Errorf("run with no flags binds the host interface as %+v; want loopback, 8300, 8301 and no KISS port", c)
+	}
+	if c := listenConfig(runOptionsFor(t, "-mycall", "W1AW", "-bind", "127.0.0.2", "-port", "9100", "-kiss")); c.Bind != "127.0.0.2" || c.CommandPort != 9100 || c.DataPort != 9101 || !c.KISS {
+		t.Errorf("run -bind 127.0.0.2 -port 9100 -kiss binds the host interface as %+v; want 127.0.0.2, 9100, 9101 and the KISS port", c)
+	}
 	// The refusals that need nothing opened are made here, before anything is.
 	for _, args := range [][]string{
 		{"-bind", "127.0.0.1"},                         // no callsign

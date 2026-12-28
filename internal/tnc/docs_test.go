@@ -82,6 +82,10 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		"SENT": true, "FAILED": true, "MONITOR": true, "NOTKEYED": true,
 		"RATE": true, "TOOLONG": true, "TXERROR": true,
 		"ALL": true, "BEACON": true,
+		// The KISS port's own reasons for dropping a frame, named in its
+		// section beside the DATAGRAM reasons. They are logged and counted,
+		// and no line of the host protocol carries them.
+		"COMMAND": true, "EMPTY": true, "MALFORMED": true, "PORT": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
