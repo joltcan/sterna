@@ -30,6 +30,14 @@ Work on a branch, push that branch, and open a pull request. The maintainer
 reviews it and merges it. Nobody pushes `main` directly, the maintainer
 included.
 
+One limit of the pre-push hook (below) to know before you bring a pushed
+branch up to a newer `main`, by rebase or by merge: for a branch that is
+already on the remote the hook checks everything between the remote's tip and
+yours, `main`'s new commits included, and refuses the push over any of them
+that has no person's sign-off and is not Sterna Bot's own, a merge commit
+among them. That is not a fault in your commits. A new branch cut from the
+newer `main` is checked for its own commits only.
+
 ## Developer Certificate of Origin
 
 Every commit a person makes requires a `Signed-off-by` line certifying the
@@ -55,8 +63,10 @@ committed as `Sterna Bot <f+sterna-bot@mekk.com>` carry no sign-off, and the
 hook and the `dco` job pass exactly those: author and committer e-mail both
 the bot's. They reach `main` only through a pull request the maintainer
 merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
-promise. The exception is not open to contributors: a pull request whose
-commits use that identity is refused.
+promise. The exception is not open to contributors: a pull request from
+anyone else whose commits use that identity passes the `dco` job, which
+compares the two addresses and cannot tell whose machine made a commit, and
+is refused at review.
 
 ## Set up the hooks, once per clone
 

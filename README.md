@@ -490,11 +490,12 @@ language, under any licence.
 
 **Provenance:** this codebase was written with substantial AI assistance
 (Claude), directed and maintained by a human who takes responsibility for
-everything in it. Commits an agent makes are authored as `Sterna Bot`, carry no
-sign-off, and reach `main` only through a pull request that the maintainer
-merges; the project does not claim that a human has read every line. A
-person's commit carries that person's sign-off under the DCO. The full policy,
-including how to contribute without touching AI-assisted code, is in
+everything in it. Since 2026-12-27, commits an agent makes are authored and
+committed as `Sterna Bot`, carry no sign-off, and reach `main` only through a
+pull request that the maintainer merges; the project does not claim that a
+human has read every line. A person's commit carries that person's sign-off
+under the DCO. The full policy, the history of commit attribution before that
+date, and how to contribute without touching AI-assisted code are in
 [AI_POLICY.md](AI_POLICY.md).
 
 ## Contributing

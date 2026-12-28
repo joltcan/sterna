@@ -34,8 +34,15 @@ runs. The hook additionally refuses a commit with no person's `Signed-off-by`
 `make check` is necessary for a push to succeed but not sufficient. The one
 commit it passes unsigned is one that Sterna Bot both authored and committed,
 which reaches `main` through a pull request the maintainer merges; see the DCO
-rules in `AI_POLICY.md`. The hook checks whatever a push would newly put on the
-remote, on any branch or tag. Install the hook once per clone:
+rules in `AI_POLICY.md`. For a branch that already exists on the remote the
+hook checks every commit between the remote's tip and the new one, commits
+that reached the remote on another branch included; for a new branch or a
+tag, only the commits that no branch of the remote has. So a branch that was
+pushed before and then takes in a newer `main`, by rebase or by merge, is
+refused over any commit of `main`'s that is neither Sterna Bot's own nor
+signed off by a person. The commit that merging a pull request makes is the
+likely one: the hook checks merge commits, which the `dco` job skips. A new
+branch cut from that `main` passes. Install the hook once per clone:
 
 ```bash
 git config core.hooksPath .githooks

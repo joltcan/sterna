@@ -103,6 +103,21 @@ that makes you the committer, and the commit is then checked as a person's and
 needs your sign-off. Merging is you accepting responsibility for the change
 (`AI_POLICY.md`).
 
+All of that holds for a merge made with a merge commit, which leaves the
+branch's commits as they are. A squash or a rebase merge makes new commits on
+GitHub, and nothing checks those: the `dco` job does not run on a push to
+`main`, and the hook has no part in a merge made there. Which merge methods
+the repository allows is not yet set.
+
+**A branch that is already pushed and needs a newer `main`.** For a branch
+that exists on the remote the hook checks every commit between the remote's
+tip and the new one, `main`'s new commits included, merge commits too. Once
+`main` holds a commit that is neither the bot's own nor signed off by a
+person, which the commit made by merging a pull request is likely to be, a
+pushed branch rebased onto that `main`, or with it merged in, is refused until
+the hook is changed. Until then cut a new branch from the new `main`: for a
+new branch the hook checks only the commits no branch of the remote has.
+
 **Your own change** goes the same way, on a branch, with your sign-off on every
 commit:
 
@@ -123,7 +138,7 @@ commit and re-stamps every author date; and not across a session's commits,
 which the rebase would make yours to sign.
 
 ```bash
-BASE=$(git merge-base origin/main HEAD)
+BASE=$(git rev-parse HEAD~3)    # the last commit that is right; here, three back
 git rebase "$BASE" --exec 'git commit --amend --no-edit -s'
 git diff --quiet ORIG_HEAD HEAD && echo "files identical — only metadata changed"
 git push --force-with-lease

@@ -47,6 +47,22 @@ the race suite, but a failure there lands on the tag, so find it first.
    [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act,
    and what merging a pull request of the bot's does and does not promise.
 
+   This step assumes the pull request is merged with a merge commit, which
+   leaves its commits as they are. A squash or a rebase merge makes new
+   commits on GitHub, and nothing checks those: the `dco` job does not run on
+   a push to `main`, and the hook has no part in a merge made there. With a
+   merge commit, the commit to be tagged is the tip of `main` after the
+   merge, the merge commit itself: the release notes' date from step 1 goes
+   in with the pull request, and the steps below are run on the merge commit.
+
+   A branch that is already on the remote cannot be brought up to a newer
+   `main` and pushed again once `main` holds a commit that is neither the
+   bot's own nor signed off by a person, which a merge commit made on GitHub
+   is likely to be: for an existing branch the hook checks everything between
+   the remote's tip and the new one, `main`'s commits and merge commits
+   included ([`TESTING.md`](TESTING.md)). Until the hook is changed, cut a new
+   branch from the new `main` instead.
+
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
@@ -292,7 +308,12 @@ and none is done by a session.
 
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
-  to, so merge it promptly. The pre-push hook makes the same check on every
+  to, so merge it promptly. That push is to a branch already on the remote,
+  so the hook's limit in step 2 of [Before tagging](#before-tagging) applies
+  to it: once `main` holds an unsigned merge commit the hook refuses the
+  rebased branch, and re-signing the commits where they are, from the
+  branch's merge base with `origin/main`, is what still passes. The pre-push
+  hook makes the same check on every
   push from a clone that has it installed, merge commits included, and the
   `dco` job on a pull request. The DCO GitHub App is the
   alternative if the sign-off should also be matched to the commit author,
