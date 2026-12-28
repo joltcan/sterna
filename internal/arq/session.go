@@ -329,6 +329,11 @@ type Session struct {
 	// reason: a test of what such a request is answered with cannot wait
 	// two minutes, and no operator setting reaches it.
 	requestWait time.Duration
+	// timerCheck is how often the run loop looks at its timers:
+	// idCheckInterval, and a field only so a test can see the run loop reach
+	// them without waiting thirty seconds for each look. Nothing else reads
+	// it: peerGoneAfter and the floor on beacons keep to the constant.
+	timerCheck time.Duration
 
 	mu       sync.Mutex
 	state    State
@@ -469,6 +474,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		probeWait:     probe.NominalWait,
 		probeDeadline: probe.HardDeadline,
 		requestWait:   120 * time.Second,
+		timerCheck:    idCheckInterval,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -686,7 +692,7 @@ func (s *Session) callsigns() []string {
 // identification alone, so the far end was never told and the shutdown found
 // no session left to end.
 func (s *Session) Run(ctx context.Context) error {
-	idTicker := time.NewTicker(idCheckInterval)
+	idTicker := time.NewTicker(s.timerCheck)
 	defer idTicker.Stop()
 	defer close(s.events)
 	defer close(s.stopped)
