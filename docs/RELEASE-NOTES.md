@@ -238,6 +238,32 @@ what bears on transmitting safely:
 
 #### Host interface
 
+- Unconnected datagrams: `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64>
+  <ref>`, and `DATAGRAM SENT`, `FAILED` and `RX` lines, for a short message
+  to every station in range outside any session, which is what a group chat
+  or a bulletin needs. A sterna extension, not a VARA command; its lines
+  follow the `DATAGRAM` lines proposed for vardeFM (its issue #26), with
+  which nothing has been agreed, and `docs/TNC.md` says where they differ.
+  On the air a datagram is a BEACON frame to `ALL` (`docs/SPEC.md` §30.15),
+  with the station's identification in front of it in the same
+  transmission, at the calling rung, after waiting for a clear channel. The
+  modem sends it once: nothing acknowledges, repeats or routes one. A
+  station sends at most one in 30 seconds, of at most 128 octets, keyed for
+  at most 5 seconds with its identification, never during a session and
+  never later than it was asked for; no command or flag changes any of
+  that. A full datagram from a ten-character callsign keys for 2.01 s at
+  the calling rung on `anyradio` (1.66 s on `dataport`, 1.23 s on
+  `dataport-wide`), counted from the waveform's samples. Received datagrams
+  go only to a client that has sent `DATAGRAM ON`, as one base64 token; a
+  client that has not is written nothing new, and a station with no such
+  client treats the frame as it always treated a BEACON. Shown between two
+  stations on the simulated cable through their command sockets. Not yet
+  tried on the air.
+- A BEACON no longer counts as hearing the far station of a session
+  (`docs/SPEC.md` §30.8). A station in a session sends none, so one bearing
+  the peer's callsign says nothing about the session; before, it postponed
+  the 90 seconds or more after which a peer that has gone silent is written
+  off. A station running an earlier build still counts it.
 - The command port closes a connection that speaks HTTP, so a web page's
   request is no longer obeyed; a command line is capped at 64 KiB; and a new
   connection takes the port from a working client only once it has sent a
@@ -762,6 +788,11 @@ and any of this over radios.
   over two radios, delivered byte-exact. That run is not among this release's
   measurements above. Winlink Express, BPQ32 and VarAC speak the same dialect
   and have not been tried against sterna; reports are welcome.
+- Datagrams have not been on the air: everything about them was shown in
+  simulation. Their source is not authenticated, so a datagram can be sent
+  under any callsign, and a station can do nothing about how many another
+  station sends. A sterna datagram is not decoded by any other modem,
+  vardeFM included: only the host lines are shaped to be shared.
 - Which mode BPQ32 and the Winlink CMS record a sterna session under has not
   been verified, so no gateway should rely on sterna for Winlink traffic, and
   none may be listed in a Winlink channel list under a VARA mode (`docs/TNC.md`,
