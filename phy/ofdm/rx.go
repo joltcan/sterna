@@ -119,15 +119,31 @@ type Rx struct {
 	// finished arriving" apart from "the frame is truncated" — the first is
 	// not an Undecoded and must not count a header, the second is and must.
 	// needRel is the region-relative index the earliest incomplete frame
-	// needs before it can possibly decode, read off its own header; Process
-	// turns it into pendingNeed, an absolute sample index (base-anchored, so
-	// the buffer trim cannot skew it) at which the one retry is scheduled.
-	// This is the 802.11 shape: the header states the duration, so the
-	// receiver retries once when the frame is complete instead of rescanning
-	// the growing region on every chunk.
+	// needs before it can possibly decode, read off its own header, needAt
+	// the absolute start of that frame and needBody what its header look
+	// measured, for listening to its body with (nil when the frame waits
+	// only for its last window; see awaitWindow). Process turns the three
+	// into an appointment: an absolute sample index (base-anchored, so the
+	// buffer trim cannot skew it) at which the one retry is scheduled. This
+	// is the 802.11 shape: the header states the duration, so the receiver
+	// retries once when the frame is complete instead of rescanning the
+	// growing region on every chunk.
+	//
+	// appts holds every appointment standing, and pendingNeed the earliest
+	// of their stated ends, zero when there is none. An appointment holds
+	// the scan back only while its frame is heard arriving; see appointment.
 	pendingScan bool
 	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
 	needRel     int
+	needAt      int64
+	needBody    *bodyWatch
+	//
+	// retried is the appointment the look on offer is the retry of, nil when
+	// the look is a scan; nextBurst sets it and Process reads it. reached
+	// says that the retry got as far as trying that frame's start.
+	appts       []appointment
+	retried     *appointment
+	reached     bool
 	pendingNeed int64
 	// pendingFrom is the absolute sample index the next pending scan may
 	// start from: everything before it has been scanned and yielded no frame
@@ -219,7 +235,10 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // none.
 //
 // The streaming scan's markers describe the buffer being discarded, so they
-// go with it. pendingTried is buffer-relative and pendingFrom and pendingNeed
+// go with it, the appointments (appts) among them: a frame whose header was
+// read before the station keyed is not arriving any more, and one left
+// standing would have the next look listen for its body in audio that never
+// held it. pendingTried is buffer-relative and pendingFrom and pendingNeed
 // are absolute; left behind, they aimed the scans of the NEW audio at offsets
 // inside the old buffer. A burst that never settles — open-squelch hiss —
 // grows the buffer through the whole wait for an acknowledgement, so after a
@@ -248,8 +267,12 @@ func (r *Rx) Reset() {
 	r.done = 0
 	r.pendingTried = 0
 	r.pendingFrom = 0
+	r.appts = r.appts[:0]
+	r.retried = nil
 	r.pendingNeed = 0
 	r.needRel = 0
+	r.needAt = 0
+	r.needBody = nil
 	r.settledNext = 0
 	r.heardAt = 0
 	r.floorStale = true
@@ -535,17 +558,55 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				out = append(out, p)
 				r.done = end
 				r.pendingTried = 0
-				r.pendingNeed = 0
 				r.pendingFrom = 0
+				r.passAppointments(r.attemptAt, r.base+int64(end))
 				continue
 			}
-			if r.needRel == 0 {
-				// Nothing acquired in this region: the audio scanned here is
-				// spent, so the next scan starts at its end, less an overlap
-				// for a preamble that straddles the boundary.
-				if from := r.base + int64(hi) - int64(8*symLen); from > r.pendingFrom {
-					r.pendingFrom = from
+			if a := r.retried; a != nil {
+				// A retry that failed searched nothing on behalf of the scan.
+				// It read from where an old look began, 52 s of audio for the
+				// longest frame there is, and tried the few starts that stand
+				// out over the whole of it (syncCandidateCount). The newest
+				// audio in it has been offered to nobody else, and a frame
+				// that begins there may not be among the few. So the marker
+				// stays, and a scan from it comes next, without waiting for
+				// more audio. Until 2026-12-28 the retry moved the marker, and
+				// a frame that began about where the stated end fell could be
+				// lost (TestAFrameThatBeginsAtADeadHeadersStatedEndIsHeard).
+				//
+				// Its own frame may still want its last window (awaitWindow),
+				// and it may have read a header the scan passed without
+				// making an appointment, because another frame's end came
+				// first (decodeSpan). A frame ahead of the marker is left to
+				// that scan, whose look starts close to it.
+				own := r.needAt > a.at-symLen && r.needAt < a.at+symLen
+				if r.needRel > 0 && (own || r.needAt < r.pendingFrom) {
+					r.appoint(lo)
 				}
+				if !r.reached {
+					// Other starts stood out more and the frame itself was
+					// never tried again. Its header was read and its payload
+					// has not come, so it is counted. One that was tried has
+					// been counted by that try, or read no header the second
+					// time and was no frame. Four frames of a session under
+					// hum are counted by this that were lost unseen before
+					// (levels-frames-under-hum-20261102.wav on anyradio,
+					// Undecoded 1, now 5; the frames delivered are the same).
+					r.rememberFailed(a.at)
+				}
+				r.pendingTried = 0
+				break
+			}
+			// Nothing decoded in this look: the audio scanned here is spent,
+			// so the next scan starts at its end, less an overlap for a
+			// preamble that straddles the boundary. That holds when a header
+			// was read too. The frame it is for is not lost by it, because
+			// its appointment remembers where this look began and the retry
+			// is offered from there (nextBurst). Until 2026-12-28 the marker
+			// stood still while an appointment stood, and with it the scan:
+			// see appointment.
+			if from := r.base + int64(hi) - int64(8*symLen); from > r.pendingFrom {
+				r.pendingFrom = from
 			}
 			if r.needRel > 0 {
 				// A header inside the prefix stated the frame's extent; retry
@@ -559,9 +620,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				// chunked capture supplies up to a chunk of extra audio by
 				// the time the appointment is checked. Base-anchored so the
 				// buffer trim cannot move it.
-				r.pendingNeed = r.base + int64(lo+r.needRel)
-			} else {
-				r.pendingNeed = 0
+				r.appoint(lo)
 			}
 			r.pendingTried = len(r.buf)
 			break
@@ -611,6 +670,25 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		}
 	}
 	r.countPassed(r.base + int64(r.done))
+	// An appointment for a frame the scan has passed cannot be kept: the
+	// retry would be offered audio that starts behind the frame. A settled
+	// pass that consumed the region has given its own verdict on the frame
+	// (a header whose frame ran past the region's end is counted there), so
+	// these go without a count. Left standing, one made in a keyup that
+	// ended in a mute switched the streaming decode off for the start of
+	// the next keyup; see appointment.
+	//
+	// Passed means by a symbol or more. A frame is taken to end where its
+	// header says, counted in the receiver's samples, and a sender whose
+	// clock runs fast ends it sooner: 1800 ppm over a 5.75 s frame is some
+	// 500 samples, and a frame that follows a few milliseconds behind then
+	// starts a little before the scan. It decodes all the same, because a
+	// region is offered from two blocks before the scan, and it needs its
+	// appointment to. Measured 2026-12-28 with no such allowance: 3 of 45
+	// frames lost, 440 octets of BPSK-1/2 on anyradio at 1800 ppm with gaps
+	// of 0 to 12 ms, and none with it.
+	r.appts = slices.DeleteFunc(r.appts, func(a appointment) bool { return a.at < r.base+int64(r.done)-symLen })
+	r.syncNeed()
 	r.soundedAt = slices.DeleteFunc(r.soundedAt, func(at int64) bool { return at < r.base+int64(r.done) })
 	// Kept well behind the scan, which re-reads a few symbols back.
 	r.hum.tried = slices.DeleteFunc(r.hum.tried, func(at int64) bool { return at < r.base+int64(r.done)-64*symLen })
@@ -739,10 +817,13 @@ func (r *Rx) trackFloor(sorted []float64, step float64) float64 {
 		// The first holds for pendingBurstMax, longer than any transmission
 		// lasts, and the second only until the header's stated end, so a
 		// header that passed by chance holds the count for no longer than the
-		// frame it describes.
+		// frame it describes. It holds it that long whether or not the
+		// frame's body is heard (see appointment): the listening that lets
+		// the scan go on cannot tell an absent body from a fade a frame
+		// survives, and a floor raised into a faded frame loses it.
 		arrived := r.base + int64(len(r.buf))
 		if r.heardAt > 0 && arrived-r.heardAt < pendingBurstMax ||
-			r.pendingNeed > arrived {
+			r.awaiting(arrived) {
 			r.allLoud = 0
 			return r.floor
 		}
@@ -1204,6 +1285,7 @@ func medianTrack(ty []float64, half int) []float64 {
 // is morphologically closed over a quarter of a second before regions are
 // read off it.
 func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
+	r.retried, r.reached = nil, false
 	const step = 256
 	// Bridge only what a burst's own shape can produce — the raised-cosine
 	// edges and a symbol boundary. This used to bridge a quarter of a second,
@@ -1388,11 +1470,28 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		// failed attempt is remembered in pendingTried so the growing burst
 		// is re-tried at streamRetryGrowth intervals rather than on every
 		// chunk.
+		//
+		// A header read for a frame still arriving makes an appointment
+		// (see appointment). One whose stated end has arrived is due, and
+		// its retry goes ahead of any scan, the earliest look first. While
+		// none is due and the frame of one is heard arriving, there is
+		// nothing to scan: no other frame can begin inside audio that
+		// carries this one's pilots. What has been heard of it is marked
+		// searched, no further than the last stretch of it that was heard,
+		// so that a frame which begins where a cut one stopped is still
+		// ahead of the marker.
 		ready := n >= r.pendingTried+streamRetryGrowth
-		if r.pendingNeed > 0 {
-			ready = r.base+int64(n) >= r.pendingNeed
+		due := r.dueAppointment(r.base + int64(n))
+		if due < 0 && ready {
+			if through, heard := r.bodyHeard(n); heard {
+				if from := through - int64(8*symLen); from > r.pendingFrom {
+					r.pendingFrom = from
+				}
+				r.pendingTried = n
+				ready = false
+			}
 		}
-		if run := (np - i) * step; run >= r.prof.minBurstRun && ready {
+		if run := (np - i) * step; run >= r.prof.minBurstRun && (ready || due >= 0) {
 			// Identity of the region, for the burst counter: where its
 			// energy starts, taken before the scan window is clamped
 			// forward. The clamp moves with every retry, so anchoring to the
@@ -1419,10 +1518,22 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			// up on a laptop drops audio on a Pi, and what it drops is the
 			// next real transmission.
 			//
-			// The marker is NOT advanced while a header has been read and
-			// its frame is still arriving: that frame's start must stay in
-			// the region for the scheduled retry to find it again.
-			if r.pendingFrom > r.base {
+			// The marker moves on past a header that has been read for a
+			// frame still arriving, so the retry is not offered from the
+			// marker: it is offered from where the look that read the header
+			// began, which the appointment kept, so that the frame's start
+			// is in the region for the retry to find again. The appointment
+			// is spent by the offer; Process makes it again if the frame
+			// answers "not yet" once more (awaitWindow).
+			if due >= 0 {
+				if from := int(r.appts[due].from - r.base); from > lo {
+					lo = from
+				}
+				a := r.appts[due]
+				r.retried = &a
+				r.appts = slices.Delete(r.appts, due, due+1)
+				r.syncNeed()
+			} else if r.pendingFrom > r.base {
 				if from := int(r.pendingFrom - r.base); from > lo {
 					lo = from
 				}
@@ -1560,6 +1671,8 @@ func scMetric(x []float64) []float64 {
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needRel = 0
+	r.needAt = 0
+	r.needBody = nil
 	r.lookTried = r.lookTried[:0]
 	return r.decodeSpan(lo, lo, hi, hi)
 }
@@ -1627,10 +1740,14 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		}
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = at
+		if a := r.retried; a != nil && at > a.at-symLen && at < a.at+symLen {
+			r.reached = true
+		}
 		need := r.needRel
 		p := r.demod(attempt, start, total)
 		if r.needRel != need {
 			cutAt = at
+			r.needAt = at
 		}
 		if p == nil && r.hum.last != nil {
 			p = r.humRetry(attempt, total)
@@ -1669,6 +1786,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 			r.failedAt = append(r.failedAt, cutAt)
 		}
 		r.needRel = 0
+		r.needBody = nil
 	}
 	if r.needRel > 0 {
 		// A frame here is still arriving, and its header has said when to
@@ -1683,8 +1801,9 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// ahead of a quieter one, not of the reverse. A frame more than 6 dB
 	// under a louder frame behind it in the same look is refused at the
 	// region's level; the louder one decodes, the return above sends the
-	// scan to its end, and the quiet one is behind the scan, untried and
-	// uncounted. Two frames 50 ms apart handed over in one call or in
+	// scan to its end, and the quiet one is behind the scan, untried, and
+	// counted only if an earlier look had read its header
+	// (passAppointments). Two frames 50 ms apart handed over in one call or in
 	// 400 ms periods: 20 of 40 with the first 7 to 25 dB under the second,
 	// at 657e444 and now; 40 of 40 in 100 ms chunks, where the quiet frame
 	// decodes before the louder has arrived
@@ -2327,6 +2446,9 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 			// the frame's stated end instead of by blind rescanning.
 			if r.needRel == 0 || end < r.needRel {
 				r.needRel = end
+				// What this look measured of the frame, kept so that its
+				// body can be listened for while it arrives; see bodyHeard.
+				r.needBody = &bodyWatch{h: append([]complex128(nil), h...), cfo: cfoHz, nsym: nsym}
 			}
 			return nil
 		}
@@ -2625,6 +2747,9 @@ func (r *Rx) awaitWindow(p, have int) {
 	r.notYet = true
 	if r.needRel == 0 || need < r.needRel {
 		r.needRel = need
+		// All of this frame has been heard but its last window, so there is
+		// no body left to listen for: the appointment counts as heard.
+		r.needBody = nil
 	}
 }
 

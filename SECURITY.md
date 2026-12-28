@@ -60,6 +60,18 @@ that it exists is not news.
   what a client does with the decoded octets (shows them, stores them,
   parses them) is the client's to make safe. A client that never sends
   `DATAGRAM ON` is sent none of it.
+- **Anyone on the channel can keep a receiver from hearing others.** Any
+  signal on the frequency does that; what the receiver adds is small and
+  bounded. A frame's header, which nothing authenticates, states how long the
+  frame lasts, up to 52 s. A header with nothing behind it does not stop the
+  receiver hearing other stations (until 2026-12-28 it did, for as long as it
+  said). A header followed by the reference carriers of the body it announces
+  does, for as long as they are sent. A header alone still costs one look over
+  the whole length it stated: 2.8 s of one processor core on an Apple M4 Pro,
+  up to 5.0 s after forty such headers, not measured on a Raspberry Pi, where
+  it will be longer. Received audio waits meanwhile, and carrier sense reads
+  late. At most four such headers are remembered at once
+  ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer — nothing in it is left to unkey the radio, and

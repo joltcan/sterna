@@ -1,0 +1,368 @@
+package ofdm
+
+import (
+	"math"
+	"slices"
+)
+
+// appointment is a frame whose header a streaming look has read and whose
+// stated end has not arrived: the retry is due when it does, and until then
+// there is nothing to gain from reading the frame again.
+//
+// An appointment holds the scan back only while its frame is heard arriving.
+//
+// Until 2026-12-28 it held it back for as long as the header said, heard or
+// not. There was one appointment, the look after it was offered nothing
+// until its stated end, and the scan's marker stood still meanwhile. Nothing
+// looked at the body, so a header whose frame never came was waited for in
+// full: the sender's carrier lost a second in, a header sent on purpose, or
+// one that passed its CRC by chance in hiss, whose length is then chance
+// too. A header can state 4095 octets, 37 s in BPSK-1/2 on dataport and 52 s
+// on anyradio. In a region that settles the wait ended with the region, but
+// under an open squelch nothing ends one, and for that long the station
+// decoded nothing (TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan: 0 of
+// 5 frames behind a cut header, and 5 of 5 without it). When the end did
+// come, one look took the whole backlog, and a look tries at most
+// syncCandidateCount starts. The closed squelch was not spared either: the
+// settled pass never cleared the appointment, so one made in a keyup that
+// ended in the mute switched off the streaming decode of the next keyup for
+// the stated length, and its frames came out together when it ended
+// (TestAHeaderLeftBehindByAKeyupDoesNotDelayTheNext).
+//
+// So now:
+//
+//   - The scan's marker moves after every look, and the appointment
+//     remembers where its own look began (from). The retry is offered from
+//     there, so the frame's start is in the region whatever has been scanned
+//     since.
+//   - More than one may stand, since a look behind an appointment can read
+//     another header.
+//   - While any frame appointed is heard arriving, no look scans: bodyHeard.
+//     When none is, the scan goes on behind them as if they were not there.
+//   - The appointment itself stands until its stated end, heard or not, and
+//     the retry is made then. Listening decides only whether the audio
+//     behind the header is scanned meanwhile, so a wrong verdict costs a
+//     scan and not a frame: a frame that fades for longer than the
+//     listening tolerates and still decodes is still retried at its end.
+//     The one exception is a list that is full; see maxAppointments.
+//   - The retry does not speak for the scan. It reads everything since the
+//     look that read the header and tries only the starts that stand out
+//     most in all of it, so when it fails the marker stays where it was and
+//     a scan of the newest audio follows (Process).
+//
+// An appointment ends when its retry is offered (nextBurst), when a frame is
+// delivered past its start (passAppointments), when the scan has moved past
+// its frame (Process), when it is one too many (maxAppointments) and at
+// Reset.
+//
+// What this does not mend. A sender who follows a header with audio that
+// carries the body's pilots is heard, and holds the scan to the stated end as
+// before; that is a transmission of the stated length in every way the
+// receiver can tell without decoding it, and it occupies the channel for
+// that long anyway. And when nothing decodes behind a dead header, the
+// appointment still stands to its end: the floor's all-loud count is held
+// that long (trackFloor) and the retry then reads the whole stated length
+// in one call.
+type appointment struct {
+	at   int64 // absolute start of the frame
+	from int64 // absolute start of the look that read its header
+	need int64 // absolute end the header states
+	body *bodyWatch
+}
+
+// bodyWatch listens for the body of a frame that has an appointment, with
+// what the look that read the header measured: the channel estimate h, the
+// carrier offset cfo that look took out, and nsym, the body's length.
+//
+// next is the body symbol to read next, recent the timing track pass 1 of
+// demod keeps, buried the count for the block being read, judged the
+// symbols in whole blocks read so far and absent the verdict of the last of
+// those blocks.
+type bodyWatch struct {
+	h      []complex128
+	cfo    float64
+	nsym   int
+	next   int
+	recent []float64
+	buried int
+	judged int
+	absent bool
+}
+
+// bodyBlock is how many body symbols one verdict is taken over, and
+// bodyBuried how many of them must read buried for the body to count as
+// absent.
+//
+// Blocks are counted from the body's first symbol, not from where a look
+// happens to fall, so the verdict depends on the audio and not on how it was
+// sliced (SPEC 20.9.1 item 5). Eight symbols is streamRetryGrowth, the
+// spacing of the looks themselves. A symbol is buried when its pilots fit
+// with noise at or over the signal, the line refBuried draws for the
+// reference symbols.
+//
+// The two comes from measurement (2026-12-28, pilots read as pass 1 reads
+// them). Bodies of frames that decoded had 0 of 1560 symbols buried on
+// anyradio from 10 dB over the hiss down to 2 under it, and in the worst
+// cell 5 of 558, never two in a row. Bodies cut to hiss read buried in 1164
+// to 1181 of 1500 symbols on anyradio, which has six pilots and is the
+// weakest case, 986 of 1056 on dataport and 498 of 498 on dataport-wide. One
+// buried symbol is therefore not evidence and two in eight is.
+const (
+	bodyBlock  = 8
+	bodyBuried = 2
+)
+
+// appoint makes the appointment for the frame whose header the look just
+// taken from buf index lo has read.
+func (r *Rx) appoint(lo int) {
+	r.addAppointment(appointment{
+		at:   r.needAt,
+		from: r.base + int64(lo),
+		need: r.base + int64(lo+r.needRel),
+		body: r.needBody,
+	})
+}
+
+// addAppointment records a, or brings up to date the one already standing
+// for the same frame: a look that starts ahead of a frame's header reads it
+// again and says the same thing. What has been heard of the body is kept.
+func (r *Rx) addAppointment(a appointment) {
+	for i := range r.appts {
+		if b := &r.appts[i]; b.at > a.at-symLen && b.at < a.at+symLen {
+			b.need = a.need
+			if a.from < b.from {
+				b.from = a.from
+			}
+			if b.body == nil || a.body == nil {
+				b.body = a.body
+			}
+			r.syncNeed()
+			return
+		}
+	}
+	if len(r.appts) >= maxAppointments {
+		// One has to go: the earliest of those whose body is not heard, or
+		// the earliest of all. Its header was read and its payload will not
+		// be, so it is remembered as a pending failure is.
+		drop := -1
+		for k, b := range r.appts {
+			absent := b.body != nil && b.body.absent
+			was := drop >= 0 && r.appts[drop].body != nil && r.appts[drop].body.absent
+			if drop < 0 || absent && !was || absent == was && b.at < r.appts[drop].at {
+				drop = k
+			}
+		}
+		r.rememberFailed(r.appts[drop].at)
+		r.appts = slices.Delete(r.appts, drop, drop+1)
+	}
+	r.appts = append(r.appts, a)
+	r.syncNeed()
+}
+
+// maxAppointments is how many appointments may stand at once.
+//
+// One is the frame arriving. Any other is for a header whose frame is not
+// heard, and each of those costs its listening on every look and, at its
+// stated end, a retry that reads the whole stated length in one call, the
+// longest call this receiver makes. Unbounded, a sender of headers alone
+// would have one standing for every header a look reads, for up to 52 s
+// each. A frame delivered clears every appointment before it (passAppointments), so
+// in ordinary traffic more than two stand only when headers pass by chance,
+// which the recordings under debug/ show a handful of times in a whole
+// recording. Four leaves room for those beside a frame in a fade.
+//
+// A real frame in a deep fade can be the one that goes when a fifth header is
+// read, and then it is not retried: that takes four other headers standing at
+// once with no frame delivered since. It happened in none of the 195 decodes
+// of the recordings and none of the fade and collision scenes of
+// appointment_test.go (counted 2026-12-28), and only headers sent on purpose
+// are known to bring it about.
+const maxAppointments = 4
+
+// rememberFailed notes the frame that starts at at as one whose header was
+// read and whose payload never came, to be counted once when the scan passes
+// it (countPassed), unless it is noted already.
+func (r *Rx) rememberFailed(at int64) {
+	if !slices.ContainsFunc(r.failedAt, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
+		r.failedAt = append(r.failedAt, at)
+	}
+}
+
+// syncNeed keeps pendingNeed at the earliest stated end of the appointments
+// standing, zero when there is none.
+func (r *Rx) syncNeed() {
+	r.pendingNeed = 0
+	for _, a := range r.appts {
+		if r.pendingNeed == 0 || a.need < r.pendingNeed {
+			r.pendingNeed = a.need
+		}
+	}
+}
+
+// awaiting reports whether the stated end of some appointed frame is still
+// ahead of the audio that has arrived.
+func (r *Rx) awaiting(arrived int64) bool {
+	for _, a := range r.appts {
+		if a.need > arrived {
+			return true
+		}
+	}
+	return false
+}
+
+// dueAppointment returns the index of the appointment whose stated end has
+// arrived, or -1. Of several it is the one whose look began earliest: that
+// retry reads the most audio, and the frames of the others lie inside it.
+func (r *Rx) dueAppointment(arrived int64) int {
+	due := -1
+	for k, a := range r.appts {
+		if arrived >= a.need && (due < 0 || a.from < r.appts[due].from) {
+			due = k
+		}
+	}
+	return due
+}
+
+// passAppointments forgets the appointments a frame delivered from at to end
+// has overtaken, which are those for frames that start before its end: the
+// scan resumes at that end and cannot offer them again.
+//
+// One for a frame that began before the delivered one is a frame whose
+// header was read and whose payload never came, which is what Undecoded
+// exists to show, so it is remembered as any pending failure is and counted
+// once when the scan passes it (countPassed); while the scan stopped at an
+// appointment it was dropped without a trace. The delivered frame's own, and
+// any read inside its span, go without a count.
+//
+// That is also the price of scanning behind an appointment: a frame
+// delivered from inside the stated span of an appointed frame ends that
+// frame's appointment, and it is then not retried. It needs a decodable
+// frame inside another frame's body while that body's pilots read buried.
+func (r *Rx) passAppointments(at, end int64) {
+	r.appts = slices.DeleteFunc(r.appts, func(a appointment) bool {
+		if a.at >= end {
+			return false
+		}
+		if a.at <= at-symLen {
+			r.rememberFailed(a.at)
+		}
+		return true
+	})
+	r.syncNeed()
+}
+
+// bodyHeard reports whether the frame of some appointment is being heard
+// arriving in buf[:n], and how far: through is the absolute end of the last
+// whole block of body symbols that was heard, the earliest such end when
+// several frames are heard.
+//
+// A frame is heard until a whole block of its body has read absent, and
+// again as soon as a later block reads present, so a frame through a fade
+// stops holding the scan only while it is faded. A body none of which has
+// been judged counts as heard: there is nothing against it yet, and frames
+// of eight body symbols or fewer are never judged at all. An appointment
+// that waits only for a frame's last window has no body left to listen for
+// and counts as heard through everything that has arrived.
+func (r *Rx) bodyHeard(n int) (through int64, heard bool) {
+	arrived := r.base + int64(n)
+	for i := range r.appts {
+		a := &r.appts[i]
+		if a.need <= arrived {
+			continue
+		}
+		t := arrived
+		if w := a.body; w != nil {
+			r.listen(a, n)
+			if w.absent {
+				continue
+			}
+			t = a.at + int64((4+w.judged)*symLen)
+		}
+		if !heard || t < through {
+			through = t
+		}
+		heard = true
+	}
+	return through, heard
+}
+
+// listen reads the body symbols of a's frame that have arrived in buf[:n]
+// since the last look, as pass 1 of demod reads them: the carrier offset of
+// the header look taken out, the window flown on a median of the last few
+// timing measurements, the pilots fitted against the header look's channel
+// estimate. Each whole block read gives a verdict.
+//
+// A symbol is read once the whole of it has arrived where the track puts
+// it, and the track is built from the symbols before it only, so what is
+// read does not depend on where the buffer ended when a look came. The track
+// is not bounded: at the 1800 ppm the bench hosts reach, a 52 s frame walks
+// two symbols off the grid its header was found on, and a track held to a
+// fixed reach would read the rest of such a frame as absent.
+//
+// Buried symbols do not steer the window. Their timing measurement is of
+// noise, and a window led off the grid through a fade would read the frame
+// as absent when it came back.
+func (r *Rx) listen(a *appointment, n int) {
+	w := a.body
+	body := int(a.at-r.base) + 4*symLen
+	for w.next < w.nsym {
+		nudge := 0
+		if len(w.recent) > 0 {
+			nudge = int(math.Round(medianOf(w.recent)))
+		}
+		p := body + w.next*symLen + nudge
+		if p+symLen > n {
+			return // not all here yet
+		}
+		y := r.fftShifted(r.buf[:n], p, w.cfo)
+		if y == nil {
+			return // the frame's start has left the buffer; the verdict stands
+		}
+		sl, _, _, nv, ok := r.pilotFit(y, w.h, w.next)
+		if !ok || nv >= 1 {
+			w.buried++
+		} else {
+			w.recent = append(w.recent, float64(nudge)-sl*fftN/(2*math.Pi))
+			if len(w.recent) > 5 {
+				w.recent = w.recent[1:]
+			}
+		}
+		w.next++
+		if w.next%bodyBlock == 0 {
+			w.absent = w.buried >= bodyBuried
+			w.buried = 0
+			w.judged = w.next
+		}
+	}
+}
+
+// fftShifted is fftAt with a carrier offset of hz taken out of the window
+// first.
+//
+// demod has the offset taken out of the whole region by derotate, which
+// needs the analytic signal and so a 511-tap filter over every sample.
+// Listening to a body would pay that for every sample of every long frame.
+// Mixing the real samples of one window down as they are loaded into the
+// transform costs one sine and cosine a sample and moves the wanted half of the
+// spectrum by the same amount; the mirror half moves further from the
+// carriers and is not read. The phase the mixing starts at differs from
+// derotate's by a constant over the window, which the pilot fit takes out
+// with the common phase.
+func (r *Rx) fftShifted(x []float64, p int, hz float64) []complex128 {
+	if hz == 0 {
+		return r.fftAt(x, p)
+	}
+	s := p + cpLen/2
+	if s < 0 || s+fftN > len(x) {
+		return nil
+	}
+	w := -2 * math.Pi * hz / sampleRate
+	for i := 0; i < fftN; i++ {
+		sn, cs := math.Sincos(w * float64(i))
+		r.win[i] = complex(x[s+i]*cs, x[s+i]*sn)
+	}
+	r.plan.run(r.win, false)
+	out := make([]complex128, r.prof.nCar)
+	copy(out, r.win[r.prof.carLo:r.prof.carHi+1])
+	return out
+}

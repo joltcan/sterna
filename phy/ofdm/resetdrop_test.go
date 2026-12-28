@@ -96,19 +96,24 @@ func TestAudioBeforeResetIsNeverDelivered(t *testing.T) {
 	}
 
 	// And Reset cancels an appointment. A header read for a frame still
-	// arriving makes the scan wait for the frame's stated end (pendingNeed),
-	// and under an open squelch nothing else ends that wait: the header of
-	// a 37 s frame whose carrier goes a second in leaves the receiver deaf
-	// for the rest of it (TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan,
-	// a known fault). Reset is the one way out the station has, and it takes
-	// it on every transmission of its own. None of the scenes above has an
-	// appointment standing when Reset comes, and a Reset that kept the two
-	// fields passed them and every other test in the package, the
-	// recordings included (review of 2026-12-28).
+	// arriving makes an appointment for the frame's stated end, with what
+	// the header look measured kept for listening to the body. The frame is
+	// part of what Reset drops: the station has keyed since, and what
+	// arrives afterwards is not the rest of that frame. An appointment kept
+	// would have the next look listen for the old frame's body at the old
+	// frame's place in audio that never held it, would hold the floor's
+	// all-loud count until the old frame's stated end (trackFloor), and
+	// would be offered a retry from a look that began in audio that is gone.
 	//
-	// That an appointment does stand is read off the receiver, not shown by
-	// a deaf run without the Reset: that run is the known fault, and the
-	// day it is mended it would start delivering.
+	// Until 2026-12-28 Reset was also the one way out of the wait for a
+	// header whose frame never came, which under an open squelch left the
+	// receiver deaf until the stated end. That is mended where it arose
+	// (TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan), so a receiver
+	// that kept its appointments across Reset would deliver the next frame
+	// here all the same, and the delivery below does not show that Reset
+	// did anything. What Reset does is therefore read off the receiver: an
+	// appointment stands before it and none after. None of the scenes above
+	// has one standing when Reset comes.
 	long, err := NewWaveformProfile("BPSK-1/2", AnyRadio)
 	if err != nil {
 		t.Fatal(err)
@@ -130,10 +135,14 @@ func TestAudioBeforeResetIsNeverDelivered(t *testing.T) {
 	if got := feed(rx, before, 4800); len(got) != 0 {
 		t.Fatalf("a header for a %.0f s frame cut off after a second: %d frames delivered", long.FrameDuration(maxFrameBytes).Seconds(), len(got))
 	}
-	if rx.pendingNeed == 0 {
-		t.Fatal("no appointment stands after a header whose frame was cut off; the scene shows nothing about Reset")
+	if rx.pendingNeed == 0 || len(rx.appts) != 1 {
+		t.Fatalf("%d appointments stand after a header whose frame was cut off, the earliest end at %d; the scene shows nothing about Reset", len(rx.appts), rx.pendingNeed)
 	}
 	rx.Reset()
+	if rx.pendingNeed != 0 || len(rx.appts) != 0 || rx.needRel != 0 || rx.needBody != nil {
+		t.Errorf("after Reset %d appointments stand, the earliest end at %d (needRel %d, a body kept: %v); want none",
+			len(rx.appts), rx.pendingNeed, rx.needRel, rx.needBody != nil)
+	}
 	next := levelAt(rng, 3*sampleRate, -35)
 	for i, v := range later {
 		next[sampleRate+i] += v / 2
