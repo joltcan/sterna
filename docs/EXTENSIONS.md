@@ -718,11 +718,11 @@ Details:
   specification, each with a document giving its key derivation and tag length.
   0xF0 to 0xFF are experimental and never assigned.
 - **Receivers get stricter.** A frame with `FlagAuth` that arrives in a session
-  with no selected suite is dropped. Today such a frame is accepted and its
-  trailer is delivered to the host as data (SPEC §30.13, "this layer ignores the
-  flag"), which is a case where the present code can deliver something that
-  was not sent as data. In a session with a selected suite, a frame
-  without `FlagAuth` is dropped likewise.
+  with no selected suite is dropped. That half is done and is the rule of
+  SPEC §10.5.2 since 2026-12-28: until then such a frame was accepted and its
+  trailer delivered to the host as data. In a session with a selected suite,
+  a frame without `FlagAuth` is dropped likewise; that half waits for a
+  suite.
 - **What the stricter rule must not catch.** A refusal `CONNACK` is never
   tagged: it comes from a station that shares no suite with its receiver. The
   `DISCACK` that answers a `DISC` repeated for a session already closed cites
@@ -948,7 +948,7 @@ What this does not show:
 | T2 | The default binary prints no confidentiality extension; today, exactly `extensions: none` | 1 |
 | T3 | `internal/ext` imports nothing from this module, and nothing in it mentions a frame, a transceiver or a keyer type. This checks what the core hands out, not what an extension imports: that is T18. | 1 |
 | T4 | With a counting suite and transform registered on the simulated link, a call, a transfer, a refusal, a general call, a probe and a timed identification produce identification frames byte-identical to a bare session's; the callsigns of the `CONNECT` are unchanged and it differs from a bare one only by the offered extensions; and `Tag`, `Verify`, `Outbound` and `Inbound` were called for none of them | 3 |
-| T5 | A `FlagAuth` data frame into a session with no suite yields no data event. Written first; it fails on today's code. | 3 |
+| T5 | A `FlagAuth` data frame into a session with no suite yields no data event. In the repository since 2026-12-28, ahead of its stage: `TestAFrameBearingFlagAuthIsDroppedWhole` and `TestAnAcknowledgementBearingFlagAuthConfirmsNothing` in `internal/arq`. | 3 |
 | T6 | A peer with version 1 behaviour never receives `FlagAuth`, a selection or transformed payload, under either policy | 3, 5 |
 | T7 | One flipped tag bit: no delivery, no state change (the peer's liveness included), nothing transmitted, in `handleIncoming` and in `awaitAny`. A transform that errors: no data event for that chunk, and the session ends. | 3, 5 |
 | T8 | Routed session: the tag verifies after one and after two relays, and a relay built without the suite carries the frames | 3 |
@@ -1063,9 +1063,9 @@ What this does not show:
   has in hand. After compression the first figure counts compressed octets. A
   client that waits for zero is unaffected; one that compares the figure with
   what it wrote is not.
-- **The stricter receive rule on its own.** Dropping a `FlagAuth` frame in a
-  session with no suite could be adopted before any suite exists. It changes a
-  documented version 1 behaviour and needs the specification edited with it.
+- **The stricter receive rule on its own.** Settled 2026-12-28: a `FlagAuth`
+  frame is dropped by a station with no suite selected for its session, which
+  in version 1 is every station, and SPEC §10.5.2 and §30.13 say so.
 - **Where a suite's document lives.** In the specification, or in the suite's
   own repository with only its number registered here.
 - **Whether the first authentication suite ships in the default build**, and
@@ -1078,7 +1078,8 @@ Read in the source at `cd80660`:
 - `FlagAuth` is defined and accepted by the codec, and the extension numbers
   and the two authentication reasons exist (`wire/frame.go`). No link-layer
   code refers to any of them; outside the codec only the vector generator and
-  tests use `ExtNonce`.
+  tests use `ExtNonce`. (Since then, 2026-12-28, the link layer refers to
+  `FlagAuth` in one place: `authUnread` drops a frame bearing it.)
 - SPEC §10.5.2, §10.10.2, §10.10.3, the "FlagAuth: never set" note, and open
   questions Q3 and Q24.
 - The "Value formats" paragraph at the end of SPEC §10.10 and the table of

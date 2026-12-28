@@ -3108,8 +3108,10 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			}
 			// Before the frame can be taken for the reply being waited for:
 			// an ACK carrying a critical extension this build does not
-			// implement may mean something other than what an ACK means here.
-			if s.unknownCritical(f) {
+			// implement may mean something other than what an ACK means here,
+			// and one bearing a trailer nothing here can read is not an ACK
+			// this station can take.
+			if s.authUnread(f) || s.unknownCritical(f) {
 				continue
 			}
 			// Nor one acknowledging frames that were never sent. Dropped
@@ -3361,7 +3363,7 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	// whatever else the frame says. Checked ahead of the relay, it would have
 	// a digipeater drop exactly the frames a newer pair of endpoints relies on
 	// it to carry.
-	if s.unknownCritical(f) {
+	if s.authUnread(f) || s.unknownCritical(f) {
 		return
 	}
 	// Before it counts as heard from the peer, as in awaitAny.
@@ -3392,6 +3394,36 @@ func (s *Session) unknownCritical(f *wire.Frame) bool {
 	}
 	s.log.Info("ignored a frame carrying a critical extension this build does not implement",
 		"type", f.Type, "src", f.Src, "session", f.Session, "extensions", unknown)
+	return true
+}
+
+// authUnread reports, and logs, a frame addressed to this station that bears
+// FlagAuth. The flag says an authentication trailer follows the payload, and
+// the frame does not say how long it is: only the suite selected for the
+// session knows where the payload ends (SPEC §10.5.2). This version selects
+// no suite, in any session, so the answer is always the same: the frame is
+// not acted on at all, whatever its type, and nothing is transmitted for it.
+// A version that does select one accepts the flag in that session and in no
+// other, which is the only change to make here.
+//
+// It used to be acted on with the flag ignored, trailer and all. A DATA
+// frame's trailer reached the host as data nobody sent, and that would have
+// been every released station's answer to an authenticated frame: to act on
+// it unchecked, and hand over its tag as payload.
+//
+// A CONNECT is dropped like the rest and draws no refusal, unlike one with a
+// critical extension (unknownCritical). The flag is a critical flag this
+// station cannot honour, and a frame with any other such bit is dropped at
+// decoding, a CONNECT included; and no design for the flag puts it on a
+// CONNECT, since a suite is selected by the answer to one
+// (docs/EXTENSIONS.md). A relay is not affected: it has repeated the frame
+// before this is asked, on the route alone.
+func (s *Session) authUnread(f *wire.Frame) bool {
+	if f.Flags&wire.FlagAuth == 0 {
+		return false
+	}
+	s.log.Info("ignored a frame bearing an authentication trailer: no suite is selected to read it with",
+		"type", f.Type, "src", f.Src, "session", f.Session)
 	return true
 }
 

@@ -551,10 +551,34 @@ receiver does not implement is still a rejection.
 
 FlagAuth declares that an authentication trailer follows the payload. The
 frame layer does not delimit the trailer: its length and construction are
-determined by the authentication suite negotiated for the session (see the
-`ExtAuthSuites` / `ExtAuthSuiteSelect` extensions, §10.10.3). A version-1
-decoder that has not negotiated authentication treats the trailer octets as
-part of the payload; the split is the authentication layer's to make.
+determined by the authentication suite selected for the session (see the
+`ExtAuthSuites` / `ExtAuthSuiteSelect` extensions, §10.10.3). A decoder
+therefore leaves the trailer octets at the end of the payload and keeps the
+flag (a relay re-encodes the frame as it came, §10.10.4); the split is the
+authentication layer's to make.
+
+**A station MUST NOT act on a frame bearing FlagAuth unless an
+authentication suite has been selected for the session the frame cites.**
+Without the suite it cannot tell payload from trailer, and it cannot check
+the tag the sender thought worth sending. Such a frame is dropped whole, of
+whatever type, and nothing is transmitted for it: no payload delivered or
+held, no poll answered, no CONNECT answered or refused, no session opened,
+closed or kept alive (§30.8), no host event. A relay repeats it all the
+same, on the route alone (§10.10.4). Version 1 defines no suite and no way
+to select one (§30.13), so a version-1 station drops every such frame it is
+addressed by; a later revision that selects a suite accepts the flag in that
+session and in no other.
+
+> **Why drop, when the flag is defined:** the reference once acted on such a
+> frame with the flag ignored. A DATA frame's trailer reached the host as
+> data nobody had sent, and the frame was believed without the check its
+> sender had asked for. Left so, that would be what every version-1 station
+> in the field did to an authenticated frame for as long as it ran.
+>
+> **Why a CONNECT is not refused instead:** the flag is a critical bit the
+> station cannot honour, and a frame bearing any other such bit is rejected
+> without an answer, a CONNECT included (§10.13, rule 5). No design for the
+> flag sets it on a CONNECT: a suite is selected by the answer to one.
 
 ---
 
@@ -4020,10 +4044,11 @@ note):
   (Appendix A.4), and one that does not implement it ignores both types,
   and the optional extension with them (§10.10.2).
 - **FlagAuth**: never set; it awaits an authentication suite (§10.5.2).
-  Received, it decodes, its trailer is folded into the payload (§10.5.2),
-  and this layer ignores the flag, except on a BEACON, which is dropped
-  for it: there the payload goes to the host, and octets nobody sent as
-  content would go with it (§30.15.3). **0x20**, formerly FlagMore, is retired:
+  Received, the frame decodes with its trailer at the end of the payload
+  and the flag kept, and this layer drops it whole, whatever its type,
+  because no suite is selected to read it with (§10.5.2): the reference
+  does so after the relay has had the frame and before anything else is
+  done with it, in the wait for a reply as well as outside it. **0x20**, formerly FlagMore, is retired:
   no v1 station sets it, and the decoder rejects a frame carrying it as an
   unknown critical bit (§10.5; Appendix B, Q23).
 - **ExtMaxRecvPayload, ExtARQWindow** and the other negotiation TLVs:
@@ -4251,7 +4276,8 @@ A received BEACON is a datagram, and is handed to the host, only if
   receiving station's own callsigns (its own transmission, heard back
   through a relay or a loop);
 - Session is 0;
-- FlagAuth is clear;
+- FlagAuth is clear (the general rule of §10.5.2, which no datagram of
+  this revision can meet: none is in a session);
 - the frame carries no ExtPath and no critical extension the receiver
   does not implement (§10.10.2). An optional extension it does not know
   is ignored and the datagram is still delivered;
@@ -4739,7 +4765,9 @@ and close the link cleanly.
    unknown types by range (§10.3), reject unknown critical flag bits and
    clear unknown advisory bits (§10.5), reject any Length/size
    disagreement, validate callsigns (§10.12), preserve unknown optional
-   extensions (§10.10.2).
+   extensions (§10.10.2). Decode a frame bearing FlagAuth with the flag
+   kept and every trailing octet in the payload, and never act on one:
+   version 1 selects no suite to read the trailer with (§10.5.2).
 10. Never emit: a PDU over 8192 octets, a type or flag bit you do not
     implement, callsigns on session frames, or an invalid identifier
     (§10.2, §10.5, §10.8.2, §10.12).
@@ -4900,10 +4928,13 @@ Ack+1. The wire comment now reads "Ack is cumulative and inclusive", as
 this specification does.
 
 **Q3 — FlagAuth trailer is not frame-delimited (§10.5.2).** The flag is
-defined and accepted, but nothing in `wire/` delimits a trailer: `Decode`
-folds trailer octets into the payload. Spec'd as delimited by the
-negotiated authentication suite, not by the frame layer. Confirm before
-any auth suite ships.
+defined and decoded, but nothing in `wire/` delimits a trailer: `Decode`
+leaves trailer octets at the end of the payload. Spec'd as delimited by the
+selected authentication suite, not by the frame layer. Confirm before
+any auth suite ships. **Closed in part:** what a station without the suite
+does with such a frame is no longer open. It drops the frame whole
+(§10.5.2); the reference used to act on it and deliver the trailer as
+payload.
 
 **Q4 — MaxPDU on receive (§10.2). Closed** (bca7914). `Encode` enforced
 8192 and no receive-path code checked it, though the constant's comment

@@ -256,6 +256,10 @@ both ends of a link, as before.
   identification in the peer's name. A station in a session now identifies
   citing the session when it makes a general call too, since that
   identification stands in for the one its peer is waiting to hear.
+- A frame marked as carrying an authentication trailer (`FlagAuth`) is
+  dropped. This release has no authentication, so it cannot tell such a
+  frame's payload from its trailer; it used to act on the frame and hand the
+  trailer to the client as data. No sterna station sends one.
 
 #### Host interface
 
