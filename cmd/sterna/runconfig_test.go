@@ -177,4 +177,31 @@ func TestRunsHostConfigCarriesWhatAClientMustGiveBack(t *testing.T) {
 	if got := hostConfig(bound, o, fsk.New()); got.Profile != "" {
 		t.Errorf("a waveform with no profiles was given the profile %q", got.Profile)
 	}
+
+	// The NARROW/WIDE token CONNECTED and CQFRAME report is the waveform's
+	// too. The configuration that comes in says the opposite each time, so a
+	// token that was merely left alone is seen, which against the default
+	// (narrow, like the default profile) it would not be.
+	for _, c := range []struct{ profile, had, want string }{
+		{ofdm.DataPort.Name(), "WIDE", "NARROW"},
+		{ofdm.AnyRadio.Name(), "WIDE", "NARROW"},
+		{ofdm.DataPortWide.Name(), "NARROW", "WIDE"},
+	} {
+		wave, err := (&radioFlags{waveform: "ofdm", ofdmMode: "QAM16-3/4", ofdmProfile: c.profile}).buildModem()
+		if err != nil {
+			t.Fatalf("-profile %s: %v", c.profile, err)
+		}
+		had := bound
+		had.Bandwidth = c.had
+		if got := hostConfig(had, o, wave); got.Bandwidth != c.want {
+			t.Errorf("-profile %s: the host interface reports %q, want %q, what is on the air",
+				c.profile, got.Bandwidth, c.want)
+		}
+	}
+	// A waveform that has no say in it leaves the token as it was given.
+	had := bound
+	had.Bandwidth = "as it was"
+	if got := hostConfig(had, o, fsk.New()); got.Bandwidth != "as it was" {
+		t.Errorf("a waveform that reports no bandwidth changed the token to %q", got.Bandwidth)
+	}
 }
