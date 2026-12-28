@@ -1,8 +1,8 @@
 # Releasing
 
 How a release is made, what is in it, how to check it, and what has to be done
-once, before the repository goes public. Pushing and tagging are the
-maintainer's: nothing here is run by an automated session.
+once, before the repository goes public. Merging into `main` and tagging are
+the maintainer's: nothing here is run by an automated session.
 
 The release workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 It runs when a tag starting with `v` is pushed, and it has not yet run on a real
@@ -36,15 +36,16 @@ the race suite, but a failure there lands on the tag, so find it first.
    workflow's body does, and say what was measured rather than what has not
    run yet, which the checks below change before the release is published.
 
-2. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
-   pre-push hook refuses an unsigned commit, and a tag over one.
-
-   ```bash
-   git rebase origin/main --exec 'git commit --amend --no-edit -s'
-   ```
-
-   Then check that no content moved (`git diff --quiet ORIG_HEAD HEAD`), and push.
-   [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act.
+2. **Get the commit onto `main`, by pull request.** Nobody pushes `main`
+   directly: the work is on a branch, the branch is pushed, and the maintainer
+   merges its pull request. Sterna Bot's commits carry no sign-off and need
+   none, as long as the bot is both their author and their committer, so do
+   not rebase or amend them on the way. A person's commit needs that person's
+   `Signed-off-by` (`git commit -s`). The pre-push hook refuses any other
+   unsigned commit, and a tag over one, and the `dco` job in `ci.yml` makes
+   the same check when CI runs (step 4).
+   [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act,
+   and what merging a pull request of the bot's does and does not promise.
 
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
@@ -290,16 +291,20 @@ none is done by a session.
   `CONTRIBUTING.md`'s account of what CI checks.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
-  commit. A sign-off by a bot does not count, because only a person can make
+  commit between the pull request's base and its head, and passes without a
+  sign-off only a commit whose author and committer e-mail are both Sterna
+  Bot's (`f+sterna-bot@mekk.com`). An outside pull request that borrows that
+  identity passes the job and is refused at review
+  ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). A sign-off by a bot does not
+  count, because only a person can make
   the DCO's certification (`AI_POLICY.md`): the job ignores any `Signed-off-by`
   with `[bot]` in its name or address, and Sterna Bot's, and it fails a commit
   that still carries one next to a person's, because no published commit
   carries a tool's sign-off. That includes Dependabot's own
   (`Signed-off-by: dependabot[bot] <support@github.com>`, as on commit
   `a1351ba`), so a Dependabot pull request fails the job until the maintainer
-  has re-signed its commits **with the bot's line taken off**. The plain
-  `git commit --amend --no-edit -s` that Sterna Bot's commits get before a push
-  (they carry no sign-off of their own) would leave Dependabot's line beside the
+  has re-signed its commits **with the bot's line taken off**. A plain
+  `git commit --amend --no-edit -s` would leave Dependabot's line beside the
   maintainer's. On the pull request's branch:
 
   ```sh
@@ -309,12 +314,15 @@ none is done by a session.
 
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
-  to, so merge it promptly. The pre-push hook makes the same check on a push
-  to `main`, and the `dco` job on a pull request. The DCO GitHub App is the
+  to, so merge it promptly. The pre-push hook makes the same check on every
+  push from a clone that has it installed, merge commits included, and the
+  `dco` job on a pull request. The DCO GitHub App is the
   alternative if the sign-off should also be matched to the commit author,
-  though it too would have to be told not to accept a bot. Then mark the
-  `CI`, `Lint` and DCO checks as required for `main` in the branch protection
-  rules.
+  though it too would have to be told not to accept a bot, and to pass Sterna
+  Bot's unsigned commits. Then, in the branch protection rules for `main`,
+  require a pull request and mark the `CI`, `Lint` and DCO checks as required.
+  Until that is set, "nobody pushes `main`" is a rule and not a lock: neither
+  the hook nor any workflow refuses a direct push to it.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

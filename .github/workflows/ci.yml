@@ -157,9 +157,8 @@ jobs:
   # has. This is the same check where a pull request cannot skip it.
   # The sign-off is the Developer Certificate of Origin (see CONTRIBUTING.md):
   # only the person submitting the work can add it, so this job can fail a
-  # commit but never fix one. Merge commits are skipped: the flow here is
-  # rebase, and GitHub's own "Update branch" button makes a merge commit nobody
-  # could sign.
+  # commit but never fix one. Merge commits are skipped: GitHub's own "Update
+  # branch" button makes a merge commit nobody could sign.
   #
   # A Signed-off-by from a bot does not count, and one left on a commit even
   # next to a person's fails it (AI_POLICY.md: sign-off is made by humans only,
@@ -170,8 +169,9 @@ jobs:
   # (docs/RELEASING.md). Sterna Bot's own commits are the exception below.
   dco:
     name: DCO sign-off
-    # A push to main is the maintainer's, behind the hook; this is for pull
-    # requests, and for running by hand on a branch.
+    # A push to main is a merged pull request, and the pull request is where
+    # its commits are checked; this is for pull requests, and for running by
+    # hand on a branch.
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:

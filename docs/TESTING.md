@@ -30,9 +30,12 @@ make check
 
 gofmt, `go vet`, `go test ./...` — the same three checks `.githooks/pre-push`
 runs. The hook additionally refuses a commit with no person's `Signed-off-by`
-(a bot's does not count), so a clean `make check` is necessary for a push to
-succeed but not sufficient; see the DCO rules in `AI_POLICY.md`. Install the
-hook once per clone:
+(a bot's does not count, and a commit that carries one is refused), so a clean
+`make check` is necessary for a push to succeed but not sufficient. The one
+commit it passes unsigned is one that Sterna Bot both authored and committed,
+which reaches `main` through a pull request the maintainer merges; see the DCO
+rules in `AI_POLICY.md`. The hook checks whatever a push would newly put on the
+remote, on any branch or tag. Install the hook once per clone:
 
 ```bash
 git config core.hooksPath .githooks
@@ -183,8 +186,12 @@ proves that the cgo-less macOS fallback still compiles, and keeps nothing,
 because the macOS release binaries are native CoreAudio (cgo) builds that the
 release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a person's `Signed-off-by` (a bot's, Dependabot's or Sterna Bot's, does
-not count, nor may one stay on a commit beside a person's). That is the same
-DCO check the pre-push hook makes locally. The job runs when CI is dispatched
+not count, nor may one stay on a commit beside a person's), other than a commit
+whose author and committer are both Sterna Bot, which needs none. That is the
+same DCO check the pre-push hook makes locally, except that the job skips merge
+commits and the hook does not. On a pull request it checks the commits between
+the pull request's base and its head; dispatched by hand on a branch, what that
+branch has that `main` does not. The job runs when CI is dispatched
 and, once the triggers are restored, on every pull request, but never on a
 push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests

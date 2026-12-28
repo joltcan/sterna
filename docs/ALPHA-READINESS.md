@@ -119,7 +119,8 @@ provisional `D_step` of 6 dB.
   and Windows against Go 1.23, the floor in `go.mod`, and the current Go. The
   run ends its log with the tests it skipped and why. It cross-builds five
   targets and keeps four of them as artifacts, and a `dco` job checks that
-  every commit carries a person's `Signed-off-by`.
+  every commit carries a person's `Signed-off-by`, other than one Sterna Bot
+  both authored and committed.
 - **Release:** a verify job runs `go vet` and the race suite on Linux with the
   newest Go, then six targets are built: four on Linux with `CGO_ENABLED=0`,
   and the two macOS ones on a macOS runner with cgo, in a job that fails if a
@@ -131,6 +132,7 @@ provisional `D_step` of 6 dB.
   that a linter release cannot turn a green branch red without a commit.
 - **Hook:** `.githooks/pre-push` runs gofmt, `go vet` and `go test`, and
   refuses a commit with no person's `Signed-off-by`; a bot's does not count.
+  It passes unsigned only a commit Sterna Bot both authored and committed.
 
 ### The release-readiness audit
 
@@ -453,10 +455,11 @@ and [TESTING.md](TESTING.md). Each hardware check needs one; see
 
 Every item is the maintainer's. None is done by an automated session.
 
-1. **Sign off and push.** The alpha's commits are authored by Sterna Bot and
-   carry no `Signed-off-by`. The maintainer reads them, signs them off and
-   pushes ([RELEASING.md](RELEASING.md#before-tagging), step 2). None of them
-   has been pushed, and the alpha is not tagged.
+1. **Get the alpha's commits onto `main`.** They are authored and committed
+   by Sterna Bot and carry no `Signed-off-by`. Since 2026-12-27 they need
+   none: they reach `main` through a pull request the maintainer merges
+   ([RELEASING.md](RELEASING.md#before-tagging), step 2). The alpha is not
+   tagged.
 2. **The local gate and the `LINK_SOAK` contracts, on the commit to be
    tagged** (steps 3 and 5). The commit the measurements were taken on passed
    the race suite with the recordings present, and the three contracts,

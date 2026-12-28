@@ -24,6 +24,12 @@ waveform and on the OFDM waveform `sterna run` uses by default, and `sterna
 eval` measures OFDM against the simulated channel — and the test suite runs
 with no hardware at all.
 
+## How a change reaches main
+
+Work on a branch, push that branch, and open a pull request. The maintainer
+reviews it and merges it. Nobody pushes `main` directly, the maintainer
+included.
+
 ## Developer Certificate of Origin
 
 Every commit a person makes requires a `Signed-off-by` line certifying the
@@ -33,8 +39,9 @@ Every commit a person makes requires a `Signed-off-by` line certifying the
 Signed-off-by: Your Name <you@example.com>
 ```
 
-`git commit -s` adds it, and the pre-push hook will stop you if you forget. There is no CLA: we ask for no rights beyond the
-project's licence, and we ask for no paperwork.
+`git commit -s` adds it, and the pre-push hook will stop you if you forget;
+the `dco` job in CI makes the same check. There is no CLA: we ask for no
+rights beyond the project's licence, and we ask for no paperwork.
 
 Your sign-off means you take responsibility for the entire contents of the
 patch, including any part that was generated or assisted by an AI tool. **AI
@@ -44,10 +51,12 @@ certification. If a tool assisted, add an `Assisted-by:` trailer as well. See
 that involve no AI-assisted code at all.
 
 The one exception is the maintainer's own agent. Commits authored and
-committed as `Sterna Bot` carry no sign-off; they reach `main` only through a
-pull request the maintainer merges, and [AI_POLICY.md](AI_POLICY.md) says what
-that does and does not promise. The exception is not open to contributors: a
-pull request whose commits use that identity is refused.
+committed as `Sterna Bot <f+sterna-bot@mekk.com>` carry no sign-off, and the
+hook and the `dco` job pass exactly those: author and committer e-mail both
+the bot's. They reach `main` only through a pull request the maintainer
+merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
+promise. The exception is not open to contributors: a pull request whose
+commits use that identity is refused.
 
 ## Set up the hooks, once per clone
 

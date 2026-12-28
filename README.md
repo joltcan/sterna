@@ -489,14 +489,19 @@ implementation of it. Anyone may implement the protocol independently, in any
 language, under any licence.
 
 **Provenance:** this codebase was written with substantial AI assistance
-(Claude). Every line has been reviewed, tested, and is maintained by a human who
-takes responsibility for it under the DCO. The full policy, including how to
-contribute without touching AI-assisted code, is in [AI_POLICY.md](AI_POLICY.md).
+(Claude), directed and maintained by a human who takes responsibility for
+everything in it. Commits an agent makes are authored as `Sterna Bot`, carry no
+sign-off, and reach `main` only through a pull request that the maintainer
+merges; the project does not claim that a human has read every line. A
+person's commit carries that person's sign-off under the DCO. The full policy,
+including how to contribute without touching AI-assisted code, is in
+[AI_POLICY.md](AI_POLICY.md).
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Design and specification review, hardware
-reports, and on-air measurements are worth more right now than code.
+reports, and on-air measurements are worth more right now than code. A change
+arrives as a pull request from a branch; nobody pushes `main` directly.
 
 ### Measuring a change
 
