@@ -68,14 +68,23 @@ func TestFrameDurationIsTheModulatedLength(t *testing.T) {
 	}
 }
 
-// Every burst is scaled so its largest sample is 13000, about -8 dBFS. That
-// is the level every station's drive and -txgain setting have been set
-// against, on the air, by ear at the far end: a station cannot hear its own
-// overdeviation. Nothing held it. Raised to 20000, 3.7 dB hotter into every
-// transmitter's audio input at its existing gain, the tree passed.
+// Two things about the level of a burst, of different standing.
 //
-// The number is written out here and not taken from the constant, so that
-// changing the constant is a decision somebody has to make twice.
+// The requirement is SPEC 20.8.7's: a transmitter MUST NOT saturate its PCM
+// output. No sample of any burst may sit at digital full scale.
+//
+// The figure is not a requirement. This implementation scales every burst to
+// a peak of 13000, about -8 dBFS, and the same paragraph of the SPEC calls
+// that the reference value and NOT normative (Appendix B, Q12: simulator
+// headroom, not a safety limit); the comment on txPeak calls it a legitimate
+// future per-radio tunable. It is pinned here all the same, as a regression
+// guard and no more: the stations in service have had their drive and their
+// -txgain set against bursts at this level, from the far end, since a
+// station cannot hear its own overdeviation, and at 20000, 3.7 dB hotter
+// into every one of them at its existing gain, the tree passed. Changing
+// the level is allowed. It should be a decision, with those settings in
+// mind, and not a side effect; hence the number written out and not taken
+// from the constant. An independent implementation owes this test nothing.
 func TestABurstPeaksAtTheLevelStationsAreSetAgainst(t *testing.T) {
 	for _, p := range Profiles() {
 		for _, m := range Modes {
@@ -96,8 +105,11 @@ func TestABurstPeaksAtTheLevelStationsAreSetAgainst(t *testing.T) {
 						peak = -a
 					}
 				}
+				if peak >= math.MaxInt16 {
+					t.Errorf("%s, %d octets: the burst reaches digital full scale (%d); SPEC 20.8.7 forbids saturating the output", w.Name(), n, peak)
+				}
 				if peak != 13000 {
-					t.Errorf("%s, %d octets: the burst peaks at %d, want 13000", w.Name(), n, peak)
+					t.Errorf("%s, %d octets: the burst peaks at %d; the reference level is 13000", w.Name(), n, peak)
 				}
 			}
 		}
@@ -159,7 +171,8 @@ func TestWaveformNamesAreTheKeysInTheField(t *testing.T) {
 // or none did. An unknown mode is an error and not a quiet fallback to some
 // rung. SetPayloadBlocks ignores a count the frame header cannot describe
 // (128 blocks is 4095 octets, the 12-bit length field's limit, with the last
-// block part-used) and a count of nothing. And Modulate refuses a payload
+// block part-used) and a count of nothing, wholly: neither the size nor the
+// preference moves. And Modulate refuses a payload
 // over MaxPayload at every rung, before a transmitter is keyed for it.
 func TestTheTransmitSideRefusesWhatItCannotSend(t *testing.T) {
 	if w, err := NewWaveform("NOT-A-MODE"); err == nil {
@@ -179,6 +192,37 @@ func TestTheTransmitSideRefusesWhatItCannotSend(t *testing.T) {
 				"a count the header cannot describe must change nothing", n, max0, pref0, w.MaxPayload(), pref)
 		}
 	}
+	// On that waveform the preferred size is the largest, so a refused call
+	// that nevertheless marked the size as the link layer's own choice (after
+	// which PayloadHint prefers the maximum at every rung) would not show.
+	// At the bottom of the ladder from a QAM64-3/4 ceiling the two differ:
+	// the frame keeps its size in octets while the preference shrinks to
+	// about a second of airtime.
+	low, err := NewWaveform("QAM64-3/4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for low.StepDown() {
+	}
+	lowPref, lowMost := low.PayloadHint()
+	if lowPref >= lowMost {
+		t.Fatalf("%s from a QAM64-3/4 ceiling prefers %d of %d octets; the two must differ for this to show anything",
+			low.Name(), lowPref, lowMost)
+	}
+	for _, n := range []int{0, -1, 129, 1 << 20} {
+		low.SetPayloadBlocks(n)
+		if pref, most := low.PayloadHint(); pref != lowPref || most != lowMost {
+			t.Errorf("SetPayloadBlocks(%d), which is refused, moved the hint from %d of %d octets to %d of %d",
+				n, lowPref, lowMost, pref, most)
+		}
+	}
+	// And an accepted count does move it, which is what the refusals are
+	// being told apart from.
+	low.SetPayloadBlocks(2)
+	if pref, most := low.PayloadHint(); pref != 64 || most != 64 {
+		t.Errorf("after SetPayloadBlocks(2) the hint is %d of %d octets, want 64 of 64", pref, most)
+	}
+
 	if w.SetPayloadBlocks(128); w.MaxPayload() != 4095 {
 		t.Errorf("after SetPayloadBlocks(128) MaxPayload is %d; 128 blocks is the header's 4095 octets", w.MaxPayload())
 	}
