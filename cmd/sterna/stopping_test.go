@@ -22,6 +22,7 @@ type cutRecorder struct {
 	doneAtCut   bool
 	ctx         context.Context
 	lost        chan struct{}
+	stalled     chan struct{}
 	cutReturned chan struct{}
 }
 
@@ -34,6 +35,7 @@ func (c *cutRecorder) CutTransmission() {
 }
 
 func (c *cutRecorder) TransmitterLost() <-chan struct{} { return c.lost }
+func (c *cutRecorder) CaptureStalled() <-chan struct{}  { return c.stalled }
 
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
@@ -62,8 +64,31 @@ func TestAStopCutsTheTransmissionBeforeTheStationHearsOfIt(t *testing.T) {
 		t.Fatalf("cuts=%d, and the station's context was already done at the cut: %v; "+
 			"want one cut, made first", r.cuts, r.doneAtCut)
 	}
-	if err := lostTransmitter(ctx, nil); err != nil {
+	if err := stopReason(ctx, nil); err != nil {
 		t.Fatalf("an ordinary stop is reported as %v", err)
+	}
+}
+
+// A capture the radio has given up stops the station too, as an ordinary
+// failure: the status a supervisor restarts on, not the one kept for a
+// transmitter that may still be keyed.
+func TestACaptureGivenUpStopsTheStation(t *testing.T) {
+	r := &cutRecorder{lost: make(chan struct{}), stalled: make(chan struct{}), cutReturned: make(chan struct{})}
+	ctx, cancel := stationContext(context.Background(), r, quietLogger())
+	defer cancel(nil)
+	close(r.stalled)
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the station was still running 10 s after its capture was given up")
+	}
+	err := stopReason(ctx, nil)
+	if !errors.Is(err, errCaptureStalled) {
+		t.Fatalf("the stop is reported as %v; want the stalled capture", err)
+	}
+	if errors.Is(err, ptt.ErrTransmitterLost) {
+		t.Fatalf("a stalled capture is reported as a lost transmitter, which exits with status %d: %v",
+			exitTransmitterLost, err)
 	}
 }
 
@@ -88,7 +113,7 @@ func TestALostTransmitterStopsTheStationAndSaysWhy(t *testing.T) {
 	// Whatever the station's last operation returned, the reason it stopped
 	// is the one reported.
 	for _, last := range []error{nil, errors.New("arq: something else on the way down")} {
-		err := lostTransmitter(ctx, last)
+		err := stopReason(ctx, last)
 		if !errors.Is(err, ptt.ErrTransmitterLost) {
 			t.Fatalf("with a last error of %v the stop is reported as %v; want the lost transmitter", last, err)
 		}

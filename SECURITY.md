@@ -99,8 +99,12 @@ that it exists is not news.
   reading older than the 100 ms of audio it was taken from and 200 ms more
   reads busy, as does a channel not heard since the station's own last
   transmission, and a station whose sound card has stopped delivering audio
-  does not transmit at all. That age is counted from when the audio was
-  judged; a sound card's own buffering, up to a few seconds, is not in it.
+  does not transmit at all: it says so in its log after five seconds, and
+  after five minutes of nothing `run` and `tx` stop with exit status 1, as
+  they do when the sound card goes away outright. That age is counted from
+  when the audio was judged; a sound card's own buffering, up to a few
+  seconds, is not in it. Shown with a stand-in for the sound card, not on
+  one.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not
@@ -116,8 +120,10 @@ that it exists is not news.
   that is no longer keyed, and sterna waits for that to end before it sends
   its DISC and identification and exits: up to the rest of the
   transmission, which `-max-transmit` bounds at 60 s by default. A second
-  Ctrl-C does not hurry it. Shown with stand-ins for the keyer and the sound
-  card, not on a radio.
+  Ctrl-C does not hurry it. A radio keyed by its own VOX (`-ptt none`) is
+  not covered: there is no line for sterna to release, the audio goes on
+  playing, and the radio transmits until it ends, as before. Shown with
+  stand-ins for the keyer and the sound card, not on a radio.
 - **A PTT release that fails is retried on a fresh open of the same device
   name, and of that name only.** If the interface drops off USB while keyed,
   the serial backends (Linux, macOS and Windows) and Linux's CM108 one close

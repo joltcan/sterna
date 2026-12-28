@@ -256,11 +256,17 @@ func TestTheOperatorIsToldOnceWhenTheCaptureStops(t *testing.T) {
 	said := func(what string) int { return strings.Count(f.log.String(), what) }
 	const stopped, back = "has stopped delivering audio", "delivering audio again"
 
-	// Under the deadline nothing is said. The watcher looks every
-	// millisecond here; give it twenty looks.
+	// looked waits until the watcher has looked at the capture twice more:
+	// once could have begun before the clock was last moved.
+	looked := func() {
+		t.Helper()
+		from := f.r.stallLooks.Load()
+		waitFor(t, "the watcher to have looked", func() bool { return f.r.stallLooks.Load() >= from+2 })
+	}
+
+	// Under the deadline nothing is said.
 	f.clk.advance(captureDeadline)
-	looks := time.Now().Add(20 * f.r.stallTick)
-	waitFor(t, "the watcher to have looked", func() bool { return time.Now().After(looks) })
+	looked()
 	if n := said(stopped); n != 0 {
 		t.Fatalf("told of a stall %d times at exactly the deadline, want none:\n%s", n, f.log.String())
 	}
@@ -268,8 +274,7 @@ func TestTheOperatorIsToldOnceWhenTheCaptureStops(t *testing.T) {
 	f.clk.advance(time.Second)
 	waitFor(t, "the operator to be told the capture stopped", func() bool { return said(stopped) == 1 })
 	f.clk.advance(time.Minute)
-	looks = time.Now().Add(20 * f.r.stallTick)
-	waitFor(t, "the watcher to have looked again", func() bool { return time.Now().After(looks) })
+	looked()
 	if n := said(stopped); n != 1 {
 		t.Fatalf("told of one stall %d times:\n%s", n, f.log.String())
 	}
@@ -282,4 +287,22 @@ func TestTheOperatorIsToldOnceWhenTheCaptureStops(t *testing.T) {
 
 	f.clk.advance(captureDeadline + time.Second)
 	waitFor(t, "a second stall to be told", func() bool { return said(stopped) == 2 })
+
+	// A stall that lasts is not waited out for ever: at captureGiveUp the
+	// radio says the device is gone, once, for whoever runs the station to
+	// stop it. Not a moment before.
+	select {
+	case <-f.r.CaptureStalled():
+		t.Fatal("the capture was given up while it was only stalled")
+	default:
+	}
+	f.clk.advance(captureGiveUp)
+	select {
+	case <-f.r.CaptureStalled():
+	case <-time.After(10 * time.Second):
+		t.Fatal("a capture silent for longer than captureGiveUp was never given up")
+	}
+	if n := said("is taken to be gone"); n != 1 {
+		t.Errorf("giving the capture up was said %d times, want once:\n%s", n, f.log.String())
+	}
 }

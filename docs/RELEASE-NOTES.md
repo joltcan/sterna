@@ -207,7 +207,9 @@ what bears on transmitting safely:
   had already let through does not key. The audio the sound card was handed
   still plays out, into an unkeyed radio, and the DISC and identification
   that end the run go out after it, so the process can still take that long
-  to exit. Shown with stand-ins, not on a radio.
+  to exit. A radio keyed by VOX (`-ptt none`) gains nothing from this: it
+  has no line to release and transmits for as long as the audio plays.
+  Shown with stand-ins, not on a radio.
 - A station that cannot release its transmitter stops, with exit status 3.
   The guard has always refused to key again after a release that failed four
   times; the process then stayed up, refusing, with `PTT ON` and `PTT OFF`
@@ -280,10 +282,13 @@ what bears on transmitting safely:
   closes the gap in what the modem judged, not the pipeline's delay.
 - A station whose capture device has delivered nothing for five seconds says
   so in its log, once: that it cannot hear the channel and will not transmit
-  until audio arrives again. It says once more when the audio is back. It
-  keeps running; nothing in the host interface reports the state, and `BUSY`
-  is not raised for it. A station replaying a recording (`-audio wav`) is
-  outside all three: a file has no clock to be late by.
+  until audio arrives again. It says once more when the audio is back.
+  Nothing in the host interface reports the state, and `BUSY` is not raised
+  for it. After five minutes with no audio `run` and `tx` stop, with exit
+  status 1, as they do when the sound card disappears outright: a station
+  that can neither hear nor transmit is not left running for someone to
+  find. A station replaying a recording (`-audio wav`) is outside all of
+  this: a file has no clock to be late by.
 
 #### Host interface
 

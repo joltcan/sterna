@@ -28,10 +28,18 @@ const exitTransmitterLost = 3
 // reason.
 var errTransmitterLost = fmt.Errorf("stopped: %w", ptt.ErrTransmitterLost)
 
+// errCaptureStalled is what they return when they stopped because the sound
+// card delivered no audio for minutes with its stream still open. An ordinary
+// failure, status 1, like a capture that ended: starting the station again
+// opens the device afresh, which is the one thing that may bring it back.
+var errCaptureStalled = errors.New("stopped: the audio device stopped delivering samples and did not " +
+	"start again; the station could neither hear nor transmit")
+
 // stoppable is what stationContext needs of a radio.
 type stoppable interface {
 	CutTransmission()
 	TransmitterLost() <-chan struct{}
+	CaptureStalled() <-chan struct{}
 }
 
 // stationContext is the context a transmitting command runs its work on. It
@@ -51,6 +59,11 @@ type stoppable interface {
 // supervises it. Unattended, that is a station that looks alive and is dead.
 // Stopped, it is a process that has exited with a status that says why.
 //
+// And when the capture has been stalled for so long that the radio has given
+// it up (radio.Radio.CaptureStalled), with errCaptureStalled: such a station
+// does not transmit, which is safe, and is as dead as the latched one, which
+// is not something to leave running unattended either.
+//
 // The returned func ends the context for any other reason and stops the
 // watching; nil is context.Canceled.
 func stationContext(stop context.Context, r stoppable, logger *slog.Logger) (context.Context, context.CancelCauseFunc) {
@@ -66,17 +79,22 @@ func stationContext(stop context.Context, r stoppable, logger *slog.Logger) (con
 				"still be transmitting. Unplug the interface and confirm it has stopped before " +
 				"starting the station again")
 			cancel(errTransmitterLost)
+		case <-r.CaptureStalled():
+			logger.Error("stopping: the audio device has delivered nothing for minutes. Check the " +
+				"interface and its cable; started again, the station opens the device afresh")
+			cancel(errCaptureStalled)
 		case <-ctx.Done():
 		}
 	}()
 	return ctx, cancel
 }
 
-// lostTransmitter is errTransmitterLost when ctx ended for that reason, and
-// err otherwise: the reason a station stopped outranks whatever its last
-// operation happened to return on the way down.
-func lostTransmitter(ctx context.Context, err error) error {
-	if cause := context.Cause(ctx); errors.Is(cause, ptt.ErrTransmitterLost) {
+// stopReason is why the station stopped when stationContext stopped it for a
+// reason of its own, a lost transmitter or a capture given up, and err
+// otherwise: that reason outranks whatever the station's last operation
+// happened to return on the way down.
+func stopReason(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); errors.Is(cause, ptt.ErrTransmitterLost) || errors.Is(cause, errCaptureStalled) {
 		return cause
 	}
 	return err

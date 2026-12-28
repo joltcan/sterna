@@ -22,7 +22,9 @@ func TestAStationThatCannotUnkeyExitsWithItsOwnStatus(t *testing.T) {
 		t.Skip("builds the binary")
 	}
 	rig := startFakeRigctld(t)
+	rig.mu.Lock()
 	rig.stuck = true
+	rig.mu.Unlock()
 	cmd := exec.Command(buildSterna(t), "tx", "-mycall", "N0CALL", "-audio", "wav", "-in", longHissWAV(t),
 		"-ptt", rig.spec(), "-count", "1000", "-interval", "10ms")
 	p := startStopping(t, cmd, "radio ready")

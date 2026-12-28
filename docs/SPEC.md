@@ -3366,7 +3366,7 @@ measurement, and for every transmission that has to wait for a clear
 channel a station MUST treat the channel as busy whenever it holds no
 current one: before it has heard enough of the channel to
 know what its quiet sounds like; after a transmission of its own, until
-its receiver has judged audio it took in after that transmission ended;
+it has made a measurement after that transmission ended;
 and whenever its receiver has stopped producing measurements, because
 its audio input has stalled or its decoder has fallen behind the audio.
 A transmission held for that reason is given up as any other held
@@ -3380,8 +3380,10 @@ to set from its own audio period.
 > had stopped listening to (found by review, 2026-12-28). Two limits
 > remain. The reading's age is the time since the audio was judged, not
 > since it was in the air, and a capture pipeline holds up to a few
-> seconds: the first reading after a station's own transmission is of
-> audio from during it. And a replayed recording has no clock, so a
+> seconds: the first reading after a station's own transmission is made
+> after it ended, of audio that can be from during it, which is why the
+> rule above asks for a measurement made afterwards and not for audio
+> taken in afterwards. And a replayed recording has no clock, so a
 > station run from a file reads the last thing the file held.
 
 A monitor-only station MUST refuse every transmission at the transmit

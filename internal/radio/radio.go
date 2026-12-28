@@ -376,9 +376,15 @@ type Radio struct {
 	heardAny     bool
 	// now is time.Now and stallTick is captureStallTick outside the tests,
 	// which need a reading to grow old, and a capture to have been silent
-	// for captureDeadline, without waiting either out.
-	now       func() time.Time
-	stallTick time.Duration
+	// for captureDeadline, without waiting either out. stallLooks counts the
+	// times watchCapture has looked, so that a test can wait for it to have
+	// looked instead of for time to have passed.
+	now        func() time.Time
+	stallTick  time.Duration
+	stallLooks atomic.Uint64
+	// stalled is closed when the capture has delivered nothing for
+	// captureGiveUp; see CaptureStalled.
+	stalled chan struct{}
 	// silentSpells counts the keyups carrier sense heard that explained
 	// nothing; see SilentSpells. foreign is the profile the foreign-profile
 	// probe named, once it has; see ForeignProfile.
@@ -462,6 +468,7 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		lead:           cfg.TXDelay,
 		now:            time.Now,
 		stallTick:      captureStallTick,
+		stalled:        make(chan struct{}),
 	}
 	r.meter = newPeakMeter(r.rx)
 	if cfg.BusyThreshold > 0 {
@@ -999,6 +1006,28 @@ func (r *Radio) noteJudged(n int, unkeys uint64) {
 // captureStallTick is how often watchCapture looks.
 const captureStallTick = time.Second
 
+// captureGiveUp is how long a capture may deliver nothing before the radio
+// says it is not coming back: five minutes.
+//
+// A stall can clear by itself, and a station that rode one out keeps its
+// session and its host's connections, so the first thing done about one is
+// to say so and wait (captureDeadline). But a station that waits for ever is
+// deaf, does not transmit, and is running: unattended, nothing but one line
+// in its log distinguishes it from a station on a quiet channel, and nothing
+// will start it again. Five minutes is ten of the thirty-second waits a
+// transmission gets before it is given up, far past anything a sound card
+// does in passing, and by then any session has been torn down for want of
+// its peer. Not measured on a device: no interface has been seen to stall
+// and return, or to stall at all after its first chunk.
+const captureGiveUp = 5 * time.Minute
+
+// CaptureStalled returns a channel that is closed when the capture device has
+// delivered no audio for captureGiveUp with its stream still open. The radio
+// itself only stops transmitting; whoever runs the station should stop it, as
+// it does when the capture ends (CaptureErr), so that a supervisor sees a
+// failure and starts it again on a freshly opened device.
+func (r *Radio) CaptureStalled() <-chan struct{} { return r.stalled }
+
 // watchCapture tells the operator, once, when the capture device has stopped
 // delivering audio without closing its stream, and once more when it starts
 // again.
@@ -1026,6 +1055,7 @@ func (r *Radio) watchCapture(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
+		r.stallLooks.Add(1)
 		if r.captureEnded.Load() {
 			return
 		}
@@ -1038,6 +1068,14 @@ func (r *Radio) watchCapture(ctx context.Context) {
 		var silent time.Duration
 		if !since.IsZero() {
 			silent = r.now().Sub(since)
+		}
+		if silent > captureGiveUp {
+			r.log.Error("the capture device has delivered no audio for "+
+				silent.Round(time.Second).String()+" and is taken to be gone: this station "+
+				"can neither hear nor transmit",
+				"device", r.dev.String())
+			close(r.stalled)
+			return
 		}
 		switch {
 		case silent > captureDeadline && !told:
@@ -1647,6 +1685,11 @@ var ErrTransmissionCut = errors.New("radio: the transmission was cut short becau
 // returns when that ends: Play has no way to be interrupted on any backend.
 // So the shutdown that follows can still wait out the rest of the
 // transmission's length. It waits unkeyed.
+//
+// Unless the radio keys from the audio. With -ptt none there is no line to
+// release, the keyer's Unkey does nothing, and a VOX radio goes on
+// transmitting for as long as the audio plays: for that station this changes
+// nothing, and a stop still takes up to -max-transmit to leave the air.
 //
 // Safe from any goroutine, any number of times, and with nothing being
 // transmitted, when it only moves the count.
