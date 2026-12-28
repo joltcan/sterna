@@ -211,11 +211,13 @@ minutes.
     reading of 100 ms. So voice, another data mode or a bare carrier that
     arrives louder than the idle level (which is how everything arrives
     through a closed squelch) stops holding sterna off after about five
-    seconds, and sterna can then transmit over it. This has not been seen
-    on a recording, because none of the kept ones holds such a signal: on
-    the bench the far station arrives under the hiss or in bursts shorter
-    than three seconds, and replayed through this rule the 22 recordings in
-    `debug/` and two of VARA FM calls never set it off. Do not read that as
+    seconds, and sterna can then transmit over it. The link simulator's
+    steady noise, 50 dB over a cable's floor, is adopted this way. It has
+    not been seen on a recording from a radio, because none of the kept ones
+    holds such a signal: on the bench the far station arrives under the hiss
+    or in bursts shorter than three seconds, and replayed through this rule
+    the 22 station recordings in `debug/` and two of VARA FM calls never set
+    it off. Do not read that as
     the rule being safe on a shared channel. Listen first, and when testing
     beside other traffic, note in the result whether anything else was on
     the frequency.

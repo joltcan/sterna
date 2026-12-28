@@ -216,7 +216,8 @@ what bears on transmitting safely:
   sent to its host around every refusal and no other sign that it was dead.
   `run` and `tx` now log what happened, shut down and exit with status 3,
   kept for this, so a service manager can be told not to restart on it
-  (`SECURITY.md`, "Known limitations"). A refused key no longer sends the
+  (`SECURITY.md`, "Known limitations"). The status is the same where the
+  station was already stopping for another reason when the release failed. A refused key no longer sends the
   host `PTT` lines.
 - `ptt-test` keys through the same guard as `run` and `tx`: a release that
   fails is tried four times half a second apart, where it was tried once,
@@ -287,8 +288,9 @@ what bears on transmitting safely:
   for it. After five minutes with no audio `run` and `tx` stop, with exit
   status 1, as they do when the sound card disappears outright: a station
   that can neither hear nor transmit is not left running for someone to
-  find. A station replaying a recording (`-audio wav`) is outside all of
-  this: a file has no clock to be late by.
+  find. That includes one whose device never delivered anything after it was
+  opened. A station replaying a recording (`-audio wav`) or run without
+  audio (`-audio null`) is outside all of this.
 
 #### Host interface
 
@@ -872,9 +874,9 @@ and any of this over radios.
   signal that arrives about as loud as the hiss it replaces is not seen at
   all, and a station started while someone is transmitting learns that
   signal as its quiet. None of this is new in this release and none of it
-  has been seen on the air; the first was shown on the squelch alone and
-  could not be measured on a recording, because no kept recording holds a
-  long signal louder than the floor (`SECURITY.md`, "Known limitations").
+  has been seen on the air; the first was shown on the squelch alone and on
+  simulated noise, and could not be measured on a recording from a radio,
+  because no kept one holds a long signal louder than the floor (`SECURITY.md`, "Known limitations").
 - Of the clients, only Pat has been tried. It has driven sterna unmodified,
   end to end over the air: a Winlink message with an attachment, Pat to Pat
   over two radios, delivered byte-exact. That run is not among this release's
@@ -924,8 +926,8 @@ and any of this over radios.
   in its four attempts: a key that fails is treated as a transmitter that
   may be keyed. Nothing may have been keyed. Before, switching the radio on
   or bringing rigctld back was enough. A call from any station is a key
-  attempt, since every call is answered with a transmission, so during such
-  an outage a stranger's call stops the station.
+  attempt, since a call addressed to the station is answered with a
+  transmission, so during such an outage a stranger's call stops the station.
   With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
   the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
   "Known limitations").

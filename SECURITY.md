@@ -72,13 +72,16 @@ that it exists is not news.
     rule exists because a receive volume turned up looks the same, and
     without it that read busy for a median of 53.0 and 51.5 s per recording
     at the two bench stations in replay. Shown on the squelch alone with a
-    constant level 20 dB over the floor: clear at the 49th reading of
-    100 ms. It is how voice, another data mode
-    or a steady carrier would be read through a closed squelch or a data
-    port's hiss if it stood over the floor that long. No kept recording
-    holds such a signal, so this has not been measured on one: replayed,
-    the 22 recordings under `debug/` (13,074 readings, as either profile)
-    and two recordings of VARA FM calls (712 readings) never triggered the
+    constant level 20 dB over the floor, clear at the 49th reading of
+    100 ms, and on audio from the link simulator, where steady noise 50 dB
+    over a cable's floor was adopted after three seconds and read clear in
+    220 of the readings that would otherwise have been busy. It is how
+    voice, another data mode or a steady carrier would be read through a
+    closed squelch or a data port's hiss if it stood over the floor that
+    long. No recording from a radio at hand holds such a signal, so this
+    has not been measured on one: replayed, the 22 different station
+    recordings under `debug/` (13,074 readings, as either profile) and two
+    recordings of VARA FM calls (712 readings) never triggered the
     rule, because in all of them the far station arrives under the hiss or
     in bursts shorter than three seconds. A narrower rule was looked at and
     not built: how steady the level is does not tell a turned-up volume from
@@ -98,10 +101,10 @@ that it exists is not news.
   What it does not do is transmit on a channel it has stopped hearing: a
   reading older than the 100 ms of audio it was taken from and 200 ms more
   reads busy, as does a channel not heard since the station's own last
-  transmission, and a station whose sound card has stopped delivering audio
-  does not transmit at all: it says so in its log after five seconds, and
-  after five minutes of nothing `run` and `tx` stop with exit status 1, as
-  they do when the sound card goes away outright. That age is counted from
+  transmission, and a station whose sound card has stopped delivering audio,
+  or never began, does not transmit at all: it says so in its log after five
+  seconds, and after five minutes of nothing `run` and `tx` stop with exit
+  status 1, as they do when the sound card goes away outright. That age is counted from
   when the audio was judged; a sound card's own buffering, up to a few
   seconds, is not in it. Shown with a stand-in for the sound card, not on
   one.
@@ -148,10 +151,12 @@ that it exists is not news.
 - **A station that cannot release its transmitter stops.** When the guard
   refuses to key again, `sterna run` and `sterna tx` log what happened, shut
   down and exit with status 3; `ptt-test` exits with the same status. Other
-  failures exit with 1, and an unknown command with 2. Until 2026-12-28 the process stayed up: it
-  refused every key, told its host `PTT ON` and `PTT OFF` around each
-  refusal, and nothing but a line in its log per attempt showed that the
-  station was dead. On the way down each release sterna still makes (after
+  failures exit with 1, and an unknown command with 2. The status is 3 also
+  where the station was already stopping when the release failed: told to by
+  Ctrl-C, or because one interface carried both the audio and the PTT line
+  and dropped. Until 2026-12-28 the process stayed up: it refused every key,
+  told its host `PTT ON` and `PTT OFF` around each refusal, and nothing but a
+  line in its log per attempt showed that the station was dead. On the way down each release sterna still makes (after
   any farewell frame it tries to send, and as it closes the PTT device) is
   tried once more on the device, and one that goes through releases the
   transmitter; where a release after a send attempt took reopening the
@@ -178,9 +183,8 @@ that it exists is not news.
   addressed to the station is answered with a transmission, with
   `-listen=false` too (only `-monitor` transmits nothing), so during such an
   outage one call from any station is enough to stop it. An interface that
-  had dropped
-  while idle and is back under its name is reopened by that release: the key
-  still fails, and the station log says the interface had dropped before the
+  had dropped while idle and is back under its name is reopened by that
+  release: the key still fails, and the station log says the interface had dropped before the
   transmission was keyed and that nothing was sent. With `-ptt rig` one case
   is not covered: a rigctld that acts on the `T 1` only after the `T 0` sent
   on the new connection has been answered. Shown with stand-ins for the
