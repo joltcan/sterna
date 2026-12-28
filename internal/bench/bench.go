@@ -286,11 +286,13 @@ func Load() (Capability, bool) {
 
 // rowFormat is shared by Describe and Header so the two cannot drift apart.
 // The waveform column is wide enough for the longest waveform name
-// ("sterna-ofdm-wide/QAM256-3/4", 27 characters); it used to be ten, which was
-// fine when only fsk1200 was ever measured and pushed every OFDM row out of
-// line, and then twenty-two, which was fine until the OFDM waveform gained a
-// second carrier profile and had to name it.
-const rowFormat = "%-27s %6s %8s %9s %11s %12s  %s"
+// ("sterna-ofdm-dataport-wide/QAM256-3/4", 36 characters); it used to be ten,
+// which was fine when only fsk1200 was ever measured and pushed every OFDM row
+// out of line, then twenty-two, which was fine until the OFDM waveform gained
+// a second carrier profile and had to name it, and then twenty-seven, for
+// that profile's old name, "wide". TestTheWaveformColumnHoldsEveryWaveformName
+// asks every profile and mode for its name, so the next one cannot be missed.
+const rowFormat = "%-36s %6s %8s %9s %11s %12s  %s"
 
 // Describe renders a measurement as an aligned table row.
 func Describe(r Result) string {
