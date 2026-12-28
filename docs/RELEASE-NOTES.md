@@ -30,8 +30,8 @@ zero), the `-profile` help, when `sterna connect` hangs up, the time its
 `-send` reports and what it says when a session drops before the modem has
 reported anything acknowledged, one line of the modem's log, where a
 session's data opens under a `-mode` above `QAM16-3/4` and after a call
-nobody answered, the mode the later attempts of a call go at, and the
-identification a call nobody took ends on, all under What changed.
+nobody answered, and the identification a call nobody took ends on, all
+under What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -412,19 +412,6 @@ what bears on transmitting safely:
   mean of the four ceilings tried in every run. The 592 and 1350 bit/s it
   quoted before came from a run whose 0 dB point added no noise. The default
   is unchanged.
-- Every frame of a call goes at the rung a call uses, `QPSK-1/2`: the
-  identification ahead of the first CONNECT, all six CONNECTs, and the
-  identification a call nobody took ends on. With `-adapt` on, each CONNECT
-  that draws no answer steps the mode ladder down, and from the default
-  `QAM16-3/4` ceiling the fifth and sixth CONNECT of a call, the
-  identification with the sixth, and then the whole of the next call went
-  at `BPSK-1/2`. That bought nothing: in the simulator a CONNECT at
-  `BPSK-1/2` was decoded as often as one at `QPSK-1/2` (4058 and 4098 times
-  in 5400 over the 27 marginal path points of 82), whole calls connected as
-  often either way (8 and 9 of 20 over mains hum, 18 and 20 of 20 over a
-  slow fade), and the CONNECT is 508 ms on the air at `BPSK-1/2` against
-  312 ms. Not tried on the air. The rung data is sent at is not changed by
-  this.
 - With a `-mode` above `QAM16-3/4` and `-adapt` on, each session's data opens
   at `QAM16-3/4` at both ends and climbs toward the ceiling one clean group at
   a time, where it used to resume at the rung the station held before the
