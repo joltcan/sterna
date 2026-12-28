@@ -90,6 +90,18 @@ func TestADatagramIsAnsweredOKAndThenWithOneOutcome(t *testing.T) {
 	close(sess.datagramHold)
 	want(t, r, "DATAGRAM SENT m1")
 	quiet(t, c, r)
+	// Which is what the document's heading over the three lines has to
+	// say: it once gave all three as written only with DATAGRAM ON in
+	// force, against its own DATAGRAM OFF row and this.
+	doc, err := os.ReadFile("../../docs/TNC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := strings.Join(strings.Fields(string(doc)), " ")
+	if strings.Contains(flat, "only to a client with `DATAGRAM ON` in force") ||
+		!strings.Contains(flat, "exactly once, also after `DATAGRAM OFF`") {
+		t.Error("docs/TNC.md does not say over its modem-to-host lines that an outcome is written also after DATAGRAM OFF")
+	}
 	if _, sent, _ := sess.datagramCounts(); len(sent) != 1 || !bytes.Equal(sent[0], []byte{2, 'h', 'i'}) {
 		t.Fatalf("the link layer was asked to send %v; want kind 2 and the content hi", sent)
 	}

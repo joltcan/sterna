@@ -528,7 +528,10 @@ Host to modem:
 | `DATAGRAM ON` | `OK`. From now on this client is sent a `DATAGRAM RX` line for each datagram decoded, and may send. Accepted under `-monitor`. |
 | `DATAGRAM <kind> <base64> <ref>` | `OK`, and then exactly one `DATAGRAM SENT <ref>` or `DATAGRAM FAILED <ref> <reason>`. `WRONG`, with nothing following and nothing transmitted, when the client has not sent `DATAGRAM ON`, a field is missing or malformed, or the kind is not one this station sends. |
 
-Modem to host, only to a client with `DATAGRAM ON` in force:
+Modem to host. `DATAGRAM RX` is written only to the connection that sent
+`DATAGRAM ON`, and only while that is in force. `DATAGRAM SENT` and
+`DATAGRAM FAILED` are written to the connection that sent the datagram and
+to no other, exactly once, also after `DATAGRAM OFF`:
 
 | Line | Meaning |
 |---|---|
