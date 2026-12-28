@@ -180,7 +180,7 @@ func (s *Server) handleDatagram(conn net.Conn, args []string) {
 			s.datagramConn = nil
 		}
 		s.mu.Unlock()
-		s.sess.SetDatagrams(args[0] == "ON")
+		s.syncDatagrams()
 		s.dgMu.Unlock()
 		s.replyTo(conn, "OK")
 		return
@@ -218,22 +218,7 @@ func (s *Server) handleDatagram(conn net.Conn, args []string) {
 		reason string
 		err    error
 	)
-	switch {
-	case s.cfg.Monitor:
-		// Said here for the word. The guarantee is the radio's interlock,
-		// which would refuse the frames all the same.
-		reason = reasonMonitor
-	case callBusy:
-		// A call, a probe or a general call of this station's own is with
-		// the link layer, which serves one request at a time. The datagram
-		// would wait behind it and be given back after five seconds; said
-		// at once, and as what it is.
-		reason = reasonBusy
-	default:
-		if send, err = s.sess.AdmitDatagram(kind, content); err != nil {
-			reason = datagramReason(err)
-		}
-	}
+	send, reason, err = s.admitDatagram(kind, content, callBusy)
 	s.dgMu.Unlock()
 	s.replyTo(conn, "OK")
 	fail := func(reason string, err error) {
@@ -321,4 +306,38 @@ func (s *Server) replyWhole(conn net.Conn, msg string) {
 		return
 	}
 	s.writeLine(conn, msg, true)
+}
+
+// admitDatagram is the one way a datagram is admitted, whichever port asked:
+// the word for why not, or the function that sends it. Called with dgMu
+// held.
+func (s *Server) admitDatagram(kind uint8, content []byte, callBusy bool) (send func() error, reason string, err error) {
+	switch {
+	case s.cfg.Monitor:
+		// Said here for the word. The guarantee is the radio's interlock,
+		// which would refuse the frames all the same.
+		return nil, reasonMonitor, nil
+	case callBusy:
+		// A call, a probe or a general call of this station's own is with
+		// the link layer, which serves one request at a time. The datagram
+		// would wait behind it and be given back after five seconds; said
+		// at once, and as what it is.
+		return nil, reasonBusy, nil
+	}
+	if send, err = s.sess.AdmitDatagram(kind, content); err != nil {
+		return nil, datagramReason(err), err
+	}
+	return send, "", nil
+}
+
+// syncDatagrams tells the link layer whether anybody wants received
+// datagrams: the command client that sent DATAGRAM ON, or the KISS port,
+// whose clients ask by connecting. One place, so that the command client
+// going does not switch off what the KISS port is still reading. Called
+// with dgMu held, or before anything is served.
+func (s *Server) syncDatagrams() {
+	s.mu.Lock()
+	on := s.datagramConn != nil || s.kissOn
+	s.mu.Unlock()
+	s.sess.SetDatagrams(on)
 }

@@ -748,7 +748,8 @@ func checkProbeBudget(d time.Duration) error {
 type runOptions struct {
 	call         string // from stationCall: checked and upper-cased
 	bind         string
-	port         int // the command port; the data port is the next
+	port         int  // the command port; the data port is the next
+	kiss         bool // the KISS port, two after the command port
 	listen       bool
 	probeCall    string
 	window       int
@@ -861,6 +862,9 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 		"permit -bind to a non-loopback address. The host interface has no "+
 			"authentication: anything that reaches it can key the transmitter")
 	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
+	kissPort := fs.Bool("kiss", false,
+		"also serve a KISS port, at the command port plus two (8302). It carries KISS data "+
+			"frames between sterna stations only: on the air they are not AX.25")
 	// Answering by default, because a modem that cannot be called is not doing
 	// anything. Not listening was a silent state with no feedback: the caller
 	// hears a refusal it cannot distinguish from a dead radio, and the station
@@ -929,15 +933,20 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 	// says the words, and point at the answer that actually works: every
 	// machine this has ever run on already has ssh.
 	//
-	// The tunnel forwards both ports. It used to forward the command port
+	// The tunnel forwards every port the station will serve: both, and the
+	// KISS port with -kiss. It used to forward the command port
 	// alone, which every client needs the data port beside, so the safe
 	// answer followed as printed broke every client and pushed the operator
 	// back towards -expose-tnc.
 	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
+		tunnel := fmt.Sprintf("ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d", *port, *port, *port+1, *port+1)
+		if *kissPort {
+			tunnel += fmt.Sprintf(" -L %d:127.0.0.1:%d", *port+2, *port+2)
+		}
 		return rf, runOptions{}, fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
 			"authentication: anything that can reach them can key your transmitter. "+
-			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d user@station), or pass "+
-			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port, *port+1, *port+1)
+			"Prefer an ssh tunnel (%s user@station), or pass "+
+			"-expose-tnc if the network is genuinely trusted", *bind, tunnel)
 	}
 	call, err := stationCall(*mycall)
 	if err != nil {
@@ -949,7 +958,7 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 		return rf, runOptions{}, err
 	}
 	return rf, runOptions{
-		call: call, bind: *bind, port: *port, listen: *listen, probeCall: *probeCall,
+		call: call, bind: *bind, port: *port, kiss: *kissPort, listen: *listen, probeCall: *probeCall,
 		window: *window, adapt: *adapt, monitor: rf.monitor,
 		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
 	}, nil
@@ -965,6 +974,7 @@ func cmdRun(args []string) error {
 	// program holds stops the start here, with nothing touched: see tnc.Listen.
 	tcfg := tnc.DefaultConfig()
 	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
+	tcfg.KISS = opts.kiss
 	ports, err := tnc.Listen(tcfg)
 	if err != nil {
 		return err

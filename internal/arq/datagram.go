@@ -33,13 +33,21 @@ import (
 // are in the radio, and nothing here restates or can forget them.
 
 const (
-	// DatagramKindOctets is the one kind this station sends: octets the
-	// application defines and the link layer attaches no meaning to. 0 and 1
-	// are held for AX.25 carriage and never sent; 0xF0-0xFF are private and
+	// DatagramKindOctets is the kind a host's own datagram is sent as:
+	// octets the application defines and the link layer attaches no meaning
+	// to. With DatagramKindKISS it is all this station sends. 0 and 1 are
+	// held for AX.25 carriage and never sent; 0xF0-0xFF are private and
 	// not sent either, because every value a host can put on the air is one
 	// a later registry has to work around, and receivers deliver every kind
 	// already, so opening more to senders later breaks nobody.
 	DatagramKindOctets uint8 = 0x02
+
+	// DatagramKindKISS is the data of one KISS data frame, as a KISS port's
+	// client wrote it and as the far station's port hands it on. By that
+	// protocol's convention it is an AX.25 frame without flags or frame
+	// check; nothing here parses or checks it, which is why it is not kind
+	// 0 or 1: those are held for forms that are AX.25 and known to be.
+	DatagramKindKISS uint8 = 0x03
 
 	// DatagramMaxContent is the most content a datagram is sent with. It
 	// binds senders only. With the interval it sets the longest ordinary
@@ -240,7 +248,7 @@ func (s *Session) SendDatagram(kind uint8, content []byte) error {
 // may have, in which case the identification may have gone out and the
 // interval runs.
 func (s *Session) AdmitDatagram(kind uint8, content []byte) (send func() error, err error) {
-	if kind != DatagramKindOctets {
+	if kind != DatagramKindOctets && kind != DatagramKindKISS {
 		return nil, fmt.Errorf("%w: kind %d", ErrDatagramKind, kind)
 	}
 	if len(content) == 0 {
