@@ -44,3 +44,31 @@ func TestReadWAVRefusesAnotherRate(t *testing.T) {
 		t.Errorf("a 44.1 kHz file: err %v; want it refused, naming its rate", err)
 	}
 }
+
+// A recording is delivered as fast as it is read, so the radio must not judge
+// its audio by the clock; a sound card's is, and wrapping either in the
+// recorder changes nothing about what paces it.
+func TestOnlyAFileIsUnclocked(t *testing.T) {
+	wav, err := Open(Config{Backend: "wav", Capture: "in.wav"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	null, err := Open(Config{Backend: "null"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		dev  Device
+		want bool
+	}{
+		{"a WAV file", wav, true},
+		{"a WAV file being recorded", NewRecorder(wav, "out.wav"), true},
+		{"the null device", null, false},
+		{"the null device being recorded", NewRecorder(null, "out.wav"), false},
+	} {
+		if got := IsUnclocked(tc.dev); got != tc.want {
+			t.Errorf("%s: unclocked=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

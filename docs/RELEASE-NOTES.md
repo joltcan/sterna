@@ -235,6 +235,34 @@ what bears on transmitting safely:
 - A stopping station acts on nothing but its shutdown's identification and
   DISC, and the radio refuses to key for a send whose caller has already
   stopped.
+- Carrier sense reads a channel it has no current reading of as busy. The
+  reading used to have no age. It is written once per 100 ms of captured
+  audio, and a station read the last one for as long as nothing replaced it:
+  with a capture device that had stopped delivering audio without closing,
+  or with the receiver held up inside one long piece of work, "clear" stayed
+  clear and the station keyed on a channel it was no longer listening to
+  (shown with stand-ins by the security review of 2026-12-28: forty quiet
+  chunks, two seconds of nothing, and the transmitter keyed). A reading is
+  now believed for the length of its chunk and 200 ms more. The 200 ms is
+  from timing the receiver on this tree's kept recordings on one Mac:
+  100,077 calls, 99.9 % of them within 104 ms and 53 over 200 ms. A
+  transmission asked for with no current reading waits for one as it waits
+  for a busy channel, and after 30 s fails saying that the station has no
+  reading, not that the channel was busy.
+- A transmission that follows the station's own waits for a reading taken
+  after that one ended. Audio captured while keyed is not judged, so a second
+  keyup asked for at once was judged on the reading from before the first,
+  and a station that had come up meanwhile was keyed over. It now waits for
+  the next chunk, at most about a tenth of a second. That chunk is the first
+  the sound card delivers after the unkey, and with a few seconds of audio
+  held in the capture pipeline it is audio from during the keyup: the rule
+  closes the gap in what the modem judged, not the pipeline's delay.
+- A station whose capture device has delivered nothing for five seconds says
+  so in its log, once: that it cannot hear the channel and will not transmit
+  until audio arrives again. It says once more when the audio is back. It
+  keeps running; nothing in the host interface reports the state, and `BUSY`
+  is not raised for it. A station replaying a recording (`-audio wav`) is
+  outside all three: a file has no clock to be late by.
 
 #### Host interface
 

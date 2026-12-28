@@ -351,6 +351,27 @@ type Radio struct {
 
 	busy atomic.Bool
 	sq   *squelch
+	// The age of the busy reading, all guarded by mu. See readingStale.
+	//
+	// judgedAt is when the capture loop last judged a chunk, and judgedSpan
+	// how much audio that chunk held; zero means no chunk has been judged
+	// since Start, or since this station's own last keyup ended. unkeys
+	// counts those keyups, so the loop can tell that one ended while it had a
+	// chunk in hand. listening is set by Start: a radio that was never
+	// started has no reading to grow old. waitingSince is when the loop went
+	// back to wait for the device's next chunk, zero while it has one in
+	// hand, and heardAny says a chunk has ever arrived; see watchCapture.
+	judgedAt     time.Time
+	judgedSpan   time.Duration
+	unkeys       uint64
+	listening    bool
+	waitingSince time.Time
+	heardAny     bool
+	// now is time.Now and stallTick is captureStallTick outside the tests,
+	// which need a reading to grow old, and a capture to have been silent
+	// for captureDeadline, without waiting either out.
+	now       func() time.Time
+	stallTick time.Duration
 	// silentSpells counts the keyups carrier sense heard that explained
 	// nothing; see SilentSpells. foreign is the profile the foreign-profile
 	// probe named, once it has; see ForeignProfile.
@@ -432,6 +453,8 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		// measured its own audio.
 		captureBacklog: echoWindowSeconds * time.Second,
 		lead:           cfg.TXDelay,
+		now:            time.Now,
+		stallTick:      captureStallTick,
 	}
 	r.meter = newPeakMeter(r.rx)
 	if cfg.BusyThreshold > 0 {
@@ -510,10 +533,23 @@ func (r *Radio) Start(ctx context.Context) error {
 		}
 	}()
 
+	// A recording has no clock for a reading to be old by: see readingStale.
+	r.mu.Lock()
+	r.listening = !audio.IsUnclocked(r.dev)
+	r.mu.Unlock()
+	go r.watchCapture(ctx)
+
 	go func() {
 		defer close(r.frames)
 		gotFirst := false
-		for chunk := range stream {
+		for {
+			r.mu.Lock()
+			r.waitingSince = r.now()
+			r.mu.Unlock()
+			chunk, open := <-stream
+			if !open {
+				break
+			}
 			if !gotFirst {
 				gotFirst = true
 				close(firstChunk)
@@ -523,6 +559,11 @@ func (r *Radio) Start(ctx context.Context) error {
 			// decoding our own frames would confuse the link layer.
 			r.mu.Lock()
 			tx := r.transmitting
+			// Read with the flag, so the reading this chunk gives is known
+			// to be from before or after a keyup that ends while the
+			// receiver still has it; see noteJudged.
+			unkeys := r.unkeys
+			r.waitingSince, r.heardAny = time.Time{}, true
 			r.mu.Unlock()
 			if tx {
 				// Not decoded, but measured on the way past. What our own
@@ -647,6 +688,7 @@ func (r *Radio) Start(ctx context.Context) error {
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
 			was, now := r.busy.Load(), r.sq.busyBand(lvl, band)
+			r.noteJudged(len(chunk), unkeys)
 			offerHum(humChunks, chunk, now)
 			edge := func() {
 				r.busy.Store(now)
@@ -853,11 +895,158 @@ func (r *Radio) Bitrate() (mode string, bps int, ok bool) {
 // was that carrier sense read the latch and not the squelch. An explicitly
 // configured BusyThreshold marks the squelch ready, so a deliberate override
 // still bypasses measurement exactly as before.
+//
+// And a channel this station has stopped listening to counts as occupied: a
+// reading older than readingStale allows is not a reading of the channel as
+// it is now.
 func (r *Radio) Busy() bool {
+	busy, _ := r.carrierSense()
+	return busy
+}
+
+// carrierSense is Busy with the reason: deaf says the answer is busy because
+// there is no current reading of the channel, and not because one says so.
+func (r *Radio) carrierSense() (busy, deaf bool) {
 	if _, _, ready := r.sq.state(); !ready {
-		return true
+		return true, false
 	}
-	return r.busy.Load()
+	if r.readingStale() {
+		return true, true
+	}
+	return r.busy.Load(), false
+}
+
+// busyReadingSlack is how much older than one chunk of audio the busy reading
+// may be before carrier sense stops believing it.
+//
+// The reading is written once per captured chunk, after the receiver has
+// been through that chunk, so on a station that is keeping up it is renewed
+// every chunk period (100 ms) give or take how long the receiver took. That
+// was measured on this tree's kept recordings, each replayed through a
+// receiver of all three profiles a chunk at a time (TestProcessCallTiming,
+// an M4 Pro with other work running, 2026-12-28): 100,077 calls, median
+// 28 µs, 99.9 % of them within 104 ms, 53 over 200 ms, the longest 4.36 s on
+// one recording of frames under mains hum. So a reading is trusted for its
+// chunk and 200 ms more, 300 ms in all.
+//
+// A longer call is not an error to be allowed for. While the receiver is
+// inside it nothing is listening, a station that came up in that time has
+// not been heard, and busy is the true answer; the chunks that queued behind
+// the call are judged as soon as it returns and the reading is current
+// again. On a slower machine more calls pass the line and each costs a
+// transmission the length of the call, which is the safe direction.
+const busyReadingSlack = 200 * time.Millisecond
+
+// readingStale reports whether carrier sense has no current reading of the
+// channel: none since Start or since this station's own last keyup, or one
+// older than its chunk and busyReadingSlack.
+//
+// The busy latch alone has no age. It is written by the capture loop and
+// read by whoever wants to transmit, and it used to be read as it stood for
+// as long as nothing rewrote it: a capture device that stopped delivering
+// without closing its stream, or a receiver held up inside one call, left
+// "clear" standing and the station keyed on a channel it was no longer
+// listening to. The same went for a second transmission asked for straight
+// after the station's own: chunks captured while keyed are not judged, so
+// the reading was the one from before the first keyup, and a station that
+// had come up during it was keyed over. Unmeasured is busy, as it is while
+// the squelch is still learning its floor.
+//
+// What this cannot see: how old the audio in a chunk was when the device
+// delivered it. The capture pipeline holds up to a few seconds (see
+// captureBacklog), so the first chunk judged after a keyup is audio from
+// during that keyup, and a device that stalls and then delivers its backlog
+// is believed as soon as it does.
+//
+// Two radios are left as they were. One that was never started has no
+// capture loop and nothing to grow old; only tests make one, with a
+// BusyThreshold to stand in for the measured floor. And one whose audio is a
+// recording (audio.Unclocked): a file is delivered in milliseconds and then
+// ends, so by the clock its last chunk is out of date almost at once, while
+// what it transmits goes to a file or nowhere. Its carrier sense reads the
+// last thing the recording held, as it always has, which is what lets a
+// station be run from files end to end.
+func (r *Radio) readingStale() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.listening {
+		return false
+	}
+	return r.judgedAt.IsZero() || r.now().Sub(r.judgedAt) > r.judgedSpan+busyReadingSlack
+}
+
+// noteJudged stamps the busy reading the capture loop has just taken from a
+// chunk of n samples. unkeys is the count the loop read when it took the
+// chunk: if a keyup of this station's own has ended since, the chunk was
+// captured before or during it, and what it says is not a reading of the
+// channel after it.
+func (r *Radio) noteJudged(n int, unkeys uint64) {
+	span := time.Duration(n) * time.Second / time.Duration(r.modem.SampleRate())
+	r.mu.Lock()
+	if r.unkeys == unkeys {
+		r.judgedAt, r.judgedSpan = r.now(), span
+	}
+	r.mu.Unlock()
+}
+
+// captureStallTick is how often watchCapture looks.
+const captureStallTick = time.Second
+
+// watchCapture tells the operator, once, when the capture device has stopped
+// delivering audio without closing its stream, and once more when it starts
+// again.
+//
+// Carrier sense reads busy from busyReadingSlack on, so a station in this
+// state does not transmit; every send waits out carrierSenseLimit and fails,
+// saying why. But a station that is deaf and mute and says nothing looks
+// like a quiet channel, to its operator and in its log, and the sends' own
+// errors only appear when something asks it to transmit. So the fault is
+// named here, after captureDeadline of nothing, the same patience the first
+// chunk gets.
+//
+// It is the wait for the device that is timed, not the time since the last
+// chunk: a receiver that spends seconds inside one call has not lost its
+// device, and the device is not to be blamed for it. A capture that never
+// delivered anything is the first-chunk watchdog's, whose advice is for that
+// case.
+func (r *Radio) watchCapture(ctx context.Context) {
+	tick := time.NewTicker(r.stallTick)
+	defer tick.Stop()
+	told := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if r.captureEnded.Load() {
+			return
+		}
+		r.mu.Lock()
+		since, heard := r.waitingSince, r.heardAny
+		r.mu.Unlock()
+		if !heard {
+			continue
+		}
+		var silent time.Duration
+		if !since.IsZero() {
+			silent = r.now().Sub(since)
+		}
+		switch {
+		case silent > captureDeadline && !told:
+			told = true
+			r.log.Error("the capture device has stopped delivering audio: nothing for "+
+				silent.Round(time.Second).String()+". This station cannot hear the channel, "+
+				"so it will not transmit until audio arrives again. Check the audio interface "+
+				"and its cable; if nothing comes back, re-seat it and restart the station",
+				"device", r.dev.String())
+		case silent <= captureDeadline && told:
+			told = false
+			r.log.Warn("the capture device is delivering audio again; carrier sense has a "+
+				"reading of the channel and the station can transmit",
+				"device", r.dev.String())
+		}
+	}
 }
 
 // Squelch reports the measured noise floor, the threshold derived from it, and
@@ -1485,6 +1674,11 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		}
 		r.mu.Lock()
 		r.transmitting = false
+		// The reading carrier sense holds is from before this keyup, and a
+		// station that came up during it is not in it. The next transmission
+		// waits for a chunk judged after this moment; see readingStale.
+		r.unkeys++
+		r.judgedAt = time.Time{}
 		// A release that went through only after the keyer reopened its
 		// device is a success to everything above it, so the count is read
 		// here or the station log shows an ordinary transmission.
@@ -2324,6 +2518,16 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 			}
 		}
 		if time.Now().After(deadline) {
+			if _, deaf := r.carrierSense(); deaf {
+				// Not "channel busy": nobody is on the channel as far as this
+				// station knows, it is the station that cannot hear, and an
+				// operator sent to look for interference would not find the
+				// fault.
+				return time.Since(started),
+					fmt.Errorf("radio: no current reading of the channel for %s (the capture device "+
+						"is delivering no audio, or the receiver is not keeping up with it), "+
+						"giving up on this transmission", limit)
+			}
 			return time.Since(started),
 				fmt.Errorf("radio: channel busy for %s, giving up on this transmission", limit)
 		}

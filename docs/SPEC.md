@@ -3361,6 +3361,29 @@ or a decoded frame addressed to another station — as "channel busy"
 for its carrier-sense and host-notification purposes, and MUST NOT
 answer or act on frames not addressed to it (§30.3).
 
+**A channel that has not been measured is busy.** Carrier sense is a
+measurement, and for every transmission that has to wait for a clear
+channel a station MUST treat the channel as busy whenever it holds no
+current one: before it has heard enough of the channel to
+know what its quiet sounds like; after a transmission of its own, until
+its receiver has judged audio it took in after that transmission ended;
+and whenever its receiver has stopped producing measurements, because
+its audio input has stalled or its decoder has fallen behind the audio.
+A transmission held for that reason is given up as any other held
+transmission is. How old a measurement may be is the implementation's
+to set from its own audio period.
+
+> The reference judges the channel once per 100 ms chunk of captured
+> audio, after its receiver has processed the chunk, and believes a
+> reading for that chunk's length and 200 ms more (300 ms). It used to
+> read its last reading however old it was, and keyed on a channel it
+> had stopped listening to (found by review, 2026-12-28). Two limits
+> remain. The reading's age is the time since the audio was judged, not
+> since it was in the air, and a capture pipeline holds up to a few
+> seconds: the first reading after a station's own transmission is of
+> audio from during it. And a replayed recording has no clock, so a
+> station run from a file reads the last thing the file held.
+
 A monitor-only station MUST refuse every transmission at the transmit
 choke point, including identification, CQ and a datagram; the refusal
 aborts the operation that needed it.
@@ -4795,7 +4818,10 @@ Housekeeping:
 25. Wait for a clear channel before every transmission you originate;
     only genuine immediate answers (an accepting CONNACK, or an ACK/SREJ
     to a poll, with any ID sharing its transmission) may skip carrier
-    sense (§30.6).
+    sense (§30.6). Read the channel as busy while you hold no
+    current measurement of it: before the first, after your own
+    transmission until the next, and when your receiver has stopped
+    producing them (§30.6).
 26. To disconnect: send DISC citing the session, wait for the DISCACK as
     for the reply to a one-frame group, identify (if the peer's DISC
     crossed yours, the identification that goes with your DISCACK is

@@ -73,6 +73,9 @@ func (d *wavDevice) String() string {
 
 func (d *wavDevice) logger() *slog.Logger { return d.cfg.Logger }
 
+// Unclocked implements Unclocked: a file is read as fast as its reader goes.
+func (d *wavDevice) Unclocked() bool { return true }
+
 type nullDevice struct{}
 
 func openNull(Config) Device { return &nullDevice{} }

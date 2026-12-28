@@ -53,6 +53,10 @@ func (r *recorder) CaptureBacklog() (time.Duration, bool) {
 	return inner + samplesAsDuration(queuedChunks*chunk), true
 }
 
+// Unclocked is the wrapped device's answer: recording a capture does not
+// change what paces it.
+func (r *recorder) Unclocked() bool { return IsUnclocked(r.Device) }
+
 func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 	in, err := r.Device.Capture(ctx)
 	if err != nil {
