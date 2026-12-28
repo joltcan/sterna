@@ -61,10 +61,12 @@ committed as `Sterna Bot <f+sterna-bot@mekk.com>` carry no sign-off, and the
 hook and the `dco` job pass exactly those: author and committer e-mail both
 the bot's. They reach `main` only through a pull request the maintainer
 merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
-promise. The exception is not open to contributors: a pull request from
-anyone else whose commits use that identity passes the `dco` job, which
-compares the two addresses and cannot tell whose machine made a commit, and
-is refused at review.
+promise. The exception is not open to contributors: anyone can set those two
+addresses, so the `dco` job applies it only to a pull request from a branch
+of this repository, and in a pull request from a fork every commit needs a
+person's sign-off, whoever its author and committer are said to be. The hook
+runs on your own machine and cannot tell a fork from this repository; it
+passes such a commit, and the job then fails it.
 
 ## Set up the hooks, once per clone
 

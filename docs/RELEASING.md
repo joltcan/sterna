@@ -292,8 +292,9 @@ and none is done by a session.
   commit that has no `Signed-off-by` from a person. It checks every non-merge
   commit between the pull request's base and its head, and passes without a
   sign-off only a commit whose author and committer e-mail are both Sterna
-  Bot's (`f+sterna-bot@mekk.com`). An outside pull request that borrows that
-  identity passes the job and is refused at review
+  Bot's (`f+sterna-bot@mekk.com`), and only when the pull request's head is a
+  branch of this repository. In a pull request from a fork that identity
+  earns nothing, and every commit needs a person's sign-off
   ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). A sign-off by a bot does not
   count, because only a person can make
   the DCO's certification (`AI_POLICY.md`): the job ignores any `Signed-off-by`
