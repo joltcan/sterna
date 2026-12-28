@@ -79,7 +79,11 @@ the race suite, but a failure there lands on the tag, so find it first.
 4. **The hosted checks.** `CI`, `Lint`, `Vulnerabilities` and `Licenses` run
    on the pull request, and again on the push to `main` that merging it makes.
    See that all four passed on the commit to be tagged, or dispatch them on it
-   from the Actions tab. The `-timeout 30m` on the race suite was set from a
+   from the Actions tab. The runs to read are those of the push to `main`,
+   which ran on the commit that landed; the pull request's ran before that
+   commit existed. `ci.yml` and `lint.yml` cancel a run still in progress when a
+   newer one starts on the same ref, so a second merge soon after the first
+   leaves the first one's commit without a finished run. The `-timeout 30m` on the race suite was set from a
    workstation's measurements, not a hosted runner's, so on the first run note
    how long `phy/ofdm` and `internal/link` take under `-race`, and raise the
    timeout in `ci.yml` and `release.yml` if either is anywhere near it.

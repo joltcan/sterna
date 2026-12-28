@@ -717,9 +717,10 @@ and any of this over radios.
   binary as well as each archive. Only the publishing job holds a write token,
   and the release action is pinned by commit.
 - CI has a DCO job that fails a commit without a person's Signed-off-by (a
-  bot's does not count), and CI and the release gate end their logs with every
-  skipped test and its reason. CI, Lint, Licenses and Vulnerabilities run on
-  a pull request and on a push to `main`, and Vulnerabilities weekly.
+  bot's does not count), other than a commit Sterna Bot both authored and
+  committed, and CI and the release gate end their logs with every skipped
+  test and its reason. CI, Lint, Licenses and Vulnerabilities run on a pull
+  request and on a push to `main`, and Vulnerabilities weekly.
 - `sterna eval` keeps one baseline per profile: `eval/baselines.json` for
   the default profile, as before, and `eval/baselines-PROFILE.json` for any
   other, so `sterna eval -profile dataport -check` now has
@@ -927,8 +928,9 @@ and any of this over radios.
 - The `linux-armv7` binary was built but not run for these measurements, and
   no Raspberry Pi took part.
 - No Windows machine took part in these measurements: the Windows build was
-  vetted and compiled for them, nothing more. CI runs the suite on a hosted
-  Windows runner as well, on every pull request.
+  vetted and compiled for them, nothing more. CI is set to run the suite on a
+  hosted Windows runner as well, on every pull request; it has not run there
+  yet.
 - CI's `dco` job has not yet checked a real Dependabot pull request.
 - SHA256SUMS is not signed, and signing it is a decision to take before the
   first stable release; the macOS binaries are not signed by Apple or
