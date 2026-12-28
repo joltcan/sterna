@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -34,6 +35,37 @@ func FuzzDecode(f *testing.F) {
 	huge := append([]byte(nil), valid[:HeaderLen]...)
 	huge[2], huge[3] = 0xFF, 0xFF
 	f.Add(huge)
+	// One of each body shape, so a run of the seeds alone (which is all an
+	// ordinary go test does) walks every field parser and not only DATA's:
+	// callsigns, a reason octet, an extension block with two TLVs, a path,
+	// and the two frames a conforming sender does not produce but a receiver
+	// must take, FlagExt with an empty block and FlagAuth with a trailer.
+	for _, fr := range []*Frame{
+		{Type: TypeID, Src: "N0CALL"},
+		{Type: TypeConnect, Session: 0xDEADBEEF, Src: "N0CALL-7", Dst: "W1AW", Extensions: []TLV{
+			{Type: ExtNonce, Value: []byte("12345678")}, {Type: ExtARQWindow, Value: []byte{8}}}},
+		{Type: TypeConnAck, Session: 9, Src: "W1AW", Dst: "N0CALL-7", Reason: ReasonBusy},
+		{Type: TypeData, Session: 9, Seq: 0x1234, Ack: 0x5678, Flags: FlagHasData | FlagPoll, Payload: []byte("traffic")},
+		{Type: TypeNak, Session: 9, Seq: 3, Ack: 2, Reason: ReasonProtocolError},
+		{Type: TypeSREJ, Session: 9, Ack: 7, Payload: []byte{0xA0}},
+	} {
+		raw, err := fr.Encode()
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(raw)
+	}
+	routed := &Frame{Type: TypeConnect, Src: "SM9ORG", Dst: "SM2DST"}
+	if err := SetPath(routed, Path{Origin: "SM9ORG", Hops: []string{"SM0ABC", "SM1XYZ"}}); err != nil {
+		f.Fatal(err)
+	}
+	if raw, err := routed.Encode(); err != nil {
+		f.Fatal(err)
+	} else {
+		f.Add(raw)
+	}
+	f.Add([]byte{0x04, 0x01, 0x00, 0x11, 0x40, 0, 0, 0, 7, 0, 1, 0, 2, 0x00, 0x00, 'h', 'i'})
+	f.Add([]byte{0x04, 0x01, 0x00, 0x12, 0x80, 0, 0, 0, 7, 0, 1, 0, 2, 'h', 'i', 0xDE, 0xAD, 0xBE})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		frame, err := Decode(data)
@@ -54,9 +86,24 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("re-encoded frame no longer decodes: %v", err)
 		}
-		if round.Type != frame.Type || round.Version != frame.Version ||
-			round.Session != frame.Session || !bytes.Equal(round.Payload, frame.Payload) {
+		// Every field, not a sample of them: this comparison used to stop at
+		// Type, Version, Session and Payload, so an encoder and a decoder
+		// that disagreed about Seq, Ack, the reason, a callsign or an
+		// extension agreed here. FlagExt is the one field that may differ,
+		// and only one way: a received frame may set it over an empty block,
+		// which the encoder does not reproduce (SPEC 10.5).
+		if frame.Flags&FlagExt != 0 && len(frame.Extensions) == 0 {
+			frame.Flags &^= FlagExt
+		}
+		if !reflect.DeepEqual(round, frame) {
 			t.Fatalf("decode/encode/decode changed the frame:\n first %+v\nsecond %+v", frame, round)
+		}
+		// And the encoding is settled: what was re-encoded once re-encodes to
+		// the same octets, so a frame has one form after its first pass
+		// through this build however it arrived.
+		third, err := round.Encode()
+		if err != nil || !bytes.Equal(third, again) {
+			t.Fatalf("a re-encoded frame does not re-encode to itself (%v):\n once  % x\n twice % x", err, again, third)
 		}
 	})
 }
