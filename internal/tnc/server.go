@@ -293,6 +293,9 @@ type Server struct {
 	// wmu is held for each line written to the command client. See
 	// writeLine. Taken before mu, and never together with dgMu.
 	wmu sync.Mutex
+	// bufEvery is how often BUFFER is sampled for the unsolicited line, half
+	// a second. A field so that a test can have many samples in little time.
+	bufEvery time.Duration
 	// cmdWait bounds one write to the command client, five seconds. A field
 	// so that a test of a client that has stopped reading need not wait it
 	// out.
@@ -386,7 +389,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
 		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now,
-		cmdWait: 5 * time.Second}
+		cmdWait: 5 * time.Second, bufEvery: 500 * time.Millisecond}
 }
 
 // cqNotSent tells the host that a general call it was answered OK for did
@@ -2307,7 +2310,7 @@ func (s *Server) buffered() int {
 
 // pumpEvents turns link events into the dialect's asynchronous notifications.
 func (s *Server) pumpEvents(ctx context.Context) {
-	bufTicker := time.NewTicker(500 * time.Millisecond)
+	bufTicker := time.NewTicker(s.bufEvery)
 	defer bufTicker.Stop()
 	// Clients expect a periodic sign of life on an otherwise idle socket.
 	aliveTicker := time.NewTicker(60 * time.Second)
@@ -2324,6 +2327,20 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			s.maybeNotifySN()
 			// Clients poll progress through BUFFER; report it when it changes.
 			n := s.buffered()
+			// A 0 is left to the next tick while an event is waiting to be
+			// written. A session that ends takes the count to 0 with it,
+			// and the link layer queues its EventDisconnected before the 0
+			// can be read (arq finishSession); this select picks at random
+			// between a tick and an event that are both ready, so without
+			// this a client could read BUFFER 0, take what it wrote as
+			// acknowledged, and only then be told DISCONNECTED. Looked at
+			// after the count is read, not before: the other order leaves
+			// room for the session to end between the two. Only a 0 is
+			// held back, so a station receiving data, with an event
+			// waiting at most ticks, still reports a count that is moving.
+			if n == 0 && len(s.sess.Events()) > 0 {
+				continue
+			}
 			s.mu.Lock()
 			changed := n != s.lastBuf
 			s.lastBuf = n

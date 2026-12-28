@@ -1997,6 +1997,15 @@ func (s *Session) finishSession(peer string) {
 	s.calledAs = ""
 	s.peer = ""
 	s.state = s.idleState()
+	// Queued before the lock is let go, so that nobody can read Outbound as
+	// 0 because the session ended and find no event saying that it did. The
+	// host interface reports that 0 to its client as BUFFER 0, a client
+	// reads BUFFER 0 as "everything I wrote was acknowledged", and the
+	// line that tells it otherwise is the DISCONNECTED made from this
+	// event. Emitted after the unlock, as it was, a report sampled in
+	// between said delivered for data the far station never acknowledged.
+	// emit never waits, so it is safe under the lock.
+	s.emit(Event{Kind: EventDisconnected, Peer: peer})
 	s.mu.Unlock()
 	if len(rungs) > 0 {
 		s.log.Info("rate control: what the rungs did on this path",
@@ -2005,7 +2014,6 @@ func (s *Session) finishSession(peer string) {
 	// The session's lead belonged to this peer's radio; the next transmission
 	// may be a general call or another station.
 	s.restoreLead()
-	s.emit(Event{Kind: EventDisconnected, Peer: peer})
 }
 
 // rungFields renders the per-rung record for one log line, sorted by mode name

@@ -259,6 +259,17 @@ what bears on transmitting safely:
   client treats the frame as it always treated a BEACON. Shown between two
   stations on the simulated cable through their command sockets. Not yet
   tried on the air.
+- `DISCONNECTED` is written before the `BUFFER 0` that a session's end
+  causes. A session that ends takes the count of unacknowledged octets to 0
+  with it, and a client reads `BUFFER 0` as "everything I wrote was
+  acknowledged". The two lines used to be written in whichever order chance
+  gave when both were ready at once, and the link layer cleared the count a
+  moment before it reported the end, so a client could be told `BUFFER 0`
+  first and take data the far station never acknowledged as delivered. The
+  link layer now reports the end before the count can read 0, and the
+  unsolicited `BUFFER 0` waits while a notification is waiting to be
+  written. The answer to a `BUFFER` query is still not ordered against
+  `DISCONNECTED` (`docs/TNC.md`, "Knowing that data arrived").
 - A BEACON no longer counts as hearing the far station of a session
   (`docs/SPEC.md` §30.8). A station in a session sends none, so one bearing
   the peer's callsign says nothing about the session; before, it postponed

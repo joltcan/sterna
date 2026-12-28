@@ -930,7 +930,11 @@ say "this arrived" about something it wrote has to allow for four things:
 - **Data written with no session up is counted before it is discarded**, so
   a figure above 0 and then `BUFFER 0` follow it although nothing was sent.
 - **A session that ends takes the count to 0 with it**, whatever was still
-  unacknowledged. `DISCONNECTED` is the line that says so.
+  unacknowledged. `DISCONNECTED` is the line that says so, and it is written
+  before the `BUFFER 0` that the session's end causes: the unsolicited
+  `BUFFER 0` is held back while a notification is waiting to be written.
+  The answer to a `BUFFER` query has no such order, so a host that wants to
+  know whether data arrived reads the unsolicited lines and does not ask.
 
 So `BUFFER 0` shows that a write was acknowledged only for a host that
 keeps to one write at a time: after the write it has read a `BUFFER` line
