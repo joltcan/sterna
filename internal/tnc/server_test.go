@@ -515,12 +515,13 @@ func TestNewClientDisplacesTheOldOne(t *testing.T) {
 	send(t, second, "MYCALL N0CALL")
 	expect(t, r2, "OK")
 
-	// And the old connection must have been closed from our side.
-	_ = first.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 1)
-	if _, err := first.Read(buf); err == nil {
-		t.Fatal("the displaced connection should have been closed")
-	}
+	// And the old connection must have been closed from our side. Closed,
+	// not merely quiet: this used to pass on any read error, its own two
+	// second deadline included, so it passed with the old connection left
+	// open, and an open one is still read. Its commands, CONNECT and CQFRAME
+	// among them, are run with no check that it is the current client, and
+	// their replies go to the client that replaced it.
+	closedByTheServer(t, first, "the displaced command connection")
 }
 
 // A displaced client's departure must not clean up state that now belongs to the

@@ -29,6 +29,30 @@ type ptrExt struct{ in ext.Info }
 
 func (p *ptrExt) Info() ext.Info { return p.in }
 
+// The other kinds of type that hold nothing while not being equal to nil.
+// Each reads through itself in Info, as a real extension of its kind would,
+// so its nil value faults there, or answers with nothing, if it is asked.
+type (
+	mapExt   map[string]ext.Info
+	sliceExt []ext.Info
+	funcExt  func() ext.Info
+	chanExt  chan ext.Info
+)
+
+func (m mapExt) Info() ext.Info   { return m["info"] }
+func (s sliceExt) Info() ext.Info { return s[0] }
+func (f funcExt) Info() ext.Info  { return f() }
+func (c chanExt) Info() ext.Info {
+	// Not a bare receive: on the nil channel that never returns, and a test
+	// that hangs says less than one that fails.
+	select {
+	case in := <-c:
+		return in
+	default:
+		return ext.Info{}
+	}
+}
+
 // turncoat answers honestly the first time it is asked and differently ever
 // after: validated as a monitor, then claiming a name, a version and a kind
 // that NewSet would each have refused.
@@ -73,6 +97,16 @@ func TestNewSetRefuses(t *testing.T) {
 		{"a nil pointer of an extension type", plain, []ext.Extension{(*ptrExt)(nil)}, "nil"},
 		{"a nil extension behind a good one", plain,
 			[]ext.Extension{noop("a", ext.KindMonitor), (*ptrExt)(nil)}, "extension 1 is nil"},
+		// Refused before Info is called: the slice's and the function's would
+		// fault there.
+		{"a nil map of an extension type", plain, []ext.Extension{mapExt(nil)}, "nil"},
+		{"a nil slice of an extension type", plain, []ext.Extension{sliceExt(nil)}, "nil"},
+		{"a nil function of an extension type", plain, []ext.Extension{funcExt(nil)}, "nil"},
+		{"a nil channel of an extension type", plain, []ext.Extension{chanExt(nil)}, "nil"},
+		// DEL is the one octet above the printable range that is still
+		// ASCII, and it erases on a terminal.
+		{"a version with a DEL in it", plain,
+			[]ext.Extension{versioned{exttest.Noop{Name: "a", Kind: ext.KindMonitor}, "1\x7f"}}, "token"},
 		{"a version with a space", plain,
 			[]ext.Extension{versioned{exttest.Noop{Name: "a", Kind: ext.KindMonitor}, "1 2"}}, "token"},
 		{"an empty version", plain,

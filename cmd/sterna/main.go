@@ -22,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -638,7 +637,10 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 			_ = key.Close()
 			return nil, rerr
 		}
-		defer ctl.Close()
+		// Hung up, not closed: Close is the keyer's and releases PTT, and
+		// this connection only reads. -rig may name a rigctld that another
+		// program keys through, which is the case -monitor exists for.
+		defer ctl.Hangup()
 		st := ctl.Check(rig.ModeFM)
 		if st.Frequency > 0 {
 			logger.Info("radio", "control", ctl.String(),
@@ -739,7 +741,117 @@ func checkProbeBudget(d time.Duration) error {
 	return nil
 }
 
-func cmdRun(args []string) error {
+// runOptions is what run's own flags decide, gathered by runFlags so that the
+// link layer's configuration and the host interface's are built in one place
+// each, from the same values, where a test can read what a command line
+// comes to.
+type runOptions struct {
+	call         string // from stationCall: checked and upper-cased
+	bind         string
+	port         int // the command port; the data port is the next
+	listen       bool
+	probeCall    string
+	window       int
+	adapt        bool
+	monitor      bool
+	answerProbes bool
+	digipeat     bool
+	probeBudget  time.Duration
+}
+
+// linkConfig is the link layer's configuration for a run: the defaults, the
+// station's callsign, what the flags chose, and the payload the waveform in
+// use can carry.
+func linkConfig(o runOptions, modem phy.Modem) (arq.Config, error) {
+	lcfg := arq.DefaultConfig()
+	lcfg.MyCall = o.call
+	// Ask the waveform how much it can carry rather than assuming.
+	//
+	// This used to be hardcoded to 128 bytes, which is a property of the
+	// bring-up FSK modem and not of the link layer: two USB sound cards differ
+	// by a couple of hundred ppm, and that waveform holds its symbol phase for
+	// a whole frame instead of tracking drift, so its budget runs out after
+	// about a second. OFDM tracks drift with pilots and carries far more, so a
+	// constant here would have thrown most of it away.
+	// Leave room for the frame the payload travels inside.
+	//
+	// Setting this to the modem's own maximum is off by exactly the header:
+	// the link layer wraps each payload in a wire frame, so a payload of
+	// MaxPayload() becomes a PDU the waveform cannot carry and every single
+	// send fails with "payload too large" — silently, from the operator's
+	// side, as a transfer that never progresses. Found on hardware; the FSK
+	// path hid it because its cap was a hardcoded 128 with headroom to spare.
+	lcfg.MaxPayload = modem.MaxPayload() - dataFrameOverhead()
+	if o.window > 0 {
+		lcfg.Window = o.window
+	}
+	lcfg.Adapt = o.adapt
+	lcfg.AnswerProbes = o.answerProbes
+	lcfg.Digipeat = o.digipeat
+	lcfg.ProbeBudget = o.probeBudget
+	if lcfg.MaxPayload < 1 {
+		return lcfg, fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
+			modem.Name(), modem.MaxPayload())
+	}
+	return lcfg, nil
+}
+
+// hostConfig completes the host interface's configuration for a run, given
+// the one its ports were bound from: what the station is, what a client may
+// change and has to get back when it goes, and what the waveform says of
+// itself.
+func hostConfig(tcfg tnc.Config, o runOptions, modem phy.Modem) tnc.Config {
+	// Clients parse this reply positionally: a mode token is expected before
+	// the version number. It still names this software honestly — nothing here
+	// claims to be another mode.
+	tcfg.MyCall = o.call
+	tcfg.AnswerProbes, tcfg.ProbeBudget = o.answerProbes, o.probeBudget
+	tcfg.Version = "sterna FM " + buildVersion()
+	tcfg.Monitor = o.monitor
+	// The NARROW/WIDE token has to describe what is going on the air, so it is
+	// read off the modem rather than off the flag that built it: a waveform
+	// with no wide profile does not implement this and correctly falls through
+	// to narrow. Asserting a capability interface on the modem follows the
+	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
+	// that only an FM waveform can answer.
+	if bw, ok := modem.(interface{ Bandwidth() string }); ok {
+		tcfg.Bandwidth = bw.Bandwidth()
+	}
+	// Read off the modem for the same reason, for the hint a failed call
+	// logs: -profile names a profile even when -waveform fsk1200 has none.
+	if w, ok := modem.(*ofdm.Waveform); ok {
+		tcfg.Profile = w.Profile().Name()
+	}
+	return tcfg
+}
+
+// warnOfHeadroom says so at startup when this machine's own measurement shows
+// it short of what the waveform in use needs. A waveform never measured is
+// passed over: the record may predate it, or hold one waveform only.
+func warnOfHeadroom(logger *slog.Logger, c bench.Capability, waveform string) {
+	rtf, measured := c.Waveforms[waveform]
+	switch {
+	case !measured || c.Sustains(waveform):
+	case rtf < bench.MinRealTimeFactor:
+		logger.Warn("this machine measured below the decode headroom this waveform needs; "+
+			"expect missed frames under load",
+			"real_time_factor", fmt.Sprintf("%.1fx", rtf),
+			"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
+	default:
+		// Fast and not sustainable: a frame failed to decode when it was
+		// measured. Judged on the factor alone, as this was, the station
+		// that could not receive its own waveform started without a word.
+		logger.Warn("a frame of this waveform failed to decode when this machine was measured; "+
+			"run 'sterna bench' again, and expect missed frames until it passes",
+			"waveform", waveform)
+	}
+}
+
+// runFlags reads run's command line: the radio's flags and run's own, the
+// refusals that need nothing opened to judge, and the callsign checked. It
+// opens and binds nothing, so what a command line comes to can be read
+// without starting a station.
+func runFlags(args []string) (radioFlags, runOptions, error) {
 	fs := newFlagSet("run")
 	var rf radioFlags
 	rf.register(fs)
@@ -804,7 +916,7 @@ func cmdRun(args []string) error {
 		"probe one station at startup and print what it heard: a measurement of this "+
 			"station's own transmit path, which no receiver here can make of itself")
 	if err := parseFlags(fs, args); err != nil {
-		return err
+		return rf, runOptions{}, err
 	}
 	// The host interface authenticates nothing — by design, because the
 	// clients this dialect exists for cannot speak a handshake we invent —
@@ -822,24 +934,37 @@ func cmdRun(args []string) error {
 	// answer followed as printed broke every client and pushed the operator
 	// back towards -expose-tnc.
 	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
-		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
+		return rf, runOptions{}, fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
 			"authentication: anything that can reach them can key your transmitter. "+
 			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d user@station), or pass "+
 			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port, *port+1, *port+1)
 	}
 	call, err := stationCall(*mycall)
 	if err != nil {
-		return err
+		return rf, runOptions{}, err
 	}
 	// Checked whether or not -answer-probes is set, because a client can turn
 	// answering on later.
 	if err := checkProbeBudget(*probeBudget); err != nil {
+		return rf, runOptions{}, err
+	}
+	return rf, runOptions{
+		call: call, bind: *bind, port: *port, listen: *listen, probeCall: *probeCall,
+		window: *window, adapt: *adapt, monitor: rf.monitor,
+		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
+	}, nil
+}
+
+func cmdRun(args []string) error {
+	rf, opts, err := runFlags(args)
+	if err != nil {
 		return err
 	}
+	call := opts.call
 	// The TNC ports are bound before the radio is opened, so a port another
 	// program holds stops the start here, with nothing touched: see tnc.Listen.
 	tcfg := tnc.DefaultConfig()
-	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
 	ports, err := tnc.Listen(tcfg)
 	if err != nil {
 		return err
@@ -879,35 +1004,9 @@ func cmdRun(args []string) error {
 		}
 	})
 
-	lcfg := arq.DefaultConfig()
-	lcfg.MyCall = call
-	// Ask the waveform how much it can carry rather than assuming.
-	//
-	// This used to be hardcoded to 128 bytes, which is a property of the
-	// bring-up FSK modem and not of the link layer: two USB sound cards differ
-	// by a couple of hundred ppm, and that waveform holds its symbol phase for
-	// a whole frame instead of tracking drift, so its budget runs out after
-	// about a second. OFDM tracks drift with pilots and carries far more, so a
-	// constant here would have thrown most of it away.
-	// Leave room for the frame the payload travels inside.
-	//
-	// Setting this to the modem's own maximum is off by exactly the header:
-	// the link layer wraps each payload in a wire frame, so a payload of
-	// MaxPayload() becomes a PDU the waveform cannot carry and every single
-	// send fails with "payload too large" — silently, from the operator's
-	// side, as a transfer that never progresses. Found on hardware; the FSK
-	// path hid it because its cap was a hardcoded 128 with headroom to spare.
-	lcfg.MaxPayload = r.Modem().MaxPayload() - dataFrameOverhead()
-	if *window > 0 {
-		lcfg.Window = *window
-	}
-	lcfg.Adapt = *adapt
-	lcfg.AnswerProbes = *answerProbes
-	lcfg.Digipeat = *digipeat
-	lcfg.ProbeBudget = *probeBudget
-	if lcfg.MaxPayload < 1 {
-		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
-			r.Modem().Name(), r.Modem().MaxPayload())
+	lcfg, err := linkConfig(opts, r.Modem())
+	if err != nil {
+		return err
 	}
 	sess, err := arq.New(lcfg, r)
 	if err != nil {
@@ -919,30 +1018,10 @@ func cmdRun(args []string) error {
 	// PENDING and withdrew it with CANCELPENDING once the interlock refused the
 	// answer, for calls the TNC tells that client it cannot take, and its
 	// startup line said listen=true.
-	answering := *listen && !rf.monitor
+	answering := opts.listen && !rf.monitor
 	sess.SetListen(answering)
 
-	// Clients parse this reply positionally: a mode token is expected before
-	// the version number. It still names this software honestly — nothing here
-	// claims to be another mode.
-	tcfg.MyCall = call
-	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
-	tcfg.Version = "sterna FM " + buildVersion()
-	tcfg.Monitor = rf.monitor
-	// The NARROW/WIDE token has to describe what is going on the air, so it is
-	// read off the modem rather than off the flag that built it: a waveform
-	// with no wide profile does not implement this and correctly falls through
-	// to narrow. Asserting a capability interface on the modem follows the
-	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
-	// that only an FM waveform can answer.
-	if bw, ok := r.Modem().(interface{ Bandwidth() string }); ok {
-		tcfg.Bandwidth = bw.Bandwidth()
-	}
-	// Read off the modem for the same reason, for the hint a failed call
-	// logs: -profile names a profile even when -waveform fsk1200 has none.
-	if w, ok := r.Modem().(*ofdm.Waveform); ok {
-		tcfg.Profile = w.Profile().Name()
-	}
+	tcfg = hostConfig(tcfg, opts, r.Modem())
 	server = tnc.New(tcfg, sess, logger)
 	// SN, BITRATE and PATH read the radio's own measurements directly rather
 	// than taking a round trip through the session.
@@ -979,12 +1058,7 @@ func cmdRun(args []string) error {
 	}()
 
 	if capability, ok := bench.Load(); ok {
-		if rtf, seen := capability.Waveforms[r.Modem().Name()]; seen && rtf < bench.MinRealTimeFactor {
-			logger.Warn("this machine measured below the decode headroom this waveform needs; "+
-				"expect missed frames under load",
-				"real_time_factor", fmt.Sprintf("%.1fx", rtf),
-				"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
-		}
+		warnOfHeadroom(logger, capability, r.Modem().Name())
 	} else {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
@@ -992,21 +1066,26 @@ func cmdRun(args []string) error {
 	// Every start says what the build holds, so a log sent with a problem
 	// report answers it without anyone running `version` on that machine.
 	logger.Info(strings.Join(extensions.Report(), "; "))
-	logger.Info("modem running", "mycall", call, "listen", answering,
-		"answer_probes", *answerProbes, "digipeat", *digipeat)
+	// Read back from the session, not from the flags: this is the line an
+	// operator checks an unattended station against, and built from the
+	// flags it agreed with them whatever the session had then been given,
+	// a relay switched on by a slip above included.
+	standing := sess.Standing()
+	logger.Info("modem running", "mycall", standing.MyCall, "listen", standing.Listening,
+		"answer_probes", standing.AnswerProbes, "digipeat", standing.Digipeat)
 	// The warning is about what this station will transmit, and under the
 	// monitor interlock it transmits nothing; saying otherwise is a startup
 	// log claiming a capability the interlock has removed.
 	switch {
-	case rf.monitor && (*answerProbes || *digipeat):
+	case rf.monitor && (opts.answerProbes || opts.digipeat):
 		logger.Info("monitor only: -answer-probes and -digipeat have no effect here, " +
 			"because the monitor interlock refuses every answer and every relay")
-	case *answerProbes:
+	case opts.answerProbes:
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
 			"station that names it, at most one answer per interval",
-			"budget", *probeBudget)
+			"budget", opts.probeBudget)
 	}
-	if call := strings.TrimSpace(*probeCall); call != "" {
+	if call := strings.TrimSpace(opts.probeCall); call != "" {
 		go runProbe(logger, sess, call, rf.ofdmProfile)
 	}
 	// The same path report `rx` prints. A station left running is where a
@@ -2000,7 +2079,9 @@ func cmdRig(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer ctl.Close()
+	// Hung up, not closed: Close releases PTT, and this command is run to
+	// look at a radio that a working station may be transmitting through.
+	defer ctl.Hangup()
 
 	if *setMode != "" {
 		if err := ctl.SetMode(rig.Mode(*setMode), 0); err != nil {
@@ -2189,20 +2270,8 @@ func cmdBench(args []string) error {
 			fmt.Println(bench.Describe(r))
 		}
 		fmt.Println()
-		// Sorted: with every OFDM mode measured this is nine lines, and a map's
-		// random order makes two runs on the same machine impossible to diff.
-		names := make([]string, 0, len(capability.Waveforms))
-		for name := range capability.Waveforms {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			rtf := capability.Waveforms[name]
-			verdict := "sustainable"
-			if rtf < bench.MinRealTimeFactor {
-				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
-			}
-			fmt.Printf("%s: %.1fx real time in the worst case — %s\n", name, rtf, verdict)
+		for _, line := range capability.Report() {
+			fmt.Println(line)
 		}
 		fmt.Println("\nThe real-time factor is how much faster than the audio's own duration")
 		fmt.Println("the receiver decoded it. The receiver runs continuously, and shares this")

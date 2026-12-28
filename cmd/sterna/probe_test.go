@@ -44,6 +44,23 @@ func TestAnswerProbesDefaultsOff(t *testing.T) {
 	flagBlock(t, help, "-probe ")
 }
 
+// -digipeat defaults OFF, for the reason -answer-probes does: a digipeater
+// keys its operator's transmitter to carry somebody else's contact, under
+// that operator's licence. Read where the default is set, as above.
+func TestDigipeatDefaultsOff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	out, _ := exec.Command(buildSterna(t), "run", "-h").CombinedOutput()
+	block := flagBlock(t, string(out), "-digipeat")
+	if strings.Contains(block, "(default true)") {
+		t.Fatalf("-digipeat defaults on:\n%s", block)
+	}
+	if !strings.Contains(block, "keys YOUR") {
+		t.Errorf("the flag's help does not say whose transmitter a digipeater keys:\n%s", block)
+	}
+}
+
 // flagBlock returns the usage text for one flag: its own line and the
 // indented description under it.
 func flagBlock(t *testing.T, help, flag string) string {

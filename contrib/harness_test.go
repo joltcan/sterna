@@ -271,10 +271,20 @@ func TestEveryHarnessUsesTheSharedProcessHelpers(t *testing.T) {
 				t.Errorf("%s still names the modem's process itself: %q", name, old)
 			}
 		}
-		if _, err := exec.LookPath("bash"); err == nil && runtime.GOOS != "windows" {
-			if out, err := exec.Command("bash", "-n", name).CombinedOutput(); err != nil {
-				t.Errorf("bash -n %s: %v %s", name, err, out)
-			}
+	}
+}
+
+// Every script here at least parses. link-report.sh starts no modem, so it
+// was not among the harnesses, and nothing had ever read it.
+func TestEveryScriptParses(t *testing.T) {
+	needBash(t)
+	scripts, err := filepath.Glob("*.sh")
+	if err != nil || len(scripts) < len(harnesses)+2 {
+		t.Fatalf("found %d scripts here (%v); the harnesses, their helpers and the report are more", len(scripts), err)
+	}
+	for _, name := range scripts {
+		if out, err := exec.Command("bash", "-n", name).CombinedOutput(); err != nil {
+			t.Errorf("bash -n %s: %v %s", name, err, out)
 		}
 	}
 }

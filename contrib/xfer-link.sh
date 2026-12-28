@@ -423,4 +423,9 @@ else
   echo "More offline than live means the capture path; the same means the waveform or the levels."
   echo "The sending station's recording is the one to look at when it is the"
   echo "acknowledgements that went missing."
+  # A failed or stalled transfer is a failed run to whatever started this:
+  # the script used to end on the echo above, so a loop or a CI step around
+  # it read a stalled link as a pass. The EXIT trap still stops the modems
+  # and keeps the logs.
+  exit 1
 fi
