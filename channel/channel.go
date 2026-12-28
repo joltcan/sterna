@@ -77,9 +77,9 @@ type Config struct {
 	// slow against the transmitter's (or a transmitter's that runs fast):
 	// a converter that runs fast makes more samples of a second, not fewer.
 	// This comment said the opposite until 2026-12-28. It is the sign
-	// phy.Sounding.ClockPPM reports. Two independent USB sound cards were
-	// measured up to 200 ppm apart, so a waveform must tolerate at least
-	// that.
+	// phy.Sounding.ClockPPM reports. Two USB sound cards' clocks have been
+	// measured up to about 1800 ppm apart (docs/SPEC.md §20.1); this said
+	// 200 until 2026-12-28. The presets below use 120 to 200.
 	ClockPPM float64
 
 	// EVMFloorDB is the distortion floor in decibels, modelling the part of a

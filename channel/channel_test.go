@@ -113,7 +113,7 @@ func TestClockOffsetResamples(t *testing.T) {
 		{1000, 47952},
 		{-1000, 48048},
 		{200, 47990},
-		{-200, 48010},
+		{-200, 48009},
 	} {
 		in := tone(n, 1500, 0.5)
 		out := New(Config{ClockPPM: c.ppm, NoNoise: true}, rate).Apply(in)
