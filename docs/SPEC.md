@@ -3277,14 +3277,28 @@ not protocol]**
   and counters. With a ceiling at or below QAM16-3/4 it does neither, and data
   resumes at the rung the station held before the exchange. On the calling
   side each CONNECT that then drew no reply counts as a silence against that
-  rung (§30.4.2), so data may open lower. Why: a first group at a rung the far
+  rung (§30.4.2), so data may open lower; a call that ends with no session —
+  nobody answered, it was refused, its host withdrew it — undoes those steps,
+  and the rung and the controller's counters are what the call found. Why
+  open low: a first group at a rung the far
   end cannot decode draws no reply and costs the whole group's timeout.
   Measured on the air at a QAM64-3/4 ceiling, one direction decoded 0 of 25
   QAM64 frames and each unanswered transmission cost 6-24 s from its keyup
   to its repeat (23-24 s for a group of four), one to three of them per
   transfer; the poll one rung down did not help, because that rung
   was QAM64-1/2 and dead too. QAM16-3/4 is the reference's default ceiling, so
-  no default station opens anywhere it did not open before.
+  no default station opens anywhere it did not open before. Why a failed
+  call gives the rung back: nobody answering is most often nobody there,
+  which says nothing about the path to the next station called, and at a
+  ceiling of QAM16-3/4 or under nothing else moves the rung between
+  sessions. Measured in the link simulator at the reference defaults
+  (2026-12-27, 20 transfers each): after one call nobody answered, the next
+  session's data opened at BPSK-1/2 and 1024 octets over a clean path took a
+  median 26.1 s (25.6–27.5); with the rung given back they opened at
+  QAM16-3/4 and took 3.8 s (3.7–4.3), as from a station just started
+  (3.7 s, 3.7–4.0). Over mains hum, 256 octets: 16 of 19 sessions delivered
+  them in a median 53.1 s (8.6–148.1) from BPSK-1/2, and 15 of 17 in 23.6 s
+  (3.3–33.1) with the rung given back.
 - **Climb by the group while the session is young.** Until the session's
   first first-try loss, its first silence (an unanswered CONNECT included), an
   opening probe not carried in full, or its first ordinary probe, a group whose

@@ -439,6 +439,18 @@ what bears on transmitting safely:
   11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
   Against the default ceiling the higher one was still slower Digirig → AIOC
   at 8000 bytes, so the default stays `QAM16-3/4`.
+- A call that opens no session leaves the mode ladder where it found it.
+  With `-adapt` on, each CONNECT that draws no answer steps the ladder down
+  so that a session opened late starts lower, and a call nobody answered
+  left it at the bottom: at the default `QAM16-3/4` ceiling nothing moves
+  the ladder between sessions, so the next session, with any station,
+  opened at `BPSK-1/2`. In the simulator at the shipped defaults, after one
+  unanswered call, 1024 bytes over a clean path took a median 26.1 s; they
+  now take 3.8 s, as from a station just started (20 transfers each).
+  Over a path with mains hum, 256 bytes took a median 53.1 s and now take
+  23.6 s (delivered by 16 of 19 sessions and by 15 of 17). A call answered
+  after attempts that drew nothing still opens lower, as before. Not tried
+  on the air.
 
 #### Tooling and release
 

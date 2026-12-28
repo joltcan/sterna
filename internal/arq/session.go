@@ -998,8 +998,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.beginLead(dst)
 	// Before the first CONNECT, so an unanswered one counts against the rung
 	// data will open at, as it counted against the held rung before.
+	// held is the ladder as the call found it, given back if the call opens
+	// no session (rater.giveBack).
+	var held heldRung
 	if s.rate != nil {
 		s.rate.begin(s.log, s.rungIndex())
+		held = s.rate.hold()
 	}
 
 	// From here the call transmits, and it must stop the moment the host that
@@ -1034,6 +1038,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		s.failCall()
 		if bare {
 			s.identifyIfOwedAt(ctx, s.callAtTheCallingRung)
+		}
+		if s.rate != nil {
+			s.rate.giveBack(s.log, held)
 		}
 	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
