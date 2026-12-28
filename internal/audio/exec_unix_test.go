@@ -173,7 +173,11 @@ func TestACaptureHelpersStderrReachesTheLogToItsLastLine(t *testing.T) {
 	if err := os.WriteFile(file, []byte(said.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d, out := shDevice(t, `exec cat "$0" >&2`, `exit 1`, file)
+	// Not exec: sh keeps the helper's stdout open until cat has written, as
+	// a real helper's stays open until it exits. With exec the redirection
+	// closes stdout before a byte is written, the capture loop takes that
+	// for the helper's end and kills it, and the test shows nothing.
+	d, out := shDevice(t, `cat "$0" >&2`, `exit 1`, file)
 	defer d.Close()
 	stream, err := d.Capture(context.Background())
 	if err != nil {
