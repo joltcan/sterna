@@ -1576,6 +1576,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// cost at most syncCandidateCount demod tries, and a spurious candidate
 	// that wins an attempt still dies at the header or block CRC — silent,
 	// never wrong, exactly as before.
+	cutAt := int64(-1) // the start whose header set needRel; see below
 	for _, start := range r.acquireStarts(region) {
 		// Take the carrier frequency offset out before demodulating. Timing
 		// comes first because the estimate is read off the two reference
@@ -1616,7 +1617,11 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		}
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = at
+		need := r.needRel
 		p := r.demod(attempt, start, total)
+		if r.needRel != need {
+			cutAt = at
+		}
 		if p == nil && r.hum.last != nil {
 			p = r.humRetry(attempt, total)
 		}
@@ -1638,6 +1643,21 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		// each look read the whole of a growing region again: debug/2048.wav,
 		// 31 s of a foreign waveform that never ends its burst, took 151 s
 		// to scan where it had taken 2.
+		//
+		// It is a frame whose header decoded and whose payload never will,
+		// which is what Undecoded exists to show, so it is remembered as any
+		// pending failure is and counted when the scan passes it, unless a
+		// settled pass counts it first (noteAttempt). Dropped without that,
+		// it was counted only if the region settled: a frame whose carrier
+		// went 8 or 20 symbols in, at a station idling in open-squelch hiss,
+		// read Undecoded 0 at all of ten receivers, also after a later keyup
+		// had decoded behind it, and 1 at each when a mute followed the hiss
+		// (2026-12-28). 1 at each in both now; while nothing but hiss has
+		// followed it waits, as every pending failure does, for the scan to
+		// pass it.
+		if cutAt >= 0 && !slices.ContainsFunc(r.failedAt, func(f int64) bool { return f > cutAt-symLen && f < cutAt+symLen }) {
+			r.failedAt = append(r.failedAt, cutAt)
+		}
 		r.needRel = 0
 	}
 	if r.needRel > 0 {

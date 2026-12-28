@@ -358,6 +358,15 @@ what bears on transmitting safely:
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.
+- A frame cut off part-way at a station idling in open-squelch hiss is
+  counted. When the far carrier went during a frame and the hiss came back
+  over the rest of it, the header had been read and the frame was counted
+  as undecodable only if the receiver's region then ended, which on an open
+  squelch it does not: ten of ten such frames went uncounted, also after a
+  later keyup had decoded, and all ten were counted when a receive mute
+  followed the hiss. Each is counted once now, when the receiver has moved
+  past it (`TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor` in
+  `phy/ofdm`).
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on
   every other backend, and serial PTT releases the line that keys the radio
   first.
