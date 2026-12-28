@@ -30,8 +30,8 @@ func waitKeyups(t *testing.T, tx *keyupEndpoint, n int) {
 //
 // Only the first attempt identified. A call that drew no answer then ended on
 // a run of CONNECTs, which name the caller in a header and identify nobody,
-// and nothing followed them: the station went back to idle, where no timer
-// identifies. With the ID in the last attempt's own keyup the exchange ends
+// and nothing followed them: the station went back to idle, where no timer then
+// identified. With the ID in the last attempt's own keyup the exchange ends
 // identified and no transmission is added.
 func TestAnUnansweredCallIdentifiesWithItsLastConnect(t *testing.T) {
 	ea, _, _ := newPair() // nobody answers: every attempt goes out
@@ -111,7 +111,7 @@ func TestACallThatEndsOnABareConnectIdentifiesOnTheWayOut(t *testing.T) {
 //
 // The first answer carried the identification that ended the communication.
 // The repeat is one more transmission after it, from a station that is idle
-// by then and identifies on no timer, so sent bare it was the station's last
+// by then and identified on no timer, so sent bare it was the station's last
 // word and named nobody.
 func TestARepeatedDiscIsAnsweredWithAnIdentification(t *testing.T) {
 	ea, eb, _ := newPair()

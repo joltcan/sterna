@@ -401,6 +401,10 @@ type Session struct {
 	// identified; see identifyIfOwed. Set by every way out (send, sendGroup,
 	// sendGroupAt, transmitBuilt) and cleared by markIdentified.
 	txSinceID bool
+	// idOwed says a call or a session ended with txSinceID set: what
+	// identifies the end of it could not be sent then, and is due at the
+	// first moment the channel allows. Cleared by markIdentified.
+	idOwed bool
 	// lastHeard is when a frame from the far end last arrived, or when the
 	// session opened if none has since (sessionOpened). A connected
 	// station identifies on a timer, so a peer that has gone silent for
@@ -481,7 +485,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 			return nil, err
 		}
 	}
-	if cfg.IDInterval <= 0 || cfg.IDInterval > 10*time.Minute {
+	if cfg.IDInterval <= 0 || cfg.IDInterval > maxIDInterval {
 		// Refuse to run outside the regulatory envelope rather than silently
 		// accepting a configuration that would put the operator in the wrong.
 		cfg.IDInterval = 9 * time.Minute
@@ -744,6 +748,8 @@ func (s *Session) failCall() {
 	s.mu.Lock()
 	s.state, s.peer = s.idleState(), ""
 	s.sessID, s.path = 0, wire.Path{}
+	// The identification follows, and is owed until it has gone (endCall).
+	s.idOwed = s.txSinceID
 	s.mu.Unlock()
 	s.restoreLead()
 }
@@ -836,8 +842,12 @@ func (s *Session) answer(ctx context.Context, req request) error {
 // disconnect): nothing will repeat this one. With the identification ahead of
 // the DISC in the same transmission, because this is the end of the
 // communication and nothing else will be sent to identify it.
+//
+// A station with no session identifies on its way out if anything has gone on
+// the air since it last did: its timer, which would have, stops with it.
 func (s *Session) shutdown(ctx context.Context) {
 	if s.State() != StateConnected {
+		s.identifyIfOwed(ctx)
 		return
 	}
 	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
@@ -1206,9 +1216,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
 	// bare says a CONNECT of this call has gone out since the station last
 	// identified. A call that ends that way identifies once more (endCall):
-	// the station goes back to idle, where no timer identifies, so the
-	// CONNECT would otherwise be the last thing it sent, and a CONNECT names
-	// its sender in a header and identifies nobody (SPEC §30.7). One rule for
+	// the communication is over and is identified at its end, not up to an
+	// interval later, and a CONNECT names its sender in a header and
+	// identifies nobody (SPEC §30.7). One rule for
 	// every way a call ends and every transceiver: a CONNECT that shared its
 	// transmission with an identification leaves nothing owed, and one that
 	// went alone does, the first attempt's as much as a later one's.
@@ -2091,6 +2101,9 @@ func (s *Session) finishSession(peer string) {
 	s.calledAs = ""
 	s.peer = ""
 	s.state = s.idleState()
+	// Whoever ended the session identified first, or tried to. What is still
+	// unidentified here could not be, on a channel that stayed busy, say.
+	s.idOwed = s.txSinceID
 	s.mu.Unlock()
 	if len(rungs) > 0 {
 		s.log.Info("rate control: what the rungs did on this path",
@@ -3959,7 +3972,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// first answer was. That one carried the identification that
 			// ended the communication, and this is one more transmission
 			// after it: sent bare, it was the last word of a station that is
-			// idle by now and identifies on no timer. The identification
+			// idle by now, for up to an interval. The identification
 			// takes the closed session's route as the DISCACK does, as the
 			// first answer's took it.
 			//
@@ -4211,7 +4224,7 @@ func (s *Session) identificationOwed() bool {
 func (s *Session) markIdentified() {
 	s.mu.Lock()
 	s.lastIDAt = time.Now()
-	s.txSinceID = false
+	s.txSinceID, s.idOwed = false, false
 	s.mu.Unlock()
 }
 
@@ -4536,13 +4549,20 @@ func (s *Session) idFrame() ([]byte, error) {
 	return s.frameBytes(wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 }
 
+// maxIDInterval is the longest a station may go without identifying (SPEC
+// §30.7). New replaces a configured interval above it.
+const maxIDInterval = 10 * time.Minute
+
 // idLapsed reports whether the identification interval has run out since this
-// station last identified.
+// station last identified: the configured one, or, configured within a look at
+// the timers of the ceiling, the ceiling less that look. An interval that runs
+// out just after one look is found at the next, and at the ceiling itself that
+// is half a minute late.
 func (s *Session) idLapsed() bool {
 	s.mu.Lock()
 	last, every := s.lastIDAt, s.cfg.IDInterval
 	s.mu.Unlock()
-	return time.Since(last) >= every
+	return time.Since(last) >= min(every, maxIDInterval-idCheckInterval)
 }
 
 // idCheckInterval is how often the session loop looks at its timers. It is
@@ -4615,6 +4635,11 @@ const farewellWait = 5 * time.Second
 // is logged and the session closes regardless. Nothing is sent when nothing
 // has gone out since the last identification, so a station that has said
 // nothing since identifying on its timer stays silent.
+//
+// An attempt that fails is not the end of it. The channel may be busy for
+// longer than this waits, and the identification is then made from the run
+// loop's timer, at the first look that finds the channel clear
+// (maybeIdentify, idOwed).
 func (s *Session) identifyIfOwed(ctx context.Context) {
 	s.mu.Lock()
 	owed := s.txSinceID
@@ -4625,11 +4650,23 @@ func (s *Session) identifyIfOwed(ctx context.Context) {
 	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
 	defer cancel()
 	if err := s.atTheCallingRung(func() error { return s.identify(bye) }); err != nil {
-		s.log.Info("could not identify as the session ended", "err", err)
+		s.log.Info("could not identify at the end of this; it is still owed", "err", err)
 	}
 }
 
-// maybeIdentify enforces the identification interval during a long exchange.
+// maybeIdentify is what the run loop's look at its timers does about
+// identification, in a session and out of one.
+//
+// In a session it is due when the interval has run out, whether or not
+// anything has been sent: it is also what tells the peer that this station is
+// still there (heard). Outside one it is due when something has gone on the
+// air since the last one, and then at the same interval, or at once where a
+// call or a session ended owing it (idOwed). A station with no session used
+// not to be looked at here at all, so a frame it repeated for others, a probe
+// it sent or an answer it gave, inside nine minutes of its last
+// identification, could be the last thing it ever transmitted with nothing to
+// identify it (L-32 of the 2026-12-28 security review). One that has sent
+// nothing since it identified stays silent, however long it runs.
 //
 // At the calling rung, as the identifications at either end of a session go
 // (see atTheCallingRung). A station that has only received may still be at
@@ -4639,13 +4676,25 @@ func (s *Session) identifyIfOwed(ctx context.Context) {
 // demodulate identifies nobody.
 func (s *Session) maybeIdentify(ctx context.Context) {
 	s.mu.Lock()
-	state, last := s.state, s.lastIDAt
+	state, unidentified, owed := s.state, s.txSinceID, s.idOwed
 	s.mu.Unlock()
-	if state != StateConnected {
+	if state == StateConnected {
+		if s.idLapsed() {
+			_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+		}
 		return
 	}
-	if time.Since(last) >= s.cfg.IDInterval {
-		_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+	if !unidentified || (!owed && !s.idLapsed()) {
+		return
+	}
+	// Not the radio's whole wait for a clear channel: a station listening or
+	// relaying on a busy one would spend its time in it instead of at its
+	// work. What does not go out now is still owed at the next look.
+	try, cancel := context.WithTimeout(ctx, farewellWait)
+	defer cancel()
+	if err := s.atTheCallingRung(func() error { return s.identify(try) }); err != nil {
+		s.log.Debug("could not identify yet; trying again at the next look",
+			"every", s.timerCheck, "err", err)
 	}
 }
 

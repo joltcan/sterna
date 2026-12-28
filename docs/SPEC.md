@@ -3745,10 +3745,9 @@ Identification MUST be transmitted:
   it could not share a transmission it went alone, after its
   identification, and a call that ends after it identifies again — a
   call refused or withdrawn then, and a call whose retry budget is that
-  one attempt. A calling station is not in a
-  session and identifies on no interval, so without this its last
+  one attempt. Without this the call's last
   transmission is a CONNECT, which names its sender in a header and
-  identifies nobody;
+  identifies nobody, for up to an interval (below);
 - when answering a call, whether accepting it (§30.4.3, rule 5) or
   refusing it (§30.4.3) — when adapting, at the calling rung, for the
   same reason. A re-answer to a repeated call (§30.4.3, rule 1) need
@@ -3756,8 +3755,8 @@ Identification MUST be transmitted:
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
 - before every datagram (§30.15.2), for the same reason and one more: a
-  station outside a session identifies on no interval, so nothing would
-  follow the last datagram of a run to identify it;
+  datagram is complete in itself, and the last of a run would otherwise
+  be identified only when the interval next ran out (below);
 - during a session, at least every identification interval — when
   adapting, at the calling rung, for the same reason: a station that has
   only received may still be at its configured ceiling (§30.10.1). A
@@ -3854,6 +3853,24 @@ identification travelled with.
 > decoded 2029 times in 2700 and one sent alone 2029 (the six fading
 > points among them: 298 and 289 of 600).
 
+**Every transmission is followed by an identification, if it did not carry
+one.** A station that is not in a session and has transmitted anything since
+it last identified MUST identify no later than one interval after that last
+identification: a relay that repeated a frame (§10.10.4), a station that sent
+or answered a probe (§30.13), one that answered a stranger. One that has
+transmitted nothing since stays silent. An identification owed at the end of a
+session or a call that could not be sent then, on a channel that stayed busy
+for longer than the attempt lasted, stays owed and MUST be sent when the
+channel allows, not an interval later; the reference tries again at every
+look at its timers, for up to 5 s each **[guidance]**. A station that stops
+with an identification owed makes one last attempt first.
+
+> **Why:** the interval once ran only in a session. A relay or a probing
+> station that had identified within the interval sent its frame bare, and if
+> it was asked for nothing more, that frame was its last transmission and
+> nothing followed it. And an end-of-session identification that did not find
+> the channel clear within 5 s was forgotten.
+
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
 the common regulatory limit, and a configured interval outside
@@ -3865,7 +3882,9 @@ REQUIRED]**.
 > implementation that silently accepts an out-of-envelope interval
 > puts the operator, not the software, in the wrong.
 
-The reference checks its timers every 30 s **[guidance]**; a shorter
+The reference checks its timers every 30 s **[guidance]**, and lets a
+configured interval run to 9.5 minutes at most, so that the check that finds
+it run out still falls inside the ten; a shorter
 identification interval therefore does not identify an idle session
 more often than that tick. A data group or acknowledgement made once the
 interval has lapsed brings the identification with it (above), whatever
@@ -4498,10 +4517,10 @@ A station that sends a datagram:
   Session 0 and no route. If the identification cannot be transmitted,
   the datagram MUST NOT follow it.
 
-  > **Why every time, and not when the interval has lapsed:** a station
-  > outside a session identifies on no timer, so an identification sent
-  > only once per interval would leave the last datagrams of a run
-  > followed by nothing that identifies them. The datagram's own source
+  > **Why every time, and not when the interval has lapsed:** a datagram
+  > is a whole communication, and an identification sent only once per
+  > interval would follow the last of a run by as much as that interval.
+  > The datagram's own source
   > field names its sender in a header and identifies nobody (§30.7).
 
 - MUST wait for a clear channel (§30.6). A monitor-only station sends
@@ -5225,7 +5244,9 @@ Housekeeping:
     on every other occasion §30.7 lists, among them before every CQ and
     at the end of every session, by both stations, whether or not it
     ended in a teardown; the ceiling is REQUIRED and MUST NOT be
-    disableable (§30.7).
+    disableable. Out of a session too: whatever you transmit, repeats and
+    probes included, is followed by an identification within the interval,
+    and one the channel held back stays owed (§30.7).
 24. Keep a peer-liveness backstop floored at your real identification
     rate, its clock started when the session opens and never carried
     over from an earlier one; only a frame citing the session refreshes

@@ -701,12 +701,16 @@ one a session brings also tells the far station this one is still there,
 which a refusal's does not, so a station that has refused a call mid-session
 identifies again when it would have without it. A
 probe, an answer to one and a frame repeated for others carry an
-identification too when nine minutes have passed. A session that ends without
+identification too when nine minutes have passed, and are followed by one
+within those nine minutes when they did not carry it: a station with no
+session identifies on the same interval for as long as it has sent something
+since it last did, and otherwise stays silent. A session that ends without
 a teardown — the link lost, the far station no longer heard, an `ABORT` — is
 identified once if anything has gone out since the last identification, and a
-station stopped mid-session sends its identification with a DISC frame. Those
-are best effort: a busy channel, or the five seconds each is given, can stop
-them.
+station stopped mid-session sends its identification with a DISC frame. Each
+of those is given five seconds to find the channel clear. One that does not is
+tried again every thirty seconds until it goes out, except by a station that is
+stopping, which has the one attempt.
 
 Arguments accepted and not read:
 

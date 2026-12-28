@@ -319,6 +319,14 @@ both ends of a link, as before.
   runs each. The callsign is compared without regard to case, as
   everywhere; a peer whose callsign came back in another case used to be
   refused as a stranger.
+- Everything a station transmits is followed by an identification within the
+  nine minutes, also when it has no session. The timer used to run only in a
+  session, so a frame repeated with `-digipeat`, or a probe sent or answered,
+  could be a station's last transmission with nothing after it. An
+  identification owed at the end of a session that found the channel busy for
+  five seconds is now tried again every thirty until it goes out, where it
+  used to be dropped, and a station being stopped identifies first if it owes
+  one.
 - The lead-in learned for each station is remembered for the 64 stations
   most recently worked, not for every callsign that ever called.
 
