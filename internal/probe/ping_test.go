@@ -10,9 +10,9 @@ import (
 // so what counts as one is read strictly: the version this build speaks, no
 // flag bit it does not define, and nothing after a payload that says it
 // carries no measurement. The version was held by a test in arq; the other
-// two refusals were held by nothing, and with either removed a payload from
-// some later version, meaning something this build cannot know, would be
-// answered as if it were today's.
+// two refusals were held by no test here or there, and with either removed
+// a payload from some later version, meaning something this build cannot
+// know, would be answered as if it were today's.
 func TestDecodePingRejectsWhatItDoesNotDefine(t *testing.T) {
 	withM, err := EncodePing(Ping{FullArray: true, M: ptr(sample())})
 	if err != nil {

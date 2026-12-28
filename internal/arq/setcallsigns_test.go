@@ -11,11 +11,14 @@ import (
 
 // MYCALL is the first thing every host program sends, and SetCallsigns is
 // where it lands: from then on the callsign the client gave is the one this
-// station identifies with and answers to. The only tests of the method were
-// of the names it refuses, and the host interface is tested against a double
-// of the session, so with the store taken out everything passed and the
-// station went on identifying under the callsign it was started with — on the
-// air under one operator's call for another's traffic.
+// station identifies with and answers to. The only tests of the method here
+// were of the names it refuses. The host interface's own tests run against a
+// double of the session, and the one that sends MYCALL through a real one
+// (internal/link, TestGeneralCallAndBlockSNThroughTheHostInterface) sets the
+// callsign the station was built with. So with the store taken out this
+// package's tests passed, and the station went on identifying under the
+// callsign it was started with: on the air under one operator's call for
+// another's traffic.
 //
 // Each station is handed frames without being run, so what it transmitted for
 // one is complete when handleIncoming returns.

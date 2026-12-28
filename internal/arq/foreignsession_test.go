@@ -93,7 +93,7 @@ func TestADataFrameCitingAnotherSessionIsIgnored(t *testing.T) {
 // The far end here answers the first poll only as another session's receiver
 // would, and with the form citing no session at all, and holds its own reply
 // back. So the poll is unanswered, and the frame goes out again; a station
-// that believed either reply would have finished after one.
+// that believed either reply would have finished after one poll.
 func TestAnAcknowledgementCitingAnotherSessionConfirmsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -126,9 +126,12 @@ func TestAnAcknowledgementCitingAnotherSessionConfirmsNothing(t *testing.T) {
 			peer.mu.Lock()
 			polls := peer.polls
 			peer.mu.Unlock()
-			if polls != 2 {
-				t.Fatalf("the frame was polled %d time(s); want 2: the first poll was answered only by "+
-					"%s, which confirms nothing in this session", polls, tc.name)
+			// At least twice, and not exactly: on a loaded machine the
+			// honest answer to the second poll can come after its timeout,
+			// and a third poll is then the protocol working.
+			if polls < 2 {
+				t.Fatalf("the frame was polled %d time(s); want it sent again: the first poll was answered "+
+					"only by %s, which confirms nothing in this session", polls, tc.name)
 			}
 			if got := caller.sess.State(); got != StateConnected {
 				t.Fatalf("state is %v after a reply meant for another pair; it must cost a retransmission, not the session", got)

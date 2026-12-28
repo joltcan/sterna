@@ -13,9 +13,9 @@ import (
 // them — are each tested by calling the function. That the run loop calls
 // them was held only by two tests on real audio that run when LINK_SOAK is
 // set, which no gate sets: with the timer case of Run's select emptied,
-// everything else passed. A station built that way never identifies on its
-// timer and stays connected for ever to a peer that has gone, refusing the
-// calls of the one station trying to reach it: the two-hour zombie those
+// this package's tests passed. A station built that way never identifies on
+// its timer and stays connected for ever to a peer that has gone, refusing
+// the calls of the one station trying to reach it: the two-hour zombie those
 // soak tests were written after.
 //
 // The run loop looks every thirty seconds, so the look is made frequent

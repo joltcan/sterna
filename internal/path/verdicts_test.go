@@ -12,9 +12,9 @@ import (
 // Add is the only place that holds it: the radio hands every sounding its
 // receiver produces to the accumulator unfiltered. The acceptance tests drop
 // StageAcquired soundings themselves before calling Add, so with the gate
-// taken out everything passed, and eight detections of noise shaped like a
-// fault would have put GROUP DELAY and a profile suggestion in front of the
-// operator and the host.
+// taken out this package's tests passed, and eight detections of noise
+// shaped like a fault would have put GROUP DELAY and a profile suggestion in
+// front of the operator and the host.
 func TestUnvalidatedSoundingsNeverEnterTheReport(t *testing.T) {
 	// The on-air fault's shape, on a sounding nothing has validated: a
 	// level curve and a detection, no CRC behind any of it.
@@ -146,10 +146,11 @@ func weak(mode string, bits int, mer, snr float64) func() phy.Sounding {
 // WEAK is the verdict for the commonest thing wrong with a path: nothing is
 // wrong with it, the signal is just small. Every carrier is equally far below
 // what the mode does on a clean wire, and the reference-pair SNR is low, so
-// there is no band to avoid and no profile to change to. No test produced
-// it. Reported as "none" it reads "every carrier cleared the threshold" to an
-// operator whose link is failing; and the limit that separates it from a
-// path that is merely not saturating its mode is weakMaxSNRdB.
+// there is no band to avoid and no profile to change to. No test here
+// produced it. Reported as "none" it reads "every carrier cleared the
+// threshold" to an operator whose link is failing; and the limit that
+// separates it from a path that is merely not saturating its mode is
+// weakMaxSNRdB.
 func TestAFlatWeakSignalIsCalledWeak(t *testing.T) {
 	for _, c := range []struct {
 		name     string
