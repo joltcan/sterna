@@ -264,12 +264,23 @@ func TestCallsignsCarryNoUnicodeWhitespaceControlOrFormatCharacters(t *testing.T
 		if _, err := (&Frame{Type: TypeConnect, Src: hostile, Dst: "W1AW"}).Encode(); !errors.Is(err, ErrCallsign) {
 			t.Errorf("Encode put %q on the air as a source (%v)", hostile, err)
 		}
+		if _, err := (&Frame{Type: TypeConnect, Src: "W1AW", Dst: hostile}).Encode(); !errors.Is(err, ErrCallsign) {
+			t.Errorf("Encode put %q on the air as a destination (%v)", hostile, err)
+		}
 		// The receiving side, which is the one that matters: a frame built by
 		// an encoder that does not check, laid out by hand.
 		raw := mustEncode(t, &Frame{Type: TypeConnect, Src: strings.Repeat("A", len(hostile)), Dst: "W1AW"})
 		copy(raw[HeaderLen+2:], hostile)
 		if _, err := Decode(raw); !errors.Is(err, ErrCallsign) {
 			t.Errorf("Decode accepted %q as a source (%v)", hostile, err)
+		}
+		// The destination is the same air-sourced text going to the same
+		// places: a monitor prints it, and SameCall trims surrounding
+		// whitespace, so "MYCALL\n" would match the station's own callsign.
+		raw = mustEncode(t, &Frame{Type: TypeConnect, Src: "W1AW", Dst: strings.Repeat("A", len(hostile))})
+		copy(raw[HeaderLen+2+len("W1AW"):], hostile)
+		if _, err := Decode(raw); !errors.Is(err, ErrCallsign) {
+			t.Errorf("Decode accepted %q as a destination (%v)", hostile, err)
 		}
 	}
 	// And the rule refuses nothing an operator would type: SSIDs, portable
@@ -289,13 +300,29 @@ func TestCallsignsCarryNoUnicodeWhitespaceControlOrFormatCharacters(t *testing.T
 }
 
 // A remote station must not be able to smuggle host-protocol syntax through a
-// callsign: the host interface is line- and space-delimited.
+// callsign: the host interface is line- and space-delimited. That holds for
+// the destination as much as the source. Each hostile string is laid over a
+// placeholder of its own length, so it lands in one field and nowhere else,
+// and the refusal has to be the callsign rule's: a frame refused for some
+// other reason says nothing about whether the field was checked.
 func TestHostProtocolInjectionIsRejected(t *testing.T) {
-	for _, hostile := range []string{"N0CALL\rCONNECTED EVIL", "N0CALL DISCONNECTED", "N0CALL\nOK", "N0\x00CALL"} {
-		raw := mustEncode(t, &Frame{Type: TypeConnect, Src: "AAAAAAAA", Dst: "B"})
-		copy(raw[HeaderLen+2:], hostile) // same length as the placeholder
-		if _, err := Decode(raw); err == nil {
-			t.Errorf("accepted a callsign carrying %q", hostile)
+	for _, hostile := range []string{"N0CALL\rCONNECTED EVIL", "N0CALL DISCONNECTED", "N0CALL\nOK", "N0\x00CALL", "W1AW\n"} {
+		pad := strings.Repeat("A", len(hostile))
+
+		raw := mustEncode(t, &Frame{Type: TypeConnect, Src: pad, Dst: "B"})
+		copy(raw[HeaderLen+2:], hostile)
+		if _, err := Decode(raw); !errors.Is(err, ErrCallsign) {
+			t.Errorf("a source carrying %q: Decode gave %v, want ErrCallsign", hostile, err)
+		}
+
+		raw = mustEncode(t, &Frame{Type: TypeConnect, Src: "B", Dst: pad})
+		copy(raw[HeaderLen+2+len("B"):], hostile)
+		if _, err := Decode(raw); !errors.Is(err, ErrCallsign) {
+			t.Errorf("a destination carrying %q: Decode gave %v, want ErrCallsign", hostile, err)
+		}
+
+		if _, err := (&Frame{Type: TypeConnect, Src: "B", Dst: hostile}).Encode(); !errors.Is(err, ErrCallsign) {
+			t.Errorf("Encode put a destination carrying %q on the air (%v)", hostile, err)
 		}
 	}
 }
