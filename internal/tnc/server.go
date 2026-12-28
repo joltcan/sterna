@@ -283,10 +283,10 @@ type Server struct {
 	// datagramConn is the command connection that sent DATAGRAM ON, from
 	// then until its DATAGRAM OFF or until it goes, closed or displaced:
 	// received datagrams are written to it and to no other, and only it
-	// may send. The connection and not a yes or no, because a displaced
-	// client's reader goes on handling the lines already in its buffer: a
-	// flag set by one of those would be the next client's opt-in, which it
-	// never gave. datagramFailLogged is the reason last logged for a
+	// may send. The connection and not a yes or no, because a takeover can
+	// fall while a command of the old client is running: a flag set by it
+	// would be the next client's opt-in, which it never gave.
+	// datagramFailLogged is the reason last logged for a
 	// datagram that was not sent. See datagram.go.
 	datagramConn       net.Conn
 	datagramFailLogged string
@@ -297,6 +297,12 @@ type Server struct {
 	// leave it queueing for a client that never asked. Taken before mu,
 	// never inside it, and never across a write to the client.
 	dgMu sync.Mutex
+	// cmdMu is held for each command line, from the check that its
+	// connection is still the client to the end of its answer, and for the
+	// release of what a departed client held. See runCommand. Taken before
+	// every other lock here. It is held across writes to that connection,
+	// so whoever displaces a client closes its connection first.
+	cmdMu sync.Mutex
 	// wmu is held for each line written to the command client. See
 	// writeLine. Taken before mu, and never together with dgMu.
 	wmu sync.Mutex
@@ -807,12 +813,20 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		// Last connection wins. A client that died without closing its socket
 		// must never be able to lock the modem out permanently, which is the
 		// stale-connection failure this dialect is prone to.
+		//
+		// Closed at once, before anything here waits for cmdMu: a command of
+		// its that is writing to a client which has stopped reading holds
+		// that for as long as the write does, and the close ends the write.
 		s.log.Warn("displacing the previous command client", "previous", prev.RemoteAddr(), "new", conn.RemoteAddr())
 		prev.Close()
 	}
 	s.log.Info("client connected to command port", "peer", conn.RemoteAddr())
 
 	defer func() {
+		// Under cmdMu, so a client that takes the port in the meantime does
+		// not have its first command undone by what is released here.
+		s.cmdMu.Lock()
+		defer s.cmdMu.Unlock()
 		s.mu.Lock()
 		ours := s.cmdConn == conn
 		if ours {
@@ -829,15 +843,17 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	if first != "" {
-		s.handleCommand(conn, first)
+	if first != "" && !s.runCommand(conn, first) {
+		return
 	}
 	for {
 		cmd, err := s.readCommand(r, conn)
 		if err != nil {
 			return
 		}
-		s.handleCommand(conn, cmd)
+		if !s.runCommand(conn, cmd) {
+			return
+		}
 	}
 }
 
@@ -920,9 +936,36 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-// handleCommand runs one command line read from conn. conn is used only by
-// DATAGRAM, whose opt-in and answers belong to the connection: every other
-// command acts for, and is answered to, whoever is the client now.
+// runCommand runs one command line read from conn if conn is still the
+// command client, and reports false when it is not.
+//
+// A displaced client's reader still has whatever that client wrote before it
+// was displaced, up to 4096 octets of lines, and those lines used to run: a
+// LISTEN OFF, a MYCALL or a CONNECT nobody was attached to ask for, landing
+// between the new client's own and answered to it as if they were its. The
+// look at who the client is and the command itself are one step, under
+// cmdMu, so a line runs wholly before the takeover's first command or not at
+// all.
+func (s *Server) runCommand(conn net.Conn, line string) bool {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	s.mu.Lock()
+	current := s.cmdConn == conn
+	s.mu.Unlock()
+	if !current {
+		s.log.Debug("dropped the lines a displaced command client had still to have run")
+		return false
+	}
+	s.handleCommand(conn, line)
+	return true
+}
+
+// handleCommand runs one command line read from conn, and answers it to conn
+// and to no other. What it starts and reports later, the outcome of a call,
+// a probe or a general call, goes to whoever is the client then, who has
+// taken it over; a datagram's outcome does not (datagram.go).
+//
+// Called with cmdMu held.
 func (s *Server) handleCommand(conn net.Conn, line string) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
@@ -938,7 +981,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// Accepting only the first would make a node answer on its own call and
 		// silently drop every application.
 		if len(args) == 0 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		// A broadcast name is refused as the callsign or any alias, as
@@ -949,7 +992,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			if wire.IsBroadcast(a) {
 				s.log.Warn("refused MYCALL: a broadcast name is not a station and cannot be this "+
 					"station's callsign or alias", "call", upperCall(a))
-				s.reply("WRONG")
+				s.replyTo(conn, "WRONG")
 				return
 			}
 		}
@@ -976,29 +1019,29 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		s.callMu.Unlock()
 		if err != nil {
 			s.log.Warn("refused MYCALL", "err", err)
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.log.Info("station callsigns set", "mycall", calls[0], "aliases", calls[1:])
 		if doubt := callDoubt(calls[0]); doubt != "" {
 			s.log.Warn(doubt, "mycall", calls[0])
 		}
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "LISTEN":
 		if len(args) == 0 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if s.cfg.Monitor && !strings.EqualFold(args[0], "OFF") {
 			// Answering a call means transmitting an acknowledgement.
 			s.log.Warn("refused LISTEN ON: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		on := !strings.EqualFold(args[0], "OFF")
 		s.sess.SetListen(on)
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "CONNECT":
 		// "CONNECT <mycall> <target>" for a direct call, and
@@ -1012,7 +1055,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// why never fired. The refusal was right and the reason was invisible.
 		if s.cfg.Monitor {
 			s.log.Warn("refused CONNECT: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		// The count check comes before args[1] and args[2:] are touched:
@@ -1024,21 +1067,21 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// arguments) reaches the VIA branch rather than being refused as a bad
 		// count, which is the reachability the comment above records.
 		if len(args) < 2 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		var via []string
 		rest := args[2:]
 		if len(rest) > 0 {
 			if !strings.EqualFold(rest[0], "VIA") {
-				s.reply("WRONG")
+				s.replyTo(conn, "WRONG")
 				return
 			}
 			via = rest[1:]
 			if len(via) == 0 || len(via) > wire.MaxPathHops {
 				s.log.Warn("refused CONNECT VIA: unusable path",
 					"target", args[1], "path", via, "max_hops", wire.MaxPathHops)
-				s.reply("WRONG")
+				s.replyTo(conn, "WRONG")
 				return
 			}
 			for i := range via {
@@ -1049,10 +1092,10 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		call, ok := s.claimCall(false)
 		if !ok {
 			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 		go func() {
 			defer call.cancel()
 			s.txMu.Lock()
@@ -1080,7 +1123,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}()
 
 	case "DISCONNECT":
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 		s.queueDisconnect()
 
 	case "ABORT":
@@ -1098,7 +1141,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// OK rather than racing it.
 		s.abortMu.Lock()
 		s.abandonCall(false)
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 		s.abortMu.Unlock()
 		s.mu.Lock()
 		queued := s.abortQueued
@@ -1120,11 +1163,11 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// that prefix to read the rest. Everything after it names this software
 		// honestly: an operator reading the string, or a directory listing a
 		// node, must be able to tell what is really on the air.
-		s.reply("VERSION " + s.cfg.Version)
+		s.replyTo(conn, "VERSION "+s.cfg.Version)
 
 	case "CLEANTXBUFFER":
 		// Sent by BPQ32 immediately before DISCONNECT to drop queued traffic.
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "CHAT":
 		// CHAT ON implies LISTEN ON: the published command document says of
@@ -1139,20 +1182,20 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// handover suited to typing and support for high latency, are link
 		// timing, and this server changes none of it: docs/TNC.md says so.
 		if len(args) == 0 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		on := !strings.EqualFold(args[0], "OFF")
 		if on && s.cfg.Monitor {
 			s.log.Warn("refused CHAT ON: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.sess.SetListen(on)
 		s.mu.Lock()
 		s.chat = on
 		s.mu.Unlock()
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "CQFRAME":
 		// The general call: how a station announces itself to anyone
@@ -1185,14 +1228,14 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// silently, and a command that quietly does something other than
 		// what was asked is the worse failure either way.
 		if len(args) < 1 || len(args) > 3 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if s.cfg.Monitor {
 			// A CQ is a transmission by this station like any other, so the
 			// interlock applies to it on the same terms.
 			s.log.Warn("refused CQFRAME: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.mu.Lock()
@@ -1208,7 +1251,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 				s.logRefusedVerb(verb, "refused CQFRAME: an argument after the callsign that is "+
 					"not a bandwidth names a digipeater, and a general call cannot be routed",
 					"arguments", len(args))
-				s.reply("WRONG")
+				s.replyTo(conn, "WRONG")
 				return
 			}
 			asked = bw
@@ -1259,7 +1302,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// something to have a queue of.
 		if busy {
 			s.log.Info("refused CQFRAME: one is already being transmitted")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if wait > 0 {
@@ -1269,14 +1312,14 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 				s.log.Info("refused CQFRAME: too soon after the last general call",
 					"interval", s.cqInterval, "wait", wait.Round(time.Second))
 			}
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if asked != bw {
 			s.log.Info("CQFRAME asked for a bandwidth this station does not run; "+
 				"transmitting its own", "asked", asked, "transmitting", bw)
 		}
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 		go func() {
 			// Set where the call is known to have keyed nothing; anything
 			// else, a panic included, leaves the interval running.
@@ -1338,10 +1381,10 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// properties of a waveform this modem does not have yet; accepting the
 		// command without acting on it keeps clients happy and is recorded
 		// honestly in docs/TNC.md rather than pretended otherwise.
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "BUFFER":
-		s.reply(fmt.Sprintf("BUFFER %d", s.buffered()))
+		s.replyTo(conn, fmt.Sprintf("BUFFER %d", s.buffered()))
 
 	case "SN":
 		// Mercury's wording: SN\r answers SN <value>\r. The value is the
@@ -1357,9 +1400,9 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// VarAC and BPQ32 tolerate it is to be tested against real clients on
 		// real hardware, not reasoned about (maintainer decision item 9).
 		if v, ok := s.freshSN(); ok {
-			s.reply(fmt.Sprintf("SN %.1f", v))
+			s.replyTo(conn, fmt.Sprintf("SN %.1f", v))
 		} else {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 		}
 
 	case "BITRATE":
@@ -1368,11 +1411,11 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// station would transmit at, not a promise about the channel.
 		if s.pathSrc != nil {
 			if mode, bps, ok := s.pathSrc.Bitrate(); ok {
-				s.reply(fmt.Sprintf("BITRATE (%s) %d BPS", mode, bps))
+				s.replyTo(conn, fmt.Sprintf("BITRATE (%s) %d BPS", mode, bps))
 				return
 			}
 		}
-		s.reply("WRONG")
+		s.replyTo(conn, "WRONG")
 
 	case "PATH":
 		// A sterna extension, and a pure query: it never transmits, which is
@@ -1385,19 +1428,19 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// Every field is a number this station computed or a token from a
 		// closed set; nothing that arrived off the air reaches this socket.
 		if s.pathSrc == nil {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		rep, ok := s.pathSrc.LatestPath()
 		if !ok {
 			// Zero frames is reported as zero frames: no VERDICT, no
 			// SUGGEST, no number derived from noise to fill a field.
-			s.reply("PATH FRAMES 0 AGE -1")
-			s.replyHum()
-			s.reply("PATH END")
+			s.replyTo(conn, "PATH FRAMES 0 AGE -1")
+			s.replyHum(conn)
+			s.replyTo(conn, "PATH END")
 			return
 		}
-		s.replyPath(rep)
+		s.replyPath(conn, rep)
 
 	case "PROBE":
 		// A sterna extension, and the only one that transmits. It answers OK
@@ -1406,13 +1449,13 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// answer. Every line of the answer begins with the verb, so a client
 		// that does not know the word drops them rather than desynchronising.
 		if len(args) != 1 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if s.cfg.Monitor {
 			// A probe is a transmission by this station like any other.
 			s.log.Warn("refused PROBE: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		call := upperCall(args[0])
@@ -1421,16 +1464,16 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// the client waiting for a result that was never going to come.
 		if err := wire.ValidCallsign(call); err != nil || wire.IsBroadcast(call) {
 			s.log.Debug("refused PROBE: not a station callsign", "call", args[0])
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		claim, ok := s.claimCall(true)
 		if !ok {
 			s.log.Info("refused PROBE: a call or a probe is already in flight", "call", call)
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 		go func() {
 			defer claim.cancel()
 			s.txMu.Lock()
@@ -1465,23 +1508,23 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// as on; this one requires the exact word, because a typo must not be
 		// what keys a transmitter.
 		if len(args) != 1 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		on := strings.EqualFold(args[0], "ON")
 		if !on && !strings.EqualFold(args[0], "OFF") {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if on && s.cfg.Monitor {
 			s.log.Warn("refused PROBERESPOND ON: this station is monitor-only")
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.overrideProbes()
 		s.sess.SetAnswerProbes(on)
 		s.log.Info("probe answering", "on", on)
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "PROBEBUDGET":
 		// Seconds between answers, across all callers. Refused rather than
@@ -1489,12 +1532,12 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// that believes it set one answer per second, and got one per minute,
 		// has been told something untrue about the station.
 		if len(args) != 1 {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		n, err := strconv.Atoi(args[0])
 		if err != nil {
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		// Range-checked in seconds, before the conversion. Multiplied first,
@@ -1505,16 +1548,16 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		if n < int(probe.MinBudget/time.Second) || n > int(probe.MaxBudget/time.Second) {
 			s.log.Info("refused PROBEBUDGET: outside the configurable range", "seconds", args[0],
 				"min", probe.MinBudget, "max", probe.MaxBudget)
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		if err := s.sess.SetProbeBudget(time.Duration(n) * time.Second); err != nil {
 			s.log.Info("refused PROBEBUDGET", "seconds", n, "err", err)
-			s.reply("WRONG")
+			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.overrideProbes()
-		s.reply("OK")
+		s.replyTo(conn, "OK")
 
 	case "HEARD":
 		// A sterna extension: no VARA modem answers it, so no existing client
@@ -1526,7 +1569,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// true regardless of whose clock or timezone reads it.
 		stations := s.sess.Heard()
 		now := time.Now()
-		s.reply(fmt.Sprintf("HEARD %d", len(stations)))
+		s.replyTo(conn, fmt.Sprintf("HEARD %d", len(stations)))
 		for _, st := range stations {
 			// The callsign came off the air, but wire.Decode has already
 			// refused whitespace and control characters in it — the same
@@ -1541,7 +1584,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			if st.SNRValid {
 				line += fmt.Sprintf(" %.1f", st.SNRdB)
 			}
-			s.reply(line)
+			s.replyTo(conn, line)
 		}
 
 	default:
@@ -1564,17 +1607,17 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 				have := s.bandwidth
 				s.mu.Unlock()
 				if fmBandwidth(n) == have {
-					s.reply("OK")
+					s.replyTo(conn, "OK")
 					return
 				}
 				s.logRefusedVerb(verb, "bandwidth request refused: the profile is set on this station",
 					"asked", n, "profile", have)
-				s.reply("WRONG")
+				s.replyTo(conn, "WRONG")
 				return
 			}
 		}
 		s.logRefusedVerb(verb, "unsupported command")
-		s.reply("WRONG")
+		s.replyTo(conn, "WRONG")
 	}
 }
 
@@ -1833,26 +1876,26 @@ func (s *Server) freshSN() (float64, bool) {
 // replyPath renders one report as token-prefixed lines. Closed-set tokens
 // only: the verdict token comes from a compiled-in switch, the profile name
 // from this station's own catalogue, and every other field is a number.
-func (s *Server) replyPath(rep path.Report) {
-	s.reply(fmt.Sprintf("PATH PROFILE %s %.0f %.0f %d",
+func (s *Server) replyPath(conn net.Conn, rep path.Report) {
+	s.replyTo(conn, fmt.Sprintf("PATH PROFILE %s %.0f %.0f %d",
 		strings.ToUpper(rep.ProfName), path.Hz(rep.CarLo), path.Hz(rep.CarHi),
 		rep.CarHi-rep.CarLo+1))
-	s.reply(fmt.Sprintf("PATH FRAMES %d AGE %d", rep.Frames,
+	s.replyTo(conn, fmt.Sprintf("PATH FRAMES %d AGE %d", rep.Frames,
 		int(time.Since(rep.LastAt).Seconds())))
 	if rep.SNRValid && time.Since(rep.SNRAt) <= path.MaxAge {
-		s.reply(fmt.Sprintf("PATH SNR %.1f %.1f", rep.SNRdB, rep.SNRdB-rep.WidebandGapDB))
+		s.replyTo(conn, fmt.Sprintf("PATH SNR %.1f %.1f", rep.SNRdB, rep.SNRdB-rep.WidebandGapDB))
 	}
-	s.replyHum()
+	s.replyHum(conn)
 	if rep.Verdict != path.VerdictNone {
 		conf := "HIGH"
 		if !rep.ConfHigh {
 			conf = "LOW"
 		}
-		s.reply(fmt.Sprintf("PATH VERDICT %s %.0f %.0f CONF %s",
+		s.replyTo(conn, fmt.Sprintf("PATH VERDICT %s %.0f %.0f CONF %s",
 			rep.Verdict.Token(), rep.BandLoHz, rep.BandHiHz, conf))
 	}
 	if rep.Suggest != nil {
-		s.reply(fmt.Sprintf("PATH SUGGEST %s %.0f %.0f CELLS %d %d",
+		s.replyTo(conn, fmt.Sprintf("PATH SUGGEST %s %.0f %.0f CELLS %d %d",
 			strings.ToUpper(rep.Suggest.Prof.Name),
 			path.Hz(rep.Suggest.Prof.CarLo), path.Hz(rep.Suggest.Prof.CarHi),
 			rep.Suggest.CellsKept, rep.Suggest.CellsNow))
@@ -1866,16 +1909,16 @@ func (s *Server) replyPath(rep path.Report) {
 		if c.Pilot {
 			pd = "P"
 		}
-		s.reply(fmt.Sprintf("PATH CARRIER %.0f %+.1f %+.1f %s", c.Hz, c.LevelDB, c.MERdB, pd))
+		s.replyTo(conn, fmt.Sprintf("PATH CARRIER %.0f %+.1f %+.1f %s", c.Hz, c.LevelDB, c.MERdB, pd))
 	}
-	s.reply("PATH END")
+	s.replyTo(conn, "PATH END")
 }
 
 // replyHum renders the standing hum comb, if there is one. It comes with
 // zero frames too: the comb is measured on the far carrier's audio, not on
 // frames, and a station whose frames the hum is killing is the one that most
 // needs to hear about it. The grid is 50 or 60, or - for a comb on neither.
-func (s *Server) replyHum() {
+func (s *Server) replyHum(conn net.Conn) {
 	h, at, ok := s.pathSrc.Hum()
 	if !ok {
 		return
@@ -1884,7 +1927,7 @@ func (s *Server) replyHum() {
 	if h.OffGrid {
 		grid = "-"
 	}
-	s.reply(fmt.Sprintf("PATH HUM %s %.2f %.1f AGE %d", grid, h.F0, h.Score,
+	s.replyTo(conn, fmt.Sprintf("PATH HUM %s %.2f %.1f AGE %d", grid, h.F0, h.Score,
 		int(time.Since(at).Seconds())))
 }
 
@@ -2546,8 +2589,7 @@ func (s *Server) pumpEdges(ctx context.Context) {
 
 func (s *Server) reply(msg string) { s.writeLine(nil, msg, false) }
 
-// replyTo answers conn, if conn is still the command client: for the one
-// command whose answer belongs to the connection that sent it (DATAGRAM).
+// replyTo answers conn, if conn is still the command client.
 func (s *Server) replyTo(conn net.Conn, msg string) {
 	if conn != nil {
 		s.writeLine(conn, msg, false)

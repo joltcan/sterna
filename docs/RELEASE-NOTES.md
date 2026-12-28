@@ -380,6 +380,10 @@ both ends of a link, as before.
   layer at its shipped timers, not on the air. Also, a send whose session
   ends no longer waits out its acknowledgement time (up to 16 s at the
   defaults), during which the next session's data stood still.
+- Lines a displaced command client had sent and the modem had not begun on are
+  dropped. They used to run after the takeover: a `LISTEN OFF`, a `MYCALL` or
+  a `CONNECT` from a client that was gone, answered `OK` to the one that had
+  replaced it.
 - `BUFFER` counts what the modem has read from the data socket as well as what
   the link layer holds, so it no longer reads 0 in the middle of a write;
   `sterna connect -send` used to hang up on that 0 and lose the tail of the
