@@ -1071,8 +1071,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.beginLead(dst)
 	// Before the first CONNECT, so an unanswered one counts against the rung
 	// data will open at, as it counted against the held rung before.
+	// held is the ladder as the call found it, given back if the call opens
+	// no session (rater.giveBack).
+	var held heldRung
 	if s.rate != nil {
 		s.rate.begin(s.log, s.rungIndex())
+		held = s.rate.hold()
 	}
 
 	// From here the call transmits, and it must stop the moment the host that
@@ -1091,11 +1095,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	// wait spent the call's attempts on answers already on their way back.
 	// Not measured on the air: a routed path needs a third station.
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
-	// bare says a CONNECT of this call has gone out since the call last
+	// bare says a CONNECT of this call has gone out since the station last
 	// identified. A call that ends that way identifies once more (endCall):
 	// the station goes back to idle, where no timer identifies, so the
 	// CONNECT would otherwise be the last thing it sent, and a CONNECT names
-	// its sender in a header and identifies nobody (SPEC §30.7).
+	// its sender in a header and identifies nobody (SPEC §30.7). One rule for
+	// every way a call ends and every transceiver: a CONNECT that shared its
+	// transmission with an identification leaves nothing owed, and one that
+	// went alone does, the first attempt's as much as a later one's.
 	bare := false
 	// endCall is failCall for a call that has transmitted. The route is given
 	// up first, so the closing identification goes out as every one outside a
@@ -1104,6 +1111,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		s.failCall()
 		if bare {
 			s.identifyIfOwed(ctx)
+		}
+		if s.rate != nil {
+			s.rate.giveBack(s.log, held)
 		}
 	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
@@ -1156,6 +1166,32 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 				if err != nil {
 					return err
 				}
+				// The other form, every retry alone and the identification
+				// as a closing transmission of its own, was measured beside
+				// this one (2026-12-27; internal/link, TestCallRungAB's
+				// unanswered scenario and TestCallRungCalibration's share
+				// table). A call nobody answers is 6 transmissions, 2.60 s
+				// of modulated audio and back to its host in a median 30.4 s
+				// this way; 7, 2.55 s and 30.9 s the other (20 calls each,
+				// shipped defaults). And this way the identification is on
+				// the air whenever the last CONNECT is, where a transmission
+				// of its own is one more wait for a clear channel that may
+				// not come. The price is that one CONNECT's chance: offline
+				// over fifteen marginal paths a CONNECT behind an
+				// identification was decoded 3466 times in 6000 against 3599
+				// alone, the difference all on the eight fading paths (1744
+				// against 1865 of 3200).
+				//
+				// Those were taken with every CONNECT at QPSK-1/2. As the
+				// call goes, its fifth and sixth at BPSK-1/2 and this
+				// identification with them (atTheCallingRung), the same
+				// comparison on 2026-12-28, 20 calls each: 6 transmissions,
+				// 3.19 s and a median 31.0 s (30.4 to 31.4) this way; 7,
+				// 3.14 s and 31.5 s (31.0 to 32.1) the other. At BPSK-1/2
+				// the points table of TestCallRungCalibration shows the
+				// CONNECT paying nothing for the company: 2029 of 2700
+				// behind an identification and 2029 alone over its 27
+				// marginal points.
 				if s.oneKeyupFits(id, raw) {
 					return s.sendWithID(ctx, id, raw, false)
 				}
@@ -1166,7 +1202,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			endCall()
 			return err
 		}
-		bare = sentBare
+		// The first attempt's CONNECT may have gone alone too: where it
+		// could not share a transmission it followed its identification in
+		// one of its own (sendIdentified). A call that ended after that
+		// attempt, refused, withdrawn, or one attempt being its whole
+		// budget, used to send nothing more and so ended on the CONNECT.
+		bare = sentBare || s.identificationOwed()
 		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
@@ -1310,6 +1351,21 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 //
 // A ladder already below this rung stays where it is, for a teardown as for a
 // call: the session went there on rate control's own evidence.
+//
+// For a call that evidence is its own unanswered CONNECTs: four of them walk
+// the shipped QAM16-3/4 ceiling to the bottom (rater.silence), so the fifth
+// and sixth attempts go at BPSK-1/2, and those two are worth keeping. Sending
+// all six at QPSK-1/2 was built (7c015ec) and reverted on measurement,
+// 2026-12-28. Where noise is what ends a CONNECT, BPSK-1/2 holds 2 to 3 dB
+// longer: offline, of 200 through the simulated narrow-FM path, 72 against 49
+// at -9 dB, 40 against 4 at -10 dB, 9 against 0 at -11 dB (internal/link,
+// TestCallRungCalibration's cliff table). As whole fresh calls between two
+// stations at the shipped defaults (TestCallRungAB, 20 an arm, both arms with
+// the ladder given back after a failed call), this against all six at
+// QPSK-1/2: noise at -10 dB there and -5 dB back, 10 and 4 calls connected;
+// -9 dB both ways, 10 and 6; a 1 Hz fade 20 and 19; mains hum 7 and 6. It
+// costs a call nobody answers 0.59 s of modulated audio, 3.19 s against 2.60.
+// The simulator only; not tried on the air.
 //
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
@@ -3507,6 +3563,14 @@ func (s *Session) budgetRoom(frames [][]byte) int {
 		sizes[i] = len(f)
 	}
 	return max(1, min(bb.MaxBatch(sizes), len(frames)))
+}
+
+// identificationOwed reports whether anything has gone on the air since this
+// station last identified.
+func (s *Session) identificationOwed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txSinceID
 }
 
 func (s *Session) markIdentified() {

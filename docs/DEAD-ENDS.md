@@ -198,6 +198,50 @@ differs from the receiver's in-band figure by about 10 dB. Neither
 number transfers to the other setting without care, and this is the
 second time a conclusion has been drawn across that gap.
 
+## Every CONNECT of a call at the calling rung (2026-12-28)
+
+**Built, measured twice, reverted.** A call's unanswered CONNECTs step the
+ladder down, so from the default `QAM16-3/4` ceiling the fifth and sixth of
+its six attempts go at `BPSK-1/2`, and before a failed call gave the ladder
+back so did the whole of the next call. The handshake avoids the bottom rung
+on purpose (the entry above has why), so sending all six at `QPSK-1/2`
+looked like tidying up.
+
+**The first measurement agreed, and was looking in the wrong place.** Offline,
+a CONNECT through 82 simulated path points decoded as often at either rung
+(4058 and 4098 times in 5400 over the 27 marginal points), and whole calls
+wholly at `BPSK-1/2` connected no more often than calls wholly at `QPSK-1/2`
+over hum and a slow fade. But the noise points stopped at -6 dB, where both
+rungs still decode nearly everything, and the whole calls never had the call
+as shipped as an arm: four attempts at `QPSK-1/2` and then two at `BPSK-1/2`.
+
+**Measured** again where noise ends a CONNECT. Offline, 200 a rung a point
+through the narrow-FM path: 72 against 49 at -9 dB, 40 against 4 at -10 dB,
+9 against 0 at -11 dB, and the same shape on `dataport` and in white noise.
+The header is the same at every rung and failed as often at both; of the
+frames whose header was read, `QPSK-1/2` lost the payload and `BPSK-1/2` did
+not. As whole fresh calls between two stations at the shipped defaults, 20 an
+arm, the shipped mix against all six at `QPSK-1/2`: 10 and 4 connected with
+noise at -10 dB one way and -5 dB back, 10 and 6 at -9 dB both ways, 20 and
+19 over a 1 Hz fade, 7 and 6 over mains hum. On the noise paths 11 of 60
+CONNECTs at `BPSK-1/2` opened a session and 9 of 148 at `QPSK-1/2` beside
+them.
+
+**Why** the first look missed it: the two rungs differ only in a window 2 to
+3 dB wide just above where nothing decodes, and a sweep that stops where the
+losses begin cannot see it. Elsewhere the rungs are equal or, on a deep
+fade, the shorter frame wins (34 against 7 of 200 at 3 Hz to a depth of
+0.99), which is why a call still starts at `QPSK-1/2`.
+
+**Still open:** all of it is the simulator, whose noise is white across the
+whole sample band; on the air the only comparison is the bring-up test the
+entry above cites, which went the other way. On the path that was worse one
+way, half the sessions that opened then failed to move 64 bytes (5 of 10,
+and 2 of 4). And a call that alternated the
+two rungs from its second attempt connected as many calls sooner on the
+noise path (a median 8.6 s against 17.7 s) and later on the fade (10.6 s
+against 7.7 s); it was one batch of 20 and was not adopted.
+
 ## Per-carrier confidence weighting in the header decode (2026-09-05)
 
 **Built, measured, removed. It changed nothing.**

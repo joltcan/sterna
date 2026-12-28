@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -289,5 +290,156 @@ func TestACallEndedByAFailedSendIdentifiesOnTheWayOut(t *testing.T) {
 	}
 	if st := caller.sess.State(); st != StateIdle {
 		t.Errorf("the station was left %s, not idle", st)
+	}
+}
+
+// A call that ends after a first attempt whose CONNECT could not share the
+// identification's transmission identifies on the way out, as a call that
+// ends on any other CONNECT sent alone does.
+//
+// Where the two cannot share (a transceiver that cannot batch, a
+// transmit-time limit with room for one frame) the first attempt is an
+// identification and then the CONNECT in a transmission of its own. A call
+// that ended there — nobody answered and one attempt was its whole budget, it
+// was refused, its host withdrew it — sent nothing more, so its last
+// transmission was a CONNECT that had followed its identification rather
+// than carried one, which SPEC 30.7 already said is followed by an
+// identification. A call whose only CONNECT did share adds nothing.
+func TestACallEndingAfterAFirstAttemptThatCouldNotShareIdentifies(t *testing.T) {
+	id, connect := wire.TypeID, wire.TypeConnect
+	refusal := func(t *testing.T, ea *endpoint, _ *Session) {
+		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Reason: wire.ReasonBusy})
+	}
+	abandon := func(_ *testing.T, _ *endpoint, s *Session) { s.AbandonCall() }
+	unanswered := func(*testing.T, *endpoint, *Session) {}
+
+	plain := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		p := &plainEndpoint{keyupRecorder: &keyupRecorder{endpoint: e}, t: t}
+		return p, p.keyupRecorder
+	}
+	oneFrame := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		b := &budgetKeyupEndpoint{newKeyupEndpoint(t, e)}
+		return b, b.keyupRecorder
+	}
+	batching := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		k := newKeyupEndpoint(t, e)
+		return k, k.keyupRecorder
+	}
+	apart := [][]wire.Type{{id}, {connect}, {id}}
+	for _, c := range []struct {
+		name    string
+		wrap    func(*testing.T, *endpoint) (Transceiver, *keyupRecorder)
+		retries int
+		after   int // transmissions made before the call is ended
+		end     func(*testing.T, *endpoint, *Session)
+		want    [][]wire.Type
+	}{
+		{"cannot batch, one attempt, nobody answers", plain, 0, 0, unanswered, apart},
+		{"cannot batch, refused after the first attempt", plain, 4, 2, refusal, apart},
+		{"cannot batch, withdrawn after the first attempt", plain, 4, 2, abandon, apart},
+		{"limit fits one frame, one attempt, nobody answers", oneFrame, 0, 0, unanswered, apart},
+		{"limit fits one frame, refused after the first attempt", oneFrame, 4, 2, refusal, apart},
+		{"batching, one attempt, nobody answers", batching, 0, 0, unanswered, [][]wire.Type{{id, connect}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ea, _, _ := newPair()
+			tx, rec := c.wrap(t, ea)
+			cfg := DefaultConfig()
+			cfg.MyCall = "SM0ABC"
+			cfg.AckTimeout = 400 * time.Millisecond
+			cfg.Retries = c.retries
+			s, err := New(cfg, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _ = s.Run(ctx) }()
+
+			done := make(chan error, 1)
+			go func() { done <- s.Connect("W1AW") }()
+			deadline := time.Now().Add(5 * time.Second)
+			for len(rec.transmissions()) < c.after {
+				if time.Now().After(deadline) {
+					t.Fatalf("only %v had gone out after 5 s, want %d transmissions", rec.transmissions(), c.after)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			c.end(t, ea, s)
+			if err := callReturns(t, done, 3*time.Second); err == nil {
+				t.Fatal("a call nobody took succeeded")
+			}
+			if got := rec.transmissions(); fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("the call went out as %v, want %v", got, c.want)
+			}
+			s.mu.Lock()
+			owed := s.txSinceID
+			s.mu.Unlock()
+			if owed {
+				t.Error("the station still owes an identification after its last transmission")
+			}
+			if st := s.State(); st != StateIdle {
+				t.Errorf("the station was left %s, not idle", st)
+			}
+		})
+	}
+}
+
+// oneFrameLadder is a ladder endpoint whose transmit-time limit has room for
+// one frame a transmission.
+type oneFrameLadder struct{ *callLog }
+
+func (o *oneFrameLadder) MaxBatch([]int) int { return 1 }
+
+func (o *oneFrameLadder) BatchFitsAt(sizes []int, _ []string) bool { return len(sizes) <= 1 }
+
+// The identification that closes a call goes at the rung the call's
+// unanswered CONNECTs have left the ladder on, before a call that opened no
+// session gives the ladder back.
+//
+// At the shipped settings that is BPSK-1/2: four unanswered CONNECTs have
+// walked the ladder to the bottom, the fifth and sixth go there
+// (atTheCallingRung), and so does the identification, in the last CONNECT's
+// transmission where the two fit one and alone after it where they do not.
+// Only then does the ladder go back to where the call found it
+// (rater.giveBack; callladder_test.go holds that). It is the ladder the identification follows and not the
+// last CONNECT: with a budget of four attempts every CONNECT goes at
+// QPSK-1/2, the fourth silence steps the ladder to the bottom, and the
+// identification alone goes there.
+func TestTheClosingIdentificationFollowsTheLadderTheCallWalked(t *testing.T) {
+	for _, c := range []struct {
+		retries int
+		want    []string
+	}{
+		{5, []string{"ID@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2",
+			"CONNECT@BPSK-1/2", "CONNECT@BPSK-1/2", "ID@BPSK-1/2"}},
+		{3, []string{"ID@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2", "CONNECT@QPSK-1/2",
+			"ID@BPSK-1/2"}},
+	} {
+		t.Run(fmt.Sprintf("retries %d", c.retries), func(t *testing.T) {
+			ea, _, _ := newPair() // nobody answers: every attempt goes out
+			log := &callLog{openEndpoint: newOpen(ea, "QAM16-3/4", nil)}
+			cfg := DefaultConfig()
+			if cfg.Retries != 5 {
+				t.Fatalf("the default is %d retries: this test is written for the shipped 5", cfg.Retries)
+			}
+			cfg.Retries = c.retries
+			cfg.MyCall = "SM0ABC"
+			cfg.AckTimeout = 40 * time.Millisecond
+			cfg.Adapt = true
+			cfg.MaxPayload = log.maximum
+			sess, err := New(cfg, &oneFrameLadder{log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := runStation(t, sess)
+
+			if err := caller.sess.Connect("W1AW"); err == nil {
+				t.Fatal("a call nobody answered succeeded")
+			}
+			if got := log.taken(); strings.Join(got, " | ") != strings.Join(c.want, " | ") {
+				t.Errorf("the call went out as\n  %s\nwant\n  %s", strings.Join(got, " | "), strings.Join(c.want, " | "))
+			}
+		})
 	}
 }

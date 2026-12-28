@@ -2543,7 +2543,27 @@ out at that mode.
 >
 > **Why not climb to it:** a station already below the calling rung got
 > there on rate control's own evidence; a call or a teardown does not
-> override it.
+> override it. For a call that evidence is its own unanswered CONNECTs
+> (§30.4.2): from the reference's default ceiling the fifth and sixth of
+> six attempts go at the most robust mode. Sending all six at the calling
+> rung was built, measured and taken out (2026-12-28, the reference
+> waveform, in simulation only). The header of a frame is the same at
+> every rung; it is the payload that the most robust mode saves, and where
+> noise is what ends a CONNECT that is 2 to 3 dB: of 200 CONNECTs through
+> a simulated narrow-FM path, 72 were decoded at BPSK-1/2 and 49 at
+> QPSK-1/2 at one noise level, 40 and 4 a decibel further down, 9 and 0 a
+> decibel below that (`dataport`: 49 and 5, 21 and 0, 4 and 0). As whole
+> calls between two stations at the reference defaults, 20 a side, as the
+> reference calls against all six at the calling rung: at that second
+> noise level towards the called station and 5 dB less on the way back,
+> 10 and 4 calls connected; a decibel better, the same both ways, 10 and
+> 6; over a 1 Hz fade 20 and 19; over mains hum 7 and 6. On the two noise
+> paths 11 of the 60 CONNECTs sent at BPSK-1/2 opened a session, and 9 of
+> the 148 sent at QPSK-1/2 beside them. The most robust mode costs a
+> call nobody answers 0.59 s more modulated audio (3.19 s against 2.60 s),
+> and on a deep fade the shorter CONNECT is the one decoded more
+> often (34 against 7 of 200 at 3 Hz to a depth of 0.99), which is why a
+> call does not start there.
 
 ### 30.4.2 CONNECT / CONNACK
 
@@ -2570,9 +2590,13 @@ total **[guidance]**). A routed call (§10.10.4) waits for its CONNACK as
 for the reply to a one-frame group: the reference multiplies the timeout by
 one plus the number of relays, as in §30.5.7, because the CONNACK crosses
 each relay as the CONNECT did **[guidance]**. Each silent attempt SHOULD step the transmit
-mode down one rung when adaptation is enabled (§30.9.3). When the
+mode down one rung when adaptation is enabled (§30.9.3). The step is
+taken on the rung data would open at: a CONNECT goes at the calling rung
+until that rung is below it and then follows it down (§30.4.1), and a
+call that ends with no session undoes its steps (§30.9.3). When the
 budget is exhausted the call has failed; nothing further is
-transmitted.
+transmitted but the identification §30.7 owes a call that ends after a
+CONNECT sent without one.
 
 The caller matches the CONNACK **by destination address only**. The
 reference requires an accepting CONNACK to cite the proposed session
@@ -3200,17 +3224,22 @@ Identification MUST be transmitted:
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
 - at the end of a call attempt that opened no session, when a CONNECT
-  has gone out since the attempt last identified — when adapting, at
-  the calling rung. The last CONNECT of a call's retry budget
+  of it has gone out since the station last identified — when adapting,
+  at the calling rung, or at the station's own where the call's
+  unanswered CONNECTs have taken that below it (§30.4.1). The last CONNECT of a call's retry budget
   (§30.4.2) shares its transmission with an identification as the first
   does, where the two fit one (below), so a call nobody answers ends on
   an identified transmission and none is added for it. A call that ends
-  any other way with a CONNECT sent bare since — refused (§30.4.3),
-  withdrawn by its host, cut short because the station is stopping or
-  could not make a transmission, or unanswered where the last CONNECT
-  could not share its transmission — identifies once, alone and
-  unrouted, attempted and not waited on as for a dropped session
-  below. A calling station is not in a
+  any other way after a CONNECT sent in a transmission without an
+  identification — refused (§30.4.3), withdrawn by its host, cut short
+  because the station is stopping or could not make a transmission, or
+  unanswered where the last CONNECT could not share its transmission —
+  identifies once, alone and unrouted, attempted and not waited on as
+  for a dropped session below. The first CONNECT is no exception: where
+  it could not share a transmission it went alone, after its
+  identification, and a call that ends after it identifies again — a
+  call refused or withdrawn then, and a call whose retry budget is that
+  one attempt. A calling station is not in a
   session and identifies on no interval, so without this its last
   transmission is a CONNECT, which names its sender in a header and
   identifies nobody;
@@ -3261,7 +3290,8 @@ a carrier drop away from the awaited frame: a call and a CQ identify
 first; an answer sends the CONNACK first and identifies after it. The
 last CONNECT of a retry budget goes alone, and the identification
 follows the wait for its answer: sent first it would leave the call
-ending on a bare CONNECT, behind a carrier drop. A data
+ending on a bare CONNECT, behind a carrier drop. A call of one attempt
+identifies first, as every call does, and again after the wait. A data
 group, an acknowledgement, a DISCACK and the shutdown DISC identify
 first: the far station keys as soon as it has what it waited for — its
 reply, or after a DISCACK its own closing identification — so an
@@ -3287,6 +3317,33 @@ identification travelled with.
 > and it then keyed over the group's last frame. With the ID first and
 > the awaited frame last, whatever the far station sends next follows
 > the end of the carrier, as every reply does.
+
+> **Why the last CONNECT carries the closing identification, and the
+> call does not end on one sent alone:** both forms were measured
+> (2026-12-27, the reference waveform and defaults). In the link
+> simulator, 20 calls nobody answered each way: sharing, the call is 6
+> transmissions, 2.60 s of modulated audio, and its result reaches
+> the host after a median 30.4 s; ending on an identification of
+> its own it is 7 transmissions, 2.55 s, and 30.9 s. Shared,
+> the identification is on the air whenever the last CONNECT is; alone,
+> it is one more wait for a clear channel, attempted and not waited on.
+> What sharing costs is that one CONNECT's chance of being decoded.
+> Offline, at the calling rung over fifteen marginal simulated paths, a
+> CONNECT behind an identification in the same transmission was decoded
+> 3466 times in 6000 and one sent alone 3599; the eight fading paths
+> carry the difference (1744 against 1865 of 3200) and the other seven
+> show none (1722 against 1734 of 2800). It is the sixth attempt of six
+> that pays it. Those figures were taken with every CONNECT of the call at
+> the calling rung. As the reference calls (§30.4.1: from its default
+> ceiling the fifth and sixth CONNECT at the most robust mode, and the
+> closing identification with them), measured again the same way
+> (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of
+> modulated audio and 31.0 s; an identification of its own, 7
+> transmissions, 3.14 s and 31.5 s. And at the most robust mode the
+> offline table of 82 path points (2026-12-27) shows no cost to the
+> CONNECT: over its 27 marginal points one behind an identification was
+> decoded 2029 times in 2700 and one sent alone 2029 (the six fading
+> points among them: 298 and 289 of 600).
 
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
@@ -3399,14 +3456,31 @@ not protocol]**
   and counters. With a ceiling at or below QAM16-3/4 it does neither, and data
   resumes at the rung the station held before the exchange. On the calling
   side each CONNECT that then drew no reply counts as a silence against that
-  rung (§30.4.2), so data may open lower. Why: a first group at a rung the far
+  rung (§30.4.2), so data may open lower; a call that ends with no session —
+  nobody answered, it was refused, its host withdrew it, a transmission could
+  not be made — undoes those steps, and the rung and the controller's counters
+  are what they were before the call's first CONNECT: what the station held
+  before the call at a ceiling of QAM16-3/4 or under, and the opening rung
+  above it. Why
+  open low: a first group at a rung the far
   end cannot decode draws no reply and costs the whole group's timeout.
   Measured on the air at a QAM64-3/4 ceiling, one direction decoded 0 of 25
   QAM64 frames and each unanswered transmission cost 6-24 s from its keyup
   to its repeat (23-24 s for a group of four), one to three of them per
   transfer; the poll one rung down did not help, because that rung
   was QAM64-1/2 and dead too. QAM16-3/4 is the reference's default ceiling, so
-  no default station opens anywhere it did not open before.
+  no default station opens anywhere it did not open before. Why a failed
+  call gives the rung back: nobody answering is most often nobody there,
+  which says nothing about the path to the next station called, and at a
+  ceiling of QAM16-3/4 or under nothing else moves the rung between
+  sessions. Measured in the link simulator at the reference defaults
+  (2026-12-27, 20 transfers each): after one call nobody answered, the next
+  session's data opened at BPSK-1/2 and 1024 octets over a clean path took a
+  median 26.1 s (25.6–27.5); with the rung given back they opened at
+  QAM16-3/4 and took 3.8 s (3.7–4.3), as from a station just started
+  (3.7 s, 3.7–4.0). Over mains hum, 256 octets: 16 of 19 sessions delivered
+  them in a median 53.1 s (8.6–148.1) from BPSK-1/2, and 15 of 17 in 23.6 s
+  (3.3–33.1) with the rung given back.
 - **Climb by the group while the session is young.** Until the session's
   first first-try loss, its first silence (an unanswered CONNECT included), an
   opening probe not carried in full, or its first ordinary probe, a group whose
@@ -4194,7 +4268,8 @@ As the calling station:
 14. Identify ahead of the first CONNECT of a call, at the calling rung —
     in the same transmission where you can (§30.4.1, §30.7) — and again
     with the last CONNECT of the retry budget, or once on the way out
-    when a call ends after a CONNECT sent bare (§30.7); choose
+    when a call ends after a CONNECT sent without one, the first
+    included (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a

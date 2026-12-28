@@ -28,9 +28,10 @@ it, `sterna levels` (its hiss centre, its floor, its verdicts, what it counts
 as clipping, how it reads a recording and its answer to an `-interval` of
 zero), the `-profile` help, when `sterna connect` hangs up, the time its
 `-send` reports and what it says when a session drops before the modem has
-reported anything acknowledged, one line of the modem's log, and where a
-session's data opens under a `-mode` above `QAM16-3/4`, all under What
-changed.
+reported anything acknowledged, one line of the modem's log, where a
+session's data opens under a `-mode` above `QAM16-3/4` and after a call
+nobody answered, and the identification a call nobody took ends on, all
+under What changed.
 
 **On the air.** Two stations, both on Linux: one with an AIOC (PTT
 `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
@@ -213,6 +214,13 @@ what bears on transmitting safely:
   identifies, in the same transmission as its CONNACK where the two fit. The
   identification on the timer goes out at the rung a call uses, not at the
   session's current mode.
+- A call that opens no session ends on an identification. When nobody
+  answers, the last CONNECT of the six carries it in the same transmission,
+  as the first does; a call that is refused, withdrawn or cut short after a
+  CONNECT that went without one identifies once on its way out. The first
+  CONNECT counts too: where the identification and the CONNECT cannot share
+  a transmission (a `-max-transmit` with room for one frame), a call that
+  ended after its first attempt used to end on the CONNECT.
 - A broadcast name (CQ or ALL) is refused as the station's callsign, from
   `-mycall` and from a client's `MYCALL` alike, and as any of `MYCALL`'s
   aliases.
@@ -489,6 +497,19 @@ what bears on transmitting safely:
   11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
   Against the default ceiling the higher one was still slower Digirig → AIOC
   at 8000 bytes, so the default stays `QAM16-3/4`.
+- A call that opens no session leaves the mode ladder where it found it
+  (with a `-mode` above `QAM16-3/4`, at the `QAM16-3/4` a session opens at).
+  With `-adapt` on, each CONNECT that draws no answer steps the ladder down
+  so that a session opened late starts lower, and a call nobody answered
+  left it at the bottom: at the default `QAM16-3/4` ceiling nothing moves
+  the ladder between sessions, so the next session, with any station,
+  opened at `BPSK-1/2`. In the simulator at the shipped defaults, after one
+  unanswered call, 1024 bytes over a clean path took a median 26.1 s; they
+  now take 3.8 s, as from a station just started (20 transfers each).
+  Over a path with mains hum, 256 bytes took a median 53.1 s and now take
+  23.6 s (delivered by 16 of 19 sessions and by 15 of 17). A call answered
+  after attempts that drew nothing still opens lower, as before. Not tried
+  on the air.
 
 #### Tooling and release
 
