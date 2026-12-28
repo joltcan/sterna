@@ -229,6 +229,16 @@ func TestARefusedAnswerToACrossedCallLeavesOurCallIntact(t *testing.T) {
 	if id := z.sess.SessionID(); id != ours {
 		t.Errorf("after the refused answer the session is %#x, want our call's own %#x", id, ours)
 	}
+	// And it is still the end that called, which decides the end of the
+	// backoff span it draws from once the call is answered (retryBackoff):
+	// left as the end that answered, it and the station that answers its
+	// call would draw alike at every attempt.
+	for attempt := 1; attempt <= 32; attempt++ {
+		if late, want := z.sess.backsOffLate(attempt), ours>>(attempt%32)&1 == 1; late != want {
+			t.Fatalf("after the refused answer the station backs off late=%v before retransmission %d "+
+				"of session %#x, which is not what the station that called does", late, attempt, ours)
+		}
+	}
 
 	if err := <-done; err == nil {
 		t.Fatal("a call nobody answered succeeded")

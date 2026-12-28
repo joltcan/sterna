@@ -312,6 +312,32 @@ func TestTheStationThatAnswersIsTheOtherEnd(t *testing.T) {
 		waitState(t, b.sess, StateConnected)
 		apart(t, a.sess, b.sess)
 	})
+	// Which end a station is belongs to the session, not to the station. One
+	// that answered a call and then makes one of its own, still marked as the
+	// end that answered, draws from the same quarter as the station that
+	// answers it at every attempt: the pair that lost 8 of 12 sessions to a
+	// single collision when it was measured (docs/RELEASE-NOTES.md).
+	t.Run("the one that answered calls next", func(t *testing.T) {
+		ea, eb, _ := newPair()
+		first := newStation(t, "N0CALL", ea, true)
+		second := newStation(t, "W1AW", eb, true)
+		if err := first.sess.Connect("W1AW"); err != nil {
+			t.Fatal(err)
+		}
+		second.await(t, EventConnected, 2*time.Second)
+		apart(t, first.sess, second.sess)
+		if err := first.sess.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, first.sess, StateListening)
+		waitState(t, second.sess, StateListening)
+
+		if err := second.sess.Connect("N0CALL"); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, first.sess, StateConnected)
+		apart(t, second.sess, first.sess)
+	})
 }
 
 // waitState blocks until a session reaches a state, or fails the test.
