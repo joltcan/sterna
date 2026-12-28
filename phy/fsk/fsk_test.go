@@ -132,16 +132,24 @@ func toneEnergy(s []int16, hz float64) float64 {
 // symbolAt is the 40 samples of symbol k of a burst that starts at sample 0.
 func symbolAt(s []int16, k int) []int16 { return s[k*40 : (k+1)*40] }
 
-// flipSymbol replaces symbol k with the other tone at full level: one bit
-// received wrong, and received confidently.
+// flipSymbol replaces symbol k with the other tone: one bit received wrong,
+// and received confidently. It is written half again as loud as the burst
+// around it, because the receiver reads at forty symbol phases and one that
+// straddles two symbols evenly goes to the louder: at the burst's own level
+// such a phase can still read the original bit, and the damage the test
+// means to do would depend on a tie.
 func flipSymbol(s []int16, k int) {
+	peak := 0.0
+	for _, v := range s {
+		peak = math.Max(peak, math.Abs(float64(v)))
+	}
 	sym := symbolAt(s, k)
 	hz := 1200.0
 	if toneEnergy(sym, 1200) > toneEnergy(sym, 2400) {
 		hz = 2400
 	}
 	for i := range sym {
-		sym[i] = int16(18000 * math.Sin(2*math.Pi*hz*float64(i)/48000))
+		sym[i] = int16(math.Min(32767, 1.5*peak) * math.Sin(2*math.Pi*hz*float64(i)/48000))
 	}
 }
 
@@ -281,6 +289,132 @@ func TestBackToBackFrames(t *testing.T) {
 	for i := range want {
 		if !bytes.Equal(got[i], want[i]) {
 			t.Fatalf("frame %d: got %q want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// Level is what the station's carrier sense reads on this waveform: the radio
+// layer has no other meter for an FSK receiver, and compares this figure with
+// its squelch threshold before every transmission. Stuck at zero it reads the
+// channel clear for ever and the station transmits over traffic, and carrier
+// sense is one of the rules that cannot be switched off. Nothing executed it.
+//
+// The figures: a frame is a constant-envelope tone at 0.55 of full scale, so
+// its RMS is 0.55/sqrt(2) = 0.389; the smoothing has a time constant of about
+// 42 ms, so half a second either way is settled.
+func TestLevelFollowsTheSignal(t *testing.T) {
+	m := New()
+	rx := m.NewReceiver()
+
+	rx.Process(make([]int16, 24000))
+	if l := rx.Level(); l != 0 {
+		t.Errorf("Level after half a second of silence = %v, want 0", l)
+	}
+
+	frame, err := m.Modulate(bytes.Repeat([]byte{0xA5}, 200))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx.Process(frame)
+	if l := rx.Level(); l < 0.37 || l > 0.40 {
+		t.Errorf("Level at the end of a frame = %.4f; a tone at 0.55 of full scale is 0.389 RMS", l)
+	}
+
+	rx.Process(make([]int16, 24000))
+	if l := rx.Level(); l > 0.01 {
+		t.Errorf("Level half a second after the carrier dropped = %.4f; a channel that has gone quiet must read quiet", l)
+	}
+
+	// Full scale is 1, and nothing reads above it.
+	loud := make([]int16, 24000)
+	for i := range loud {
+		loud[i] = 32767
+		if i%40 >= 20 {
+			loud[i] = -32768
+		}
+	}
+	rx.Process(loud)
+	if l := rx.Level(); l < 0.99 || l > 1 {
+		t.Errorf("Level on a full-scale square wave = %.4f, want 1", l)
+	}
+}
+
+// The radio layer calls Reset after its own transmission, so that whatever
+// the receiver had begun to collect before the station keyed is not finished
+// off with audio from after it. Emptied, Reset passed every test in the tree.
+//
+// Half a frame, then Reset, then the other half: with no Reset the two
+// halves are one frame and it is delivered, which the first run here shows,
+// so the second run is the reset's doing and nothing else's.
+func TestResetDiscardsAPartialFrame(t *testing.T) {
+	m := New()
+	a, err := m.Modulate([]byte("begun before the reset"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Modulate([]byte("sent after it"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := append(append(append([]int16(nil), a[len(a)/2:]...), make([]int16, 2000)...), b...)
+	rest = append(rest, make([]int16, 2000)...)
+
+	rx := m.NewReceiver()
+	got := append(rx.Process(a[:len(a)/2]), rx.Process(rest)...)
+	if len(got) != 2 || string(got[0]) != "begun before the reset" || string(got[1]) != "sent after it" {
+		t.Fatalf("without a reset the stream should deliver both frames, got %q", got)
+	}
+
+	rx = m.NewReceiver()
+	got = rx.Process(a[:len(a)/2])
+	rx.Reset()
+	got = append(got, rx.Process(rest)...)
+	if len(got) != 1 || string(got[0]) != "sent after it" {
+		t.Errorf("after a reset in mid-frame the receiver delivered %q; want only the frame sent after it", got)
+	}
+}
+
+// The two guards against a false sync. Forty phase decoders hunt at once and
+// a sync word is only sixteen bits, so the decoder also wants an octet of
+// preamble in front of it, and abandons a frame whose length field claims
+// more than the waveform carries. Without the second, one false sync and a
+// random length hold a decoder "in frame" for up to 65535 octets, seven
+// minutes at 1200 baud, through any real frame that arrives meanwhile.
+// Neither branch was executed by a test.
+func TestAFalseSyncDoesNotHoldADecoder(t *testing.T) {
+	payload := []byte("the frame behind the false sync")
+	real := append([]byte{0x55, 0x55, 0x2D, 0xD4}, body(payload)...)
+
+	// 1025 is the first length the waveform cannot carry; 0xFFFF the worst.
+	for _, length := range [][]byte{{0x04, 0x01}, {0xFF, 0xFF}} {
+		var d phaseDecoder
+		got := feedOctets(&d, 0x55, 0x2D, 0xD4, length[0], length[1])
+		if d.inFrame || len(got) != 0 {
+			t.Errorf("a length field of % x left the decoder in a frame (delivered %q)", length, got)
+		}
+		if got := feedOctets(&d, real...); len(got) != 1 || !bytes.Equal(got[0], payload) {
+			t.Errorf("after a false sync claiming % x octets, the real frame behind it delivered %q", length, got)
+		}
+	}
+	// 1024 is carried, so the guard is not a guard against the maximum.
+	var d phaseDecoder
+	if feedOctets(&d, 0x55, 0x2D, 0xD4, 0x04, 0x00); !d.inFrame {
+		t.Error("a length field of 1024, the maximum payload, was treated as a false sync")
+	}
+
+	// The sync word with no preamble in front of it is not a frame start,
+	// whatever follows; with either alignment of the preamble it is.
+	for _, before := range []byte{0x00, 0xFF, 0x2D, 0x54} {
+		d = phaseDecoder{}
+		got := feedOctets(&d, append([]byte{before, 0x2D, 0xD4}, body(payload)...)...)
+		if len(got) != 0 {
+			t.Errorf("a sync word preceded by %#02x, not preamble, started a frame and delivered %q", before, got)
+		}
+	}
+	for _, before := range []byte{0x55, 0xAA} {
+		d = phaseDecoder{}
+		if feedOctets(&d, before, 0x2D, 0xD4); !d.inFrame {
+			t.Errorf("a sync word preceded by the preamble octet %#02x did not start a frame", before)
 		}
 	}
 }
