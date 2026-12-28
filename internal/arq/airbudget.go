@@ -67,7 +67,8 @@ const (
 	// Ten minutes is a long transfer. At the shipped anyradio and QAM16-3/4 a
 	// full group is 4.89 s keyed and its acknowledgement 0.78 s (KeyedTime),
 	// and a relay repeats both for 1792 octets, so ten minutes carries about
-	// 105 groups, 190 kB, in the better part of half an hour. What it stops
+	// 105 groups, 190 kB, in the better part of half an hour, and 40 kB at
+	// BPSK-1/2. What it stops
 	// is the station that is kept keyed for a stranger all day: with a second
 	// for each of the four turnarounds that is 37% of the clock, for as long
 	// as somebody feeds it. Bounded, it is at most 16 minutes of the

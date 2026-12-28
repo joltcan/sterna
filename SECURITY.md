@@ -53,7 +53,10 @@ that it exists is not news.
   the session ([docs/SPEC.md](docs/SPEC.md) §30.4.4). It gives it up when no
   answer comes. On a path that loses frames an answer can be lost too, and a
   station that calls in the peer's name often enough may then end an idle
-  session it has never heard. A call in flight is the same: an
+  session it has never heard; and one that uses up the airtime this station
+  has for such questions keeps a peer that really did restart from getting
+  back in, for as long as it goes on or until the session is given up as
+  dead. A call in flight is the same: an
   answer has to cite the call's identifier, so a station must have heard
   the call to answer or refuse it, and one that has can do either in the
   called station's place. A station does not take its own data frames or

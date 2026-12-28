@@ -1019,7 +1019,9 @@ retries end the call or the session.
 > takes, computed from the reference waveform and not timed on the air: at
 > anyradio and QAM16-3/4 a full group is 4.89 s keyed and its acknowledgement
 > 0.78 s, and the relay repeats both, 37% of the clock if each of the four
-> turnarounds takes a second. The same figures make ten minutes about 105 groups, 190 kB. The
+> turnarounds takes a second. The same figures make ten minutes about 105 groups, 190 kB, and at
+> BPSK-1/2, with frames of the same size, 40 kB, for all who use the relay
+> together. The
 > bound is then 16 minutes keyed in the first hour and 6 in each hour after. A
 > single transfer larger than the store fails part-way through a relay.
 
@@ -3119,7 +3121,11 @@ octets with no mark of which session they were meant for (`docs/TNC.md`).
 >
 > **What is left:** a question or an answer lost on the air reads as a peer
 > that is gone, so on a poor path a stranger may still end an idle session
-> by trying often enough; a session with traffic in it answers for itself. A
+> by trying often enough; a session with traffic in it answers for itself.
+> The other way round, the question is paid for from a bounded store: a
+> stranger that keeps it empty keeps the question from being asked, and a peer
+> that really has restarted is then not let in until the store has something
+> again or the backstop (§30.8) ends the session. A
 > station that has heard the session needs none of this (§30.13).
 
 ### 30.4.5 Reason codes on CONNACK
@@ -5295,8 +5301,10 @@ Housekeeping:
   by a route. A station that does not implement ExtPath MUST NOT act on a
   routed frame as though it understood it, and refuses a routed CONNECT,
   saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4). A station
-  that does relay is bound by all of §10.10.4: only the types listed there,
-  never a frame it originated, and an airtime bound no setting removes.
+  that does implement it acts on no routed frame, of any type, that has not
+  completed its route. One that relays is bound by all of §10.10.4: only the
+  types listed there, never a frame it originated, and an airtime bound no
+  setting removes.
 * Matching the reference's timers, window, retry budget, chunk size or
   controller constants — all [guidance] (§30.12).
 

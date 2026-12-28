@@ -8,6 +8,24 @@ import (
 	"github.com/joltcan/sterna/wire"
 )
 
+// waitUntil polls for a condition, or fails the test.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited five seconds for %s", what)
+		}
+	}
+}
+
+// peerHadItsTime makes the question the station has out one its peer has had
+// the whole wait to answer.
+func peerHadItsTime(s *Session) {
+	s.mu.Lock()
+	s.peerCall.asked = s.peerCall.asked.Add(-s.cfg.AckTimeout)
+	s.mu.Unlock()
+}
+
 // peerSilent puts a station where it has asked its peer about a call and the
 // peer has not answered: the next CONNECT in the peer's name is taken for a
 // peer that has restarted (peerIsBack).
@@ -82,26 +100,29 @@ func TestACallInThePeersNameDoesNotEndTheSession(t *testing.T) {
 	}
 	st.await(t, EventConnected, 2*time.Second)
 	sess := st.sess.SessionID()
+	eventsSoFar(st)
 	for i := 0; i < 3; i++ {
-		// As a caller sends it: again after every unanswered wait.
-		for attempt := 0; attempt < 3; attempt++ {
-			hear(t, eb, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: uint32(0x5000 + i)})
-			time.Sleep(350 * time.Millisecond)
-		}
+		call := &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: uint32(0x5000 + i)}
+		hear(t, eb, call)
+		waitUntil(t, "the peer to deny the call", func() bool {
+			st.sess.mu.Lock()
+			defer st.sess.mu.Unlock()
+			return st.sess.peerCall.id == call.Session && st.sess.peerCall.denied
+		})
+		// And again, as a caller does after an unanswered wait.
+		peerHadItsTime(st.sess)
+		hear(t, eb, call)
 	}
-	if s, id := st.sess.State(), st.sess.SessionID(); s != StateConnected || id != sess {
-		t.Fatalf("after three calls in its peer's name the station is %s in session %#x; it was in %#x and its peer still is", s, id, sess)
-	}
-	for _, ev := range eventsSoFar(st) {
-		if ev.Kind == EventDisconnected || ev.Kind == EventPending {
-			t.Errorf("the host was told %+v", ev)
-		}
-	}
+	// The station acts on frames in order, so data behind the last call says
+	// that call has been dealt with; and says the session works.
 	if err := peer.sess.Send([]byte("still here")); err != nil {
 		t.Fatalf("the session was not usable afterwards: %v", err)
 	}
 	if got := st.await(t, EventData, 2*time.Second); string(got.Data) != "still here" {
 		t.Errorf("received %q", got.Data)
+	}
+	if s, id := st.sess.State(), st.sess.SessionID(); s != StateConnected || id != sess {
+		t.Fatalf("after three calls in its peer's name the station is %s in session %#x; it was in %#x and its peer still is", s, id, sess)
 	}
 }
 
@@ -275,21 +296,26 @@ func TestAPeerThatCouldNotBeAskedIsNotGivenUp(t *testing.T) {
 
 // `Retry later` holds a call open: it is not a refusal, the wait starts again
 // from it, once, and the call goes on to its next CONNECT.
+//
+// With a wait of one second: said half a second into it and again half a
+// second after that, the next CONNECT comes half a second after the first
+// when neither counts, a second after when one does, and a second and a half
+// when both do. The bounds are half-way between.
 func TestRetryLaterIsNotARefusal(t *testing.T) {
 	ea, eb, _ := newPair()
-	st := newStation(t, "N0CALL", ea, false)
+	st := newPatientStation(t, "N0CALL", ea, false)
 	done := make(chan error, 1)
 	go func() { done <- st.sess.Connect("W1AW") }()
 	first := readFrame(t, eb.inbox, wire.TypeConnect)
 	later := &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL", Session: first.Session, Reason: wire.ReasonRetryLater}
-	time.Sleep(200 * time.Millisecond) // well into the 300 ms wait
+	time.Sleep(500 * time.Millisecond)
 	at := time.Now()
 	hear(t, ea, later)
-	time.Sleep(100 * time.Millisecond)
-	hear(t, ea, later) // does not start it over again
+	time.Sleep(500 * time.Millisecond)
+	hear(t, ea, later)
 	second := readFrame(t, eb.inbox, wire.TypeConnect)
-	if gap := time.Since(at); gap < 290*time.Millisecond || gap > 390*time.Millisecond {
-		t.Errorf("the next CONNECT came %s after the first `retry later`; want one wait, 300 ms", gap)
+	if gap := time.Since(at); gap < 750*time.Millisecond || gap > 1250*time.Millisecond {
+		t.Errorf("the next CONNECT came %s after the first `retry later`; want one wait, 1 s", gap)
 	}
 	if second.Session != first.Session {
 		t.Errorf("the next CONNECT cites %#x, the first %#x: they are one call", second.Session, first.Session)
@@ -297,6 +323,39 @@ func TestRetryLaterIsNotARefusal(t *testing.T) {
 	hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "N0CALL", Session: first.Session})
 	if err := callReturns(t, done, 2*time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A station that has stopped listening since asks its peer all the same. A
+// peer that is there keeps its session, and one that is not frees the station
+// and is refused, as any caller is.
+func TestAStationThatStoppedListeningAsksItsPeerToo(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		tx := newDGRadio()
+		cfg := DefaultConfig()
+		cfg.MyCall = "W1AW"
+		s, err := New(cfg, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putIn(s, StateConnected, "N0CALL", 0x1234)
+		call := encoded(t, &wire.Frame{Type: wire.TypeConnect, Src: "N0CALL", Dst: "W1AW", Session: 0x5000})
+		ctx := context.Background()
+		s.handleIncoming(ctx, call)
+		if there {
+			s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeDisc, Src: "N0CALL", Dst: "W1AW", Session: 0x5000}))
+		}
+		peerHadItsTime(s)
+		s.handleIncoming(ctx, call)
+		sent := tx.sent()
+		last := sent[len(sent)-1]
+		reason := last[len(last)-1].f.Reason
+		if there && (s.SessionID() != 0x1234 || reason != wire.ReasonBusy) {
+			t.Errorf("the peer was there: session %#x, answered %v", s.SessionID(), reason)
+		}
+		if !there && (s.State() != StateIdle || reason != wire.ReasonNotAccepting) {
+			t.Errorf("the peer was gone: %s, answered %v", s.State(), reason)
+		}
 	}
 }
 

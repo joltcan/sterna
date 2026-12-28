@@ -874,7 +874,8 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 	// keep an unattended station off the air would otherwise find it keying.
 	listen := fs.Bool("listen", true, "answer incoming connections at startup. "+
 		"-listen=false refuses them until a client sends LISTEN ON, and the refusal "+
-		"is a short transmission, so that the caller stops retrying; only -monitor "+
+		"is a short transmission, so that the caller stops retrying: at most ten "+
+		"seconds of them at once and one second in twenty after that. Only -monitor "+
 		"keeps the transmitter silent")
 	// A window is only free if the far end can demodulate the whole group as
 	// fast as it arrives. A station with little decode headroom overruns its

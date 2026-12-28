@@ -26,9 +26,9 @@ func TestDataOfOneSessionIsNeverSentInAnother(t *testing.T) {
 		name string
 		// replaced puts the frames that replace the session in the station's
 		// receiver, and names the station it is connected to afterwards.
-		replaced func(t *testing.T, near, far chan []byte, old uint32) string
+		replaced func(t *testing.T, s *Session, near, far chan []byte, old uint32) string
 	}{
-		{"the peer calls again under a new identifier", func(t *testing.T, near, far chan []byte, _ uint32) string {
+		{"the peer calls again under a new identifier", func(t *testing.T, s *Session, near, far chan []byte, _ uint32) string {
 			// As a restarted station calls: once, and again when it has been
 			// told to and has waited (peerIsBack). What went out up to the
 			// answer went out in a session that was still up.
@@ -37,14 +37,19 @@ func TestDataOfOneSessionIsNeverSentInAnother(t *testing.T) {
 			if q := nextOf(far, time.Second, wire.TypeConnAck); q == nil || q.Reason != wire.ReasonRetryLater {
 				t.Fatalf("the first call drew %+v, want `retry later`", q)
 			}
-			time.Sleep(800 * time.Millisecond) // the acknowledgement timeout
+			waitUntil(t, "the question to be out", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.peerCall.id == fresh
+			})
+			peerHadItsTime(s)
 			near <- call
 			if a := nextOf(far, time.Second, wire.TypeConnAck); a == nil || a.Reason != wire.ReasonNormal {
 				t.Fatalf("the second call drew %+v, want it accepted", a)
 			}
 			return "W1AW"
 		}},
-		{"the peer disconnects and another station calls", func(t *testing.T, near, _ chan []byte, old uint32) string {
+		{"the peer disconnects and another station calls", func(t *testing.T, _ *Session, near, _ chan []byte, old uint32) string {
 			near <- encoded(t, &wire.Frame{Type: wire.TypeDisc, Session: old, Src: "W1AW", Dst: "N0CALL"})
 			near <- encoded(t, &wire.Frame{Type: wire.TypeConnect, Session: fresh, Src: "K1ABC", Dst: "N0CALL"})
 			return "K1ABC"
@@ -65,7 +70,7 @@ func TestDataOfOneSessionIsNeverSentInAnother(t *testing.T) {
 			}
 			// Inside the wait for the acknowledgement, which is 800 ms.
 			time.Sleep(200 * time.Millisecond)
-			peer := c.replaced(t, ea.inbox, eb.inbox, old)
+			peer := c.replaced(t, st.sess, ea.inbox, eb.inbox, old)
 
 			// The send ends refused, as data with no session is, and well
 			// before its retry budget would have.

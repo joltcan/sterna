@@ -702,7 +702,7 @@ which a refusal's does not, so a station that has refused a call mid-session
 identifies again when it would have without it. A
 probe, an answer to one and a frame repeated for others carry an
 identification too when nine minutes have passed, and are followed by one
-within those nine minutes when they did not carry it: a station with no
+when those nine minutes are up if they did not carry it: a station with no
 session identifies on the same interval for as long as it has sent something
 since it last did, and otherwise stays silent. A session that ends without
 a teardown — the link lost, the far station no longer heard, an `ABORT` — is
@@ -744,7 +744,7 @@ general call, a datagram or a path probe that names it is not repeated, and
 neither is a frame it sent itself. And it gives other stations a bounded
 share of its transmitter: ten minutes keyed at once, and one second in ten
 after that. That is about 190 kB through the relay on `anyradio` at
-QAM16-3/4. When it is spent the relay stops repeating, logs a warning at most
+QAM16-3/4, 40 kB at BPSK-1/2, for everybody who uses it together. When it is spent the relay stops repeating, logs a warning at most
 once a minute, and starts again as the time comes back; the two ends see a
 relay that has gone quiet. No flag or command changes the figures, because
 nothing in a frame tells the relay a stranger's traffic from its friends'.
