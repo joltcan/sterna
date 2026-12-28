@@ -136,6 +136,10 @@ func (p *scriptedPeer) honest() *wire.Frame {
 			bitmap[i/8] |= 1 << (i % 8)
 		}
 	}
+	// Padded with set bits, as a conforming receiver pads (SPEC §30.5.5).
+	for i := top; i < len(bitmap)*8; i++ {
+		bitmap[i/8] |= 1 << (i % 8)
+	}
 	return &wire.Frame{Type: wire.TypeSREJ, Version: 1, Session: p.session, Ack: point, Payload: bitmap}
 }
 
@@ -548,6 +552,12 @@ func TestALateSelectiveRejectConfirmsNothingAboveThePollItIsReadAgainst(t *testi
 // shows nothing; what the far end holds does. Read up to the highest frame
 // sent, the copy's pad bits confirm 6, it is never sent again, and Send
 // reports delivered a message the far end has eleven twelfths of.
+//
+// The copy here is padded with zeros, which a conforming receiver no longer
+// sends (TestASelectiveRejectPadsItsBitmapWithOnes), so this is what is left
+// to hold a far end that pads the old way: the bitmap is read no further
+// than the poll. Without the trim that bound does not help, and only the
+// padding does (TestALateSelectiveRejectConfirmsNothingItsReceiverDoesNotHold).
 func TestALateSelectiveRejectDoesNotConfirmALostFrameAboveATrimmedGroup(t *testing.T) {
 	ea, eb, _ := newPair()
 	radio := &trimAfter{endpoint: ea, after: 2}

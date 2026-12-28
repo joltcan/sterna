@@ -250,6 +250,14 @@ both ends of a link, as before.
   one call under any callsign and then put data into the session as the
   peer's, end it, or answer the call in flight. Shown in tests of the link
   layer, not on the air.
+- A selective reject pads its bitmap with ones. Padded with zeros, a copy
+  of one that arrived late, or twice, told the sender that frames sent since
+  had arrived: one of them lost was never sent again, the sender reported
+  the transfer complete, and the receiving client was left with the data up
+  to that frame and none after it. It needs a reply to arrive late and two
+  particular frames to be lost, and has not been seen on the air; it was
+  reproduced between two stations in a test, where the far client held 5
+  frames of 12.
 - A call is ended only by a refusal that cites it. Any refusal addressed to
   the calling station used to end its call, reported as refused by the
   station called: a late "busy" from a station called just before did that

@@ -416,6 +416,22 @@ MUST NOT act on the frame but MUST be able to skip it using Length alone.
 			Payload: []byte{0x02, 'h', 'i'},
 		})
 
+	// -- 7: SREJ with a padded bitmap --
+	vector(7, "SREJ with its bitmap padded",
+		"A selective reject (§10.9.2, §30.5.5): the receiver has everything up to\n"+
+			"and including 5, is missing 6, and holds 7 and 8 above the hole. `Ack` = 5\n"+
+			"and the payload is the bitmap, which starts at sequence number 6, least\n"+
+			"significant bit first: bit 0 set (6 is missing), bits 1 and 2 clear (7 and\n"+
+			"8 have arrived). The bitmap ends at the highest frame held, 8, and the\n"+
+			"five bits left in its octet are padding, sent as **ones**: the octet is\n"+
+			"`0xF9`, not `0x01`. `Seq` is unused on a SREJ and sent as 0.",
+		&wire.Frame{
+			Type:    wire.TypeSREJ,
+			Session: 0x01020304,
+			Ack:     5,
+			Payload: []byte{0xF9},
+		})
+
 	// ---- CRC ----
 
 	fmt.Print(`## 40.2 CRC-16 worked examples

@@ -278,6 +278,7 @@ second implementation may expose any host interface or none.
     - 40.1.4 ACK with advisory flags set
     - 40.1.5 CONNACK carrying a reason code
     - 40.1.6 BEACON carrying an unconnected datagram
+    - 40.1.7 SREJ with its bitmap padded
   - 40.2 CRC-16 worked examples
   - 40.3 FEC vectors
     - 40.3.1 Mode ladder and per-frame capacity (dataport profile)
@@ -722,15 +723,23 @@ payload bitmap describing the frames *above* Ack:
   a SREJ acknowledges the holes' neighbours as firmly as the cumulative Ack
   acknowledges the run below it.
 * The bitmap covers sequence numbers `Ack + 1` through the highest sequence
-  number the receiver has seen; it is a whole number of octets, and the
-  final octet is padded with **zero** bits.
+  number the receiver holds; it is a whole number of octets, and the bits
+  of the final octet beyond that sequence number are padding and MUST be
+  sent as **ones**.
 
-**Pad bits MUST NOT be trusted.** A zero bit means "arrived", so a sender
-interpreting a SREJ MUST bound the bitmap by the sequence number of the poll
-the SREJ answers — the last frame of the transmission it has just made — and
-disregard bits beyond that. Trusting pad bits marks frames that were never
-sent as delivered, and the transfer then stops early believing itself
-finished. (Found by a conformance test that hung rather than failing loudly.)
+**A clear bit is only ever a frame the receiver holds.** That is what the
+padding rule is for: a clear bit means "arrived", and a SREJ can reach its
+sender late, or twice, after frames have been sent that the receiver had
+not seen when it made the reply. Padding sent as zeros would say of those
+that they had arrived. A receiver that pads with zeros is not conforming,
+and nothing in the frame lets the sender detect it (§30.5.5; §40.1.7 is a
+vector).
+
+A sender interpreting a SREJ MUST all the same bound the bitmap by the
+sequence number of the poll the SREJ answers — the last frame of the
+transmission it has just made — and disregard bits beyond that. The bound
+is older than the padding rule and is kept beside it: it is the one check
+that does not rest on what the receiver sent.
 
 A retransmission can be a single old frame, and the SREJ answering it can
 have its Ack above that frame. The sender then reads **no** bit of the bitmap:
@@ -2460,7 +2469,8 @@ reinterpreted by any conforming implementation:
 - **SREJ is cumulative plus a bitmap of holes.** Anything covered by
   the bitmap as far as the sender reads it — up to the poll the SREJ
   answers — and *not* flagged has been received and MUST NOT be
-  retransmitted (§30.5.5).
+  retransmitted. A bit is never clear for a frame the receiver does not
+  hold: the padding of the last octet is ones (§30.5.5).
 - **FlagPoll marks the frame after which exactly one reply is
   expected.** A receiver MUST answer every DATA frame carrying
   FlagPoll and MUST NOT answer a DATA frame that does not (§30.5.3).
@@ -3094,47 +3104,72 @@ missing above it:
   bit means *received*.
 - The bitmap extends to the highest sequence number the receiver is
   holding out of order; it is a whole number of octets, and the final
-  octet's unused high bits are padded with zeros.
+  octet's unused high bits are padding. **The receiver MUST send the
+  padding as ones.** No bit of a SREJ is clear unless the receiver holds
+  the frame it stands for.
 
 Example: contiguous point 5; frames 7 and 8 held; 6 missing. SREJ
-carries Ack = 5 and a one-octet bitmap 0x01 (bit 0 set, for sequence
-6). A frame held directly above the contiguous point would already have
-advanced it, so the first bit of every SREJ is set.
+carries Ack = 5 and a one-octet bitmap 0xF9: bit 0 set, for sequence
+6; bits 1 and 2 clear, for 7 and 8; bits 3 to 7 set, as padding
+(§40.1.7). A frame held directly above the contiguous point would
+already have advanced it, so the first bit of every SREJ is set.
+
+> **Why ones:** a reply is not always the answer to the group just sent.
+> It can be held up on the way, and a poll sent twice draws two. What an
+> ACK says stays true however late it is read, because the delivery point
+> only moves forward. A SREJ's bits have to be the same: a clear bit says
+> "received", which stays true of a frame the receiver holds; a set bit
+> says "missing", and read late that costs one retransmission of a frame
+> since received. Padding as zeros broke this. Window 4: frames 1–4 are
+> sent and 1 is lost, and the answer is SREJ Ack = 0 with the bitmap
+> 0x01, as it was then. The next group is 1, 5, 6, 7 and 6 is lost. A
+> second copy of that SREJ arrives as the reply. Its bits for 5, 6 and 7
+> are padding, zeros, inside the poll: frame 6 is marked received and
+> never sent again, the sender reports the whole message delivered, and
+> the receiver's host has it as far as frame 5 and no further. The
+> reference did this between two of its own stations, with
+> no transmit-time limit and nobody forging anything; with the padding as
+> ones (0xF1) the copy confirms 2, 3 and 4, which is true.
+>
+> **Why not name the poll being answered in the reply's Seq field
+> instead,** which is unused (§30.5.4): the sender could then discard a
+> reply to an earlier poll. But a late reply's clear bits and its Ack are
+> true and worth having, a poll retransmitted has the same sequence number
+> as the first copy, so its two replies cannot be told apart that way, and
+> the rule would make the sender's correctness depend on a second field
+> where one rule about the bitmap is enough. Seq stays unused.
 
 On receiving a SREJ the sender MUST mark received: everything at or
 before Ack, and everything covered by a **clear** bit that it reads.
 Of the frames whose bits it reads, it MUST retransmit only what a set
-bit names. The sender MUST bound its reading of the bitmap by the
+bit names. The sender MUST also bound its reading of the bitmap by the
 poll the SREJ answers, the sequence number of the last frame of the
-group it has just transmitted: bits beyond that point are padding or
-may be, padding is zeros, and a zero means "received" — trusting pads
-would mark frames never sent as delivered and end the transfer early,
-believing itself finished.
+group it has just transmitted. The bound was the rule before padding was
+ones, when a pad bit inside it was read as "received"; it is kept because
+it does not depend on the receiver conforming, which no field of the
+frame shows. A receiver that pads with zeros is not conforming, and
+against one the bound helps only where the padding lies above the poll.
 
 The Ack can be above that poll, whenever a group ends below a frame
 sent before it — a group cut short by the transmit-time limit
 (§30.5.3), most simply. Frames 1–7 sent, 1 and 6 outstanding, and
 frame 1 retransmitted alone: the conforming answer is SREJ Ack = 5
-with the one octet 0x01, naming 6. "poll − Ack" taken as the bitmap's
-length is then 1 − 5 in 16 bits, 65532, which bounds nothing: the
-octet's six pad bits confirm frames 8–13. The reference did exactly
-that. When Ack is above the poll the sender MUST read no bit at all:
+with the one octet 0xFD, naming 6. "poll − Ack" taken as the bitmap's
+length is then 1 − 5 in 16 bits, 65532, which bounds nothing: with
+padding as zeros, as it then was, the octet's six pad bits confirmed
+frames 8–13. The reference did exactly that. When Ack is above the poll the sender MUST read no bit at all:
 here it marks 1–5 received from the Ack and leaves 6 and 7 as they
 were. Frame 7, which the receiver holds, is transmitted once more
 unless an earlier reply confirmed it. That is the price: one frame the
 receiver already has, which it delivers once all the same (§30.5.6).
 
 The bound is not the highest sequence number transmitted in the
-session, although that also keeps the subtraction from wrapping. A
-reply is not always the answer to the group just sent. In the same
-exchange, the answer to the first group, frames 1–4, was SREJ Ack = 0
-with the octet 0x01; let a second copy of it arrive after frame 1 has
-been retransmitted alone. Read as far as frame 7, its pad bits mark 5,
-6 and 7 received, and frame 6 was lost. Read as far as the poll, a
-late or repeated SREJ can confirm nothing above the frames the sender
-has just asked about. The Ack itself is checked against the highest
-sequence number transmitted in the session, and a SREJ whose Ack is
-above it is ignored whole (§30.5.4).
+session, although that also keeps the subtraction from wrapping, and
+with padding as ones would read nothing false. Read as far as the poll,
+a late or repeated SREJ confirms nothing above the frames the sender
+has just asked about, whatever its padding. The Ack itself is checked
+against the highest sequence number transmitted in the session, and a
+SREJ whose Ack is above it is ignored whole (§30.5.4).
 
 A receiver with no held out-of-order frames MUST answer with ACK, not
 a SREJ with an empty bitmap.
@@ -4609,6 +4644,35 @@ Encoded frame, 23 octets:
 
 CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x5959`.
 
+### 40.1.7 SREJ with its bitmap padded
+
+A selective reject (§10.9.2, §30.5.5): the receiver has everything up to
+and including 5, is missing 6, and holds 7 and 8 above the hole. `Ack` = 5
+and the payload is the bitmap, which starts at sequence number 6, least
+significant bit first: bit 0 set (6 is missing), bits 1 and 2 clear (7 and
+8 have arrived). The bitmap ends at the highest frame held, 8, and the
+five bits left in its octet are padding, sent as **ones**: the octet is
+`0xF9`, not `0x01`. `Seq` is unused on a SREJ and sent as 0.
+
+Encoded frame, 14 octets:
+
+```
+0000  0b 01 00 0e 00 01 02 03  04 00 00 00 05 f9
+```
+
+| Offset | Octets | Field | Value |
+|-------:|--------|-------|-------|
+| 0 | `0B` | Type | 0x0b SREJ (frozen position) |
+| 1 | `01` | Version | 1 (frozen position) |
+| 2 | `00 0E` | Length | 14 octets, whole PDU incl. header (frozen position, big endian) |
+| 4 | `00` | Flags | 0x00 (none set) |
+| 5 | `01 02 03 04` | Session | 0x01020304 |
+| 9 | `00 00` | Seq | 0 |
+| 11 | `00 05` | Ack | 5 (cumulative: everything up to and including 5 is acknowledged) |
+| 13 | `F9` | Payload | 1 octets |
+
+CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0xE2DE`.
+
 ## 40.2 CRC-16 worked examples
 
 The checksum everywhere in sterna is CRC-16/CCITT-FALSE: polynomial 0x1021,
@@ -4869,10 +4933,12 @@ Data transfer, both roles:
     for a DATA frame, its payload undelivered and its poll unanswered
     (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
-    bit k%8 **LSB-first**, set = missing, clear = received; read the
+    bit k%8 **LSB-first**, set = missing, clear = received; pad the last
+    octet with **ones**, so that no bit is clear for a frame you do not
+    hold (§40.1.7); read the
     bitmap only as far as the poll being answered, and not at all when
-    Ack is above that poll (a trimmed group; poll − Ack wraps there) —
-    never trust pad bits (§10.9.2, §30.5.5). With no frames held out of
+    Ack is above that poll (a trimmed group; poll − Ack wraps there)
+    (§10.9.2, §30.5.5). With no frames held out of
     order, answer a poll with ACK, never with a SREJ whose bitmap is
     empty (§30.5.5).
 19. Carry FlagPoll on the last frame of each group actually transmitted,

@@ -2712,30 +2712,30 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 // anything in the range of it that is read (below) and is *not* flagged has
 // arrived too and must not be sent again.
 //
-// The poll of the group being answered is what bounds the bitmap. A bitmap is
-// a whole number of bytes, so its final byte is padded with zeros — and a zero
-// means "arrived". Trusting those pad bits marks frames that were never sent
-// as delivered, and the transfer then stops early believing itself finished.
-// Found by a test that hung rather than failing loudly.
+// A clear bit can be believed whenever it is read. The far end pads its
+// bitmap with set bits (sendAckOrSREJ), so a clear one is always a frame it
+// held when it made the reply, and it holds or has delivered that frame for
+// the rest of the session: a reply that arrives late, or a second time, can
+// only confirm less than is true. That is what makes a reply safe to act on
+// without knowing which poll it answers, and it rests on the far end
+// conforming, which nothing in the frame shows.
+//
+// The bitmap is still read no further than the poll of the group being
+// answered, as it was when padding was zeros and that bound was the only
+// thing between a pad bit and a frame never sent. It costs a frame above the
+// poll that the far end holds and no earlier reply confirmed, sent once more
+// than it had to be, and it is kept because it is the one check here that
+// does not depend on what the far end sent. It was never enough alone: a
+// second copy of the SREJ that answered 1-4, Ack=0 naming frame 1, arriving
+// as the reply to the group 1, 5, 6, 7 has its poll at 7, and its zero pad
+// bits for 5-7 were read as arrived with frame 6 lost.
 //
 // The reply's Ack can be above that poll, and then no bit is read at all. A
 // group cut short by the transmit-time limit can end below frames sent before
 // it: frames 1-7 sent, 1 and 6 outstanding, frame 1 sent alone, and the answer
 // is SREJ Ack=5 naming 6. Poll minus Ack is then 1 - 5 in sixteen bits, 65532,
-// which bounded nothing, and the pad bits confirmed frames 8 and up. The Ack
-// still confirms 1-5; the bits are above everything this reply was asked
-// about.
-//
-// Reading them as far as the highest frame sent in the session (txSent)
-// instead closes that wrap and opens something else. A reply is not always
-// the answer to the group just sent: a second copy of the SREJ that answered
-// 1-4, Ack=0 naming frame 1, can be what arrives after frame 1 went out alone
-// with 5-7 sent in between. Its bits for 5-7 are padding, and read up to
-// txSent they confirm frames the far end has said nothing about. Up to the
-// poll they cannot: every bit read is at or below a frame the far end was
-// asked about and, in a fresh reply, held or named. The cost is a frame above
-// the poll that the far end holds and no earlier reply confirmed, which is
-// sent once more than it had to be.
+// which bounded nothing. The Ack still confirms 1-5; the bits are above
+// everything this reply was asked about.
 //
 // The Ack itself is checked against txSent: one above it acknowledges a frame
 // never sent, and the frame is not acted on at all (acksUnsent).
@@ -4250,7 +4250,9 @@ func (s *Session) replyUnheard() bool {
 // this point arrived, and a selective reject naming the holes when it did not.
 //
 // The bitmap starts at the first frame we are missing and sets one bit per
-// sequence number, so the sender resends exactly those and nothing else.
+// sequence number missing, up to the highest frame held, so the sender
+// resends exactly those and nothing else; past that frame it is padded with
+// set bits.
 func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	s.mu.Lock()
 	sess, rx := s.sessID, s.rxSeq
@@ -4271,6 +4273,16 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 			if _, have := s.pending[rx+1+uint16(i)]; !have { //nolint:gosec // bounded by n
 				bitmap[i/8] |= 1 << (i % 8)
 			}
+		}
+		// The bits left over in the last octet are set, like a frame that is
+		// missing (H-2 of the 2026-12-28 security review). A clear bit says
+		// "this frame arrived", and the sender may read this reply late, or
+		// twice: after it has sent frames this station had not seen when the
+		// reply was made. Padding sent as zeros said those had arrived. With
+		// every clear bit a frame held here, nothing in the bitmap stops
+		// being true, and a set bit read late costs one retransmission.
+		for i := n; i < len(bitmap)*8; i++ {
+			bitmap[i/8] |= 1 << (i % 8)
 		}
 	}
 	s.mu.Unlock()
