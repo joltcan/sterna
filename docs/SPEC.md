@@ -2089,13 +2089,39 @@ The reference chain, in order, with the reason each stage exists:
    held while a departure, or the chain's own silence, is in the window;
    the floor itself learns as before. A floor learned from a closed squelch
    sits below the silence line, so there the gate is the plain threshold.
+
+   **Where this gate does not meet §20.9.1 item 5.** The floor is learned
+   in the order audio arrives, and one call to the receiver is one look. A
+   receiver that has heard nothing, handed open-squelch hiss and the keyups
+   that quiet it in a single call, takes its floor from the quietest audio
+   in that call, which is the carriers: no idle level stands above them to
+   depart from, and frames under the hiss and less than 13 dB over the
+   carrier are never offered to the demodulator. Measured 2026-12-27 with
+   hiss at −30 dBFS, carriers at −61 and frames at −52: three keyups, 18
+   frames over three alignments, delivered 0 in one call and 18 in every
+   period from 256 samples to one second; the floor stood at −61.3 dBFS and
+   the threshold at −48.3. Nothing is counted but the regions of hiss. The
+   same call decodes when anything quieter than the carrier comes first in
+   it (a receive mute, a squelch that was closed), and a receiver that has
+   already heard the channel idle is not affected. The capture backends
+   deliver 100 ms at a time, so a station does not meet this; a program
+   that hands a whole recording to the receiver does, and should hand it
+   over 100 ms at a time. Having the receiver do that itself removes the
+   fault (18 of 18, and the receiver's tests pass), and is not done: it
+   changes what a one-call decode costs, and the benchmark's worst-case
+   real-time factors fell by up to half on the one machine it was tried
+   on, figures this project publishes from hardware that was not at hand.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
    offset (unambiguous to ±46.9 Hz). Real-valued correlation first loses
    13 dB at 20 Hz offset. Candidate lags must carry real energy — within
-   13 dB of the loudest window (an energy floor of ×0.05) — and a
-   plausible correlation coefficient: the normalised metric cannot
+   13 dB of the loudest level the audio holds for a preamble's length (an
+   energy floor of ×0.05 of it; measured from the loudest single window
+   until 2026-12-27, a click 25 dB over a frame and 70 ms ahead of it took
+   the frame's lags out of this search, nothing was removed, and a frame
+   20 Hz off was lost in some slicings of the audio and not in others) —
+   and a plausible correlation coefficient: the normalised metric cannot
    legitimately exceed 1, so lags scoring above 1.01 (a 1 % numerical
    tolerance) are disbelieved outright. A normalised metric over
    near-silence otherwise manufactures peaks — measured, a lag in the
@@ -2109,8 +2135,35 @@ The reference chain, in order, with the reason each stage exists:
    eventually scores 1.000 given enough lags, so the top few well-separated
    candidates go to the matched filter instead of trusting the maximum.
    Candidates are screened for energy here too: a lag whose one-symbol
-   window holds less than a quarter (−6 dB) of the loudest window's energy
-   is not considered.
+   window holds less than a quarter (−6 dB) of the loudest level the audio
+   holds for a preamble's length is not considered. A transmission holds
+   its level that long and a click does not: judged against the loudest
+   single window, the step of a radio's own receive audio returning vetoed
+   the frame behind it (2026-09-25). Open-squelch hiss holds its level too,
+   and a frame over a carrier that quiets it sits under it (hiss −30 dBFS,
+   frames −52, on the air on 2026-09-28), so a look that held a preamble's
+   length of hiss beside a frame refused every lag of the frame, here and
+   in stage 2, and counted nothing. Which looks do depended on the slicing
+   §20.9.1 item 5 says must not matter: a keyup handed over whole, a
+   period over 200 ms, and in 100 ms chunks a carrier that drops less
+   than 30 ms after its last frame at a receiver that does not mute (the
+   reference sender unkeys 30 ms after its last sample, so it is just
+   outside that; a sender with a shorter tail is not). So when the
+   audio decodes nothing at its own level, and holds no header of a frame
+   still arriving, each stretch of it 3 dB or more under that level is put
+   through stages 2 to 9 by itself, provided it is long enough for a frame;
+   and so on down.
+   The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
+   that no frame straddles one, and a look does not try again a frame
+   start whose header it has judged, so that a frame between them is one
+   trial against its block CRCs (§20.9.3) and one count when it fails.
+   A stretch runs to the last sample of its last window under the line;
+   cut half a symbol inside the louder audio's edge, it stopped short of
+   the stated end of a frame that the hiss follows on the very next sample
+   (38 of 40 over twenty alignments of two frames, 34 before any of this,
+   40 uncut), and uncut it relies on stage 2 judging by the level held for
+   a preamble. One edge remains: frames 20 Hz off and 8 dB under a second
+   of hiss handed over with them in one call, 36 of 40 (1 before).
 4. **Fine timing by matched filter** against the profile's known
    time-domain sync symbol, searched asymmetrically (the correlation
    plateau extends up to 212 samples early — prefix plus cyclic ramp),
@@ -2170,6 +2223,24 @@ arrives it reaches again a frame short enough to lie in that overlap; a
 settled pass often tries the frame once more when its region ends; and the
 hum retry adds up to three passes. Delivery is decided by the CRCs at every
 look, and §20.9.3 counts what the extra looks cost.
+
+**Where stage 3 does not meet §20.9.1 item 5.** Its stretches under a
+level are looked at only when nothing decodes at that level. A frame more
+than 6 dB under a louder frame that follows it in the same look is
+therefore not tried: the louder frame decodes, the scan resumes at its end,
+and no counter moves. Measured 2026-12-28 with two frames 50 ms apart on
+one carrier, over twenty alignments: 20 of 40 delivered in one call and in
+400 ms periods with the first frame 7, 9, 15 or 25 dB under the second;
+40 of 40 at 3 and 5 dB, and at every level in 100 ms chunks, where the
+first frame decodes before the second has arrived. The loss is as old as
+the level test (the same counts before any stretch was looked at), and a
+louder frame ahead of a quieter one is delivered every way. The capture
+backends deliver 100 ms at a time, so a station does not meet it; a program
+that hands the receiver longer pieces does. Having the receiver take a long
+call 100 ms at a time removes it (40 of 40 in every cell), and is not done,
+for the reason given under stage 1. Of what stage 3 is known to lose, only
+its one remaining edge is counted: the four frames 20 Hz off read as three
+undecodable frames and one failed header.
 
 None of the constants in this subsection are interoperation requirements;
 all of them are answers to failures an independent implementation will

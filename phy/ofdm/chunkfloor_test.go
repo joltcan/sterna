@@ -331,11 +331,11 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 	}
 }
 
-// Long periods with the squelch open lose keyups, and the trajectories above
-// are not why. SPEC §20.9.1 item 5 names one-shot delivery beside 256-sample
+// Long periods with the squelch open lost keyups, and the trajectories above
+// were not why. SPEC §20.9.1 item 5 names one-shot delivery beside 256-sample
 // periods and 100 ms chunks, and a batch on a closed squelch does decode
 // alike however long the period (TestABatchDecodesTheSameInLongPeriods). A
-// station with its squelch open, hearing frames well under its hiss, does
+// station with its squelch open, hearing frames well under its hiss, did
 // not. Measured 2026-12-27 at birch's levels (hiss -30 dBFS, frames -52 over
 // a carrier at -61; the opening hiss of the third row -40), three alignments
 // each, frames delivered of those sent at 256, 1024, 4800 and 9600 samples,
@@ -345,50 +345,66 @@ func TestPeriodsOverAHundredMillisecondsMoveTheFloorByTheAudio(t *testing.T) {
 //	three keyups, the radio not muting    18 of 18   15    9    0
 //	hiss opening 8 s before two keyups    12 of 12    9    0    0
 //
-// Every frame lost there moves no counter: HeaderFails and Undecoded both
-// read zero. And with the frames level with the hiss (hiss
-// and frames -36, carrier -55, as alder hears birch) all three rows deliver
-// every frame at every one of the seven sizes; with them 6 dB under it (hiss
-// -30, frames -36) they did at the four tried, 4800, 19200, 48000 and one
-// call. That is
-// the signature of TestAKeyupInARegionThatBeganInHiss, not of the floor's
-// rates: a period long enough to put the keyup in the buffer with the hiss
-// ahead of it hands both to one look, and a region that holds hiss more than
-// 6 dB over its frames for a preamble's length appears to admit no sync
-// candidate among the frames (the cliff sits at acquisition's 6 dB admission
-// test; not instrumented). It was first written up here as the cost of the long
-// periods' slower floor, which the level control refutes. One fault, then,
-// reached two ways, and this test is the way a caller reaches it: a card
-// that insists on a period over 200 ms, or a whole recording handed to
-// Process at once. The capture backends ask for 100 ms.
+// Every frame lost there moved no counter: HeaderFails and Undecoded both
+// read zero. And with the frames level with the hiss (hiss and frames -36,
+// carrier -55, as alder hears birch) all three rows delivered every frame at
+// every one of the seven sizes.
 //
-// Off unless STERNA_LONGPERIOD is set. It takes 32 s on an idle machine and
-// took 51 s in a loaded run of the package, and while the fault stands its
-// 22 dB level can only log or skip, so a plain run got a skip for that: TestAKeyupInARegionThatBeganInHiss asserts the same
-// fault and its controls in a few seconds on every run. What a plain run
-// gives up is this test's own control, the three scenes with the frames
-// level with the hiss at all seven sizes.
+// Two faults, told apart by instrumenting the receiver. A period long enough
+// to put a frame in the buffer with a preamble's length of hiss beside it
+// handed both to one look, and acquisition judged the frame against the
+// hiss: quieterSpans has the trace and is the fix, and every cell above but
+// one now delivers every frame. It was first written up here as the cost of
+// the long periods' slower floor, which the level control refuted.
+//
+// The cell that still loses is the second row in one call, 0 of 18, and it
+// is the gate, not acquisition. A receiver that has heard nothing, handed
+// hiss and three keyups at once, takes its floor from the quietest audio in
+// that one look, which is the carriers: floor -61.3 dBFS, threshold -48.3,
+// the frames at -51 under it and no idle level above them to depart from.
+// The four regions it offers are the four stretches of hiss, and no frame is
+// in any of them. With the hiss at -46, where acquisition's level test
+// passes the frames, the same call still delivers none of them. The first
+// and third rows escape it because the radio's mute, or the quiet the
+// squelch opened from, puts the floor under the carrier. A capture backend
+// cannot meet this: it would take a card whose first period held the whole
+// exchange. A caller handing a whole recording to Process at once can.
+//
+// Left standing, and written down in SPEC §20.9.2 and the release notes'
+// known issues. Having Process take a long call 100 ms at a time removes it:
+// tried on a scratch copy, this cell read 18 of 18 and the package's tests
+// passed, the long-period floor test above among them. It also makes every
+// one-call decode cost what a stream costs, and sterna bench, which decodes
+// in one call, then read up to half its worst-case real-time factor on this
+// machine (BPSK-1/2 58x to 36x, QPSK-3/4 43x to 22x, QAM16-3/4 37x to 39x).
+// The figures the project publishes come from hardware that was not at hand
+// to measure again, so that is the maintainer's to decide.
+//
+// A plain run takes the level the fault was at and the sizes from 100 ms up,
+// which is every cell that lost frames, and ends in a skip that names the
+// one that still does. STERNA_LONGPERIOD=1 adds the three shorter periods
+// and the level control, 35 s in all.
 func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
-	if os.Getenv("STERNA_LONGPERIOD") == "" {
-		t.Skip("32 s or more of scanning hiss in long periods, to end in a skip while the fault " +
-			"TestAKeyupInARegionThatBeganInHiss asserts stands; STERNA_LONGPERIOD=1 runs it")
-	}
+	full := os.Getenv("STERNA_LONGPERIOD") != ""
 	if raceEnabled {
 		t.Skip("ten times as long under -race, on one goroutine")
 	}
 	w, _, frames := idAndConnect(t)
 	id, connect := bytes.Repeat([]byte{0x1d}, 23), bytes.Repeat([]byte{0xc0}, 23)
 	ms := func(n int) int { return n * sampleRate / 1000 }
-	const oneShot = 0
+	const oneShot, never = 0, -1
 	var known string
 	for _, lv := range []struct {
 		name                          string
 		hiss, opening, carrier, frame float64
-		lostToday                     bool // loses frames past 200 ms periods, measured 2026-12-27
+		lostToday                     bool // one scene loses its frames in one call, measured 2026-12-27
 	}{
 		{"frames 22 dB under the hiss", -30, -40, -61, -52, true},
 		{"frames level with the hiss", -36, -36, -55, -36, false},
 	} {
+		if !full && !lv.lostToday {
+			continue
+		}
 		// keyup is the caller's ID and CONNECT over its quieted carrier.
 		keyup := func(rng *rand.Rand, air []int16) []int16 {
 			air = append(air, levelAt(rng, ms(430), lv.carrier)...)
@@ -401,20 +417,20 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 			return append(air, levelAt(rng, ms(230), lv.carrier)...)
 		}
 		// lostFrom is the shortest period at which the scene lost frames at
-		// the 22 dB level when measured; 0 is one call only. A loss at a
-		// shorter period than that is new and fails.
+		// the 22 dB level when measured; 0 is one call only and never is
+		// no size at all. A loss anywhere else is new and fails.
 		scenes := []struct {
 			name     string
 			lostFrom int
 			make     func(a int) ([]int16, [][]byte)
 		}{
-			{"the first keyup heard over hiss", 0, func(a int) ([]int16, [][]byte) {
+			{"the first keyup heard over hiss", never, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 1)))
 				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
 				k, _ := quietedKeyup(rng, frames, lv.hiss, lv.carrier, lv.frame, -92, 430, 230)
 				return append(air, k...), [][]byte{id, connect}
 			}},
-			{"three keyups, the radio not muting", 19200, func(a int) ([]int16, [][]byte) {
+			{"three keyups, the radio not muting", oneShot, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 31)))
 				air := levelAt(rng, 3*sampleRate+a*480, lv.hiss)
 				var want [][]byte
@@ -424,7 +440,7 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 				}
 				return air, want
 			}},
-			{"hiss opening 8 s before two keyups", 19200, func(a int) ([]int16, [][]byte) {
+			{"hiss opening 8 s before two keyups", never, func(a int) ([]int16, [][]byte) {
 				rng := rand.New(rand.NewSource(int64(a + 71)))
 				air := levelAt(rng, 3*sampleRate+a*480, -75)
 				air = append(air, levelAt(rng, 8*sampleRate, lv.opening)...)
@@ -439,6 +455,9 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 		for _, s := range scenes {
 			line := ""
 			for _, chunk := range []int{256, 1024, 4800, 9600, 19200, 48000, oneShot} {
+				if !full && chunk != oneShot && (chunk < 4800 || chunk == 9600) {
+					continue
+				}
 				delivered, sent, tried := 0, 0, 0
 				for a := 0; a < 3; a++ {
 					air, want := s.make(a)
@@ -454,7 +473,7 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 				line += fmt.Sprintf(" %d of %d at %d (%d failures counted),", delivered, sent, chunk, tried)
 				switch {
 				case delivered == sent:
-				case lv.lostToday && (chunk == oneShot || (s.lostFrom != 0 && chunk >= s.lostFrom)):
+				case lv.lostToday && s.lostFrom != never && (chunk == oneShot || (s.lostFrom != oneShot && chunk >= s.lostFrom)):
 					known += fmt.Sprintf("; %s, %d of %d at %d with %d failures counted", s.name, delivered, sent, chunk, tried)
 				default:
 					t.Errorf("%s, %s: %d of %d frames delivered in %d-sample chunks (0 is one call); "+
@@ -465,9 +484,8 @@ func TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods(t *testing.T) {
 		}
 	}
 	if known != "" {
-		t.Skipf("known fault, the one TestAKeyupInARegionThatBeganInHiss measures: past 200 ms periods a keyup "+
-			"22 dB under open-squelch hiss shares a look with the hiss and is lost with no failure counted "+
-			"(0 is one call)%s", known)
+		t.Skipf("known fault: a receiver handed its first hiss and its first keyups in one call takes "+
+			"its floor from the carriers, and frames under the hiss are never offered (0 is one call)%s", known)
 	}
 }
 

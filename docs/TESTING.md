@@ -82,7 +82,7 @@ variable so a normal run never pays for them.
 | `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
 | `STERNA_ERRORFLOOR` | error floors the waveform ratchet's sample is too small to see, in `phy/ofdm`: the ratchet's own frames, 200 a point instead of 20, at QAM16-3/4 and both QAM64 modes (see below) |
 | `STERNA_FIRSTRUNG_CAL`, `_AB` | the first data rung, in `internal/link` (`firstrung_ab_test.go`). `_CAL=1` calibrates the two one-way paths the comparison runs on, offline: frames decoded per rung at each clip level (`_CLIPS=0.2,0.17`, a comma-separated list; `_PAIRS`, frame pairs per seed, default 10). `_AB=1` moves one transfer in real time and prints one `FIRSTRUNG-AB` line of JSON, to be run alternately from two trees: `_PATH` is required (`gm`, `mg` or `clean`), and `_CEIL` (default `QAM16-3/4`), `_BYTES` (2000), `_SEED` (1), `_WARM=1` (score the second of two transfers between the same stations) and `_ARM` (a label copied into the result) are optional |
-| `STERNA_LONGPERIOD` | not a sweep but a known fault kept runnable, in `phy/ofdm`: keyups heard over open-squelch hiss, delivered in periods from 256 samples to one second and in one call, at three alignments (`TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` has the counts); 32 s on an idle machine, and it ends in a skip that lists the cells that lost frames while the fault stands |
+| `STERNA_LONGPERIOD` | the rest of a test every run takes part of, in `phy/ofdm`: keyups heard over open-squelch hiss, delivered in periods from 256 samples to one second and in one call, at three alignments (`TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` has the counts). A plain run takes the frames 22 dB under the hiss at 100 ms, 400 ms, one second and one call; this adds the shorter periods and the frames level with the hiss, 35 s. Either way it ends in a skip that names the one cell that still loses frames, a receiver handed its first hiss and three keyups in one call |
 | `STERNA_MICWIDE` | the wide microphone profile |
 | `STERNA_POLLRUNG_AB`, `_SWEEP`, `_RESULTS` | the poll-one-rung-down comparison and its impairment search, in `internal/link` (the header of `pollrung_ab_test.go` has the rest) |
 | `STERNA_SENSITIVITY_SWEEP` | each profile's sensitivity floor, in `phy/ofdm` (`=squelched` with the squelch closed between frames, `=padded` for the old harness) |
@@ -170,8 +170,10 @@ platform-specific code; restoring the triggers is an item on the go-public
 checklist in [RELEASING.md](RELEASING.md).
 
 It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
-Windows against both Go 1.23 (the floor in `go.mod`) and current, then
-cross-builds with `CGO_ENABLED=0` — which is a project constraint rather than
+Windows against both Go 1.23 (the floor in `go.mod`) and current, runs
+`phy/ofdm` once more on Linux without the race detector (the counts over many
+alignments that skip under it, the frames under open-squelch hiss among them,
+would otherwise be asserted by no run of the workflow), then cross-builds with `CGO_ENABLED=0` — which is a project constraint rather than
 a convenience, since a static binary is what makes deploying to a Raspberry Pi
 a single file copy. Four of those builds (linux amd64, arm64 and armv7, and
 windows amd64) are kept as downloadable artifacts; a fifth, darwin arm64, only
@@ -236,8 +238,9 @@ darwin/arm64):
 Beyond those:
 
 - **Under `-race`**, a few measurements whose bar is a count over a whole
-  sample skip (the excision tests, the inter-frame gap and two clock-wander
-  recordings), and `sweep(n)` in `phy/ofdm` runs only the first two of a
+  sample skip (the excision tests, the inter-frame gap, two clock-wander
+  recordings, and the frames under hiss or beside a click in
+  `underhiss_test.go`, `settledhiss_test.go` and `cfolevel_test.go`), and `sweep(n)` in `phy/ofdm` runs only the first two of a
   sweep's cases. The detector has nothing to find in code that starts no
   goroutines, so the repeats bought it nothing; the plain run still does every
   case. The tests that do run concurrently run whole.
@@ -431,7 +434,7 @@ The recordings, by what they pin:
 
 | tests in | what the recordings are of |
 |---|---|
-| `phy/ofdm` | the 2026-08-04 acknowledgement pair (one decodes, one never does); the August 2026 bench sessions (a long frame through clock wander, a 1000 ppm pacing, an acknowledgement session that would not decode); the 2026-09-25 and 09-26 scan, receive-step and post-keyup losses; the first keyup over hiss, 2026-09-28 |
+| `phy/ofdm` | the 2026-08-04 acknowledgement pair (one decodes, one never does); the August 2026 bench sessions (a long frame through clock wander, a 1000 ppm pacing, an acknowledgement session that would not decode); the 2026-09-25 and 09-26 scan, receive-step and post-keyup losses; the first keyup over hiss, 2026-09-28; `2048.wav`, 31 s of a waveform this receiver does not decode, for what a scan of it costs |
 | `internal/radio` | carrier sense at hiss level (2026-09-28); the held peak and the keyup transients a dataport station hears; a foreign profile's short keyups, named from their header (2026-10-07) |
 | `internal/hum` | six cuts: four from the stations that had the 50 Hz comb in their keyups, two from August with none |
 | `cmd/sterna` | `sterna levels` on the air: the Digirig bench station hearing eight keyups of the far station (2026-11-05), the AIOC one hearing a five-second carrier with nothing on it (2026-10-06), and, from the rows above, carrier sense at hiss level and the two first keyups over hiss (2026-09-28); a 2000-byte transfer into the Digirig bench station with mains hum on the path into it (2026-11-02, `levels-frames-under-hum-20261102.wav`), whose frames the meter has to judge; and, off the air, the August acknowledgement session from the first row (2026-08-07), which sits on a DC offset that the meter has to read as rumble from its second reading |

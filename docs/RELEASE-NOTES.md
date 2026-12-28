@@ -332,15 +332,63 @@ what bears on transmitting safely:
 - The `-in` and `-out` help says which device an unnamed flag stands for
   with the default backend of the system it is read on. What leaving one off
   means was in the README only.
+- A frame 20 Hz off frequency is no longer lost beside something short and
+  loud. The search that removes a carrier offset before timing looked only
+  at audio within 13 dB of the loudest moment in what it was handed, so a
+  radio's receive audio returning as a step ahead of a frame, or the first
+  of the hiss coming back after one, left the offset in. Synthesised with a
+  click 25 dB over the frames and 70 ms ahead of them, anything from none
+  to all of 40 frames were lost at 20 Hz, depending on how the audio was
+  sliced (20 of 40 in 100 ms chunks behind a click of 40 ms), and none on
+  frequency or 10 Hz off; none is lost now
+  (`TestSomethingShortAndLoudBesideAFrameOffFrequency` in `phy/ofdm`).
 - Linux: a named `-in` or `-out` is opened once at startup, so a card held by
   another program, or one that cannot carry the waveform, is refused before
   the PTT device is opened. It used to be found at the first transmission,
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- A frame under open-squelch hiss is found when the hiss is in the same
+  look. A frame over a carrier that quiets the hiss sits under the hiss,
+  and the receiver's timing search refused every part of a frame more than
+  6 dB under the loudest sustained level in the audio it was looking at,
+  counting nothing. A keyup handed to the receiver whole with a second of
+  hiss ahead of it lost every frame, and one in periods of 400 ms or a
+  second lost some or all of them; in the 100 ms chunks the capture
+  backends deliver, the last frame of a keyup was lost when the far carrier
+  dropped less than 30 ms after it at a station whose radio does not mute
+  (synthesised at the levels of a recording of 2026-09-28, hiss −30 dBFS
+  and frames −52: 20 of 40 frames at tails up to 28 ms, none from 30 ms,
+  and none at any tail in 256-sample periods). sterna unkeys 30 ms after
+  its last sample, so two sterna stations at their defaults were just
+  outside the last case, and no recording decoded in 100 ms chunks changed.
+  These now decode, a frame that fails under the hiss is counted where it
+  was not, and one recording of 2026-11-05 that gave 8 frames in 400 ms
+  periods gives the 10 it gives in 100 ms chunks. Hiss back on the very
+  sample after a frame ends, at a receiver that learned its floor from the
+  hiss, lost 6 of 40 frames and now loses none. One edge is left: frames
+  20 Hz off and 8 dB under a second of hiss handed over with them in one
+  call (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
+  `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`.
+  The cost is receiver time when nothing decodes. On an Apple M4 Pro the
+  recordings kept for the tests took 9 % longer to decode (233.6 s, now
+  253.8 s), and the longest single 100 ms look went from 21 to 167 ms on 31 s
+  of a foreign waveform and from 3.2 to 4.2 s on a recording of frames
+  under mains hum. Carrier sense is brought up to date when a look ends, so
+  a long look is a late reading. None of this has been measured on a
+  Raspberry Pi.
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.
+- A frame cut off part-way at a station idling in open-squelch hiss is
+  counted. When the far carrier went during a frame and the hiss came back
+  over the rest of it, the header had been read and the frame was counted
+  as undecodable only if the receiver's region then ended, which on an open
+  squelch it does not: ten of ten such frames went uncounted, also after a
+  later keyup had decoded, and all ten were counted when a receive mute
+  followed the hiss. Each is counted once now, when the receiver has moved
+  past it (`TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor` in
+  `phy/ofdm`).
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on
   every other backend, and serial PTT releases the line that keys the radio
   first.
@@ -627,9 +675,34 @@ what bears on transmitting safely:
   peaked at −5.6 to −3.3 dBFS, drew "near clipping — back off" in 22 of 40
   readings, where one sample over −6 dBFS used to draw it and did in all 40;
   1.2 dB hotter, every reading drew it.
+- A whole recording handed to the receiver in one call can lose every frame
+  under open-squelch hiss. A receiver that has heard nothing takes its floor
+  from the quietest audio in its first call. If that call holds the hiss
+  and the carriers that quiet it, the floor is the carriers, and frames
+  under the hiss and less than 13 dB over their carrier are never looked
+  at: 0 of 18 frames in one call, 18 of 18 in every period from 256 samples
+  to one second (synthesised: hiss −30 dBFS, carriers −61, frames −52).
+  This is short of `SPEC.md` §20.9.1 item 5, which names one-shot delivery,
+  and §20.9.2 says so. A running station is not affected: the capture
+  backends deliver 100 ms at a time. A program using `phy/ofdm` on
+  recordings should hand them over 100 ms at a time.
+  `TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` in `phy/ofdm` ends
+  in a skip that counts the cell on every run.
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
+- A quiet frame just ahead of a louder one is lost when both reach the
+  receiver in one piece of more than 100 ms. The timing search refuses
+  anything more than 6 dB under the loudest sustained level in the audio it
+  is looking at; the louder frame decodes, the receiver moves on from its
+  end, and the quiet frame is never tried and never counted. Two frames
+  50 ms apart: 20 of 40 delivered in one call and in 400 ms periods with
+  the first 7 to 25 dB under the second, 40 of 40 at 3 and 5 dB and at
+  every level in 100 ms chunks. It has been so since the level test was
+  written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
+  running station is not affected: the capture backends deliver 100 ms at a
+  time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a
+  skip that counts the cells on every run.
 - Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
   have not been tried on the air; a relay needs a third station.
 - The `PATH` report's usable-carrier threshold is provisional: a carrier whose
