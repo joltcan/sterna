@@ -351,7 +351,7 @@ what bears on transmitting safely:
   The cost is receiver time when nothing decodes. On an Apple M4 Pro the
   recordings kept for the tests took 9 % longer to decode (233.6 s, now
   253.8 s), and the longest single 100 ms look went from 21 to 167 ms on 31 s
-  of a foreign waveform and from 3.4 to 4.2 s on a recording of frames
+  of a foreign waveform and from 3.2 to 4.2 s on a recording of frames
   under mains hum. Carrier sense is brought up to date when a look ends, so
   a long look is a late reading. None of this has been measured on a
   Raspberry Pi.

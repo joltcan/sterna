@@ -1687,10 +1687,11 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// under debug/ 233.6 s then 253.8 s, and the longest single call in
 	// 100 ms chunks 21 then 167 ms on 2048.wav (31 s of a foreign waveform,
 	// anyradio; seven spans in that look, the deepest two levels under its
-	// region), 38 then 154 ms on hiss stepping 3 dB every 300 ms, and 3378
-	// then 4191 ms on levels-frames-under-hum-20261102.wav (dataport;
-	// twelve spans, the deepest seven levels under, in a look that already
-	// took as long as 34 of its chunks last).
+	// region), 38 then 154 ms on hiss stepping 3 dB every 300 ms, and 3168
+	// to 3179 then 4139 to 4172 ms over three repeats on
+	// levels-frames-under-hum-20261102.wav (dataport; twelve spans, the
+	// deepest seven levels under, in a look that already took as long as
+	// 32 of its chunks last).
 	// Carrier sense is brought up to date when a look returns
 	// (internal/radio), so a long look is a late reading. Not measured on
 	// a Raspberry Pi.
