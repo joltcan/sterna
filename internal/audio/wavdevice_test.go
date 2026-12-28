@@ -131,6 +131,17 @@ func TestTheWAVBackendWritesWhatIsPlayed(t *testing.T) {
 		t.Errorf("playing with no playback file wrote something: %v", entries)
 	}
 
+	// A transmission that could not be written is an error and not a
+	// transmission: an offline run that reads the file afterwards would
+	// otherwise find an older one, or none, with nothing to say why.
+	lost, err := Open(Config{Backend: "wav", Playback: filepath.Join(dir, "no-such-directory", "out.wav")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lost.Play([]int16{1, 2, 3}); err == nil {
+		t.Error("playing to a file that cannot be written reported success")
+	}
+
 	if _, err := Open(Config{Backend: "wav"}); err == nil {
 		t.Error("a wav backend with neither file was opened")
 	}
@@ -195,6 +206,7 @@ func TestReadWAVRefusesWhatItCannotReadAndStepsOverWhatItNeedNot(t *testing.T) {
 	// Padding so that even a refused file is past the 44 bytes of the
 	// smallest header, and is refused for the reason under test.
 	pad := wavChunk{"junk", 32, make([]byte, 32)}
+	shortFmt := binary.LittleEndian.AppendUint32([]byte{1, 0, 1, 0}, SampleRate)
 
 	for _, tc := range []struct {
 		name   string
@@ -219,7 +231,15 @@ func TestReadWAVRefusesWhatItCannotReadAndStepsOverWhatItNeedNot(t *testing.T) {
 		// cut short has: what is there is read.
 		{name: "data cut short of its size", chunks: []wavChunk{pad, mono, {"data", 4000, pcm}}, want: samples},
 		{name: "a data size of 0xFFFFFFFF", chunks: []wavChunk{pad, mono, {"data", 0xFFFFFFFF, pcm}}, want: samples},
-		{name: "a fmt chunk too short to hold a format", chunks: []wavChunk{pad, {"fmt ", 8, make([]byte, 8)}, data}, refuse: "mono 16-bit"},
+		// A fmt chunk of eight bytes says one channel at the right rate and
+		// stops before the sample size. Read as if it were whole, the size
+		// field would be taken from what follows it, and here that is the
+		// upper half of the next chunk's length, which this row makes 16:
+		// the file reads as good mono 16-bit unless the chunk's own size is
+		// respected. (Zeros after a short chunk are refused either way.)
+		{name: "a fmt chunk too short to hold a format",
+			chunks: []wavChunk{pad, {"fmt ", 8, shortFmt}, {"data", 0x00100000 | uint32(len(pcm)), pcm}},
+			refuse: "mono 16-bit (got 0 channels, 0 bits)"},
 	} {
 		got, err := ReadWAV(wavFile(t, tc.chunks...))
 		if tc.refuse != "" {
@@ -233,12 +253,20 @@ func TestReadWAVRefusesWhatItCannotReadAndStepsOverWhatItNeedNot(t *testing.T) {
 		}
 	}
 
-	// And what is not a WAV file at all.
+	// And what is not a WAV file at all. The one that is not RIFF is a good
+	// file in every other byte, so it is the first four that refuse it: with
+	// zeros after them it was refused for not saying WAVE, and the RIFF
+	// comparison could be deleted.
+	rifx, err := os.ReadFile(wavFile(t, pad, mono, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(rifx, "RIFX")
 	dir := t.TempDir()
 	for name, raw := range map[string][]byte{
 		"empty":         nil,
 		"short":         []byte("RIFF\x04\x00\x00\x00WAVE"),
-		"not RIFF":      append([]byte("RIFX"), make([]byte, 60)...),
+		"not RIFF":      rifx,
 		"RIFF, not WAV": append([]byte("RIFF\x38\x00\x00\x00AVI "), make([]byte, 60)...),
 	} {
 		path := filepath.Join(dir, "not.wav")
