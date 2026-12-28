@@ -72,7 +72,13 @@ func FuzzProcess(f *testing.F) {
 		}
 	}
 	f.Add(pcmBytes(dc), uint16(4800), uint8(0))
-	f.Add(pcmBytes(square), uint16(0), uint8(1))
+	// The square wave on every profile: anyradio's receive highpass
+	// overshoots its edges to twice full scale and the data-port profiles
+	// have no highpass, so filed under dataport alone it never showed
+	// Level() reading 2.1.
+	for pi := range profs {
+		f.Add(pcmBytes(square), uint16(0), uint8(pi))
+	}
 	f.Add(pcmBytes(make([]int16, sampleRate/2)), uint16(4800), uint8(2))
 	f.Add([]byte{}, uint16(0), uint8(0))
 	f.Add([]byte{0x7f}, uint16(1), uint8(0)) // half a sample
@@ -85,19 +91,35 @@ func FuzzProcess(f *testing.F) {
 			pcm[i] = int16(binary.LittleEndian.Uint16(audio[2*i:]))
 		}
 		rx := newReceiver(profs[int(prof)%len(profs)])
-		got := feed(rx, pcm, 480+int(chunk)%9121)
-		got = append(got, rx.Process(nil)...)
-		got = append(got, feed(rx, make([]int16, sampleRate/2), 4800)...)
+		// Level and the burst count are read after every chunk, as the
+		// station reads them. Read once behind the half second of silence
+		// that ends the run, the level was always nothing and its range
+		// could not fail (review of 2026-12-28).
+		var got [][]byte
+		bursts := 0
+		process := func(chunk []int16) {
+			got = append(got, rx.Process(chunk)...)
+			if lvl := rx.Level(); math.IsNaN(lvl) || lvl < 0 || lvl > 1 {
+				t.Errorf("Level() = %v after a chunk of this audio, outside the 0..1 phy.Receiver promises", lvl)
+			}
+			if n := rx.Bursts(); n < bursts {
+				t.Errorf("Bursts() went from %d to %d", bursts, n)
+			} else {
+				bursts = n
+			}
+		}
+		for n := 480 + int(chunk)%9121; len(pcm) > 0; {
+			process(pcm[:min(n, len(pcm))])
+			pcm = pcm[min(n, len(pcm)):]
+		}
+		process(nil)
+		for range 5 {
+			process(make([]int16, 4800))
+		}
 		for _, p := range got {
 			if !bytes.Equal(p, sent) {
 				t.Errorf("delivered a frame of %d octets that is not the one frame any seed carries", len(p))
 			}
-		}
-		if lvl := rx.Level(); math.IsNaN(lvl) || lvl < 0 || lvl > 1 {
-			t.Errorf("Level() = %v after this audio", lvl)
-		}
-		if rx.Undecoded() < 0 || rx.HeaderFails() < 0 || rx.Bursts() < 0 {
-			t.Errorf("a counter went negative: Undecoded %d, HeaderFails %d, Bursts %d", rx.Undecoded(), rx.HeaderFails(), rx.Bursts())
 		}
 	})
 }

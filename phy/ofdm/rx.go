@@ -467,7 +467,12 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			pk = a
 		}
 	}
-	r.level = pk / 32768
+	// The peak is taken behind the highpass, which overshoots a hard edge:
+	// a full-scale square wave reads 2.1 on anyradio and a frame clipped at
+	// the converter 1.6 to 1.75 (FuzzProcess). phy.Receiver promises 0..1,
+	// and full scale is all a reading past it can mean to carrier sense or
+	// to a level line.
+	r.level = min(pk/32768, 1)
 
 	var out [][]byte
 	for {
