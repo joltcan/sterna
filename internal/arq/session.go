@@ -1553,8 +1553,12 @@ func (s *Session) abort(ctx context.Context) error {
 //
 // Half an acknowledgement timeout is the span, and the two ends of a session
 // draw from opposite ends of it: one from the first quarter, the other from
-// the last, so their retransmissions are at least a quarter of the timeout
-// apart (a second at the shipped four) however the draws fall.
+// the last, so their delays are at least a quarter of the timeout apart (a
+// second at the shipped four) however the draws fall. The delays, not the
+// transmissions: the radio's carrier sense adds its slots after this, and in
+// one exchange of thirty measured on the final code that was 707 ms at the
+// station that had drawn early, enough to put it back under the other
+// (docs/RELEASE-NOTES.md).
 //
 // It was one uniform draw over the whole span for both, on the reasoning that
 // a collision here is two stations and the second attempt should already

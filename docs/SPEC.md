@@ -2952,8 +2952,12 @@ session's CONNECT draws from the last quarter when the bit is 1 and from the
 first when it is 0; the station that answered it does the reverse. Two ends
 that go on transmitting over each other count alike, whatever each was
 sending when it began, and therefore never draw from the same quarter: when
-their timeouts run out together, at the reference timeout their
-retransmissions are at least 1 s apart. The reference starts its last
+their timeouts run out together, at the reference timeout their delays are
+at least 1 s apart. That is the delays and not the transmissions: what a
+station's carrier sense adds before it keys (§30.6) comes after the delay,
+and in one of thirty exchanges measured on the final code the station with
+the short delay was held 0.7 s longer by it and the two collided again
+(`docs/RELEASE-NOTES.md`). The reference starts its last
 quarter later than that when its own TX delay (§30.12) is longer than the
 500 ms default: no sooner than a quarter of the acknowledgement timeout plus
 that delay. A station whose peer draws some other way is no worse off than
