@@ -43,21 +43,24 @@ func TestTXGainSaturates(t *testing.T) {
 	// 20*log10(2): a doubling.
 	const double = 6.020599913279624
 	for _, tc := range []struct {
-		name string
-		db   float64
-		in   []int16
-		want []int16
+		name  string
+		db    float64
+		in    []int16
+		want  []int16
+		exact bool
 	}{
 		{"a doubling within range", double, []int16{0, 10000, -10000, 16000, -16000},
-			[]int16{0, 20000, -20000, 32000, -32000}},
+			[]int16{0, 20000, -20000, 32000, -32000}, false},
 		{"a doubling past full scale stops at it", double, []int16{16500, 20000, 32767, -16500, -20000, -32768},
-			[]int16{32767, 32767, 32767, -32768, -32768, -32768}},
-		{"far past full scale", 40, []int16{400, -400, 32767, -32768}, []int16{32767, -32768, 32767, -32768}},
-		{"a halving", -double, []int16{20000, -20000, 32767, -32768, 0}, []int16{10000, -10000, 16383, -16384, 0}},
+			[]int16{32767, 32767, 32767, -32768, -32768, -32768}, true},
+		{"far past full scale", 40, []int16{400, -400, 32767, -32768}, []int16{32767, -32768, 32767, -32768}, true},
+		{"a halving", -double, []int16{20000, -20000, 32767, -32768, 0}, []int16{10000, -10000, 16383, -16384, 0}, false},
 	} {
 		in := slices.Clone(tc.in)
 		got := applyTXGain(in, tc.db)
-		if !withinOne(got, tc.want) {
+		// The saturated rows to the count: they were compared within one
+		// like the rest, and a clamp at 32766 or at -32767 passed.
+		if tc.exact && !slices.Equal(got, tc.want) || !withinOne(got, tc.want) {
 			t.Errorf("%s (%+.2f dB): %v became %v, want %v", tc.name, tc.db, tc.in, got, tc.want)
 		}
 		if !slices.Equal(in, tc.in) {

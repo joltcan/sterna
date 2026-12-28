@@ -33,13 +33,14 @@ func (l *hardwareLog) all() []string {
 }
 
 type loggingKeyer struct {
-	log    *hardwareLog
-	keyErr error
+	log      *hardwareLog
+	keyErr   error
+	closeErr error
 }
 
 func (k *loggingKeyer) Key() error     { k.log.add("key"); return k.keyErr }
 func (k *loggingKeyer) Unkey() error   { k.log.add("unkey"); return nil }
-func (k *loggingKeyer) Close() error   { k.log.add("keyer closed"); return nil }
+func (k *loggingKeyer) Close() error   { k.log.add("keyer closed"); return k.closeErr }
 func (k *loggingKeyer) String() string { return "logging" }
 
 type loggingDevice struct {
@@ -155,15 +156,25 @@ func TestEveryPTTOnHasItsOff(t *testing.T) {
 // all (audit 2026-12-27, radio-audio-13). The keyer goes first because the
 // sound card's Close can fail or take its time, and a transmitter is not left
 // keyed behind either; it is closed whatever the sound card then says.
+//
+// And the other way round: a keyer that cannot close (its device gone) does
+// not keep the sound card open. A Close that returned at the keyer's error
+// passed while only the sound card's was varied (review 2026-12-28).
 func TestCloseReleasesTheKeyerThenTheDevice(t *testing.T) {
-	for _, closeErr := range []error{nil, errors.New("audio: the device would not close")} {
+	deviceErr := errors.New("audio: the device would not close")
+	keyerErr := errors.New("ptt: the device has gone")
+	for _, tc := range []struct{ keyer, device error }{
+		{nil, nil}, {nil, deviceErr}, {keyerErr, nil}, {keyerErr, deviceErr},
+	} {
 		log := &hardwareLog{}
-		r := New(DefaultConfig(), &loggingDevice{log: log, closeErr: closeErr}, &loggingKeyer{log: log}, fsk.New(), nil)
-		if err := r.Close(); !errors.Is(err, closeErr) {
-			t.Errorf("close returned %v; the sound card said %v", err, closeErr)
+		r := New(DefaultConfig(), &loggingDevice{log: log, closeErr: tc.device},
+			&loggingKeyer{log: log, closeErr: tc.keyer}, fsk.New(), nil)
+		if err := r.Close(); !errors.Is(err, tc.device) {
+			t.Errorf("close returned %v; the sound card said %v", err, tc.device)
 		}
 		if got := strings.Join(log.all(), ", "); got != "keyer closed, device closed" {
-			t.Errorf("close did %q; want the keyer closed once, then the device (device error %v)", got, closeErr)
+			t.Errorf("close did %q; want the keyer closed once, then the device (keyer error %v, device error %v)",
+				got, tc.keyer, tc.device)
 		}
 	}
 }
