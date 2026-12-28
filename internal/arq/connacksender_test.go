@@ -10,21 +10,30 @@ import (
 
 // answeredBySomeoneElse is a far end at which the station called never
 // answers, and another does: every CONNECT draws a CONNACK addressed to the
-// caller from TESTC, built by reply from the CONNECT it answers.
+// caller from TESTC, built by reply from the CONNECT it answers. It stops
+// with the test: nothing closes the far end's inbox, so a loop over it alone
+// would outlive every test that used it.
 func answeredBySomeoneElse(t *testing.T, reply func(call *wire.Frame) *wire.Frame) *station {
 	t.Helper()
 	ea, eb, _ := newPair()
 	caller := newStation(t, "TESTA", ea, false)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
 	go func() {
-		for raw := range eb.Frames() {
-			f, err := wire.Decode(raw)
-			if err != nil || f.Type != wire.TypeConnect {
-				continue
-			}
-			r := reply(f)
-			r.Type, r.Version, r.Src, r.Dst = wire.TypeConnAck, wire.Version, "TESTC", f.Src
-			if out, err := r.Encode(); err == nil {
-				_ = eb.Send(context.Background(), out)
+		for {
+			select {
+			case <-done:
+				return
+			case raw := <-eb.Frames():
+				f, err := wire.Decode(raw)
+				if err != nil || f.Type != wire.TypeConnect {
+					continue
+				}
+				r := reply(f)
+				r.Type, r.Version, r.Src, r.Dst = wire.TypeConnAck, wire.Version, "TESTC", f.Src
+				if out, err := r.Encode(); err == nil {
+					_ = eb.Send(context.Background(), out)
+				}
 			}
 		}
 	}()
@@ -33,8 +42,12 @@ func answeredBySomeoneElse(t *testing.T, reply func(call *wire.Frame) *wire.Fram
 
 // A call to TESTB that only TESTC answers has not been answered by TESTB.
 //
-// SKIPPED: this fails on the code as it is, and the code is as the
-// specification describes it. Connect takes any CONNACK addressed to this
+// SKIPPED, and not a defect: this fails on the code as it is, and the code is
+// as the specification describes it. What the test asks for is a change to
+// SPEC §30.4.2, which comes first; until the maintainer makes it, removing
+// the skip would hold the reference to a rule its specification declines.
+// It is kept as the statement of an open design question, with the two cases
+// that make it one. Connect takes any CONNACK addressed to this
 // station as the called station's: a refusal from anybody ends the call as
 // "TESTB refused the connection", and an acceptance citing the proposed
 // session opens a session the host is told is with TESTB. The refusal needs
@@ -60,7 +73,8 @@ func answeredBySomeoneElse(t *testing.T, reply func(call *wire.Frame) *wire.Fram
 // The awaitPong twin of this does check (probe.go), and has
 // TestAPongFromAnotherStationIsNotTheProbedStationsAnswer.
 func TestACallIsNotAnsweredByAnotherStationsConnack(t *testing.T) {
-	t.Skip("known and undecided: Connect matches a CONNACK by destination alone (SPEC §30.4.2); see the comment")
+	t.Skip("an open design question, not a defect: SPEC §30.4.2 has Connect match a CONNACK by destination " +
+		"alone; enabling this needs that section changed first (see the comment)")
 
 	t.Run("a refusal from another station", func(t *testing.T) {
 		caller := answeredBySomeoneElse(t, func(*wire.Frame) *wire.Frame {
