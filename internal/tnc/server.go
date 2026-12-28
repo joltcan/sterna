@@ -293,9 +293,11 @@ type Server struct {
 	// wmu is held for each line written to the command client. See
 	// writeLine. Taken before mu, and never together with dgMu.
 	wmu sync.Mutex
-	// bufEvery is how often BUFFER is sampled for the unsolicited line, half
-	// a second. A field so that a test can have many samples in little time.
-	bufEvery time.Duration
+	// bufSample, when a test sets it, is what tells the event pump to
+	// sample BUFFER for the unsolicited line, in place of its half-second
+	// ticker: a test of what the pump does with a sample and an event that
+	// are due together has to say when the sample is due.
+	bufSample <-chan time.Time
 	// cmdWait bounds one write to the command client, five seconds. A field
 	// so that a test of a client that has stopped reading need not wait it
 	// out.
@@ -389,7 +391,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
 		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now,
-		cmdWait: 5 * time.Second, bufEvery: 500 * time.Millisecond}
+		cmdWait: 5 * time.Second}
 }
 
 // cqNotSent tells the host that a general call it was answered OK for did
@@ -2310,8 +2312,12 @@ func (s *Server) buffered() int {
 
 // pumpEvents turns link events into the dialect's asynchronous notifications.
 func (s *Server) pumpEvents(ctx context.Context) {
-	bufTicker := time.NewTicker(s.bufEvery)
-	defer bufTicker.Stop()
+	sample := s.bufSample
+	if sample == nil {
+		bufTicker := time.NewTicker(500 * time.Millisecond)
+		defer bufTicker.Stop()
+		sample = bufTicker.C
+	}
 	// Clients expect a periodic sign of life on an otherwise idle socket.
 	aliveTicker := time.NewTicker(60 * time.Second)
 	defer aliveTicker.Stop()
@@ -2323,7 +2329,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 		case <-aliveTicker.C:
 			s.reply("IAMALIVE")
 
-		case <-bufTicker.C:
+		case <-sample:
 			s.maybeNotifySN()
 			// Clients poll progress through BUFFER; report it when it changes.
 			n := s.buffered()

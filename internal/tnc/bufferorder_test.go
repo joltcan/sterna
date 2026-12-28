@@ -15,17 +15,18 @@ import (
 // that data arrived").
 //
 // The case is the one the pump used to decide by chance: a sample of the
-// count and the session's last event both ready at once. The pump is held on
-// a line it cannot write, long enough for a sample to fall due behind it;
-// then the session ends as the link layer ends one, with the count at 0 and
-// the event queued, and the pump is let go. Each round is a coin toss for a
-// pump that does not look for the event; with that look taken out, the one
-// run made failed in round 0.
+// count and the session's last event both due at once. The pump is held on
+// a line it cannot write; behind it a sample falls due, and the session
+// ends as the link layer ends one, with the count at 0 and the event
+// queued; then the pump is let go. Each round is a coin toss for a pump
+// that does not look for the event: with that look taken out, the one run
+// made failed in round 2.
 func TestDisconnectedIsWrittenBeforeTheBufferZeroItCauses(t *testing.T) {
-	const every = 10 * time.Millisecond
 	sess := newFakeSession()
+	// The test says when a sample is due. Room for one, as a ticker has.
+	sample := make(chan time.Time, 1)
 	var srv *Server
-	port := startServer(t, sess, nil, func(s *Server) { s.bufEvery = every; srv = s })
+	port := startServer(t, sess, nil, func(s *Server) { s.bufSample = sample; srv = s })
 	c, r := dialCmd(t, port)
 	defer c.Close()
 	send(t, c, "VERSION") // takes the port over, so lines are written to us
@@ -44,10 +45,15 @@ func TestDisconnectedIsWrittenBeforeTheBufferZeroItCauses(t *testing.T) {
 		for read() != want {
 		}
 	}
+	// Nothing is written to a connection until its first command has been
+	// handled, so the answer is waited for before any sample is made.
+	for !strings.HasPrefix(read(), "VERSION ") {
+	}
 	for round := 0; round < 40; round++ {
 		sess.mu.Lock()
 		sess.outbound = 10
 		sess.mu.Unlock()
+		sample <- time.Now()
 		until("BUFFER 10")
 
 		// Hold the pump: it takes the event and then waits for the lock
@@ -55,11 +61,8 @@ func TestDisconnectedIsWrittenBeforeTheBufferZeroItCauses(t *testing.T) {
 		srv.wmu.Lock()
 		sess.events <- arq.Event{Kind: arq.EventConnected, Peer: "N0PEER", CalledAs: "N0CALL", Inbound: true}
 		waitFor(t, func() bool { return len(sess.events) == 0 }, "the pump to take the event")
-		// Nothing shows that a sample has fallen due behind the held pump,
-		// so this waits several sampling periods for one. Too short a wait
-		// would make the test miss the fault, never report one.
-		time.Sleep(5 * every)
-
+		// Behind the held pump: a sample due, and the session over.
+		sample <- time.Now()
 		sess.mu.Lock()
 		sess.outbound = 0
 		sess.events <- arq.Event{Kind: arq.EventDisconnected, Peer: "N0PEER"}
@@ -75,6 +78,10 @@ func TestDisconnectedIsWrittenBeforeTheBufferZeroItCauses(t *testing.T) {
 				t.Fatalf("round %d: BUFFER 0 was written before the DISCONNECTED of the session whose end it reports", round)
 			}
 		}
-		until("BUFFER 0") // and it is still reported, once the event is out
+		// And the 0 is still reported at the next sample, once the event
+		// is out. If the sample above was looked at after the event, it
+		// has been already, and this one changes nothing.
+		sample <- time.Now()
+		until("BUFFER 0")
 	}
 }
