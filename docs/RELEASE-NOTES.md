@@ -393,6 +393,20 @@ what bears on transmitting safely:
 - An `-interval` of zero or less is refused by `sterna levels`, naming it. It
   used to end in a panic.
 
+- A dip in level inside a frame no longer ends the frame for the receiver.
+  The receiver finds a transmission by its level, and a dip longer than one
+  symbol (21 ms) used to end it there: the part of the frame before the dip
+  was read as a frame cut short and thrown away, also where the frame's own
+  error correction would have carried it across. Once a frame's header has
+  been read, the receiver now takes the frame to last as long as the header
+  says. Offline, on a simulated path fading three times a second to a
+  hundredth of its level, a call's CONNECT was decoded 183 times in 400
+  where it was 71, and 199 times where it was 46 when it followed an
+  identification in the same transmission: on that path a frame behind
+  another was cut more often than a lone one. Of seven other fading paths one
+  gained (fading once a second to the same depth: 237 of 400 where it was
+  190) and six did not change. Simulator only; not checked on the air.
+
 #### Profiles and modes
 
 - The `-profile` help and `docs/HARDWARE.md` no longer say that `dataport` is

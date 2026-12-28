@@ -2035,7 +2035,22 @@ The reference chain, in order, with the reason each stage exists:
    and so is a quiet run that short still open at the end of the audio
    received so far: until more arrives it cannot be told from a dip, and a
    burst ended on one is ended by where the buffer happens to end, which
-   §20.9.1 item 5 forbids. Frames are decoded out of a burst as each
+   §20.9.1 item 5 forbids. A longer dip does not end a burst either while
+   it is inside a frame whose header has been read: the header states
+   where the frame ends (§20.8.8), and the gate reads every block up to
+   there as signal. Until 2026-12-28 such a dip ended the burst, the part
+   of the frame before it was demodulated as a truncated frame and
+   consumed, and a frame whose code would have carried it across the dip
+   was lost. Offline, on a path fading at 3 Hz to a hundredth of its
+   level, 400 CONNECTs at QPSK-1/2: alone 71 decoded and 87 cut so, 50 ms
+   behind an identification 46 and 138; with the gate held, 183 and 199
+   decoded and none cut. On that path the frame behind another was cut more
+   often (138 of the 220 tried at their start, against 87 of 194), with the
+   tracked floor a little higher behind a frame (median rms 31 against 30);
+   with the floor pinned the two were cut alike (108 of 220, 94 of 190). The hold has a price: a frame
+   that starts inside the span a truncated frame's header stated is
+   delivered when that span has arrived, not at its own end. Frames are
+   decoded out of a burst as each
    completes, at the end its header states (§20.8.8), without waiting for
    the burst to end. Regions longer than any legal transmission (75 s
    completed, 90 s still arriving) are released unread. A buffer with no
@@ -3159,14 +3174,27 @@ identification travelled with.
 > its own it is 7 transmissions, 2.55 s, and 30.9 s. Shared,
 > the identification is on the air whenever the last CONNECT is; alone,
 > it is one more wait for a clear channel, attempted and not waited on.
-> What sharing costs is that one CONNECT's chance of being decoded.
-> Offline, at the calling rung over fifteen marginal simulated paths, a
-> CONNECT behind an identification in the same transmission was decoded
-> 3466 times in 6000 and one sent alone 3599; the eight fading paths
-> carry the difference (1744 against 1865 of 3200) and the other seven
-> show none (1722 against 1734 of 2800). It is the sixth attempt of six
-> that pays it. Those figures were taken with every CONNECT of the call at
-> the calling rung. As the reference calls (§30.4.1: from its default
+> Sharing was first read as costing that one CONNECT's chance of being
+> decoded: offline, at the calling rung over fifteen marginal simulated
+> paths, a CONNECT behind an identification in the same transmission was
+> decoded 3466 times in 6000 and one sent alone 3599, the difference on
+> the eight fading paths (1744 against 1865 of 3200) and none on the
+> other seven (1722 against 1734 of 2800). That table put the lone
+> CONNECT at another place against the fade. Measured again (2026-12-28)
+> with the CONNECT in the same place both ways, behind the identification
+> and behind silence of its length, seven of the eight fading paths
+> showed none to speak of (1701 against 1709 of 2800; the largest, at
+> 20 Hz, 197 against 209 of 400 and 799 against 806 of 1600), and the
+> eighth, a fade at 3 Hz to a hundredth of the level, 46 against 71 of
+> 400. That one was the reference receiver ending a burst at a fade's
+> null inside a frame, on that path more often behind another frame
+> (§20.9.2 item 1); with that corrected the eight paths read 1947 behind
+> an identification and 1939 behind silence. Held in place, sharing costs
+> the CONNECT nothing that was measured. The first table, which does not
+> hold the place, still reads 1952 against 2023 on those paths after the
+> correction, and what makes that difference has not been found. Those
+> figures were taken with every
+> CONNECT of the call at the calling rung. As the reference calls (§30.4.1: from its default
 > ceiling the fifth and sixth CONNECT at the most robust mode, and the
 > closing identification with them), measured again the same way
 > (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of

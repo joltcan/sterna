@@ -148,6 +148,11 @@ type Rx struct {
 	attemptAt int64
 	soundedAt []int64
 	refBuried bool
+	// heldFrom and heldTo are the absolute start and stated end of a frame
+	// whose header passed its check before the gate had offered the whole of
+	// it, while the scan has not passed that end; zero otherwise. The gate
+	// reads every block between them as part of a burst. See holdGate.
+	heldFrom, heldTo int64
 	// lastBurstAt is the absolute start of the region most recently offered
 	// for decoding, so re-offers of a growing pending region are not counted
 	// as new bursts.
@@ -249,6 +254,7 @@ func (r *Rx) Reset() {
 	r.pendingFrom = 0
 	r.pendingNeed = 0
 	r.needRel = 0
+	r.heldFrom, r.heldTo = 0, 0
 	r.settledNext = 0
 	r.heardAt = 0
 	r.floorStale = true
@@ -509,6 +515,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			r.countedQuieted = false
 		}
 		r.pendingScan = !settled
+		held := r.heldTo
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
 		if p != nil && r.heardAt == 0 {
@@ -575,6 +582,14 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			r.done = hi
 			continue
 		}
+		if r.heldTo > held && r.heldTo > r.base+int64(hi) {
+			// Nothing decoded, but a header in the region says its frame
+			// runs past the quiet that closed it. The gate now holds through
+			// that frame (holdGate), so the region is offered again with the
+			// whole of it, once that much has arrived.
+			r.pendingNeed = r.heldTo
+			continue
+		}
 		// Nothing in the region decoded: consume it, but never into the
 		// energy that follows it. hi carries a four-symbol margin past the
 		// quiet that closed the region, there so the last frame's final
@@ -600,6 +615,9 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		}
 	}
 	r.countPassed(r.base + int64(r.done))
+	if !r.holding() {
+		r.heldFrom, r.heldTo = 0, 0
+	}
 	r.soundedAt = slices.DeleteFunc(r.soundedAt, func(at int64) bool { return at < r.base+int64(r.done) })
 	// Kept well behind the scan, which re-reads a few symbols back.
 	r.hum.tried = slices.DeleteFunc(r.hum.tried, func(at int64) bool { return at < r.base+int64(r.done)-64*symLen })
@@ -1314,6 +1332,27 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			}
 		}
 		i = j
+	}
+	// A frame whose header has been read is a burst to its stated end,
+	// whatever its level does on the way; see holdGate.
+	if r.holding() {
+		bridged := false
+		for k := max(0, int(r.heldFrom-r.base)/step); k < np && r.base+int64(k*step) < r.heldTo; k++ {
+			if !on[k] {
+				on[k] = true
+				bridged = bridged || k >= r.done/step
+			}
+		}
+		// Quiet the gate would have ended the burst on. Without the hold a
+		// settled look would have counted the frame there, header read and
+		// payload not; so it is remembered as a pending failure is, and
+		// counted if the scan passes it, or a Reset drops it, with no look
+		// having decoded or judged it. See noteAttempt.
+		if bridged && !slices.ContainsFunc(r.failedAt, func(f int64) bool {
+			return f > r.heldFrom-symLen && f < r.heldFrom+symLen
+		}) {
+			r.failedAt = append(r.failedAt, r.heldFrom)
+		}
 	}
 
 	i := r.done / step
@@ -2088,10 +2127,19 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 			if r.needRel == 0 || end < r.needRel {
 				r.needRel = end
 			}
+			r.holdGate(end - start)
 			return nil
 		}
-		// A settled region too short for the frame its header describes: a
-		// truncated transmission, and exactly what Undecoded exists to show.
+		// A settled region too short for the frame its header describes. If
+		// that is the first the gate hears of the frame, the region is held
+		// open to the frame's stated end and judged again there; the frame
+		// is not counted here, because that look will count it.
+		if r.holdGate(end - start) {
+			return nil
+		}
+		// The gate was holding for this frame and its audio still ends
+		// early: a truncated transmission, and exactly what Undecoded exists
+		// to show.
 		if r.hum.again == nil {
 			r.hdr++
 		}
@@ -2386,6 +2434,62 @@ func (r *Rx) awaitWindow(p, have int) {
 	if r.needRel == 0 || need < r.needRel {
 		r.needRel = need
 	}
+}
+
+// holdGate keeps the energy gate from ending a burst inside a frame whose
+// header has been read: the frame the demodulator is trying, length samples
+// long by its own header. It reports whether that is news to the gate.
+//
+// The gate bridges a dip no longer than a symbol (closeGap in nextBurst).
+// A longer one ended the region there, the part before it was demodulated as
+// a truncated frame, failed and was consumed, and the rest of the frame
+// arrived as a burst with no sync symbol: a frame whose code would have
+// carried it across the dip was lost to the gate. How long a dip is, in the
+// gate's terms, hangs on the tracked floor: with it pinned a decibel apart,
+// at rms 30 and 34, a lone CONNECT was decoded 65 and 31 times in 400.
+// Measured offline on a path fading at 3 Hz to a hundredth of its level, 400
+// CONNECTs at QPSK-1/2: alone 71 decoded and 87 cut, 50 ms behind an
+// identification 46 and 138. On that path a frame behind another was cut
+// more often than a lone one: of the frames tried at their start, 87 of 194
+// alone and 138 of 220 behind. The tracked floor stood a little higher
+// behind a frame (median rms 31 against 30), and with it pinned at rms 30
+// the two were cut alike, 94 of 190 and 108 of 220. Why the floor stands
+// higher there was not measured. The one other path with cuts, 1 Hz to the
+// same depth, had 41 in each arm.
+//
+// The header states the frame's length and has passed a 16-bit check, which
+// is what the scan already schedules its retry by (needRel) and holds the
+// floor's deaf count by (trackFloor). A header that passed by chance holds
+// the gate for no longer than the frame it describes.
+//
+// What the hold costs: the scan's next look at a held burst is at the held
+// frame's stated end, so a frame that starts inside the span a truncated
+// frame's header stated is delivered when that span has arrived and not at
+// its own end, as is already so in a burst that never goes quiet
+// (TestAFrameInsideATruncatedFramesSpanWaitsForItsEnd). The hold ends when
+// the scan passes the held frame's start.
+func (r *Rx) holdGate(length int) bool {
+	from, to := r.attemptAt, r.attemptAt+int64(length)
+	if r.holding() {
+		if from > r.heldFrom-symLen && to < r.heldTo+symLen {
+			return false
+		}
+		// Only ever wider while the scan is short of it, so that two frames
+		// held in turn cannot hand the region back and forth.
+		from, to = min(from, r.heldFrom), max(to, r.heldTo)
+	}
+	r.heldFrom, r.heldTo = from, to
+	return true
+}
+
+// holding reports whether the gate is held for a frame the scan can still
+// decode: one it has not passed the start of, nor come within a symbol of the
+// stated end of (a decoded frame's end and its header's differ by the few
+// samples one timing estimate differs from the next). Past the start, the
+// frame has been decoded or given up, and what follows is gated as usual.
+func (r *Rx) holding() bool {
+	done := r.base + int64(r.done)
+	return r.heldTo-symLen > done && r.heldFrom+symLen > done
 }
 
 // cellLLR produces max-log LLRs (positive means bit 0) for one cell. Bit 0 of
