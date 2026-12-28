@@ -711,50 +711,66 @@ func (d *alsaDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		defer close(done)
 		defer close(out)
 		defer s.close()
-
-		raw := make([]byte, s.period*s.frameBytes())
-		overruns := 0
-		for {
-			if ctx.Err() != nil || d.closed.Load() {
-				return
-			}
-			err := s.readPeriod(raw)
-			switch {
-			case err == nil:
-			case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ESTRPIPE):
-				// EPIPE is an overrun: the ring filled because this process did
-				// not read fast enough, and the kernel stopped the stream
-				// rather than overwrite audio behind our back. ESTRPIPE is the
-				// same shape of problem after a suspend. Either way samples are
-				// gone, a frame in flight is lost, and saying so is the whole
-				// reason this backend exists.
-				overruns++
-				d.log.Warn("audio: capture overrun — the sound card dropped samples and any frame in progress is lost",
-					"device", fmt.Sprintf("hw:%d,%d", d.inCard, d.inDev),
-					"overruns_this_run", overruns,
-					"slack", framesAsDuration(s.buffer).Round(time.Millisecond),
-					"meaning", "this machine did not keep up with the audio; check load, or run 'sterna bench'")
-				if rerr := s.recover(); rerr != nil {
-					d.log.Error("audio: capture could not be restarted", "err", rerr)
-					return
-				}
-				continue
-			default:
-				if ctx.Err() == nil && !d.closed.Load() {
-					d.log.Error("audio: capture stopped", "device", s.path, "err", err)
-				}
-				return
-			}
-
-			chunk := monoFromInterleaved(raw, s.channels)
-			select {
-			case out <- chunk:
-			case <-ctx.Done():
-				return
-			}
-		}
+		d.captureLoop(ctx, s, s, out)
 	}()
 	return out, nil
+}
+
+// periodReader is the part of a running capture stream the loop below drives:
+// reading a period, and restarting after the kernel stopped the stream. A
+// *pcmStream is the only one outside the tests, which have no sound card and
+// supply the overruns and errors a card would.
+type periodReader interface {
+	readPeriod(buf []byte) error
+	recover() error
+}
+
+// captureLoop reads periods from rd and hands them on as mono chunks until
+// the capture is cancelled, the device is closed, or the stream fails for
+// good. s says what the stream is (its period, channels, slack and name); rd
+// is s itself except in a test.
+func (d *alsaDevice) captureLoop(ctx context.Context, s *pcmStream, rd periodReader, out chan<- []int16) {
+	raw := make([]byte, s.period*s.frameBytes())
+	overruns := 0
+	for {
+		if ctx.Err() != nil || d.closed.Load() {
+			return
+		}
+		err := rd.readPeriod(raw)
+		switch {
+		case err == nil:
+		case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ESTRPIPE):
+			// EPIPE is an overrun: the ring filled because this process did
+			// not read fast enough, and the kernel stopped the stream
+			// rather than overwrite audio behind our back. ESTRPIPE is the
+			// same shape of problem after a suspend. Either way samples are
+			// gone, a frame in flight is lost, and saying so is the whole
+			// reason this backend exists.
+			overruns++
+			d.log.Warn("audio: capture overrun — the sound card dropped samples and any frame in progress is lost",
+				"device", fmt.Sprintf("hw:%d,%d", d.inCard, d.inDev),
+				"overruns_this_run", overruns,
+				"slack", framesAsDuration(s.buffer).Round(time.Millisecond),
+				"meaning", "this machine did not keep up with the audio; check load, or run 'sterna bench'")
+			if rerr := rd.recover(); rerr != nil {
+				d.log.Error("audio: capture could not be restarted", "err", rerr)
+				return
+			}
+			continue
+		default:
+			if ctx.Err() == nil && !d.closed.Load() {
+				d.log.Error("audio: capture stopped", "device", s.path, "err", err)
+			}
+			return
+		}
+
+		chunk := monoFromInterleaved(raw, s.channels)
+		select {
+		case out <- chunk:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (d *alsaDevice) Play(samples []int16) error {
@@ -773,8 +789,20 @@ func (d *alsaDevice) Play(samples []int16) error {
 		return fmt.Errorf("audio: playback: %w", err)
 	}
 	defer s.close()
+	return playOn(s, s.channels, samples)
+}
 
-	if err := s.writeAll(interleavedFromMono(samples, s.channels)); err != nil {
+// periodWriter is the part of a playback stream a transmission needs. As
+// with periodReader, a *pcmStream is the only one outside the tests.
+type periodWriter interface {
+	writeAll(buf []byte) error
+	drain() error
+}
+
+// playOn writes one transmission to an open playback stream and returns when
+// it has left the card.
+func playOn(s periodWriter, channels int, samples []int16) error {
+	if err := s.writeAll(interleavedFromMono(samples, channels)); err != nil {
 		if errors.Is(err, syscall.EPIPE) {
 			// The card ran out of audio mid-transmission. What went out was a
 			// frame with a hole in it, which the other end will fail on CRC —
