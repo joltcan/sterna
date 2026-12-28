@@ -29,7 +29,7 @@ import (
 // withHeader returns the burst with its header symbol replaced by one naming
 // mode index mi and length octets. The burst's scale is not kept by
 // Modulate, so it is read back off the header symbol the burst already has.
-func withHeader(t *testing.T, w *Waveform, burst []int16, sent, mi, length int) []int16 {
+func withHeader(t testing.TB, w *Waveform, burst []int16, sent, mi, length int) []int16 {
 	t.Helper()
 	symbol := func(mi, length int) []float64 {
 		fd := make([]complex128, fftN)
