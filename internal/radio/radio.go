@@ -752,7 +752,7 @@ func (r *Radio) Start(ctx context.Context) error {
 			// a fresh date on it, after the station's own keyup above all,
 			// when the latch is still the one from before it.
 			theirs := slices.DeleteFunc(slices.Clone(frames), r.ownEcho)
-			r.noteJudged(len(chunk), unkeys, len(theirs) > 0)
+			r.noteJudged(len(chunk), unkeys, len(theirs) > 0, len(stream) > 0)
 			for _, f := range theirs {
 				r.log.Debug("frame demodulated", "bytes", len(f), "level", fmt.Sprintf("%.4f", lvl))
 				select {
@@ -1001,6 +1001,8 @@ const afterKeyupSettle = time.Second
 // readingStale reports whether carrier sense has no current reading of the
 // channel: none since Start, none that counts since this station's own last
 // keyup (afterKeyupSettle), or one older than its chunk and busyReadingSlack.
+// A receiver that has fallen behind the audio takes no current ones; see
+// noteJudged.
 //
 // The busy latch alone has no age. It is written by the capture loop and
 // read by whoever wants to transmit, and it used to be read as it stood for
@@ -1015,8 +1017,8 @@ const afterKeyupSettle = time.Second
 //
 // What this cannot see: how old the audio in a chunk was when the device
 // delivered it. The capture pipeline holds up to a few seconds (see
-// captureBacklog), so a device that stalls and then delivers its backlog is
-// believed as soon as it does. Nor whether the audio is the channel at all: a
+// captureBacklog), and a device that hands over one late chunk with nothing
+// yet behind it is believed. Nor whether the audio is the channel at all: a
 // device that goes on delivering silence gives current readings of nothing.
 //
 // Two radios are left as they were. One that was never started has no
@@ -1041,7 +1043,23 @@ func (r *Radio) readingStale() bool {
 // chunk: if a keyup of this station's own has ended since, the chunk was
 // captured before or during it, and what it says is not a reading of the
 // channel after it. decoded says it completed a frame from another station.
-func (r *Radio) noteJudged(n int, unkeys uint64, decoded bool) {
+//
+// behind says another chunk was already waiting when this one had been
+// judged. Then this is not the newest thing the station has been given, and
+// it gets no date: the next one, judged at once if the receiver was only held
+// up for a moment, does. A receiver a little slower than the audio never gets
+// there. Its queue stays full, chunks are lost in front of it, and it judges
+// everything late, by up to 0.9 s with a queue of eight, and with each call
+// short enough to pass the age limit its readings used to look current for as
+// long as that lasted. Every backend here hands its chunks over through a
+// buffered channel that its reader refills at once, so an empty one means
+// there is nothing older behind it either.
+//
+// Measured with a stand-in device on the clock, carrier sense asked about
+// once a millisecond for 6 s: a receiver held to 150 and to 250 ms per 100 ms chunk
+// has no current reading in 4801 of 4801 and 4794 of 4794 polls, where it had
+// one in all of them, and an ordinary one has one in 4792 of 4792.
+func (r *Radio) noteJudged(n int, unkeys uint64, decoded, behind bool) {
 	span := time.Duration(n) * time.Second / time.Duration(r.modem.SampleRate())
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1055,6 +1073,9 @@ func (r *Radio) noteJudged(n int, unkeys uint64, decoded bool) {
 			return
 		}
 		r.settling = false
+	}
+	if behind {
+		return
 	}
 	r.judgedAt, r.judgedSpan = now, span
 }

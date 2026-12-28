@@ -3375,7 +3375,9 @@ to set from its own audio period.
 
 > The reference judges the channel once per 100 ms chunk of captured
 > audio, after its receiver has processed the chunk, and believes a
-> reading for that chunk's length and 200 ms more (300 ms). It used to
+> reading for that chunk's length and 200 ms more (300 ms). A chunk judged
+> with a later one already waiting gives no current reading, so a receiver
+> slower than its audio reads busy until it has caught up. It used to
 > read its last reading however old it was, and keyed on a channel it
 > had stopped listening to (found by review, 2026-12-28). After its own
 > transmission it takes no reading as current until a second has passed

@@ -3,6 +3,7 @@ package radio
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/joltcan/sterna/phy"
 	"github.com/joltcan/sterna/phy/fsk"
@@ -93,6 +94,58 @@ func TestADecodedFrameEndsTheWaitAndOurOwnEchoDoesNot(t *testing.T) {
 				t.Fatalf("one chunk after the unkey, holding a frame: deaf=%v, want %v", deaf, tc.deaf)
 			}
 		})
+	}
+}
+
+// A chunk judged while another is already waiting behind it is not the newest
+// thing this station has heard. A receiver slower than the audio, by however
+// little, runs with its queue full and judges everything late; each call
+// renewed the reading's date all the same, so carrier sense called audio up to
+// 0.9 s old current for as long as it lasted.
+func TestAReceiverBehindTheAudioHasNoCurrentReading(t *testing.T) {
+	rx := &hookedModem{Modem: fsk.New()}
+	dev := &fedDevice{chunks: make(chan []int16, 8)}
+	f := newFedRadioWith(t, dev, rx)
+	f.feed(40, quietAmp)
+	if f.r.Busy() {
+		t.Fatal("a quiet channel reads busy")
+	}
+	f.clk.advance(time.Second) // the reading from before is out of date
+
+	inside, release := make(chan struct{}), make(chan struct{})
+	rx.process = func() [][]byte {
+		inside <- struct{}{}
+		<-release
+		return nil
+	}
+	dev.chunks <- quietChunk()
+	<-inside // the receiver has the first chunk, and the second comes in behind it
+	f.clk.advance(100 * time.Millisecond)
+	dev.chunks <- quietChunk()
+	release <- struct{}{}
+	<-inside // the first has been judged; the receiver has the second
+	if busy, deaf := f.r.carrierSense(); !busy || !deaf {
+		t.Errorf("one chunk behind: busy=%v deaf=%v, want no current reading", busy, deaf)
+	}
+	release <- struct{}{}
+	waitFor(t, "the receiver to catch up", func() bool { return !f.r.Busy() })
+}
+
+// A station whose capture has ended does not send its farewell: the DISC and
+// the identification wait for a clear channel like everything else, and it
+// has no way to hear one.
+func TestNothingIsSentAfterTheCaptureHasEnded(t *testing.T) {
+	f := newFedRadio(t)
+	f.feed(40, quietAmp)
+	close(f.dev.chunks)
+	for range f.r.Frames() {
+	}
+	f.clk.advance(time.Second)
+	if err := f.r.Send(context.Background(), []byte("the farewell")); err == nil {
+		t.Error("a station that can no longer hear sent its farewell")
+	}
+	if k := f.key.keys.Load(); k != 0 {
+		t.Errorf("keyed %d times with the capture ended", k)
 	}
 }
 

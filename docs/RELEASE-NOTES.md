@@ -269,7 +269,11 @@ what bears on transmitting safely:
   chunks, two seconds of nothing, and the transmitter keyed). A reading is
   now believed for the length of its chunk and 200 ms more. The 200 ms is
   from timing the receiver on this tree's kept recordings on one Mac:
-  100,077 calls, 99.9 % of them within 104 ms and 53 over 200 ms. A
+  100,077 calls, 99.9 % of them within 104 ms and 53 over 200 ms. A receiver
+  that is slower than its audio all the time, on a machine too small for the
+  waveform, has no current reading either: each of its readings looked fresh
+  and was of audio up to 0.9 s old. Such a station now does not transmit
+  until it keeps up. A
   transmission asked for with no current reading waits for one as it waits
   for a busy channel, and after 30 s fails saying that the station has no
   reading, not that the channel was busy.
