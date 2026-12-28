@@ -63,6 +63,9 @@ func TestCommandsEndWithOneCarriageReturn(t *testing.T) {
 	cmd := accepted(t, cmds)
 	accepted(t, datas)
 
+	if _, err := io.WriteString(cmd, "OK\rOK\r"); err != nil {
+		t.Fatal(err)
+	}
 	want := "CHAT ON\rDATAGRAM ON\rHEARD\r"
 	if _, err := io.WriteString(typist, "/heard\n"); err != nil {
 		t.Fatal(err)
@@ -111,6 +114,53 @@ func TestTheProgramEndsWhenTheModemGoes(t *testing.T) {
 		if err := returned(t, done); !errors.Is(err, tc.want) {
 			t.Errorf("%s closed: the program ended with %v, want %v", name, err, tc.want)
 		}
+	}
+}
+
+// The modem going with a line on its way: the line gets its mark on the
+// screen before the program ends.
+func TestALineOnItsWayAsTheModemGoesIsMarked(t *testing.T) {
+	port, cmds, datas := standIn(t)
+	in, typist := io.Pipe()
+	defer typist.Close()
+	done := make(chan error, 1)
+	var screen bytes.Buffer
+	go func() { done <- run("127.0.0.1", port, in, &screen) }()
+	cmd, data := accepted(t, cmds), accepted(t, datas)
+	if _, err := io.WriteString(cmd, "OK\rOK\rCONNECTED BIRCH ALDER NARROW\r"); err != nil {
+		t.Fatal(err)
+	}
+	want := "CHAT ON\rDATAGRAM ON\r"
+	got := make([]byte, len(want))
+	_ = cmd.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(cmd, got); err != nil {
+		t.Fatal(err)
+	}
+	// A line typed before CONNECTED is read is refused, not written, so it
+	// is typed until one arrives.
+	arrived := make(chan struct{})
+	go func() {
+		buf := make([]byte, 1)
+		if _, err := data.Read(buf); err == nil {
+			close(arrived)
+		}
+	}()
+	for waiting := true; waiting; {
+		if _, err := io.WriteString(typist, "meet at nine\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-arrived:
+			waiting = false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cmd.Close()
+	if err := returned(t, done); !errors.Is(err, errModemLost) {
+		t.Errorf("ended with %v", err)
+	}
+	if !strings.Contains(screen.String(), "> meet at nine  (NOT confirmed: this program ended first.") {
+		t.Errorf("the line has no mark:\n%s", screen.String())
 	}
 }
 

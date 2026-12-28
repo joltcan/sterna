@@ -212,6 +212,65 @@ func TestALineStillOnItsWayIsSaidSoOnce(t *testing.T) {
 	}
 }
 
+// What is typed goes on the air as it will be shown at the far end.
+func TestWhatIsTypedIsFilteredBeforeItIsSent(t *testing.T) {
+	b := talking(t)
+	b.types("a\x1b[2J\u2028b")
+	if len(b.wrote) != 1 || b.wrote[0] != "a.[2J.b\n" {
+		t.Errorf("wrote %q", b.wrote)
+	}
+}
+
+// A paste behind a line in flight goes out in pieces the modem's socket
+// takes whole, each of them confirmed before the next, and none of it is lost.
+func TestABatchIsBounded(t *testing.T) {
+	b := talking(t)
+	b.types("first")
+	const n = 100
+	for i := 0; i < n; i++ {
+		b.types(strings.Repeat("x", 200))
+	}
+	for i := 0; i < len(b.wrote) && i < 2*n; i++ {
+		if len(b.wrote[i]) > maxBatch {
+			t.Fatalf("a write of %d octets", len(b.wrote[i]))
+		}
+		b.modem("BUFFER 9", "BUFFER 0")
+	}
+	if got := strings.Count(strings.Join(b.wrote, ""), "\n"); got != n+1 {
+		t.Errorf("%d lines went out, want %d", got, n+1)
+	}
+	if len(b.wrote) > 8 {
+		t.Errorf("%d writes; lines are to go together where they fit", len(b.wrote))
+	}
+}
+
+// Every line typed ends with a mark, however the program ends.
+func TestNothingTypedIsWithoutAMarkAtTheEnd(t *testing.T) {
+	b := talking(t)
+	b.types("one", "two")
+	b.c.leave()
+	b.mustShow("> one  (NOT confirmed: this program ended first. It may still arrive.)")
+	b.mustShow("> two  (NOT sent: this program ended first.)")
+
+	b = started(t)
+	b.types("/all first", "/all second", "/quit")
+	if !b.c.done {
+		t.Error("/quit with only messages to everyone outstanding did not leave")
+	}
+	b.modem("OK", "OK", "DATAGRAM SENT m1")
+	b.c.leave()
+	b.mustNotShow("first  (NOT")
+	b.mustShow("> to everyone: second  (NOT known to be sent: this program ended first. It may still go out.)")
+
+	// A session announced over one that was up: the lines were the old one's.
+	b = talking(t)
+	b.types("one", "two")
+	b.modem("CONNECTED CEDAR ALDER NARROW", "BUFFER 4", "BUFFER 0")
+	if b.shows("(NOT confirmed: the connection ended first") != 2 || b.shows("delivered") != 0 {
+		t.Errorf("want both lines unconfirmed:\n%s", strings.Join(b.screen, "\n"))
+	}
+}
+
 // ---- hanging up and leaving ----
 
 // DISCONNECT does not wait for data still in the data socket (docs/TNC.md),
@@ -264,6 +323,61 @@ func TestQuit(t *testing.T) {
 	if !b.c.done {
 		t.Error("/quit twice did not leave at once")
 	}
+
+	// The call being taken back is refused outright, so no DISCONNECTED
+	// will come: with the input at its end nobody can type a second /quit.
+	b = started(t)
+	b.types("/call birch", "/quit")
+	b.modem("WRONG", "OK")
+	if !b.c.done {
+		t.Error("/quit during a call the modem refused did not leave")
+	}
+
+	// Taken back too late: a session is up and is ended.
+	b = started(t)
+	b.types("/call birch")
+	b.modem("OK")
+	b.types("/quit")
+	b.modem("CONNECTED CEDAR ALDER NARROW", "OK", "DISCONNECTED")
+	if b.c.done || b.sent("DISCONNECT") != 1 {
+		t.Errorf("done=%v, sent %q; want the session hung up first", b.c.done, b.cmds)
+	}
+	b.modem("OK", "DISCONNECTED")
+	if !b.c.done {
+		t.Error("did not leave once that session had ended")
+	}
+}
+
+// What the modem can do is known once it has answered the opening commands,
+// and what is typed before that waits for the answers.
+func TestWhatIsTypedBeforeTheModemAnswersWaits(t *testing.T) {
+	b := newBench(t)
+	b.c.start()
+	b.types("/all early", "/quit")
+	if len(b.cmds) != 2 || b.c.done {
+		t.Fatalf("acted before the modem answered: sent %q, done=%v", b.cmds, b.c.done)
+	}
+	b.modem("OK", "OK")
+	if b.sent("DATAGRAM 2 ZWFybHk= m1") != 1 || !b.c.done {
+		t.Errorf("sent %q, done=%v; want the message and then to leave", b.cmds, b.c.done)
+	}
+
+	// Nothing answers: said, and the program can be left, twice over.
+	b = newBench(t)
+	b.c.start()
+	b.types("/all early", "/quit")
+	b.later(answerWait)
+	b.mustShow("The modem has not answered.")
+	b.mustShow("Not done, the modem had not answered yet: /all early")
+	if !b.c.done {
+		t.Error("the end of the input at a silent modem did not leave")
+	}
+	b = newBench(t)
+	b.c.start()
+	b.types("/quit")
+	if !b.c.done {
+		t.Error("/quit with nothing else typed waited for the modem")
+	}
 }
 
 // ---- calling ----
@@ -297,6 +411,7 @@ func TestCallingAndGivingUp(t *testing.T) {
 	}
 	b.modem("OK")
 	b.mustShow("Calling BIRCH...")
+	b.modem("PTT ON", "PTT OFF")
 	b.clock = b.clock.Add(31 * time.Second)
 	b.modem("DISCONNECTED")
 	b.mustShow("No connection to BIRCH after 31 s: it did not answer, or it declined")
@@ -315,17 +430,114 @@ func TestCallingAndGivingUp(t *testing.T) {
 	b = started(t)
 	b.types("/call birch")
 	b.modem("WRONG")
-	b.mustShow("The modem refused to call BIRCH.")
+	b.mustShow("The modem refused to call BIRCH: it is busy with another call")
 	b.types("/call birch")
 	if b.sent("CONNECT ME BIRCH") != 2 {
 		t.Errorf("a refused call left the program thinking it was calling: sent %q", b.cmds)
 	}
 }
 
+// Another station's call can be answered just as the operator calls a third
+// one. The refusal of that CONNECT is a DISCONNECTED like the one that ends a
+// session, and it has no order against the CONNECTED (docs/TNC.md, "Two calls
+// at once"). Whichever is read first, the session is up afterwards.
+func TestCalledWhileCallingAnother(t *testing.T) {
+	const refusedLate = "The call to CEDAR was not made: BIRCH called first."
+	for name, tc := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"the session first":                 {[]string{"OK", "PENDING", "PTT ON", "CONNECTED BIRCH ALDER NARROW", "DISCONNECTED"}, refusedLate},
+		"the session ahead of the answer":   {[]string{"PENDING", "CONNECTED BIRCH ALDER NARROW", "OK", "DISCONNECTED"}, refusedLate},
+		"the session, then a plain refusal": {[]string{"CONNECTED BIRCH ALDER NARROW", "WRONG"}, refusedLate},
+		"the refusal first":                 {[]string{"OK", "PENDING", "PTT ON", "DISCONNECTED", "CONNECTED BIRCH ALDER NARROW"}, "The call to CEDAR was not made: another station is calling you."},
+	} {
+		b := started(t)
+		b.types("/call cedar")
+		b.modem(tc.lines...)
+		b.mustShow(tc.want)
+		b.mustNotShow("has ended")
+		b.mustNotShow("did not answer")
+		b.types("hello")
+		b.modem("BUFFER 6", "BUFFER 0")
+		b.mustShow("> hello  (delivered to BIRCH's modem")
+		// And the end of the session is still its end.
+		b.modem("DISCONNECTED")
+		if b.shows("The connection to BIRCH has ended") != 1 {
+			t.Errorf("%s: the session's own end was not told of:\n%s", name, strings.Join(b.screen, "\n"))
+		}
+	}
+
+	// Until the refusal has been read, a DISCONNECTED could be either, and a
+	// line written then could be called delivered as its session ended.
+	b := started(t)
+	b.types("/call cedar")
+	b.modem("OK", "CONNECTED BIRCH ALDER NARROW")
+	b.types("hello")
+	if len(b.wrote) != 0 {
+		t.Errorf("wrote %q with a DISCONNECTED still owed", b.wrote)
+	}
+	b.modem("DISCONNECTED")
+	if len(b.wrote) != 1 {
+		t.Errorf("wrote %q once it had come, want the line", b.wrote)
+	}
+
+	// Two stations calling each other: the call has what it asked for, and
+	// no DISCONNECTED is owed.
+	b = started(t)
+	b.types("/call birch")
+	b.modem("OK", "PTT ON", "PENDING", "CONNECTED BIRCH ALDER NARROW", "DISCONNECTED")
+	b.mustShow("The connection to BIRCH has ended")
+}
+
+// Why a call came to nothing is said only as far as the modem's lines go.
+func TestACallThatWasNeverMadeIsNotCalledUnanswered(t *testing.T) {
+	b := started(t)
+	b.types("/call alder")
+	b.modem("OK", "DISCONNECTED")
+	b.mustShow("The call to ALDER was not made: the modem transmitted nothing.")
+	b.mustNotShow("did not answer")
+
+	// Given up as it was answered: ABORT drops the session, and nobody
+	// hung up.
+	b = started(t)
+	b.types("/call birch")
+	b.modem("OK", "PTT ON")
+	b.types("/bye")
+	b.modem("CONNECTED ALDER BIRCH NARROW", "OK", "DISCONNECTED")
+	b.mustShow("The connection to BIRCH was dropped: it came up as you gave up calling.")
+	b.mustNotShow("it hung up")
+}
+
+// A callsign is the far station's to choose, and one chosen to read as the
+// start of this program's own lines is shown so that it does not.
+func TestAStationCannotPassForTheProgram(t *testing.T) {
+	for in, want := range map[string]string{
+		"SM0ABC/P": "SM0ABC/P", "N0CALL-7": "N0CALL-7", "SM0åäö": "SM0åäö",
+		">": `">"`, "*": `"*"`, `">`: `"">"`, "12:00:01": `"12:00:01"`, "A\u3164": `"A."`,
+	} {
+		if got := station(in); got != want {
+			t.Errorf("station(%q) = %q, want %q", in, got, want)
+		}
+	}
+	b := started(t)
+	b.modem("DATAGRAM RX > 2 - aGk=", "CQFRAME * NARROW", "HEARD 1")
+	b.types("/heard")
+	b.modem("HEARD 1", "HEARD > 1s 2s 3", "CONNECTED * ALDER NARROW")
+	b.c.dataBytes([]byte("hi\n"))
+	for _, l := range b.screen[1:] {
+		body := strings.TrimPrefix(l, "12:00:00 ")
+		if strings.HasPrefix(body, "> ") || strings.HasPrefix(body, "* *") || strings.HasPrefix(body, "*:") {
+			t.Errorf("reads as a line of the program's or the operator's: %q", l)
+		}
+	}
+	b.mustShow(`"*": hi`)
+}
+
 // What is typed after /call goes into a command line, so it must be one
 // field, and not one that makes the modem close the connection.
 func TestACallsignThatCannotBeACommandFieldIsNotSent(t *testing.T) {
-	for _, bad := range []string{"", "two words", "HTTP/1.1", "http/2", "a\x1bb", "bad\xffutf", strings.Repeat("A", 256)} {
+	for _, bad := range []string{"", "two words", "birch\u00a0via\u00a0cedar", "a\u2028b", "a\u3000http/1.1", "HTTP/1.1", "http/2", "a\x1bb", "bad\xffutf", strings.Repeat("A", 256)} {
 		b := started(t)
 		before := len(b.cmds)
 		b.types("/call " + bad)
@@ -410,6 +622,7 @@ func TestHeardTakesNoAnswer(t *testing.T) {
 // is said to have been sent only when the transmitter was seen keyed inside
 // it, since there is no line for success.
 func TestTheGeneralCall(t *testing.T) {
+	const unknown = "did not say whether the general call went out"
 	b := started(t)
 	lines := len(b.screen)
 	b.modem("PENDING", "CANCELPENDING")
@@ -477,6 +690,32 @@ func TestTheGeneralCall(t *testing.T) {
 	b.types("/cq")
 	b.modem("OK", "PENDING", "CANCELPENDING")
 	b.mustNotShow("General call sent")
+	b.later(cqSettle)
+	b.later(time.Second)
+	if b.shows(unknown) != 1 {
+		t.Errorf("want it said once that nothing is known:\n%s", strings.Join(b.screen, "\n"))
+	}
+
+	// CQ NOTSENT may come after the bracket (docs/TNC.md).
+	b = started(t)
+	b.types("/cq")
+	b.modem("OK", "PENDING", "CANCELPENDING", "CQ NOTSENT")
+	b.mustShow("The general call was not sent")
+	b.later(cqSettle)
+	b.mustNotShow(unknown)
+
+	// Nothing at all: let go in the end, and /cq is there again.
+	b = started(t)
+	b.types("/cq")
+	b.modem("OK")
+	b.later(cqGiveUp - time.Second)
+	b.mustNotShow(unknown)
+	b.later(time.Second)
+	b.mustShow(unknown)
+	b.types("/cq")
+	if b.sent("CQFRAME ME") != 2 {
+		t.Errorf("a general call the modem never spoke of again holds the next one back: %q", b.cmds)
+	}
 
 	b = started(t)
 	b.types("/cq")
@@ -486,19 +725,22 @@ func TestTheGeneralCall(t *testing.T) {
 	b = started(t)
 	b.modem("CQFRAME BIRCH NARROW")
 	b.mustShow("BIRCH is calling anyone. /call BIRCH to answer.")
+	b.modem("CQFRAME B\u202eRCH NARROW")
+	b.mustShow(`* "B.RCH" is calling anyone. /call B.RCH to answer.`)
 }
 
 // ---- to everyone ----
 
 func TestEveryReasonAMessageToEveryoneDidNotGoHasItsSentence(t *testing.T) {
 	for reason, want := range map[string]string{
-		"BUSY":     "busy with a call or a connection",
-		"MONITOR":  "set to receive only",
-		"NOTKEYED": "Nothing was transmitted; try again",
-		"RATE":     "every 30 seconds",
-		"TOOLONG":  "too long for this modem's settings",
-		"TXERROR":  "may not have gone out",
-		"NEWWORD":  "the modem gave the reason NEWWORD.",
+		"BUSY":       "busy with a call or a connection",
+		"MONITOR":    "set to receive only",
+		"NOTKEYED":   "Nothing was transmitted; try again",
+		"RATE":       "every 30 seconds",
+		"TOOLONG":    "too long for this modem's settings",
+		"TXERROR":    "may not have gone out",
+		"NEWWORD":    "the modem gave the reason NEWWORD.",
+		"NEW\x1b[2J": "the modem gave the reason NEW.[2J.",
 	} {
 		b := started(t)
 		b.types("/all hi")
@@ -584,7 +826,9 @@ func TestTextReceived(t *testing.T) {
 	b.mustShow("BIRCH: smörgåsbord")
 	// CRLF from a program that sends it, and empty lines.
 	b.c.dataBytes([]byte("with a return\r\n\n\r\n"))
-	b.mustShow("BIRCH: with a return")
+	if last := b.screen[len(b.screen)-1]; !strings.HasSuffix(last, "BIRCH: with a return") {
+		t.Errorf("shown %q, want the line without its carriage return", last)
+	}
 	if n := b.shows("BIRCH: "); n != 2 {
 		t.Errorf("%d lines shown, want 2: empty lines are not shown", n)
 	}
@@ -624,6 +868,21 @@ func TestDataOnTheWrongSideOfALine(t *testing.T) {
 	b.clock = b.clock.Add(time.Minute)
 	b.modem("CONNECTED CEDAR ALDER NARROW")
 	b.mustNotShow("stray")
+
+	// And it does not take a new session's first words with it.
+	b = started(t)
+	b.c.dataBytes([]byte("stray"))
+	b.clock = b.clock.Add(time.Minute)
+	b.c.dataBytes([]byte("\nfirst words\n"))
+	b.modem("CONNECTED CEDAR ALDER NARROW")
+	b.mustShow("CEDAR: first words")
+	b.mustNotShow("stray")
+
+	// What is held for a session is bounded.
+	b = started(t)
+	b.c.dataBytes([]byte("early\n" + strings.Repeat("x", maxHeld)))
+	b.modem("CONNECTED CEDAR ALDER NARROW")
+	b.mustNotShow("early")
 }
 
 func TestSafe(t *testing.T) {
@@ -639,6 +898,15 @@ func TestSafe(t *testing.T) {
 		"del\x7f":        "del.",
 		"isolate\u2066x": "isolate.x",
 		"bom\ufeffx":     "bom.x",
+		// Separators some terminals start a new line at, spaces that are
+		// not the space, and letters drawn as nothing.
+		"ls\u2028x":    "ls.x",
+		"ps\u2029x":    "ps.x",
+		"nb\u00a0x":    "nb x",
+		"wide\u3000x":  "wide x",
+		"jam\u115fx":   "jam.x",
+		"fill\u3164x":  "fill.x",
+		"heart❤\ufe0f": "heart❤\ufe0f",
 		// The joiners are spelling, not decoration: Persian, and an emoji
 		// made of two.
 		"می\u200cخواهم":              "می\u200cخواهم",

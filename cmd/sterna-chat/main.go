@@ -7,9 +7,9 @@
 // knows the modem only through docs/TNC.md, the two TCP sockets and the
 // lines that document lists, and its non-test files import nothing of this
 // module, so that it could be written again from that document alone, in any
-// language. Every place where the document was not enough to write it was a
-// fault in the document and was fixed there. docs/CHAT.md describes what it
-// does and why.
+// language. Where the document was found not to be enough, that was a fault in
+// the document and was fixed there. docs/CHAT.md describes what it does and
+// why.
 //
 // It does not identify the station, and must not try: the modem identifies
 // every transmission under the callsign it was started with, and no client
@@ -172,6 +172,7 @@ func run(host string, port int, in io.Reader, out io.Writer) error {
 			c.tick()
 		}
 	}
+	c.leave()
 	return lost
 }
 

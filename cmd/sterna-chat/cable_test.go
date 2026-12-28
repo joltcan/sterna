@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -120,11 +121,14 @@ type relay struct {
 	port int
 	mu   sync.Mutex
 	sent []string
+	// reads, when set, is called with each line the modem writes, before
+	// the client is given it.
+	reads func(string)
 }
 
-func newRelay(t *testing.T, ctx context.Context, modemPort int) *relay {
+func newRelay(t *testing.T, ctx context.Context, modemPort int, reads func(string)) *relay {
 	cl, dl, p := freePair(t)
-	r := &relay{port: p}
+	r := &relay{port: p, reads: reads}
 	context.AfterFunc(ctx, func() { cl.Close(); dl.Close() })
 	serve := func(l net.Listener, to int, record bool) {
 		for {
@@ -137,7 +141,24 @@ func newRelay(t *testing.T, ctx context.Context, modemPort int) *relay {
 				c.Close()
 				continue
 			}
-			go func() { _, _ = io.Copy(c, m); c.Close() }()
+			go func() {
+				defer c.Close()
+				if !record || r.reads == nil {
+					_, _ = io.Copy(c, m)
+					return
+				}
+				lines := bufio.NewReader(m)
+				for {
+					l, err := lines.ReadString('\r')
+					if err != nil {
+						return
+					}
+					r.reads(strings.TrimSuffix(l, "\r"))
+					if _, err := io.WriteString(c, l); err != nil {
+						return
+					}
+				}
+			}()
 			go func() {
 				defer m.Close()
 				buf := make([]byte, 4096)
@@ -338,15 +359,11 @@ func TestTheIdentificationCheckSeesWhatItIsThereFor(t *testing.T) {
 	}
 }
 
-// Two people, each at a sterna-chat, each sterna-chat on real loopback
-// sockets to a whole sterna station, the two stations joined by the
-// simulated cable: a general call, a call, lines both ways and both at once,
-// a hang-up and a message to everyone. Every step is waited on by the words
-// the person would read. Then three things are checked that no screen shows:
-// that each program sent the modem nothing docs/TNC.md does not list, that
-// nothing either person typed went unconfirmed, and that each station
-// identified itself on the air throughout, under its own callsign.
-func TestTwoOperatorsChatOverTheCable(t *testing.T) {
+// onTheCable starts two whole stations, ALDER and BIRCH, on the simulated
+// cable and returns once both read the channel clear: the cable, how it kept
+// up, and each station's command port.
+func onTheCable(t *testing.T) (ctx context.Context, c *link.Cable, kept func() string, alder, birch int) {
+	t.Helper()
 	wires := channel.Cable
 	wires.ClockPPM = 0
 	c, err := link.New(link.Config{AtoB: wires, BtoA: wires, Seed: 20261228, Profile: ofdm.AnyRadio})
@@ -355,7 +372,7 @@ func TestTwoOperatorsChatOverTheCable(t *testing.T) {
 	}
 	// A machine that fell behind shows here, and a failure is reported with
 	// it so that one is told from a fault.
-	kept := func() string {
+	kept = func() string {
 		st := c.Stats()
 		return fmt.Sprintf("the cable: %d late ticks, %d and %d capture chunks dropped, after %s",
 			st.LateTicks, st.Overruns[0], st.Overruns[1], c.Elapsed().Round(time.Second))
@@ -379,7 +396,20 @@ func TestTwoOperatorsChatOverTheCable(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	relA, relB := newRelay(t, ctx, pa), newRelay(t, ctx, pb)
+	return ctx, c, kept, pa, pb
+}
+
+// Two people, each at a sterna-chat, each sterna-chat on real loopback
+// sockets to a whole sterna station, the two stations joined by the
+// simulated cable: a general call, a call, lines both ways and both at once,
+// a hang-up and a message to everyone. Every step is waited on by the words
+// the person would read. Then three things are checked that no screen shows:
+// that each program sent the modem nothing docs/TNC.md does not list, that
+// nothing either person typed went unconfirmed, and that each station
+// identified itself on the air throughout, under its own callsign.
+func TestTwoOperatorsChatOverTheCable(t *testing.T) {
+	ctx, c, kept, pa, pb := onTheCable(t)
+	relA, relB := newRelay(t, ctx, pa, nil), newRelay(t, ctx, pb, nil)
 	alder, birch := sitDown(t, "alder", relA.port, kept), sitDown(t, "birch", relB.port, kept)
 	const w = 60 * time.Second
 
@@ -479,4 +509,53 @@ func TestTwoOperatorsChatOverTheCable(t *testing.T) {
 		t.Logf("%s on the air: %s", st.call, story)
 	}
 	t.Log(kept())
+}
+
+// ALDER's operator calls CEDAR at the moment ALDER's modem has begun to
+// answer a call from BIRCH, which the program cannot have told them of. The
+// modem refuses the call to CEDAR with a DISCONNECTED that may be written on
+// either side of the CONNECTED; either way the two operators then talk, and
+// ALDER's can hang up.
+func TestCallingAsAnotherStationsCallIsAnswered(t *testing.T) {
+	ctx, _, kept, pa, pb := onTheCable(t)
+	var alder *operator
+	seated := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var order []string
+	relA := newRelay(t, ctx, pa, func(l string) {
+		<-seated
+		if l == "PENDING" {
+			once.Do(func() { alder.types("/call cedar") })
+		}
+		if l == "DISCONNECTED" || strings.HasPrefix(l, "CONNECTED") {
+			mu.Lock()
+			order = append(order, l)
+			mu.Unlock()
+		}
+	})
+	relB := newRelay(t, ctx, pb, nil)
+	alder = sitDown(t, "alder", relA.port, kept)
+	birch := sitDown(t, "birch", relB.port, kept)
+	close(seated)
+	const w = 60 * time.Second
+
+	birch.types("/call alder")
+	birch.reads("Connected to ALDER", w)
+	alder.reads("The call to CEDAR was not made: ", w)
+	alder.reads("Connected to BIRCH", w)
+	birch.types("are you there?")
+	alder.reads("BIRCH: are you there?", w)
+	alder.types("here")
+	birch.reads("ALDER: here", w)
+	alder.reads("> here  (delivered to BIRCH's modem", w)
+	alder.types("/bye")
+	alder.reads("Disconnected from BIRCH.", w)
+	birch.reads("The connection to ALDER has ended", w)
+	if s := alder.screen(); strings.Contains(s, "has ended") || strings.Contains(s, "did not answer") {
+		t.Errorf("alder was told something that did not happen:\n%s\n%s", s, kept())
+	}
+	mu.Lock()
+	t.Logf("ALDER's modem wrote, in order: %q; %s", order, kept())
+	mu.Unlock()
 }

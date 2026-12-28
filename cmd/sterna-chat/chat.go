@@ -23,6 +23,13 @@ const (
 	// maxPartial is how much text with no line end is held before it is
 	// shown as it is: the far program need not be this one.
 	maxPartial = 1024
+	// maxBatch is the most text written to the data socket at once, in
+	// octets. Lines typed while one is on its way go together, and a paste
+	// must not become one write larger than the modem will take while it is
+	// busy with the first of it: the write would block this program's only
+	// loop until writeWait ended it. The figure is a choice, small beside
+	// any socket buffer.
+	maxBatch = 4096
 	// maxHeld bounds what is kept of data that arrived with no session known
 	// (see dataBytes).
 	maxHeld = 64 << 10
@@ -35,12 +42,23 @@ const (
 	// lines showed one, the first within a second.
 	unseenAfter = 5 * time.Second
 	// slowAfter is when the operator is told a line is still on its way. A
-	// line the other side was not typing over took 2 to 3 s to be
-	// acknowledged on the simulated cable, and up to 12.5 s with both
-	// typing at once.
+	// line the other side was not typing over took 2.0 to 3.5 s to be
+	// acknowledged on the simulated cable, and up to 18.5 s with both
+	// typing at once (docs/CHAT.md).
 	slowAfter = 10 * time.Second
 	// cqEvery is the modem's interval between general calls (docs/TNC.md).
 	cqEvery = 30 * time.Second
+	// cqSettle is how long after the bracket of a general call has closed
+	// with no transmission seen in it the modem's CQ NOTSENT is waited for:
+	// the two lines have no order (docs/TNC.md).
+	cqSettle = 5 * time.Second
+	// cqGiveUp is when a general call nothing more was heard of is let go,
+	// so that /cq is not refused for ever. The modem hands one back within
+	// the two minutes a request waits and the 30 seconds carrier sense does.
+	cqGiveUp = 3 * time.Minute
+	// answerWait is how long what the operator types is held for the
+	// answers to the two opening commands. The modem gives them at once.
+	answerWait = 5 * time.Second
 	// snFresh is how old a signal figure may be and still be shown: the
 	// modem's own limit for one.
 	snFresh = time.Minute
@@ -84,6 +102,9 @@ type chat struct {
 	now   func() time.Time
 
 	replies []string
+	ready   bool     // both opening commands answered, or given up on
+	early   []string // typed before that
+	begun   time.Time
 
 	receiveOnly bool // CHAT ON was refused: a monitor station
 	everyone    bool // DATAGRAM ON was accepted
@@ -94,9 +115,15 @@ type chat struct {
 	callAt    time.Time
 	endedAt   time.Time
 	withdrawn bool // the operator took the call back
-	hangup    bool // the operator asked to end the session
-	quit      bool
-	done      bool
+	keyed     bool // the transmitter was keyed since the call was asked for
+	called    bool // a PENDING not of our own general call is open
+	// owed says that a CONNECT of ours has its DISCONNECTED still to come
+	// although a session is up: another station's call was answered first.
+	// See connectedLine.
+	owed   bool
+	hangup bool // the operator asked to end the session
+	quit   bool
+	done   bool
 
 	// Delivery. One write is in flight at a time, so that the modem's
 	// BUFFER figure, a count of everything unacknowledged, is about that
@@ -112,8 +139,10 @@ type chat struct {
 
 	cqOpen  bool
 	cqKeyed bool
-	cqSaid  bool // "General call sent" was said of the last one asked for
-	cqAt    time.Time
+	cqSaid  bool      // "General call sent" was said of the last one asked for
+	cqAt    time.Time // when the last one that went was over
+	cqAsked time.Time
+	cqDone  time.Time // its bracket closed with nothing seen keyed in it
 
 	ref       int
 	all       map[string]line
@@ -146,6 +175,7 @@ const help = "* /all TEXT says TEXT to every station in range. /bye hangs up. /c
 // and a second place to type it could only disagree with the first.
 func (c *chat) start() {
 	c.say(help)
+	c.begun = c.now()
 	c.send(askChat, "CHAT ON")
 	c.send(askEveryone, "DATAGRAM ON")
 }
@@ -161,6 +191,18 @@ func (c *chat) userLine(typed string) {
 		// Text goes on the air as UTF-8 and nothing else, so that the far
 		// program need not guess.
 		c.say("* Not sent: that line is not UTF-8 text. Set your terminal to UTF-8.")
+		return
+	}
+	if !c.ready {
+		// What this modem can do is not known until it has answered, and a
+		// line judged before that is refused for a reason that is not so.
+		quit := strings.EqualFold(strings.TrimSpace(typed), "/quit")
+		if n := len(c.early); quit && (n == 0 || c.quit) {
+			c.done = true
+			return
+		}
+		c.quit = c.quit || quit
+		c.early = append(c.early, typed)
 		return
 	}
 	if !strings.HasPrefix(typed, "/") {
@@ -189,6 +231,48 @@ func (c *chat) userLine(typed string) {
 	}
 }
 
+// begin takes up what was typed before the modem had answered.
+func (c *chat) begin() {
+	if c.ready {
+		return
+	}
+	early := c.early
+	c.ready, c.early, c.quit = true, nil, false
+	for _, l := range early {
+		c.userLine(l)
+	}
+}
+
+// leave accounts for what the operator typed and has seen no fate of, as the
+// program ends. Nothing typed may go without a mark: the modem may have
+// transmitted it, or may still.
+func (c *chat) leave() {
+	for _, l := range c.flight {
+		c.say("> %s  (NOT confirmed: this program ended first. It may still arrive.)", l.text)
+	}
+	for _, l := range c.queue {
+		c.say("> %s  (NOT sent: this program ended first.)", l.text)
+	}
+	for i := 1; i <= c.ref; i++ {
+		if l, ok := c.all["m"+strconv.Itoa(i)]; ok {
+			c.say("> to everyone: %s  (NOT known to be sent: this program ended first. It may still go out.)", l.text)
+		}
+	}
+	c.notDone()
+	c.flight, c.queue, c.all = nil, nil, map[string]line{}
+}
+
+// notDone says what was typed and held for the modem's first answers, and
+// will not be acted on.
+func (c *chat) notDone() {
+	for _, l := range c.early {
+		if !strings.EqualFold(strings.TrimSpace(l), "/quit") {
+			c.say("* Not done, the modem had not answered yet: %s", safe(l))
+		}
+	}
+	c.early = nil
+}
+
 func (c *chat) typed(text string) {
 	switch {
 	case c.state == closing || c.hangup:
@@ -200,6 +284,7 @@ func (c *chat) typed(text string) {
 		c.say("* Not sent: you are not connected to anyone. /call CALLSIGN connects you to one station; " +
 			"/all TEXT says it to everyone in range.")
 	default:
+		c.withdrawn = false // the session has outlived the ABORT
 		for _, part := range splitLine(safe(text), maxLine) {
 			c.queue = append(c.queue, line{part, c.now()})
 		}
@@ -219,6 +304,12 @@ func (c *chat) pump() {
 		}
 		return
 	}
+	if c.owed {
+		// The next DISCONNECTED will be taken for a refused call's. With
+		// nothing written, it cannot be a session's end that a line in
+		// flight had to hear of.
+		return
+	}
 	if c.lastBuf > 0 {
 		// The modem is still counting something written earlier: a write
 		// given up on as unseen, or data it took as a session ended.
@@ -226,11 +317,13 @@ func (c *chat) pump() {
 		return
 	}
 	var b strings.Builder
-	for _, l := range c.queue {
-		b.WriteString(l.text)
+	n := 0
+	for n < len(c.queue) && (n == 0 || b.Len()+len(c.queue[n].text)+1 <= maxBatch) {
+		b.WriteString(c.queue[n].text)
 		b.WriteByte('\n')
+		n++
 	}
-	c.flight, c.queue = c.queue, nil
+	c.flight, c.queue = c.queue[:n:n], c.queue[n:]
 	c.wroteAt, c.nonzero, c.noticed = c.now(), false, false
 	c.data([]byte(b.String()))
 }
@@ -323,7 +416,8 @@ func (c *chat) userCall(call string) {
 		// from the session ending. So it is never sent.
 		c.say("* You are already connected or calling. /bye first.")
 	default:
-		c.state, c.target, c.callAt, c.withdrawn = calling, upperCall(call), c.now(), false
+		c.state, c.target, c.callAt = calling, upperCall(call), c.now()
+		c.withdrawn, c.keyed = false, false
 		// The first argument is not read by the modem (docs/TNC.md,
 		// "Arguments accepted and not read"): the call goes out under the
 		// station's own callsign, which this program never sets and does
@@ -381,7 +475,7 @@ func (c *chat) modemLine(l string) {
 		}
 		switch {
 		case c.cqOpen:
-			c.cqOpen = false
+			c.cqOpen, c.cqDone = false, time.Time{}
 			c.say("* The general call was not sent: the channel stayed busy, or the modem was. Try /cq again.")
 		case c.cqSaid:
 			// The bracket that was read as this call's was another
@@ -392,7 +486,7 @@ func (c *chat) modemLine(l string) {
 		}
 	case "CQFRAME":
 		if len(f) >= 2 {
-			c.say("* %s is calling anyone. /call %s to answer.", safe(f[1]), safe(f[1]))
+			c.say("* %s is calling anyone. /call %s to answer.", station(f[1]), safe(f[1]))
 		}
 	case "SN":
 		if len(f) == 2 {
@@ -417,22 +511,35 @@ func (c *chat) modemLine(l string) {
 // them: an incoming call is announced on CONNECTED. And a call to us that
 // fails while our general call waits its turn reads here as our call having
 // gone; if the modem then reports ours unsent, CQ NOTSENT corrects it.
+//
+// PTT lines and the bracket come from two writers in the modem with no order
+// between them (docs/TNC.md). Read out of order, or with nothing keyed, the
+// call is left open for CQ NOTSENT, and tick says that nothing is known if
+// that does not come either.
 func (c *chat) bracket(f []string) {
+	switch {
+	case f[0] == "PTT" && len(f) == 2 && f[1] == "ON":
+		c.keyed = true
+	case f[0] == "PENDING" && !c.cqOpen:
+		c.called = true
+	case f[0] == "CANCELPENDING":
+		c.called = false
+	}
 	if !c.cqOpen {
 		return
 	}
 	switch {
 	case f[0] == "PENDING":
 		// What keyed before the bracket opened was not this call.
-		c.cqKeyed = false
+		c.cqKeyed, c.cqDone = false, time.Time{}
 	case f[0] == "PTT" && len(f) == 2 && f[1] == "ON":
 		c.cqKeyed = true
-	case f[0] == "CANCELPENDING":
+	case f[0] == "CANCELPENDING" && c.cqKeyed:
 		c.cqOpen = false
-		if c.cqKeyed {
-			c.cqAt, c.cqSaid = c.now(), true
-			c.say("* General call sent. A station that heard it may call you.")
-		}
+		c.cqAt, c.cqSaid = c.now(), true
+		c.say("* General call sent. A station that heard it may call you.")
+	case f[0] == "CANCELPENDING":
+		c.cqDone = c.now()
 	}
 }
 
@@ -446,15 +553,27 @@ func (c *chat) answered(what string, ok bool) {
 		if !ok {
 			c.say("* This modem has no messages to everyone, so /all is not available.")
 		}
+		c.begin() // the second of the two opening commands
 	case what == askConnect && ok:
-		c.say("* Calling %s... /bye gives up.", safe(c.target))
-	case what == askConnect && !ok:
 		if c.state == calling {
-			c.state = idle
+			c.say("* Calling %s... /bye gives up.", station(c.target))
 		}
-		c.say("* The modem refused to call %s. Check the callsign; the modem's own log says why.", safe(c.target))
+	case what == askConnect && !ok:
+		// Refused outright: no DISCONNECTED follows this one.
+		c.owed = false
+		if c.state != calling {
+			c.pump()
+			return
+		}
+		c.state = idle
+		c.say("* The modem refused to call %s: it is busy with another call, or set to receive only. "+
+			"Try again shortly; its own log says why.", station(c.target))
+		if c.quit {
+			c.done = true
+		}
 	case what == askCQ && ok:
 		c.cqOpen, c.cqKeyed, c.cqSaid = true, false, false
+		c.cqAsked, c.cqDone = c.now(), time.Time{}
 	case what == askCQ && !ok:
 		c.say("* The modem refused the general call. One is allowed every 30 seconds; try again shortly.")
 	case strings.HasPrefix(what, askAll+" ") && !ok:
@@ -476,22 +595,52 @@ func (c *chat) connectedLine(f []string) {
 	if c.state == calling && sameCall(f[2], c.target) {
 		peer = f[2]
 	}
+	if c.state == calling && !sameCall(peer, c.target) {
+		// Another station's call was answered before the modem took ours
+		// up. Ours is refused, and that refusal is a DISCONNECTED like the
+		// one that will end this session, with no order against this line
+		// (docs/TNC.md, "Two calls at once"). Read here after it, it is
+		// still to come, and it is not this session's.
+		c.owed = true
+		if c.withdrawn {
+			c.say("* Stopped calling %s.", station(c.target))
+		} else {
+			c.say("* The call to %s was not made: %s called first.", station(c.target), station(peer))
+		}
+	}
+	// A session already up has ended without this program being told, or is
+	// announced again: what was typed in it is not this one's to confirm.
+	c.unconfirmed()
 	via := ""
 	if len(f) > 5 && f[3] == "VIA" {
 		via = " through " + safe(strings.Join(f[4:len(f)-1], " and "))
 	}
-	c.state, c.peer, c.hangup, c.withdrawn = connected, peer, false, false
+	// withdrawn is kept: the ABORT that took a call back also drops the
+	// session it became.
+	c.state, c.peer, c.hangup, c.called = connected, peer, false, false
 	// A general call still with the modem has done its work or is beside
 	// the point; nothing more is said of it.
 	c.cqOpen = false
-	c.queue, c.flight = nil, nil
-	c.say("* Connected to %s%s%s. Type to talk; /bye hangs up.", safe(c.peer), via, c.signal())
+	c.say("* Connected to %s%s%s. Type to talk; /bye hangs up.", station(c.peer), via, c.signal())
 	// What arrived on the data socket just before this line was read is
 	// this session's: see dataBytes. Anything older is nobody's.
 	if c.now().Sub(c.heldAt) > lateData {
 		c.partial = nil
 	}
 	c.lines()
+	if c.quit {
+		c.disconnect()
+	}
+}
+
+// unconfirmed marks every line typed in a session that is over.
+func (c *chat) unconfirmed() {
+	for _, l := range append(c.flight, c.queue...) {
+		// Not "lost": with only the acknowledgements failing, the far
+		// station has the line and this one is told the link dropped.
+		c.say("> %s  (NOT confirmed: the connection ended first. It may not have arrived.)", l.text)
+	}
+	c.flight, c.queue = nil, nil
 }
 
 func (c *chat) signal() string {
@@ -522,37 +671,51 @@ func (c *chat) buffer(n int) {
 	}
 	took := c.now().Sub(c.wroteAt).Seconds()
 	for _, l := range c.flight {
-		c.say("> %s  (delivered to %s's modem, %.1f s)", l.text, safe(c.peer), took)
+		c.say("> %s  (delivered to %s's modem, %.1f s)", l.text, station(c.peer), took)
 	}
 	c.flight = nil
 	c.pump()
 }
 
 func (c *chat) disconnected() {
+	if c.owed {
+		// The refused call's, already told of in connectedLine. Should it
+		// be the session's own, the refused call's is right behind it and
+		// ends the session here instead: there are two to come, and
+		// nothing is written until the first has been read.
+		c.owed = false
+		c.pump()
+		return
+	}
 	switch c.state {
 	case calling:
 		switch {
 		case c.withdrawn:
-			c.say("* Stopped calling %s.", safe(c.target))
+			c.say("* Stopped calling %s.", station(c.target))
+		case c.called:
+			c.say("* The call to %s was not made: another station is calling you.", station(c.target))
+		case !c.keyed:
+			// PTT ON goes out as a call does, long before its outcome.
+			c.say("* The call to %s was not made: the modem transmitted nothing. The channel may have stayed busy, "+
+				"or it is not a callsign this station can call, its own for one. The modem's own log says why.",
+				station(c.target))
 		default:
 			// The line carries no reason: a call that was declined and
 			// one nobody heard differ only in how long they took.
 			c.say("* No connection to %s after %d s: it did not answer, or it declined (busy or not taking calls). "+
 				"If it is on the air, both stations must run the same -profile.",
-				safe(c.target), int(c.now().Sub(c.callAt).Seconds()))
+				station(c.target), int(c.now().Sub(c.callAt).Seconds()))
 		}
 	case connected, closing:
 		c.flush()
-		for _, l := range append(c.flight, c.queue...) {
-			// Not "lost": with only the acknowledgements failing, the
-			// far station has the line and this one is told the link
-			// dropped.
-			c.say("> %s  (NOT confirmed: the connection ended first. It may not have arrived.)", l.text)
-		}
-		if c.state == closing {
-			c.say("* Disconnected from %s.", safe(c.peer))
-		} else {
-			c.say("* The connection to %s has ended: it hung up, or the radio link was lost.", safe(c.peer))
+		c.unconfirmed()
+		switch {
+		case c.state == closing:
+			c.say("* Disconnected from %s.", station(c.peer))
+		case c.withdrawn:
+			c.say("* The connection to %s was dropped: it came up as you gave up calling.", station(c.peer))
+		default:
+			c.say("* The connection to %s has ended: it hung up, or the radio link was lost.", station(c.peer))
 		}
 		c.endedAt = c.now()
 	default:
@@ -561,7 +724,7 @@ func (c *chat) disconnected() {
 		// and no session known is not this program's to explain.
 		return
 	}
-	c.state, c.queue, c.flight, c.hangup, c.withdrawn = idle, nil, nil, false, false
+	c.state, c.hangup, c.withdrawn = idle, false, false
 	if c.quit {
 		c.done = true
 	}
@@ -589,7 +752,7 @@ func (c *chat) heardLine(f []string) {
 		if len(f) >= 6 {
 			signal = ", signal " + safe(f[5]) + " dB"
 		}
-		c.say("* Heard %s %s ago%s.", safe(f[1]), safe(f[2]), signal)
+		c.say("* Heard %s %s ago%s.", station(f[1]), safe(f[2]), signal)
 	}
 }
 
@@ -642,7 +805,7 @@ func (c *chat) datagram(f []string) {
 		if strings.TrimSpace(text) == "" {
 			return
 		}
-		c.say("%s to everyone: %s", safe(f[2]), safe(text))
+		c.say("%s to everyone: %s", station(f[2]), safe(text))
 	}
 }
 
@@ -656,10 +819,16 @@ func (c *chat) datagram(f []string) {
 // has, and otherwise is kept for the CONNECTED that is about to be read. It
 // is never shown under a callsign it might not belong to.
 func (c *chat) dataBytes(b []byte) {
+	if c.state != connected && c.state != closing && c.now().Sub(c.heldAt) > lateData {
+		// Kept for a CONNECTED that never came. It is not to take what
+		// has just arrived with it.
+		c.partial = nil
+	}
 	held := len(c.partial) > 0
 	c.partial = append(c.partial, b...)
 	switch {
 	case c.state == connected || c.state == closing:
+		c.withdrawn = false // the session has outlived the ABORT
 		c.lines()
 	case c.peer != "" && c.now().Sub(c.endedAt) < lateData:
 		c.flush()
@@ -698,13 +867,23 @@ func (c *chat) flush() {
 func (c *chat) show(text string) {
 	text = strings.TrimSuffix(text, "\r")
 	if strings.TrimSpace(text) != "" {
-		c.say("%s: %s", safe(c.peer), safe(text))
+		c.say("%s: %s", station(c.peer), safe(text))
 	}
 }
 
 // ---- the clock ----
 
 func (c *chat) tick() {
+	if !c.ready && c.now().Sub(c.begun) >= answerWait {
+		// What was typed is not judged on what is not known.
+		c.say("* The modem has not answered. Is it a sterna modem's command port?")
+		c.notDone()
+		c.ready, c.done = true, c.quit
+	}
+	if c.cqOpen && (!c.cqDone.IsZero() && c.now().Sub(c.cqDone) >= cqSettle || c.now().Sub(c.cqAsked) >= cqGiveUp) {
+		c.cqOpen, c.cqDone = false, time.Time{}
+		c.say("* The modem did not say whether the general call went out.")
+	}
 	if (c.state != connected && c.state != closing) || len(c.flight) == 0 {
 		return
 	}
@@ -722,6 +901,6 @@ func (c *chat) tick() {
 	}
 	if !c.noticed && since >= slowAfter {
 		c.noticed = true
-		c.say("* Still trying to get your last line through to %s...", safe(c.peer))
+		c.say("* Still trying to get your last line through to %s...", station(c.peer))
 	}
 }
