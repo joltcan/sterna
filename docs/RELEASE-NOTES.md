@@ -315,6 +315,7 @@ A run in which one station deferred instead of colliding is left out.
 |---|---|---|---|
 | before | 2 of 19 | 6 of 19 | 36 s, the two that finished |
 | a retransmission states the current acknowledgement | 10 of 20 | 12 of 20 | 23 s |
+| and the two ends of a session back off apart | 19 of 19 | 0 of 19 | 23 s |
 
 Before, a session rarely survived this: counting the earlier runs of those
 two days as well, 49 of 51 were lost, the link reported down at both ends 41
@@ -328,8 +329,20 @@ had been delivered by then.
   carrier, and the one that arrives equals the one its receiver has just sent
   and is discarded as that station's own signal; the data frames are then the
   only way either end can say what it has received.
+- The two ends of a session wait different lengths before a retransmission:
+  one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to
+  2 s. Which end waits longer is set by the session, not by who called. A
+  station does not hear the other key up until that station's TX delay and
+  its own capture latency have passed, about 0.7 s, and two draws from 0 to
+  2 s fall inside that more often than not. The end that waits longer does so
+  before every retransmission of the session, on a link that is losing frames
+  to noise as well: 1.75 s on average where it was 1 s.
 
-Not measured: two stations of
+With the TX delay at 900 ms at both stations, which the modem reaches by
+itself for a far station that misses replies, the last line kept 12 of 12
+sessions, in 29 s (median; load average 3.9 to 6.9), and in one of the twelve
+the first retransmissions collided again: the second apart is then no longer
+more than a station's deaf time. Not measured: two stations of
 different sessions colliding, a collision under noise, and any of it over
 radios.
 

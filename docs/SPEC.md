@@ -2924,19 +2924,43 @@ The call path, by contrast, is a fixed
 count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
 
-Before each retransmission the sender MUST delay a random interval;
-the reference draws uniformly from [0, half the acknowledgement
-timeout) using a cryptographically seeded source **[guidance as to
-span; the randomness itself is REQUIRED]**.
+Before each retransmission the sender MUST delay a random interval, drawn
+from a cryptographically seeded source **[the randomness itself is
+REQUIRED]**. The reference takes a span of half the acknowledgement timeout
+and draws uniformly from its first quarter or from its last, and the two ends
+of a session take opposite quarters **[guidance]**: the station that sent the
+session's CONNECT draws from the last quarter when the least significant bit
+of the Session identifier is 1 and from the first when it is 0, and the
+station that answered it does the reverse, for as long as the session lasts.
+At the reference timeout the two retransmissions are therefore at least 1 s
+apart. A station whose peer draws some other way is no worse off than two
+stations drawing alike.
 
 > **Why:** two stations that transmit at the same instant collide,
 > both time out, and both retransmit a few tens of milliseconds apart,
 > every attempt, until both sessions die having delivered nothing.
 > Carrier sense cannot separate them — neither is transmitting when the
-> other checks. Uniform rather than exponential: a collision here is
-> two stations, not a contended Ethernet, and the second attempt should
-> already succeed. Not clock-seeded: two stations started together
+> other checks. Not clock-seeded: two stations started together
 > would seed alike and draw alike, which is lockstep with extra steps.
+>
+> **Why opposite quarters and not one uniform draw:** the reference drew
+> uniformly over the whole span at both ends, on the argument that a
+> collision here is two stations and the second attempt should already
+> succeed. That needs a station to hear the other key up almost at once, and
+> it cannot: the carrier a station holds before modulating (500 ms at the
+> reference default) reads as FM quieting to a receiver, which carrier sense
+> does not see, and the receiver's own capture latency follows it, about
+> 0.7 s in all. Two uniform draws over 2 s fall within 0.7 s of each other
+> more often than not, so the retransmissions collided again and again
+> (measured in the link simulator on 2026-12-27; the figures are in
+> `docs/RELEASE-NOTES.md`). The two ends of a session can do better than
+> chance because they are certain to differ in one thing, which of them
+> answered the call. The Session bit is there so that neither role is the one
+> that always retransmits late. It is one bit for the whole session and not a
+> different one each attempt: a station's delay runs from its own timeout,
+> and after a round in which the two transmitted one after the other those
+> timeouts are a frame apart, so exchanging the quarters puts the two
+> retransmissions back together (measured, same source).
 
 ### 30.5.8 Link failure
 
@@ -3558,7 +3582,7 @@ Receiving — a CQ is information and nothing else:
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
-| Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
+| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
@@ -4076,8 +4100,9 @@ Data transfer, both roles:
     any DATA payload up to the frame service's limit, whatever chunk size
     you send yourself (§30.5.2).
 21. Delay a random interval before every retransmission; the randomness
-    is REQUIRED, its distribution is guidance (§30.5.7). Fill in the Ack
-    field of a retransmitted DATA frame again; never its Seq (§30.5.7).
+    is REQUIRED, its distribution is guidance, and the reference's keeps the
+    two ends of a session apart (§30.5.7). Fill in the Ack field of a
+    retransmitted DATA frame again; never its Seq (§30.5.7).
 22. Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).

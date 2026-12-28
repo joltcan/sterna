@@ -323,7 +323,12 @@ type Session struct {
 	path   wire.Path
 	listen bool
 	sessID uint32
-	lastID uint32 // retained so a late teardown for the previous session can be answered
+	// answered says which end of the session this station is: true when it
+	// took the session identifier from the far station's CONNECT, false when
+	// it made the call. The two ends of a session always differ in it, which
+	// is the one thing retryBackoff needs to keep them apart.
+	answered bool
+	lastID   uint32 // retained so a late teardown for the previous session can be answered
 	// lastPath is the route that session ran over, retained with lastID so
 	// the answer to a late teardown can go home by it: the path itself is
 	// cleared when the session ends.
@@ -987,7 +992,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		return fmt.Errorf("arq: already connected to %s", s.Peer())
 	}
 	s.mu.Lock()
-	s.sessID = newSessionID()
+	s.sessID, s.answered = newSessionID(), false
 	s.txSeq, s.rxSeq = 0, 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
@@ -1536,12 +1541,39 @@ func (s *Session) abort(ctx context.Context) error {
 // clear of the other. So two stations that called each other at the same
 // moment, both on the default configuration, simply could not talk.
 //
-// Half an acknowledgement timeout is the span, because that is already
-// expressed in the right unit: AckTimeout covers a frame plus two turnarounds,
-// so half of it is comfortably more than the airtime the two stations have to
-// be separated by. Uniform, not exponential — a collision here is two
-// stations, not a contended Ethernet, and the second attempt should already
-// succeed.
+// Half an acknowledgement timeout is the span, and the two ends of a session
+// draw from opposite ends of it: one from the first quarter, the other from
+// the last, so their retransmissions are at least a quarter of the timeout
+// apart (a second at the shipped four) however the draws fall.
+//
+// It was one uniform draw over the whole span for both, on the reasoning that
+// a collision here is two stations and the second attempt should already
+// succeed. That holds only while a station hears the other key up almost at
+// once. It does not: a station is deaf to the other's transmission until the
+// carrier it holds before modulating (TXDelay, 500 ms as shipped, and FM
+// quieting to a receiver, which carrier sense cannot see) and the capture
+// latency have both passed, about 0.7 s, and two uniform draws over 2 s land
+// inside 0.7 s of each other more often than not. Measured on the simulated
+// cable at the shipped defaults (internal/link TestCollisionAtShippedDefaults,
+// 2026-12-27; docs/RELEASE-NOTES.md has the figures).
+//
+// Which end draws late is settled for the session: the lowest bit of the
+// session identifier, turned over for the station that answered the call. The
+// two ends share the identifier and differ in who answered, so they always
+// disagree, and neither role is the slow one across sessions. It does not
+// change from one attempt to the next, and that was tried: each station's
+// backoff runs from its own timeout, and after a round in which the two
+// transmitted one after the other those timeouts are a frame apart, so
+// turning the order over put the two retransmissions back on top of each
+// other (2 of 10 such rounds collided at the shipped TXDelay and 4 of 10 at
+// 900 ms, none of 16 and 3 of 8 where the order held; same source). Two
+// stations of different sessions share nothing and land in the same quarter
+// or in opposite ones, one way or the other for as long as both sessions
+// last.
+//
+// The cost is to the end that draws late: 1.5 to 2 s before each of its
+// retransmissions at the shipped timeout, where the mean was 1 s, for the
+// whole session; the other end's are 0 to 0.5 s.
 //
 // The draw is crypto/rand, which is not for secrecy. A generator seeded from
 // the clock is the one source that would fail in this exact case: two stations
@@ -1549,16 +1581,29 @@ func (s *Session) abort(ctx context.Context) error {
 // steps.
 func (s *Session) retryBackoff() time.Duration {
 	span := s.cfg.AckTimeout / 2
-	if span <= 0 {
+	quarter := span / 4
+	if quarter <= 0 {
 		return 0
+	}
+	var late time.Duration
+	if s.backsOffLate() {
+		late = span - quarter
 	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// Unreachable in practice, and a fixed nudge still beats none.
-		return span / 2
+		return late + quarter/2
 	}
-	n := binary.BigEndian.Uint64(b[:]) % uint64(span) //nolint:gosec // bounded by span
-	return time.Duration(n)                           //nolint:gosec // bounded by span
+	n := binary.BigEndian.Uint64(b[:]) % uint64(quarter) //nolint:gosec // bounded by quarter
+	return late + time.Duration(n)                       //nolint:gosec // bounded by quarter
+}
+
+// backsOffLate reports which end of the backoff span this station draws
+// from: see retryBackoff.
+func (s *Session) backsOffLate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return (s.sessID&1 == 1) != s.answered
 }
 
 func (s *Session) finishSession(peer string) {
@@ -3028,8 +3073,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
-		wasID, wasCalledAs, wasPath := s.sessID, s.calledAs, s.path
+		wasID, wasCalledAs, wasPath, wasAnswered := s.sessID, s.calledAs, s.path, s.answered
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
+		s.answered = true
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called
@@ -3056,7 +3102,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// and route, and they went at the configured lead rather than the
 			// one its call began with.
 			s.mu.Lock()
-			s.sessID, s.calledAs, s.path = wasID, wasCalledAs, wasPath
+			s.sessID, s.calledAs, s.path, s.answered = wasID, wasCalledAs, wasPath, wasAnswered
 			s.mu.Unlock()
 			if state == StateConnecting {
 				s.beginLead(s.Peer())

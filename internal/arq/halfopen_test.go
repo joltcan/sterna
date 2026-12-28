@@ -115,36 +115,117 @@ func readFrame(t *testing.T, ch chan []byte, want wire.Type) *wire.Frame {
 }
 
 // The backoff before a retransmission is what stops two colliding stations
-// retrying in lockstep. It has to be random and it has to be bounded.
+// retrying in lockstep. It has to be random and it has to be bounded: within
+// the quarter of the span this end of the session draws from (see
+// TestTheTwoEndsOfASessionBackOffApart for which).
 func TestRetryBackoffIsRandomAndBounded(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MyCall = "N0CALL"
 	cfg.AckTimeout = 4 * time.Second
-	ea, _, _ := newPair()
-	s, err := New(cfg, ea)
-	if err != nil {
+	span := cfg.AckTimeout / 2
+	for _, end := range []struct {
+		name     string
+		answered bool
+		from, to time.Duration
+	}{
+		{"the end that draws early", false, 0, span / 4},
+		{"the end that draws late", true, span - span/4, span},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			ea, _, _ := newPair()
+			s, err := New(cfg, ea)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			s.sessID, s.answered = 0x5EBA0002, end.answered
+			s.mu.Unlock()
+
+			seen := map[time.Duration]int{}
+			var widest time.Duration
+			for i := 0; i < 200; i++ {
+				d := s.retryBackoff()
+				if d < end.from || d >= end.to {
+					t.Fatalf("backoff %v is outside [%v, %v)", d, end.from, end.to)
+				}
+				seen[d]++
+				widest = max(widest, d-end.from)
+			}
+			if len(seen) < 190 {
+				t.Errorf("200 draws produced only %d distinct values: two stations "+
+					"backing off together would still collide", len(seen))
+			}
+			if widest < span/8 {
+				t.Errorf("200 draws never went %v into a quarter of %v: the range is not being used",
+					span/8, span/4)
+			}
+		})
+	}
+}
+
+// The two ends of one session never draw their backoff from the same end of
+// the span, and which end a station draws from does not change while the
+// session lasts.
+//
+// One uniform draw for both left them within the 0.7 s a station is deaf to
+// the other's key-up (the 500 ms carrier before modulation, then the capture
+// latency) more often than not: internal/link TestCollisionAtShippedDefaults,
+// 2026-12-27, and docs/RELEASE-NOTES.md for the figures. What keeps them apart
+// is the one thing the two ends are certain to differ in, which of them
+// answered the call.
+func TestTheTwoEndsOfASessionBackOffApart(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AckTimeout = 4 * time.Second
+	span := cfg.AckTimeout / 2
+	end := func(call string, answered bool, id uint32) *Session {
+		c := cfg
+		c.MyCall = call
+		ea, _, _ := newPair()
+		s, err := New(c, ea)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.sessID, s.answered = id, answered
+		s.mu.Unlock()
+		return s
+	}
+	callerLate := map[bool]int{}
+	for _, id := range []uint32{0, 0xFFFFFFFF, 0xA5A5A5A5, 0x5EBA0001, 0x5EBA0002, 1} {
+		caller, answerer := end("N0CALL", false, id), end("W1AW", true, id)
+		first := caller.retryBackoff() > answerer.retryBackoff()
+		callerLate[first]++
+		for i := 0; i < 64; i++ {
+			c, a := caller.retryBackoff(), answerer.retryBackoff()
+			early, late := min(c, a), max(c, a)
+			if early >= span/4 || late < span-span/4 || late >= span {
+				t.Fatalf("session %#x: the caller waits %v and the answerer %v; want one in "+
+					"the first quarter of %v and the other in the last", id, c, a, span)
+			}
+			if (c > a) != first {
+				t.Fatalf("session %#x: the end that draws late changed between two "+
+					"retransmissions of one session", id)
+			}
+		}
+	}
+	// Neither role is the slow one: the session identifier decides.
+	if callerLate[true] == 0 || callerLate[false] == 0 {
+		t.Errorf("over six session identifiers the caller drew late in %d and early in %d; "+
+			"the identifier should decide", callerLate[true], callerLate[false])
+	}
+}
+
+// Which end of a session a station is follows from how the session began.
+func TestTheStationThatAnswersIsTheOtherEnd(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller := newStation(t, "N0CALL", ea, false)
+	answerer := newStation(t, "W1AW", eb, true)
+	if err := caller.sess.Connect("W1AW"); err != nil {
 		t.Fatal(err)
 	}
-
-	seen := map[time.Duration]int{}
-	var widest time.Duration
-	for i := 0; i < 200; i++ {
-		d := s.retryBackoff()
-		if d < 0 || d >= cfg.AckTimeout/2 {
-			t.Fatalf("backoff %v is outside [0, %v)", d, cfg.AckTimeout/2)
-		}
-		seen[d]++
-		if d > widest {
-			widest = d
-		}
-	}
-	if len(seen) < 190 {
-		t.Errorf("200 draws produced only %d distinct values: two stations "+
-			"backing off together would still collide", len(seen))
-	}
-	if widest < cfg.AckTimeout/4 {
-		t.Errorf("200 draws never exceeded %v of a %v span: the range is not being used",
-			widest, cfg.AckTimeout/2)
+	answerer.await(t, EventConnected, 2*time.Second)
+	if caller.sess.backsOffLate() == answerer.sess.backsOffLate() {
+		t.Fatal("both ends of a connected session draw from the same end of the backoff span")
 	}
 }
 
