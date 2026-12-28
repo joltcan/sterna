@@ -34,6 +34,15 @@ type linkBehindHost struct {
 func newLinkBehindHost(t *testing.T) *linkBehindHost {
 	t.Helper()
 	air := &silentAir{frames: make(chan []byte)}
+	h := newLinkBehindHostOn(t, air)
+	h.air = air
+	return h
+}
+
+// newLinkBehindHostOn is newLinkBehindHost over a transceiver of the test's
+// own.
+func newLinkBehindHostOn(t *testing.T, air arq.Transceiver) *linkBehindHost {
+	t.Helper()
 	cfg := arq.DefaultConfig()
 	cfg.MyCall = "W1AW"
 	sess, err := arq.New(cfg, air)
@@ -53,7 +62,7 @@ func newLinkBehindHost(t *testing.T) *linkBehindHost {
 	c, r := dialCmd(t, port)
 	t.Cleanup(func() { c.Close() })
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	return &linkBehindHost{srv: srv, sess: sess, air: air, logs: logs, c: c, r: r}
+	return &linkBehindHost{srv: srv, sess: sess, logs: logs, c: c, r: r}
 }
 
 func (h *linkBehindHost) disconnectQueued() bool {

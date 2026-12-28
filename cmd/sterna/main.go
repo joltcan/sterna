@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -539,6 +540,22 @@ func (r *radioFlags) validate() error {
 // error that matters is a -record file that could not be written: the
 // recorder writes it on Close, so a deferred Close that dropped the error
 // lost the recording without a word, and a recording is made to be evidence.
+// captureEnded is what a command whose audio capture has ended exits with,
+// for rx and run alike.
+//
+// A WAV replay reaching the end of its file is the run finishing: nil. On any
+// other backend nobody asked the capture to end: the interface was unplugged
+// or its helper died, and a station that has stopped receiving must not exit
+// with the status of one that was stopped. nil too where the capture has not
+// ended, or ended because it was told to.
+func captureEnded(r *radio.Radio, backend string) error {
+	if err := r.CaptureErr(); err != nil && !strings.EqualFold(backend, "wav") {
+		return fmt.Errorf("%w with nobody stopping it: the audio device is no longer "+
+			"delivering samples (%s)", err, backend)
+	}
+	return nil
+}
+
 func closeRadio(r *radio.Radio, logger *slog.Logger) {
 	if err := r.Close(); err != nil {
 		logger.Error("closing the radio failed", "err", err)
@@ -998,6 +1015,18 @@ func cmdRun(args []string) error {
 	go reportPath(ctx, logger, r, nil)
 	err = sess.Run(ctx)
 	printPathChart(r, nil) // once more on the way out, per the design
+	// The link layer stops when its receiver does, and says so in its own
+	// terms: "arq: receiver stopped". That named the wrong layer for the one
+	// thing that ends a running station this way, the audio capture ending
+	// under it, and said the same for a sound card that was unplugged as for
+	// a recording played to its end.
+	if errors.Is(err, arq.ErrReceiverStopped) && r.CaptureErr() != nil {
+		if err = captureEnded(r, rf.backend); err == nil {
+			// The end of a file is the run finishing, as it is for rx: exit
+			// status 0, and a line saying why the station stopped.
+			logger.Info("stopped: the audio file ended", "in", rf.capture)
+		}
+	}
 	select {
 	case herr := <-hostErr:
 		if err == nil {
@@ -1736,16 +1765,7 @@ func cmdRX(args []string) error {
 				// Ctrl-C does.
 				printPathChart(r, from)
 				logger.Info("stopped", "frames", n)
-				// A WAV replay reaching the end of its file is the run
-				// finishing. On any other backend nobody asked the capture
-				// to end: the interface was unplugged or its helper died,
-				// and a receiver that has stopped receiving must not exit
-				// with the status of one that was stopped.
-				if err := r.CaptureErr(); err != nil && !strings.EqualFold(rf.backend, "wav") {
-					return fmt.Errorf("%w with nobody stopping it: the audio device is no longer "+
-						"delivering samples (%s)", err, rf.backend)
-				}
-				return nil
+				return captureEnded(r, rf.backend)
 			}
 			if wf, err := wire.Decode(f); err == nil && wf.Src != "" {
 				fromMu.Lock()

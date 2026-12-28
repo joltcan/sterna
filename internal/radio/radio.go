@@ -362,6 +362,8 @@ type Radio struct {
 	frames chan []byte
 	rng    *rand.Rand
 	onPTT  func(bool)
+	// keyups counts transmissions that reached the key. See Keyups.
+	keyups atomic.Uint64
 	onBusy func(bool)
 	log    *slog.Logger
 
@@ -1355,6 +1357,15 @@ func (r *Radio) AckRungIndex() (int, bool) {
 	return idx, true
 }
 
+// Keyups counts the transmissions that got as far as the key: past the
+// monitor interlock, carrier sense and the transmit-time limit. A transmission
+// refused by any of those leaves it where it was, and that is its use: a
+// caller that reads it before and after a failed send knows whether the
+// failure left the channel untouched. It errs towards counting. The key
+// failing, or the audio after it, is counted, because by then the
+// transmitter may have been on the air.
+func (r *Radio) Keyups() uint64 { return r.keyups.Load() }
+
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
 // the three call sites differ in exactly that and in nothing else.
@@ -1381,6 +1392,9 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		r.echo = append(r.echo, append([]byte(nil), p...))
 	}
 	r.echoMu.Unlock()
+	// Counted before the key is touched, so a keyer that fails part-way is
+	// counted as a keyup: see Keyups.
+	r.keyups.Add(1)
 	if r.onPTT != nil {
 		r.onPTT(true)
 	}

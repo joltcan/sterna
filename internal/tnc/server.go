@@ -183,13 +183,20 @@ type Server struct {
 	// CQFRAME handler: without it a host can queue transmissions faster than
 	// the radio can make them, and none of them can be called back.
 	cqInFlight bool
-	// cqEndedAt is when the last general call handed to the link layer came
-	// back, sent or not; zero before the first. cqInterval is how long after
-	// it the next is refused, and cqRefusalLogged keeps that refusal to one
-	// log line per call. See cqMinInterval.
+	// cqEndedAt is when the last general call that may have transmitted
+	// anything came back from the link layer; zero before the first. One the
+	// link layer gave back having keyed nothing (arq.ErrNotKeyed) does not
+	// move it. cqInterval is how long after it the next is refused, and
+	// cqRefusalLogged keeps that refusal to one log line per call. See
+	// cqMinInterval.
 	cqEndedAt       time.Time
 	cqInterval      time.Duration
 	cqRefusalLogged bool
+	// cqNotKeyedLogged is the reason last logged for a general call that
+	// keyed nothing. Such a call does not start the interval, so a client
+	// may ask again at once and for as long as it likes; the same reason is
+	// logged once at the default level, until a call gets further.
+	cqNotKeyedLogged string
 	// now is time.Now, except in a test that has to move the clock past
 	// cqInterval without sleeping through it.
 	now func() time.Time
@@ -357,6 +364,15 @@ const cqNotSent = "CQ NOTSENT"
 // the acceptance of the next, whoever asks: the bound belongs to the station,
 // so a client that reconnects does not start it again.
 //
+// It runs from a call that keyed the transmitter, or may have. It exists to
+// bound airtime, and a call the link layer gave back with nothing
+// transmitted (arq.ErrNotKeyed: the channel never cleared, or the station was
+// stopping) used none: counted, as it was at first, it left a client told
+// CQ NOTSENT unable to try again for thirty seconds though the channel had
+// heard nothing from this station. A call that failed any other way is
+// counted, since its identification may have gone out, and so is one the
+// link layer cannot vouch for either way.
+//
 // One call at a time (cqInFlight) bounds how many are queued and nothing
 // else: a client that sends CQFRAME each time the last one finishes keeps the
 // transmitter keyed for as long as the channel lets it, every call with an
@@ -364,19 +380,49 @@ const cqNotSent = "CQ NOTSENT"
 // channel, so that is everyone's problem, and a program calling on a timer is
 // the ordinary way to use it, not an attack.
 //
-// What the figure costs, computed from the waveform's own frame durations for
-// an identification and a general call in one transmission, for callsigns of
-// six and of nine characters (the same in both), from key to unkey at the
-// radio's defaults: the 500 ms PTT lead, the 50 ms gap between the two frames
-// and the 30 ms tail. That is 1.60 s keyed on anyradio at BPSK-1/2, the
-// slowest case in the catalogue (1.38 s on dataport, 1.07 s on
-// dataport-wide; 0.86 to 0.94 s at QAM16-3/4). A client calling as often as
-// it is allowed therefore keys 5.1% of the time at 30 s, where 10 s would
-// allow 13.8% and 60 s would hold it to 2.6%. A longer callsign makes a
-// longer frame; the wire allows 255 octets, and those figures were not
-// computed. Thirty seconds is also about the least a caller can usefully
-// listen for: an answer needs a person at the far end to see the call and
-// decide to connect.
+// Where thirty seconds comes from: it is this project's own figure. The
+// command document this interface follows (EA5HVK's, the 2021-11-01 and
+// 2022-02-13 editions) gives the CQFRAME command and no interval between
+// calls, so there was no published figure to take. Thirty seconds is about
+// the least a caller can usefully listen for, since an answer needs a person
+// at the far end to see the call and decide to connect, and it leaves the
+// channel to everyone else for all but a few percent of the time.
+//
+// What it costs, counted from the waveform's own samples for an
+// identification and a general call in one transmission, from key to unkey at
+// the radio's defaults (the 500 ms PTT lead, the 50 ms gap between the two
+// frames and the 30 ms tail); TestWhatTheGeneralCallIntervalCosts holds every
+// figure here and prints the whole table. A general call goes out at the rung
+// the ladder stands on, which is the configured ceiling on a station that has
+// not held a session and may be any rung below it afterwards, so the bound is
+// taken over all of them.
+//
+//   - A callsign of up to ten characters: 1.60 s keyed on anyradio at
+//     BPSK-1/2, the slowest case in the catalogue (1.38 s on dataport, 1.07 s
+//     on dataport-wide), so a client calling as often as it is allowed keys
+//     5.1% of the time. At the shipped QAM16-3/4 ceiling it is 0.86 to
+//     0.94 s, 3.1% at most. For comparison, 10 s would allow 13.8% in the
+//     slowest case and 60 s would hold it to 2.6%.
+//   - Up to 24 characters: 2.42 s in the slowest case, 7.5%.
+//   - The longest callsign a station can identify under at all (218
+//     characters on anyradio, whose frame holds no longer identification;
+//     the wire's 255 on the other two): 9.67 s on anyradio at BPSK-1/2,
+//     24.4%. At QAM16-3/4 the same callsign keys for 2.27 s, 7.0%.
+//
+// Those are at the default lead. The lead is the one part of the keyed time
+// that differs between stations: -txdelay sets it and the link layer
+// lengthens it during a session for a far station that needs it, both up to
+// radio.MaxLeadTime, 2 s, and a general call is taken during a session. At
+// that lead the slowest call for a callsign of up to ten characters keys for
+// 3.10 s, 9.4% of the time. A station whose transmit-time limit is too short
+// for the identification and the call together sends them as two
+// transmissions, each with its own lead.
+//
+// So the interval bounds how often a call goes out, and its share of the
+// channel grows with the callsign. That is accepted, not overlooked: a
+// station with an identifier that long pays for it in every identification it
+// sends, not only in its general calls, and an interval scaled to the keyed
+// time was not built for a case nobody has.
 //
 // Fixed, not a setting, unlike the probe budget it is modelled on. That one
 // is the operator's bound on what strangers can make the station transmit,
@@ -1182,19 +1228,46 @@ func (s *Server) handleCommand(line string) {
 		}
 		s.reply("OK")
 		go func() {
+			// Set where the call is known to have keyed nothing; anything
+			// else, a panic included, leaves the interval running.
+			silent := false
 			defer func() {
 				s.mu.Lock()
 				s.cqInFlight = false
-				s.cqEndedAt = s.now()
+				if !silent {
+					s.cqEndedAt = s.now()
+				}
 				s.mu.Unlock()
 			}()
 			s.txMu.Lock()
 			defer s.txMu.Unlock()
-			if err := s.sess.SendCQ(bw); err != nil {
-				s.log.Info("CQ was not transmitted", "err", err)
+			err := s.sess.SendCQ(bw)
+			silent = err != nil && errors.Is(err, arq.ErrNotKeyed)
+			s.mu.Lock()
+			repeat := silent && s.cqNotKeyedLogged == err.Error()
+			if silent {
+				s.cqNotKeyedLogged = err.Error()
+			} else {
+				s.cqNotKeyedLogged = ""
+			}
+			s.mu.Unlock()
+			if err != nil {
+				// A call that keyed nothing does not start the interval, so
+				// a client asking in a loop gets here as fast as the link
+				// layer refuses it: the same reason twice running is said
+				// once at the default level.
+				say := s.log.Info
+				if repeat {
+					say = s.log.Debug
+				}
+				say("CQ was not transmitted", "err", err, "nothing_keyed", silent)
 				// The client has had its OK, and PENDING and CANCELPENDING
-				// bracket a call that failed exactly as they do one that
-				// went, so without this line it cannot tell the two apart.
+				// bracket every call the link layer takes up, whatever
+				// becomes of it, and none it never took up: without this
+				// line a client cannot tell a call that failed from one that
+				// went. They are the link layer's events and this line is
+				// the request's answer, so it may reach the client before,
+				// between or after them.
 				// A sterna extension. It is not among the modem-to-host lines
 				// the published command document lists, so it starts with a
 				// word none of them starts with: a client that does not know

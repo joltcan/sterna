@@ -20,6 +20,12 @@ var (
 	_ arq.ChannelWaitTransceiver = (*Radio)(nil)
 )
 
+// The same for the count of keyups the link layer reads around a general
+// call. Renamed here, a call refused by carrier sense would silently go back
+// to starting the interval between general calls, with every test of either
+// package still passing.
+var _ arq.KeyCounter = (*Radio)(nil)
+
 // Seam 3's leftover: a frame that must state how long this station waited for
 // the channel can only carry a true figure if it is built after carrier sense
 // and before the transmitter is keyed. Measured after the fact it would

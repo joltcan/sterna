@@ -73,6 +73,19 @@ type PayloadHinter interface {
 	PayloadHint() (preferred, maximum int)
 }
 
+// KeyCounter is an optional capability: a radio that counts the
+// transmissions that got as far as keying it.
+//
+// The session reads it around a general call, so that a call which failed can
+// be told apart from one that failed having transmitted nothing (ErrNotKeyed).
+// The count must never miss a keyup; one that counts a transmission the
+// keyer then failed is correct, since the claim it backs is "nothing went
+// out". Without it a failed transmission is never claimed to have been
+// silent.
+type KeyCounter interface {
+	Keyups() uint64
+}
+
 // BatchBudget is an optional capability: a radio that enforces a
 // transmit-time limit says how many of the next frames fit inside one
 // transmission, so the session groups by airtime as well as by count.
@@ -311,6 +324,11 @@ type Session struct {
 	// deadline into a retry storm from the command socket.
 	probeWait     time.Duration
 	probeDeadline time.Duration
+	// requestWait is how long a request waits for the run loop to take it up
+	// before it is given back unrun, two minutes. A field for the same
+	// reason: a test of what such a request is answered with cannot wait
+	// two minutes, and no operator setting reaches it.
+	requestWait time.Duration
 
 	mu       sync.Mutex
 	state    State
@@ -436,6 +454,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		caller:        probe.NewCaller(nil),
 		probeWait:     probe.NominalWait,
 		probeDeadline: probe.HardDeadline,
+		requestWait:   120 * time.Second,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -673,7 +692,7 @@ func (s *Session) Run(ctx context.Context) error {
 
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				s.failed = errReceiverStopped
+				s.failed = ErrReceiverStopped
 				return s.failed
 			}
 			if ctx.Err() == nil {
@@ -681,11 +700,7 @@ func (s *Session) Run(ctx context.Context) error {
 			}
 
 		case req := <-s.requests:
-			if err := ctx.Err(); err != nil {
-				req.reply <- err
-				continue
-			}
-			req.reply <- s.handleRequest(ctx, req)
+			req.reply <- s.answer(ctx, req)
 
 		case <-idTicker.C:
 			if ctx.Err() == nil {
@@ -694,6 +709,17 @@ func (s *Session) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// answer runs a request the run loop has taken up, unless the station was
+// told to stop in the meantime: the select that took the request may have had
+// the cancellation ready beside it. Such a request is not run, so nothing was
+// transmitted for it, and it is answered as the cancellation it is.
+func (s *Session) answer(ctx context.Context, req request) error {
+	if err := ctx.Err(); err != nil {
+		return notKeyed(err)
+	}
+	return s.handleRequest(ctx, req)
 }
 
 // shutdown ends a session still up as the station stops: one transmission,
@@ -771,7 +797,7 @@ func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string)
 		return abandonedEarly("call to "+dst, stop)
 	case <-s.stopped:
 		return s.notTakenUp("call to " + dst)
-	case <-time.After(120 * time.Second):
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: connect request timed out")
 	}
 }
@@ -855,7 +881,40 @@ func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
 // rather than from whatever the client asked for, because a CQ advertising a
 // width the transmitter cannot produce attracts callers that then cannot be
 // worked.
+//
+// An error that is ErrNotKeyed says more than that the call failed: this
+// station transmitted nothing for it, neither the call nor the identification
+// in front of it.
 func (s *Session) SendCQ(bandwidth string) error { return s.do("cq", bandwidth, nil) }
+
+// ErrNotKeyed marks a request that failed without this station transmitting
+// anything for it: test with errors.Is. It is claimed only where that is
+// known. The request was never taken up, or was refused before any frame was
+// handed to the transceiver, or the transceiver counts its keyups (KeyCounter)
+// and the count did not move. A failure without it may have transmitted or
+// may not.
+//
+// The host interface reads it for the general call, whose minimum interval
+// exists to bound airtime and so must not be started by a call that used
+// none. Only the general call and the requests the run loop never ran carry
+// it today.
+var ErrNotKeyed = errors.New("arq: nothing was transmitted")
+
+// notKeyedError is err, marked ErrNotKeyed. It reads as err reads and unwraps
+// to it, so a requester that already tells a cancellation from a failure with
+// errors.Is still does, and no log line changes.
+type notKeyedError struct{ err error }
+
+func (e *notKeyedError) Error() string        { return e.err.Error() }
+func (e *notKeyedError) Unwrap() error        { return e.err }
+func (e *notKeyedError) Is(target error) bool { return target == ErrNotKeyed }
+
+func notKeyed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &notKeyedError{err}
+}
 
 func (s *Session) do(kind, arg string, data []byte) error {
 	reply := make(chan error, 1)
@@ -863,9 +922,12 @@ func (s *Session) do(kind, arg string, data []byte) error {
 	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
 		return <-reply
 	case <-s.stopped:
-		return s.notTakenUp(kind + " request")
-	case <-time.After(120 * time.Second):
-		return fmt.Errorf("arq: %s request timed out", kind)
+		return notKeyed(s.notTakenUp(kind + " request"))
+	case <-time.After(s.requestWait):
+		// Never handed over, so nothing was transmitted for it and nothing
+		// will be: the queue has no buffer, and this arm is taken instead
+		// of the send, not after it.
+		return notKeyed(fmt.Errorf("arq: %s request timed out", kind))
 	}
 }
 
@@ -876,9 +938,12 @@ func (s *Session) do(kind, arg string, data []byte) error {
 // the host interface does, for the Disconnect it queues as its client goes.
 var errStopped = fmt.Errorf("the station has stopped: %w", context.Canceled)
 
-// errReceiverStopped is what Run returns when the transceiver's frame channel
-// closes under it.
-var errReceiverStopped = errors.New("arq: receiver stopped")
+// ErrReceiverStopped is what Run returns when the transceiver's frame channel
+// closes under it. It says only that: why the receiver stopped is the
+// transceiver's to say, and a program that runs a station asks it (the modem
+// asks its radio whether the audio capture ended) so that what it reports
+// names the cause and not this layer.
+var ErrReceiverStopped = errors.New("arq: receiver stopped")
 
 // notTakenUp is the outcome of a request the run loop ended without taking.
 // Only called once stopped is closed.
@@ -914,7 +979,7 @@ func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) er
 		return abandonedEarly("probe of "+dst, stop)
 	case <-s.stopped:
 		return s.notTakenUp("probe of " + dst)
-	case <-time.After(120 * time.Second):
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: probe request timed out")
 	}
 }
@@ -1385,7 +1450,7 @@ func validCQBandwidth(tok string) error {
 // forever, which is the failure the connect path was already bitten by.
 func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	if err := validCQBandwidth(bandwidth); err != nil {
-		return err
+		return notKeyed(err)
 	}
 	me := s.myCall()
 
@@ -1408,7 +1473,7 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	// CQ beside it, which carries none, would not.
 	id, err := (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
 	if err != nil {
-		return err
+		return notKeyed(err)
 	}
 
 	f := &wire.Frame{
@@ -1423,12 +1488,29 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	}
 	raw, err := f.Encode()
 	if err != nil {
-		return err
+		return notKeyed(err)
 	}
 	// The same choke point as every other transmission, so the CQ inherits
 	// carrier sense, the transmit-time limit and the monitor interlock without
 	// any of them being restated — or forgotten — here.
-	return s.sendWithID(ctx, id, raw, false)
+	//
+	// A failure is marked ErrNotKeyed only on the radio's own count: the
+	// error alone cannot say. A channel that never cleared and a keyer that
+	// failed with the transmitter up are both an error from the same call,
+	// and where the two frames do not share a keyup the identification may
+	// have gone out before the call was refused. Nothing else transmits
+	// between the two readings: every transmission of this station is made
+	// from the run loop, and the run loop is here.
+	kc, counted := s.tx.(KeyCounter)
+	var before uint64
+	if counted {
+		before = kc.Keyups()
+	}
+	err = s.sendWithID(ctx, id, raw, false)
+	if err != nil && counted && kc.Keyups() == before {
+		return notKeyed(err)
+	}
+	return err
 }
 
 func (s *Session) disconnect(ctx context.Context) error {
@@ -2535,7 +2617,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			return nil, fmt.Errorf("arq: timed out waiting for %s", want)
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return nil, fmt.Errorf("arq: receiver stopped")
+				return nil, ErrReceiverStopped
 			}
 			// Ready in the same moment as the cancellation, and picked: not
 			// acted on, for the reason Run gives. A DISC dispatched from here

@@ -42,8 +42,10 @@ func TestRunWiringEndsCleanlyAtTheEndOfItsAudio(t *testing.T) {
 			break
 		}
 	}
-	// The session ends because its receiver did: the file ran out.
-	if err == nil || !strings.Contains(err.Error(), "receiver stopped") {
-		t.Fatalf("run over a one-second file ended with %v, want the receiver stopping", err)
+	// The file ran out, which is the run finishing, as it is for rx: no
+	// error, so exit status 0. It used to end with "arq: receiver stopped"
+	// and status 1, the same as a sound card that was unplugged.
+	if err != nil {
+		t.Fatalf("run over a one-second file ended with %v, want it to end cleanly with the file", err)
 	}
 }
