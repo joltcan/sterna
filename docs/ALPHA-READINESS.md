@@ -493,12 +493,13 @@ Every item is the maintainer's. None is done by an automated session.
    [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
    reporting, restore the automatic triggers, and make `CI`, `Lint` and the
    DCO check required for `main`.
-10. **Four open decisions.**
+10. **Three open decisions**, and one taken since this snapshot.
     - Whether a station with no client should refuse calls
       ([TNC.md](TNC.md#the-data-socket)).
-    - Whether the tracked `CLAUDE.md`, the instructions for AI sessions,
+    - Decided: the tracked `CLAUDE.md`, the instructions for AI sessions,
       stays in the public repository. It is not in the release archives, and
-      the search for private paths in RELEASING.md step 6 finds it.
+      the maintainer's name and the private paths have been taken out of it,
+      so the search in RELEASING.md step 6 no longer finds it.
     - Whether to keep a change the second round made, or revert it. A client
       that leaves with a session up keeps its callsign until that session's
       teardown has returned, so the DISC and the closing identification go
