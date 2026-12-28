@@ -57,11 +57,41 @@ func TestUnkeyRetriesOnAFreshConnection(t *testing.T) {
 	}
 }
 
+// The other failure the retry is for leaves the connection open: hamlib
+// refuses the "T 0" (RPRT -1, a radio that did not answer its CAT in time).
+// A lost connection has been reset by the time Unkey sees the error, so the
+// test above passes with Unkey's own reset deleted; here that reset is what
+// puts the retry on a connection of its own, away from a stream that may be
+// a reply out of step (review 2026-12-28).
+func TestUnkeyRetriesOnAFreshConnectionAfterARefusal(t *testing.T) {
+	c, f := keyedRig(t)
+	defer c.Close()
+	f.mu.Lock()
+	f.failNext = true
+	f.mu.Unlock()
+
+	if err := c.Unkey(); err != nil {
+		t.Fatalf("the release failed although rigctld took it at the second asking: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.keyed {
+		t.Fatalf("the rig is still keyed; rigctld saw %q", f.commands)
+	}
+	if want := []string{"T 1", "T 0", "T 0"}; !slices.Equal(f.commands, want) {
+		t.Fatalf("rigctld saw %q, want %q", f.commands, want)
+	}
+	if f.from[1] == f.from[2] {
+		t.Error("the retry after a refusal went down the same connection")
+	}
+}
+
 // When the retry fails too, Unkey says so: the guard above it counts on the
 // error to try again and, in the end, to latch. A release reported as made
 // when both attempts were lost is a keyed rig nobody is told about.
 func TestAnUnkeyThatFailsTwiceIsAnError(t *testing.T) {
 	c, f := keyedRig(t)
+	defer c.Close()
 	f.mu.Lock()
 	f.dropNext = 2
 	f.mu.Unlock()
