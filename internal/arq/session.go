@@ -633,6 +633,31 @@ func (s *Session) setState(st State, peer string) {
 	s.mu.Unlock()
 }
 
+// Standing is what a station does unattended, as it stands at the moment it
+// is asked: the callsign it identifies with, and whether it answers calls,
+// answers probes and relays for others.
+type Standing struct {
+	MyCall       string
+	Listening    bool
+	AnswerProbes bool
+	Digipeat     bool
+}
+
+// Standing reads those back from the session. It is there so that what a
+// station says of itself at startup is what it was made, not what it was
+// asked to be: a log line built from the flags agrees with the flags
+// whatever the session was then given.
+func (s *Session) Standing() Standing {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Standing{
+		MyCall:       s.cfg.MyCall,
+		Listening:    s.listen,
+		AnswerProbes: s.responder.Answering(),
+		Digipeat:     s.cfg.Digipeat,
+	}
+}
+
 // idleState is the state with no session: listening, when the station answers
 // calls. Called with s.mu held.
 func (s *Session) idleState() State {

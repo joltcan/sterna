@@ -1066,8 +1066,13 @@ func cmdRun(args []string) error {
 	// Every start says what the build holds, so a log sent with a problem
 	// report answers it without anyone running `version` on that machine.
 	logger.Info(strings.Join(extensions.Report(), "; "))
-	logger.Info("modem running", "mycall", call, "listen", answering,
-		"answer_probes", opts.answerProbes, "digipeat", opts.digipeat)
+	// Read back from the session, not from the flags: this is the line an
+	// operator checks an unattended station against, and built from the
+	// flags it agreed with them whatever the session had then been given,
+	// a relay switched on by a slip above included.
+	standing := sess.Standing()
+	logger.Info("modem running", "mycall", standing.MyCall, "listen", standing.Listening,
+		"answer_probes", standing.AnswerProbes, "digipeat", standing.Digipeat)
 	// The warning is about what this station will transmit, and under the
 	// monitor interlock it transmits nothing; saying otherwise is a startup
 	// log claiming a capability the interlock has removed.
