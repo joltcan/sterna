@@ -695,7 +695,11 @@ still connected. It identifies before every call, and again at the end of
 one that opened no session if a CONNECT has gone out since; when it answers
 one, refusals included; before every general call; at the end of every session;
 and during a session whenever nine minutes have passed since it last did,
-never more than ten minutes apart while the channel lets it transmit. A
+never more than ten minutes apart while the channel lets it transmit. The
+identification sent with a refusal does not restart those nine minutes: the
+one a session brings also tells the far station this one is still there,
+which a refusal's does not, so a station that has refused a call mid-session
+identifies again when it would have without it. A
 probe, an answer to one and a frame repeated for others carry an
 identification too when nine minutes have passed. A session that ends without
 a teardown — the link lost, the far station no longer heard, an `ABORT` — is

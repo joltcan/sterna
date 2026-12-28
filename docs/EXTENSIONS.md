@@ -624,8 +624,9 @@ has to go.
   and `lastPath` until the next session replaces it: the repeated `DISC` is
   verified with it and the re-answered `DISCACK` is tagged with it.
 - **Refusal `CONNACK`s are never tagged.** `answerCall` sends them, with
-  `ReasonBusy` and the like, to third stations, citing the refuser's current
-  session. The receiver shares no suite state with the refuser.
+  `ReasonBusy` and the like, to third stations, citing the session identifier
+  of the `CONNECT` they refuse (since 2026-12-28; until then, the refuser's
+  current session). The receiver shares no suite state with the refuser.
 - **The accepting `CONNACK` is built in two places**: `sendIdentified` when a
   call is first accepted, and `answerCall` when the caller repeats a `CONNECT`
   because the answer was lost. Both must carry the same selection and the same
