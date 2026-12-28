@@ -299,6 +299,40 @@ what bears on transmitting safely:
   or under it. The line read "one last attempt at the most robust rung" in
   both cases, and the calling rung is one rung above the most robust mode.
 
+#### Two stations sending at once
+
+Measured in the link simulator on 2026-12-27 and 28, not on the air: two
+stations in a session at the shipped defaults (a 500 ms TX delay, the
+`QAM16-3/4` ceiling with rate control on, a 4 s acknowledgement timeout, 5
+retries), each handed one frame of data at the same instant on a clear
+channel, so that both key up and neither hears the other
+(`LINK_COLLISION_MEASURE=1 go test -count=1 -run TestCollisionAtShippedDefaults ./internal/link`).
+Each line is the line above with one more change, twenty runs of each taken
+in turn, one at a time, with the machine's load average between 2.5 and 8.1.
+A run in which one station deferred instead of colliding is left out.
+
+| | session kept | first retransmissions collided again | both transfers done, median |
+|---|---|---|---|
+| before | 2 of 19 | 6 of 19 | 36 s, the two that finished |
+| a retransmission states the current acknowledgement | 10 of 20 | 12 of 20 | 23 s |
+
+Before, a session rarely survived this: counting the earlier runs of those
+two days as well, 49 of 51 were lost, the link reported down at both ends 41
+to 59 s later, and in 45 of the 50 lost runs whose logs were kept both frames
+had been delivered by then.
+
+- A retransmitted data frame carries the acknowledgement as it stands when
+  it is sent again. It repeated the one from its first attempt. When both
+  ends have sent at once each needs the other's acknowledgement, the two
+  acknowledgements go out together, one is lost under the other station's
+  carrier, and the one that arrives equals the one its receiver has just sent
+  and is discarded as that station's own signal; the data frames are then the
+  only way either end can say what it has received.
+
+Not measured: two stations of
+different sessions colliding, a collision under noise, and any of it over
+radios.
+
 #### Audio and hardware
 
 - Linux: with no `-in` or `-out`, sterna takes the one card that looks like a

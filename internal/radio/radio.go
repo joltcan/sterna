@@ -1202,7 +1202,16 @@ const silentKeyupsBeforeWarning = 3
 // no callsign — only a session identifier and an acknowledgement number — so
 // two stations that have received the same number of frames encode an
 // identical acknowledgement, and that is the one frame of a peer's this can
-// swallow. It costs a retransmission, which ARQ already owes.
+// swallow. Over 124 such discards in the link simulator the frame arrived
+// 0.2 to 1.1 s after the unkey, so no window that covers a sound card avoids
+// them (internal/link TestCollisionAtShippedDefaults, 2026-12-27).
+//
+// It was taken to cost a retransmission, which ARQ already owes. It cost the
+// session: the two ends send that acknowledgement only when both have just
+// sent data over each other, and the retransmissions that followed repeated
+// the acknowledgement from before the collision until the retry budget ran
+// out. They now state the current one (arq's sendChunks), which is what makes
+// the sentence above true.
 //
 // That is the trade, and it is not close: the alternative is a station
 // acknowledging its own data and reporting a transfer as delivered that never

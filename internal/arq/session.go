@@ -1763,23 +1763,48 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				s.log.Debug("a lowered rung trims the group", "fit", len(idx))
 			}
 		}
-		for n, i := range idx {
-			flags := uint8(0)
-			if n == len(idx)-1 {
-				// Ask for a reply after the last frame of the group, and only
-				// after it. An acknowledgement per frame is the cost this
-				// exists to remove.
-				flags |= wire.FlagPoll
-			} else {
-				flags |= wire.FlagHasData
+		// encode builds the group's frames as they stand now, and every
+		// attempt calls it. The sequence numbers, flags and payloads never
+		// change (a retransmission is never renumbered, §30.5.7); the
+		// cumulative acknowledgement does, and a retransmission that repeats
+		// the one its first attempt carried tells the far end less than this
+		// station knows.
+		//
+		// That is not thrift. When both ends send at once, each needs the
+		// other's acknowledgement, and the two acknowledgements go out
+		// together: one is lost under the other's carrier and the one that
+		// arrives is, byte for byte, the acknowledgement its receiver has
+		// just sent, which the radio discards as its own echo
+		// (radio.echoWindowSeconds). The data frames are then the only way
+		// either end can say what it holds, and both were repeating "nothing"
+		// from before the collision until the retry budget ran out with both
+		// payloads delivered. Measured in the link simulator at the shipped
+		// defaults (internal/link TestCollisionAtShippedDefaults, 2026-12-27);
+		// docs/RELEASE-NOTES.md has the figures.
+		encode := func() error {
+			batch = batch[:0]
+			for n, i := range idx {
+				flags := uint8(0)
+				if n == len(idx)-1 {
+					// Ask for a reply after the last frame of the group, and only
+					// after it. An acknowledgement per frame is the cost this
+					// exists to remove.
+					flags |= wire.FlagPoll
+				} else {
+					flags |= wire.FlagHasData
+				}
+				f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
+					Flags: flags, Payload: chunks[i]}
+				raw, err := s.encodeSession(f)
+				if err != nil {
+					return err
+				}
+				batch = append(batch, raw)
 			}
-			f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
-				Flags: flags, Payload: chunks[i]}
-			raw, err := s.encodeSession(f)
-			if err != nil {
-				return err
-			}
-			batch = append(batch, raw)
+			return nil
+		}
+		if err := encode(); err != nil {
+			return err
 		}
 
 		// A group is given a span of time, not a number of tries, and then one
@@ -1858,6 +1883,13 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-time.After(wait):
+				}
+			}
+			if attempt > 0 {
+				// Encoded again and not sent again, for the acknowledgement
+				// it carries: see encode.
+				if err := encode(); err != nil {
+					return err
 				}
 			}
 			began := time.Now()

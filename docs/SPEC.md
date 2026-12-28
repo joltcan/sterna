@@ -879,9 +879,9 @@ frame heard again is a retransmission it must carry, not a copy it already
 delivered. This was measured: with a 30-second suppression window, a single
 lost onward copy of a CONNECT left every one of the caller's retransmissions
 swallowed and the routed call dead within its retry budget. An ARQ
-retransmission of DATA is byte-identical to the original and could not be
-told from a duplicate in any case. The destination already tolerates a genuine
-repeat: a CONNECT citing its current session is answered again without
+retransmission of DATA differs from the original in its Ack field at most
+(§30.5.7) and could not be told from a duplicate in any case. The destination
+already tolerates a genuine repeat: a CONNECT citing its current session is answered again without
 touching session state (§30.4), and a repeated DATA is dropped by ordinary
 sequence-number reassembly. The only cost of repeating a true duplicate is
 airtime; the cost of suppressing a retransmission is the session. Loop safety
@@ -2818,12 +2818,16 @@ ignore it whatever its value — the reference never examines it.
 
 Every DATA frame also carries the sender's own current contiguous
 receive point in its Ack field (the piggyback slot the frame format
-provides).
+provides). Current means at the time of each transmission: a retransmitted
+frame states what its sender has received by then, not what it had received
+when the frame was first sent (§30.5.7).
 
 The reference now consumes the piggybacked Ack: it records the highest peer
 Ack seen on any frame and, when a group's own ACK is lost, confirms the group
 from it rather than retransmitting blind. Senders MUST populate it; receivers
-MAY use it; it remains an optimisation — nothing in v1 depends on it.
+MAY use it. On a link whose acknowledgements arrive it is an optimisation;
+after two stations have sent data over each other it is what ends the
+exchange (§30.5.7).
 
 ### 30.5.5 SREJ — selective reject
 
@@ -2881,7 +2885,25 @@ a SREJ with an empty bitmap.
 ### 30.5.7 Retransmission, timeout and backoff
 
 Sequence numbers are assigned exactly once. **A retransmission is
-never renumbered** — the far end may already hold the original.
+never renumbered** — the far end may already hold the original. Its Seq,
+flags and payload are the original's; its Ack field is filled in again at
+each attempt with the sender's receive point as it then stands (§30.5.4).
+
+> **Why the Ack field is not repeated with the rest:** when both ends of a
+> session send at once, each needs the other's acknowledgement and the two
+> acknowledgements are transmitted together. One is lost under the other
+> station's carrier. The one that arrives is, octet for octet, the
+> acknowledgement its receiver has just transmitted (same Session, same Ack,
+> Seq unused), and a station that discards its own transmission heard back
+> through its own receiver, as the reference must on interfaces that leak
+> transmit audio into receive, discards it with it. The data frames are
+> then the only way either end can say what it holds. The reference used to
+> encode a group once and repeat those octets, so each end went on saying
+> "nothing received" from before the collision until its retry budget ran
+> out, in most runs with both payloads delivered: measured in the link
+> simulator at the reference defaults on 2026-12-27, the session was lost in
+> 17 of 19 simultaneous sends, and in 10 of 20 with this change and no other
+> (`docs/RELEASE-NOTES.md`).
 
 After transmitting a group, the sender waits for one ACK or SREJ. The
 reference waits the acknowledgement timeout multiplied by the number of frames
@@ -4054,7 +4076,8 @@ Data transfer, both roles:
     any DATA payload up to the frame service's limit, whatever chunk size
     you send yourself (§30.5.2).
 21. Delay a random interval before every retransmission; the randomness
-    is REQUIRED, its distribution is guidance (§30.5.7).
+    is REQUIRED, its distribution is guidance (§30.5.7). Fill in the Ack
+    field of a retransmitted DATA frame again; never its Seq (§30.5.7).
 22. Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).
