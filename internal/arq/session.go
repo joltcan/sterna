@@ -333,6 +333,10 @@ type Session struct {
 	// which neither end is hearing the other, which is what retryBackoff
 	// has to keep the two ends apart in.
 	unheard int
+	// askedAt is when this station last finished transmitting a selective
+	// reject that nothing has been heard since, and zero otherwise: the
+	// frames it asked for are then on their way (answerDue).
+	askedAt time.Time
 	lastID  uint32 // retained so a late teardown for the previous session can be answered
 	// lastPath is the route that session ran over, retained with lastID so
 	// the answer to a late teardown can go home by it: the path itself is
@@ -999,7 +1003,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.mu.Lock()
 	s.sessID, s.answered = newSessionID(), false
 	s.txSeq, s.rxSeq = 0, 0
-	s.unheard = 0
+	s.unheard, s.askedAt = 0, time.Time{}
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
 	s.calledAs = ""
@@ -2074,7 +2078,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					s.log.Info(where, "from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
 				}
 				round := s.backoffRound()
-				wait := s.retryBackoff(round)
+				// Not sooner than the frames this station has just asked
+				// for can be heard arriving: see answerDue.
+				wait := max(s.retryBackoff(round), s.answerDue())
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
 					"attempt", attempt+1, "round", round,
@@ -2848,8 +2854,9 @@ func (s *Session) heard(f *wire.Frame) {
 		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
 		s.lastHeard = time.Now()
 		// And the count of transmissions nothing came back from starts
-		// again: see backoffRound.
-		s.unheard = 0
+		// again: see backoffRound. Whatever this station asked for with
+		// a selective reject, it is not waiting blind for any more.
+		s.unheard, s.askedAt = 0, time.Time{}
 	}
 }
 
@@ -3299,7 +3306,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		wasID, wasCalledAs, wasPath, wasAnswered := s.sessID, s.calledAs, s.path, s.answered
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.answered = true
-		s.unheard = 0
+		s.unheard, s.askedAt = 0, time.Time{}
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called
@@ -3846,9 +3853,62 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	// the timer fires, which in a transfer is most likely while the sender is
 	// keying its next group.
 	if s.idLapsed() {
-		return s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
+		err = s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
+	} else {
+		err = s.send(ctx, raw)
 	}
-	return s.send(ctx, raw)
+	if err == nil && t == wire.TypeSREJ {
+		s.mu.Lock()
+		s.askedAt = time.Now()
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// answerDue is how much longer a retransmission of this station's own has to
+// wait for the frames it has just asked the far end for, with a selective
+// reject, to become audible.
+//
+// A selective reject is answered at once: the far end retransmits what was
+// named missing with no backoff, because it has been told and has nothing to
+// wait for. This station cannot hear that coming. The far end has to receive
+// the reject, find the channel clear by its carrier sense's own slots, and
+// hold its carrier for its lead before anything is modulated, and a carrier
+// alone is FM quieting, which carrier sense does not see. If this station's
+// own timeout runs out in that time and it draws from the early quarter, it
+// keys onto the answer to its own request.
+//
+// That is what two stations do after sending over each other with groups of
+// different lengths: the one with the short group hears the end of the long
+// one, asks for the frames it lost, and its own frame, unacknowledged, times
+// out within the same second. Measured at the shipped defaults (internal/link
+// TestCollisionAtShippedDefaults with LINK_COLLISION_CHUNKS_A=3, 2026-12-28):
+// the answer was transmitted over in 7 runs of 20 without this wait and in
+// none of 20 with it (docs/RELEASE-NOTES.md).
+//
+// The wait is the one the late quarter keeps clear for the same reason
+// (retryBackoff): a quarter of the acknowledgement timeout plus this
+// station's lead, standing in for the far end's. At the shipped defaults
+// that is 1.5 s from the end of the reject. From there to the answer's first
+// modulated sample is the far end's capture latency, its carrier sense's
+// slots and its lead: 0.8 to 1.0 s in four runs read for it, where the
+// slots took 100 to 300 ms, and a slot more at half the odds each time
+// (radio's Persistence). A first try at half a second plus the lead was
+// transmitted over in one run of five, with the slots at 300 ms. Once the
+// answer is audible the station is listening to it (hearOut), and any frame
+// heard ends the wait (heard).
+func (s *Session) answerDue() time.Duration {
+	s.mu.Lock()
+	at := s.askedAt
+	s.mu.Unlock()
+	if at.IsZero() {
+		return 0
+	}
+	clear := s.cfg.AckTimeout / 4
+	if ls, ok := s.tx.(LeadStretcher); ok {
+		clear += ls.LeadTime()
+	}
+	return max(0, clear-time.Since(at))
 }
 
 // identify transmits the station's callsign in clear text.

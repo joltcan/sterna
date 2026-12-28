@@ -384,9 +384,10 @@ frame times out in the same second. Twenty runs of each, taken in turn on
 | before any of this (873d590) | 19 of 20 | 6 of 20 | 17.8 s (12.9 to 43.1) |
 | the four changes above | 18 of 20 | 12 of 20 | 19.6 s (12.1 to 42.1) |
 | and the choice of end counted from the last frame heard | 20 of 20 | 7 of 20 | 13.9 s (12.2 to 29.2) |
+| and no retransmission onto the answer to a selective reject | 20 of 20 | 0 of 20 | 12.6 s (11.9 to 15.1) |
 
 So for unequal groups the four changes above were no better than what they
-replaced, and the reason is in the last line:
+replaced, and the reasons are in the last two lines:
 
 - Which end waits longer is chosen by how many data transmissions a station
   has made since it last heard the other, not by how many times it has sent
@@ -397,6 +398,17 @@ replaced, and the reason is in the last line:
   in which both timeouts ran out together, and both lost sessions ended that
   way after five collisions. Counted from the last frame heard: in none of
   8.
+- A station that has sent a selective reject and heard nothing since does
+  not retransmit data of its own for 1.5 s after it (a quarter of the
+  acknowledgement timeout plus its TX delay). The far station answers a
+  selective reject at once, and that answer cannot be heard until its
+  carrier sense has let it key and its TX delay has passed; a station whose
+  own timeout ran out in that time, and which drew the short wait,
+  transmitted over the frames it had asked for.
+
+With all of it, one frame each way as in the first table: 20 of 20 sessions
+kept, none of the first retransmissions collided again, 12.6 s (12.2 to
+13.6), in the same rounds.
 
 Two stations of different sessions have nothing in common for the rule to
 use, and no pair of sessions was run. By proxy, with the two ends of one

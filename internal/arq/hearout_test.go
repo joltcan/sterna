@@ -377,3 +377,65 @@ func TestTheBackoffRoundIsCountedFromTheLastFrameHeard(t *testing.T) {
 			"transmission ago", gap.Round(time.Millisecond))
 	}
 }
+
+// A station that has just asked for frames with a selective reject does not
+// retransmit data of its own onto the answer.
+//
+// The answer to a selective reject is keyed at once and cannot be heard until
+// the far end's lead has passed, so a station whose own timeout runs out in
+// that time, and which draws from the early quarter, transmitted over the
+// frames it had asked for. Here the station answered session 0x5EBA0001, bit
+// 0 of which is 1, so with the far end just heard (round 0) it draws early:
+// under 100 ms after its 800 ms timeout. Its lead is 600 ms, so the frames it
+// asked for cannot be heard before 200 + 600 ms after the reject.
+func TestARetransmissionWaitsForTheFramesItAskedFor(t *testing.T) {
+	const session = 0x5EBA0001
+	for _, c := range []struct {
+		name string
+		// answered has the far end's answer arrive, which ends the wait.
+		answered bool
+	}{
+		{"nothing heard since the reject", false},
+		{"the frames asked for have arrived", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ea, eb, _ := newPair()
+			st := answeredIn(t, session, newLeadEndpoint(ea, 600*time.Millisecond), ea.inbox, eb.inbox)
+			if st.sess.backsOffLate(0) {
+				t.Fatal("this session should have its answerer draw early with the far end just heard")
+			}
+
+			go func() { _ = st.sess.Send([]byte("one frame")) }()
+			if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+				t.Fatal("no data")
+			}
+			// The end of a group whose first frame was lost, 150 ms before
+			// this station's own timeout.
+			time.Sleep(650 * time.Millisecond)
+			ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeData, Session: session, Seq: 2,
+				Flags: wire.FlagPoll, Payload: []byte("their second")})
+			if f := nextOf(eb.inbox, time.Second, wire.TypeSREJ); f == nil {
+				t.Fatal("the missing frame was not asked for")
+			}
+			asked := time.Now()
+			if c.answered {
+				ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeData, Session: session, Seq: 1,
+					Flags: wire.FlagPoll, Payload: []byte("their first")})
+			}
+			if nextOf(eb.inbox, 3*time.Second, wire.TypeData) == nil {
+				t.Fatal("no retransmission")
+			}
+			gap := time.Since(asked)
+			switch {
+			case !c.answered && gap < 750*time.Millisecond:
+				t.Errorf("the retransmission was keyed %v after the selective reject, before the frames "+
+					"it asked for could be heard arriving (800 ms)", gap.Round(time.Millisecond))
+			case !c.answered && gap > 1500*time.Millisecond:
+				t.Errorf("the retransmission waited %v after the selective reject", gap.Round(time.Millisecond))
+			case c.answered && gap > 600*time.Millisecond:
+				t.Errorf("the retransmission waited %v after the selective reject with the frames "+
+					"it asked for already received", gap.Round(time.Millisecond))
+			}
+		})
+	}
+}

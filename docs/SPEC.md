@@ -2963,6 +2963,12 @@ ACK or SREJ for the group ends the wait as it would have a moment earlier. A
 retransmission that still goes out states in its Ack field what was received
 in the meantime (§30.5.4).
 
+A station that has transmitted a SREJ, and has received nothing since,
+SHOULD NOT begin a retransmission of its own data until a quarter of the
+acknowledgement timeout plus its own TX delay has passed since the SREJ
+ended (1.5 s at the reference defaults) **[guidance]**. A frame received
+in that time ends the wait.
+
 > **Why:** two stations that transmit at the same instant collide,
 > both time out, and both retransmit a few tens of milliseconds apart,
 > every attempt, until both sessions die having delivered nothing.
@@ -3025,6 +3031,20 @@ in the meantime (§30.5.4).
 > acknowledgement was lost under the other's carrier, and the exchange took
 > a further round to finish. Listening, it answers the frame it has just
 > received and its own retransmission carries the acknowledgement as well.
+>
+> **Why wait after a SREJ:** a SREJ is answered at once, with no backoff,
+> because its receiver has been told what to send. The station that sent it
+> cannot hear the answer coming until the answering station's carrier sense
+> has found the channel clear and its TX delay has passed, and if its own
+> acknowledgement timeout runs out in that time and it draws from the first
+> quarter, it keys onto the frames it has just asked for. That is how two
+> stations that sent over each other with groups of different lengths
+> collide a second time. Measured in the link simulator at the reference
+> defaults on 2026-12-28, three frames against one, twenty exchanges a
+> kind: without the wait the answer was transmitted over in 7 and both
+> transfers were done in 13.9 s (median, 29.2 s at worst); with it in none,
+> in 12.6 s (15.1 s at worst) (`docs/RELEASE-NOTES.md`). The wait is the
+> clearance the last quarter keeps, for the same reason.
 
 ### 30.5.8 Link failure
 
@@ -3646,7 +3666,7 @@ Receiving — a CQ is information and nothing else:
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
-| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite, the last no sooner than timeout/4 + TX delay; spent listening | randomness itself is REQUIRED (§30.5.7) |
+| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite, the last no sooner than timeout/4 + TX delay; spent listening; no sooner than timeout/4 + TX delay after the station's own SREJ | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
