@@ -293,7 +293,7 @@ and none is done by a session.
   until it is public, or until that one commit is reverted.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
-  commit between the pull request's base and its head, and passes without a
+  commit the pull request's head has that its base branch does not, and passes without a
   sign-off only a commit whose author and committer e-mail are both Sterna
   Bot's (`f+sterna-bot@mekk.com`), and only when the pull request's head is a
   branch of this repository. In a pull request from a fork that identity

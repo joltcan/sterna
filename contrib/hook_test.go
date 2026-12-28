@@ -312,25 +312,25 @@ func TestHookChecksAPersonsMergeAndAPushByURL(t *testing.T) {
 	// The second clone: topic fetched by URL into FETCH_HEAD, so there is
 	// not one ref under refs/remotes, and topic now has the web merge in
 	// its history.
-	bare := filepath.Join(filepath.Dir(r.remote), "byurl")
-	r.must(filepath.Dir(r.remote), hookPerson, "init", "-q", "-b", "scratch", bare)
-	r.must(bare, hookPerson, "config", "core.hooksPath", r.must(r.work, hookPerson, "config", "core.hooksPath"))
-	r.must(bare, hookPerson, "fetch", "-q", r.remote, "topic")
-	r.must(bare, hookPerson, "checkout", "-q", "-b", "topic", "FETCH_HEAD")
-	if refs := r.must(bare, hookPerson, "for-each-ref", "refs/remotes"); refs != "" {
+	byurl := filepath.Join(filepath.Dir(r.remote), "byurl")
+	r.must(filepath.Dir(r.remote), hookPerson, "init", "-q", "-b", "scratch", byurl)
+	r.must(byurl, hookPerson, "config", "core.hooksPath", r.must(r.work, hookPerson, "config", "core.hooksPath"))
+	r.must(byurl, hookPerson, "fetch", "-q", r.remote, "topic")
+	r.must(byurl, hookPerson, "checkout", "-q", "-b", "topic", "FETCH_HEAD")
+	if refs := r.must(byurl, hookPerson, "for-each-ref", "refs/remotes"); refs != "" {
 		t.Fatalf("the clone was meant to have no remote-tracking refs:\n%s", refs)
 	}
-	r.commit(bare, hookPerson, "signed, pushed by URL", "Signed-off-by: "+hookPerson)
-	if out, err = r.git(bare, hookPerson, "push", r.remote, "topic"); err != nil {
+	r.commit(byurl, hookPerson, "signed, pushed by URL", "Signed-off-by: "+hookPerson)
+	if out, err = r.git(byurl, hookPerson, "push", r.remote, "topic"); err != nil {
 		t.Fatalf("a signed commit pushed by URL was refused over history the remote's topic already has: %v\n%s", err, out)
 	}
-	if r.must(r.remote, hookPerson, "rev-parse", "topic") != r.must(bare, hookPerson, "rev-parse", "HEAD") {
+	if r.must(r.remote, hookPerson, "rev-parse", "topic") != r.must(byurl, hookPerson, "rev-parse", "HEAD") {
 		t.Fatalf("the push was let through but the remote's topic is not at HEAD\n%s", out)
 	}
 
 	// What that push adds is still checked, and only that.
-	r.commit(bare, hookPerson, "unsigned, pushed by URL", "")
-	out, err = r.git(bare, hookPerson, "push", r.remote, "topic")
+	r.commit(byurl, hookPerson, "unsigned, pushed by URL", "")
+	out, err = r.git(byurl, hookPerson, "push", r.remote, "topic")
 	if err == nil {
 		t.Fatalf("a person's unsigned commit was pushed by URL\n%s", out)
 	}
