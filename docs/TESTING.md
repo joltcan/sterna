@@ -170,8 +170,10 @@ platform-specific code; restoring the triggers is an item on the go-public
 checklist in [RELEASING.md](RELEASING.md).
 
 It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
-Windows against both Go 1.23 (the floor in `go.mod`) and current, then
-cross-builds with `CGO_ENABLED=0` — which is a project constraint rather than
+Windows against both Go 1.23 (the floor in `go.mod`) and current, runs
+`phy/ofdm` once more on Linux without the race detector (the counts over many
+alignments that skip under it, the frames under open-squelch hiss among them,
+would otherwise be asserted by no run of the workflow), then cross-builds with `CGO_ENABLED=0` — which is a project constraint rather than
 a convenience, since a static binary is what makes deploying to a Raspberry Pi
 a single file copy. Four of those builds (linux amd64, arm64 and armv7, and
 windows amd64) are kept as downloadable artifacts; a fifth, darwin arm64, only
@@ -236,8 +238,9 @@ darwin/arm64):
 Beyond those:
 
 - **Under `-race`**, a few measurements whose bar is a count over a whole
-  sample skip (the excision tests, the inter-frame gap and two clock-wander
-  recordings), and `sweep(n)` in `phy/ofdm` runs only the first two of a
+  sample skip (the excision tests, the inter-frame gap, two clock-wander
+  recordings, and the frames under hiss or beside a click in
+  `underhiss_test.go`, `settledhiss_test.go` and `cfolevel_test.go`), and `sweep(n)` in `phy/ofdm` runs only the first two of a
   sweep's cases. The detector has nothing to find in code that starts no
   goroutines, so the repeats bought it nothing; the plain run still does every
   case. The tests that do run concurrently run whole.

@@ -63,6 +63,33 @@ jobs:
         shell: bash
         run: bash .github/scripts/go-test.sh -race -timeout 30m ./...
 
+  # The race build above skips the tests in phy/ofdm whose bar is a count over
+  # many alignments on one goroutine (`if raceEnabled { t.Skip }`): the
+  # detector has nothing to find in them and they cost ten times as much under
+  # it. Among them are the ones that pin the receiver under open-squelch hiss
+  # and the offset search beside a click (underhiss_test.go, settledhiss_test.go,
+  # cfolevel_test.go), so without this job a run of this workflow asserted none
+  # of that; only `make check` and the pre-push hook did, on the contributor's
+  # own machine. One leg, not the matrix: the counts are seeded and the code
+  # under them is portable arithmetic. The plain package took 169 s on the
+  # 12-core Apple M4 Pro laptop where its race build takes the 494-522 s given
+  # above (2026-12-28, at a load average near 5). It holds one wall-clock bar,
+  # 8x real time on an endless burst (TestAnEndlessBurstStaysAffordable); a
+  # runner too slow for that fails this job through no fault of the change.
+  plain-ofdm:
+    name: phy/ofdm without the race detector
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.x'
+          check-latest: true
+
+      - name: go test ./phy/ofdm
+        run: bash .github/scripts/go-test.sh -timeout 30m ./phy/ofdm
+
   crossbuild:
     name: Cross-build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
     runs-on: ubuntu-latest
