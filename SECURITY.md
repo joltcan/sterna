@@ -44,7 +44,12 @@ that it exists is not news.
   did. Authentication is reserved in the frame format (`FlagAuth` and the
   `ExtAuthSuites` extension, [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not
   yet built.
-- **Callsigns are not authenticated either.** A forged path probe makes a
+- **Callsigns are not authenticated either.** A station that answers calls
+  (the default) answers a call under any callsign, and one CONNECT with
+  nothing after it holds the station in that session, refusing other callers
+  busy, until it has heard nothing for three identification intervals: 27
+  minutes at the defaults. It then drops the session, and the next such
+  CONNECT holds it again. A forged path probe makes a
   station that answers probes transmit towards a third party, bounded by its
   probe budget. Answering is off unless `-answer-probes` or a client's
   `PROBERESPOND ON` turns it on. See the path probe in

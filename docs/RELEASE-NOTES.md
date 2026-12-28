@@ -236,6 +236,21 @@ what bears on transmitting safely:
   DISC, and the radio refuses to key for a send whose caller has already
   stopped.
 
+#### What a frame from the air is trusted for
+
+Changes that came out of a security review of the link layer (2026-12-28).
+Several change what is sent or accepted on the air, so run the same build at
+both ends of a link, as before.
+
+- A session's peer is given up as gone after three identification intervals
+  counted from where the session opened. The count used to start at the
+  first frame heard in the session: a station that answered one call and
+  then heard nothing stayed connected until its host hung up, and one
+  CONNECT under any callsign is enough for that. A session opened more than
+  those 27 minutes after the previous one's last frame was dropped within 30
+  seconds if its peer had sent nothing yet. Shown in tests of the link layer,
+  not on the air.
+
 #### Host interface
 
 - Unconnected datagrams: `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64>

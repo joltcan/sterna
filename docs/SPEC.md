@@ -3546,6 +3546,24 @@ does refresh it from a BEACON in its peer's callsign, §30.15.4).
 > unrelated station calling CQ every two seconds kept a vanished peer
 > "alive" forever.
 
+**The clock starts when the session opens.** A station MUST start it at
+the moment it becomes CONNECTED, whichever way the session came up: on
+transmitting the accepting CONNACK (the station that lost a crossed call
+included, §30.4.3), or on receiving it. It MUST NOT carry a time over
+from an earlier session, and it MUST NOT leave the clock unset until the
+first frame arrives.
+
+> **Why:** the reference did both. Its clock was set only by a frame heard
+> while connected, and with no time to compare it did nothing: a station
+> that answered one CONNECT, sent under any callsign, and heard nothing
+> more stayed CONNECTED until its host hung up, refusing every other
+> caller `busy` and identifying on its interval, and a station can listen
+> with no host attached. The time was not cleared between sessions
+> either, so a session opened later than the backstop's wait after the
+> previous one's last frame was dropped at the next tick. With the rule
+> one such CONNECT holds a listening station for the backstop's wait, 27
+> minutes at the reference's defaults, and no longer.
+
 A connected peer is obliged to transmit at least once per
 identification interval (§30.7). A station that has heard nothing
 from its peer for **three** of those obligations MUST conclude the
@@ -4791,7 +4809,9 @@ Housekeeping:
     ended in a teardown; the ceiling is REQUIRED and MUST NOT be
     disableable (§30.7).
 24. Keep a peer-liveness backstop floored at your real identification
-    rate; a stranger's traffic never refreshes it (§30.8).
+    rate, its clock started when the session opens and never carried
+    over from an earlier one; a stranger's traffic never refreshes it
+    (§30.8).
 25. Wait for a clear channel before every transmission you originate;
     only genuine immediate answers (an accepting CONNACK, or an ACK/SREJ
     to a poll, with any ID sharing its transmission) may skip carrier

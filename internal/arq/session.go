@@ -400,7 +400,8 @@ type Session struct {
 	// identified; see identifyIfOwed. Set by every way out (send, sendGroup,
 	// sendGroupAt, transmitBuilt) and cleared by markIdentified.
 	txSinceID bool
-	// lastHeard is when a frame from the far end last arrived. A connected
+	// lastHeard is when a frame from the far end last arrived, or when the
+	// session opened if none has since (sessionOpened). A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
 	lastHeard time.Time
@@ -651,6 +652,27 @@ func (s *Session) Outbound() int {
 func (s *Session) setState(st State, peer string) {
 	s.mu.Lock()
 	s.state, s.peer = st, peer
+	s.mu.Unlock()
+}
+
+// sessionOpened makes the station connected to peer, and starts the count of
+// the peer's silence there (dropIfPeerHasGone). Every way a session comes up
+// ends here: a call answered, a call of our own answered, and the call
+// answered by the station that lost a crossed one.
+//
+// The count used to start at the first frame heard while connected, and
+// opening a session is not one. Until that frame there was nothing to compare
+// against, and the backstop does nothing then: a station that answered one
+// CONNECT and never heard another frame stayed connected for good, refusing
+// every other caller busy and identifying on its timer, and one CONNECT under
+// any callsign is all that takes. The time was not cleared when a session
+// ended either, so a session opened later than the backstop's limit after the
+// previous one's last frame was dropped at the next tick, before its peer
+// was obliged to have sent anything.
+func (s *Session) sessionOpened(peer string) {
+	s.mu.Lock()
+	s.state, s.peer = StateConnected, peer
+	s.lastHeard = time.Now()
 	s.mu.Unlock()
 }
 
@@ -1318,7 +1340,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			endCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
-		s.setState(StateConnected, dst)
+		s.sessionOpened(dst)
 		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
 		return nil
 	}
@@ -3684,7 +3706,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if s.rate != nil {
 			s.rate.begin(s.log, s.rungIndex())
 		}
-		s.setState(StateConnected, f.Src)
+		s.sessionOpened(f.Src)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
 			CalledAs: called, Via: s.route()})
 
