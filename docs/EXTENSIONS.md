@@ -685,7 +685,10 @@ Steps, in order:
    `DISC`, `DISCACK` and `SREJ` of that session, in both directions, has
    `FlagAuth` set and ends in a tag.
 4. **Never.** `FlagAuth` is never set on an identification frame, a general
-   call, a probe or a `CONNECT`, and never before the selection.
+   call, a probe, a `CONNECT` or, in this revision, an unconnected datagram
+   (a `BEACON`, SPEC §30.15), and never before the selection. A station of
+   this revision drops a `BEACON` that bears it, because without a suite it
+   cannot tell a trailer from content it would hand to a host.
 
 Details:
 
@@ -1011,9 +1014,15 @@ What this does not show:
 
 ## Open questions
 
-- **Authenticating what is outside a session.** The general call and probes are
-  unauthenticated in this design, and the heard list is updated from any frame
-  that decodes.
+- **Authenticating what is outside a session.** The general call, probes and
+  unconnected datagrams are unauthenticated in this design, and the heard list
+  is updated from any frame that decodes. For a datagram the specification
+  has reserved the way in without choosing a format (SPEC §30.15.5): no suite
+  is negotiated for one, so a datagram bearing `FlagAuth` has to name its
+  suite and its key in its own extension block, with the critical
+  `ExtAuthSuiteSelect`, which a station without the suite drops. A tag that
+  every station can skip and still read the content would instead be an
+  optional extension; a one-octet length leaves it 255 octets.
 - **An unauthenticated `CONNECT` ends an authenticated session.** Should a
   session with a selected suite be released by a new `CONNECT` from the peer's
   callsign only after that call's own authentication succeeds? The present

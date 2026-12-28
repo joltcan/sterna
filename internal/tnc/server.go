@@ -130,6 +130,14 @@ type Session interface {
 	// knobs. Answering is off until something turns it on.
 	SetAnswerProbes(on bool)
 	SetProbeBudget(d time.Duration) error
+	// SetDatagrams, Datagrams and AdmitDatagram are the unconnected
+	// datagrams of SPEC §30.15: the receive opt-in, the lane received ones
+	// arrive on, and the send, decided at once and then carried out by the
+	// function it returns. Their bounds are the link layer's and nothing
+	// here reaches them.
+	SetDatagrams(on bool)
+	Datagrams() <-chan arq.Datagram
+	AdmitDatagram(kind uint8, content []byte) (send func() error, err error)
 }
 
 // Server exposes a Session over the TNC dialect.
@@ -265,6 +273,16 @@ type Server struct {
 	// received data block is followed by an SN line.
 	// See reportBlockSN.
 	chat bool
+	// datagrams is true from a client's DATAGRAM ON until its DATAGRAM OFF
+	// or until it goes, closed or displaced: while it is, received
+	// datagrams are written to it and it may send. datagramFailLogged is
+	// the reason last logged for one that was not sent. See datagram.go.
+	datagrams          bool
+	datagramFailLogged string
+	// cmdWait bounds one write to the command client, five seconds. A field
+	// so that a test of a client that has stopped reading need not wait it
+	// out.
+	cmdWait time.Duration
 }
 
 // SetPathSource wires the diagnostic queries to the radio. Called once at
@@ -353,7 +371,8 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
-		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now}
+		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now,
+		cmdWait: 5 * time.Second}
 }
 
 // cqNotSent tells the host that a general call it was answered OK for did
@@ -754,7 +773,11 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// is: the newer connection has taken the state over (see the deferred
 	// function below).
 	s.chat = false
+	// Nor for datagrams: the opt-in is the client's, and content another
+	// station chose is written only to a client that asked for it.
+	s.datagrams = false
 	s.mu.Unlock()
+	s.sess.SetDatagrams(false)
 
 	if prev != nil {
 		// Last connection wins. A client that died without closing its socket
@@ -1278,6 +1301,10 @@ func (s *Server) handleCommand(line string) {
 				s.reply(cqNotSent)
 			}
 		}()
+
+	case "DATAGRAM":
+		// A sterna extension: unconnected datagrams. See datagram.go.
+		s.handleDatagram(args)
 
 	case "PUBLIC", "CWID", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
 		// Accepted for client compatibility. Compression and bandwidth are
@@ -2012,8 +2039,12 @@ func (s *Server) hostGone(stopping bool) {
 	// displaced the line ends in serveCommand's takeover and the listening
 	// carries over.
 	s.chat = false
+	// And the datagram opt-in, with the link layer told to stop queueing
+	// them for a reader that has gone.
+	s.datagrams = false
 	s.mu.Unlock()
 	s.sess.SetListen(false)
+	s.sess.SetDatagrams(false)
 
 	// Probe answering goes back to what the operator chose, for the reason
 	// listening is switched off: it was the client's to change and is not its
@@ -2279,6 +2310,9 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply(fmt.Sprintf("BUFFER %d", n))
 			}
 
+		case d := <-s.sess.Datagrams():
+			s.replyDatagram(d)
+
 		case ev, ok := <-s.sess.Events():
 			if !ok {
 				return
@@ -2495,7 +2529,7 @@ func (s *Server) reply(msg string) {
 	if conn == nil {
 		return
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(s.cmdWait))
 	if _, err := io.WriteString(conn, msg+"\r"); err != nil {
 		s.log.Debug("command write failed", "err", err)
 	}
