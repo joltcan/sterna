@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // commandSet builds the capture and playback command lines for one host audio
@@ -115,7 +116,11 @@ func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("audio: starting capture: %w", err)
 	}
-	go relayStderr(stderr, d.log, "capture")
+	relayed := make(chan struct{})
+	go func() {
+		defer close(relayed)
+		relayStderr(stderr, d.log, "capture")
+	}()
 	d.mu.Lock()
 	d.captured = cmd
 	d.mu.Unlock()
@@ -125,6 +130,18 @@ func (d *execDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		defer close(out)
 		defer func() {
 			_ = cmd.Process.Kill()
+			// Wait closes the stderr pipe, so the relay reads it to its end
+			// first. It used not to be waited for, and what a helper said
+			// as it gave up was lost whenever Wait got there before the
+			// relay: the one line that says why a capture ended. The helper
+			// is dead by now and its end of the pipe closed with it, so the
+			// relay finishes at once. The bound is for a helper that left a
+			// child holding its stderr open, which neither arecord nor rec
+			// does: the stream still closes, a second late.
+			select {
+			case <-relayed:
+			case <-time.After(time.Second):
+			}
 			_ = cmd.Wait()
 		}()
 		buf := make([]byte, d.cfg.ChunkSamples*2)
