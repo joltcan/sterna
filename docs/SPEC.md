@@ -956,8 +956,27 @@ mark (§30.3) and is repeated as it arrived, as FlagAuth is (§10.5.2). A statio
 NOT relay a frame it originated, and MUST NOT relay a frame whose route it
 cannot parse.
 
-A relay MUST repeat every frame it is named to carry, every time it hears
-one, except while it waits for a reply of its own (below) — there is no
+"A frame it originated" is judged by `Origin` as well as by Src, against every
+callsign the relay answers to: DATA, ACK and SREJ carry no Src, and `Origin` is
+all that says whose they are.
+
+**What is relayed.** A relay repeats the frames calls, sessions and their
+teardown are made of: ID, CONNECT, CONNACK, DATA, ACK, NAK, SREJ, MODE, DISC
+and DISCACK. It MUST NOT repeat a frame of any other type, whatever route it
+carries: not CQ, BEACON, PING or PONG, and not a type it does not know.
+
+> **Why a list:** a relay that repeats whatever names it puts anything on the
+> air for anybody. The types left out have no use behind a relay. A CQ and a
+> datagram are for every station in range and are sent without a route, and a
+> BEACON that has one is delivered to nobody (§30.15.3). A probe asks how its
+> sender is heard, and through a relay it would measure the relay. ID stays in
+> although it names no destination: a routed session that is idle lives on the
+> identification each end sends citing it (§30.8), and an endpoint out of the
+> other's range is heard only through the relay.
+
+**How often.** A relay MUST repeat every frame it is named to carry, every time it hears
+one, except while it waits for a reply of its own, or once its airtime for
+others is spent (both below) — there is no
 duplicate suppression, for any frame type. The relay is the
 endpoints' only path and never learns whether an earlier repeat arrived, so a
 frame heard again is a retransmission it must carry, not a copy it already
@@ -982,6 +1001,27 @@ a repeat held back until the wait ends would go out stale. The endpoints' own re
 the frame, and the relay carries those once its wait is over. A station that
 relays for others while working sessions of its own therefore costs the
 others retransmissions; one that must carry every frame makes no calls.
+
+**How much.** A relay MUST bound the time for which other stations can keep its
+transmitter keyed, and MUST NOT leave that bound to a setting that removes it.
+The reference keeps a store of 10 minutes of transmitter time, full when it
+starts: each transmission that repeats draws from it for as long as it keys,
+identification included, and it fills again at one second for every ten that
+pass **[guidance as to the figures; having a bound is REQUIRED]**. While
+nothing is left the relay repeats nothing, and it transmits nothing to say so:
+to the endpoints it is a relay that has been switched off, and their own
+retries end the call or the session.
+
+> **Why, and why these figures:** nothing in a frame says who sent it that a
+> stranger could not write there too, so a relay cannot tell traffic from
+> abuse, only add up its own airtime. Unbounded, a station that feeds a relay
+> frames keeps it keyed for as long as it likes. What an ordinary transfer
+> takes, computed from the reference waveform and not timed on the air: at
+> anyradio and QAM16-3/4 a full group is 4.89 s keyed and its acknowledgement
+> 0.78 s, and the relay repeats both, 37% of the clock if each of the four
+> turnarounds takes a second. The same figures make ten minutes about 105 groups, 190 kB. The
+> bound is then 16 minutes keyed in the first hour and 6 in each hour after. A
+> single transfer larger than the store fails part-way through a relay.
 
 A relay SHOULD repeat the frames it decodes from one incoming transmission in
 one transmission of its own, in the order it received them, and SHOULD
@@ -4181,6 +4221,7 @@ Receiving — a CQ is information and nothing else:
 | Datagram interval              | 30 s from the end of the last datagram that keyed the transmitter or may have | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
+| Airtime for relaying others    | 10 min keyed at once, then 1 s in 10 | a relay MUST have a bound no setting removes (§10.10.4) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
 | TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe); remembered for the 64 stations most recently worked | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
@@ -4471,10 +4512,8 @@ during a session as outside one.
 receiving station's own**, delivered or dropped: it opens no session,
 answers nothing, and MUST NOT refresh peer liveness (§30.8), whatever
 its source and whatever session it cites. It MAY enter its source in a
-heard list, as any decoded frame does. The one transmission a BEACON can
-occasion is a relay's repeat of one whose ExtPath names that relay
-(§10.10.4): that is the route's rule, which holds for every frame type,
-and the repeat is delivered to no host (§30.15.4).
+heard list, as any decoded frame does. Nor does a relay repeat one: BEACON
+is not among the types that are relayed (§10.10.4).
 
 > **Why not liveness:** a station in a session sends no datagram
 > (§30.15.2), so a BEACON bearing the peer's callsign comes from a peer
@@ -4495,12 +4534,10 @@ here:
 
 - it refreshes peer liveness from a BEACON bearing its session peer's
   callsign, as §30.8 stood then;
-- one that relays repeats a BEACON whose ExtPath names it, because a
-  relay carries every frame type (§10.10.4). So does a relay of this
-  revision: the route's rule is not changed here, and the relay hands
-  the frame it repeats to no host of its own. A conforming datagram
-  carries no path, and a conforming receiver drops a BEACON that has
-  one, so a relayed BEACON is delivered nowhere.
+- one that relays repeats a BEACON whose ExtPath names it, as that
+  station relayed every frame type. A conforming datagram carries no
+  path, and a conforming receiver drops a BEACON that has one, so a
+  relayed BEACON is delivered nowhere.
 
 ### 30.15.5 Reserved for later revisions
 
@@ -5088,8 +5125,8 @@ Housekeeping:
     identifier and re-answer a repeated DISC for it, identifying ahead
     of the DISCACK as before (§30.10.1, §30.7).
 28. A received BEACON opens no session, changes no state, refreshes no
-    liveness clock and draws no transmission but a relay's repeat of a
-    routed one (§10.10.4). Hand one to a host only
+    liveness clock and draws no transmission, a relay's included
+    (§10.10.4). Hand one to a host only
     when the host has asked for datagrams and every rule of §30.15.3
     holds — destination `ALL`, a source that is a station and not your
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
@@ -5111,7 +5148,9 @@ Housekeeping:
 * Routing (ExtPath, §10.10.4, §30.5.9) — neither relaying nor answering
   by a route. A station that does not implement ExtPath MUST NOT act on a
   routed frame as though it understood it, and refuses a routed CONNECT,
-  saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4).
+  saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4). A station
+  that does relay is bound by all of §10.10.4: only the types listed there,
+  never a frame it originated, and an airtime bound no setting removes.
 * Matching the reference's timers, window, retry budget, chunk size or
   controller constants — all [guidance] (§30.12).
 

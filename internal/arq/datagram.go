@@ -416,8 +416,8 @@ func datagramRefusal(f *wire.Frame) string {
 	}
 	for _, t := range f.Extensions {
 		if t.Type == wire.ExtPath {
-			// No host line shows a route, and a relay carries any frame type
-			// (SPEC §10.10.4): a routed BEACON is delivered nowhere.
+			// No host line shows a route, and no relay repeats the type (SPEC
+			// §10.10.4): a routed BEACON is delivered nowhere.
 			return "it carries a route"
 		}
 	}

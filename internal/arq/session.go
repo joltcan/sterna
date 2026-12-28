@@ -412,6 +412,12 @@ type Session struct {
 	// handles it before anything still waiting on the channel, which arrived
 	// later; see collectRepeats.
 	held [][]byte
+	// relayAir bounds what this station repeats for others (airBudget).
+	// relayHeldBack counts the frames it has held back since that was last
+	// logged, at relayHeldAt. All three are the run loop's alone.
+	relayAir      airBudget
+	relayHeldBack int
+	relayHeldAt   time.Time
 	// versionWarnedAt is when a frame of another protocol version was last
 	// reported at Warn; see reportedVersion. Touched only by the run loop.
 	versionWarnedAt time.Time
@@ -488,6 +494,8 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		probeDeadline: probe.HardDeadline,
 		requestWait:   120 * time.Second,
 		timerCheck:    idCheckInterval,
+
+		relayAir: newAirBudget(relayAirCapacity, relayAirRefill),
 
 		datagramGate:   datagramGate{now: time.Now},
 		datagrams:      make(chan Datagram, datagramQueue),

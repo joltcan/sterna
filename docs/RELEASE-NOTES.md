@@ -290,6 +290,20 @@ both ends of a link, as before.
   dropped. This release has no authentication, so it cannot tell such a
   frame's payload from its trailer; it used to act on the frame and hand the
   trailer to the client as data. No sterna station sends one.
+- A routed frame is acted on only once it has completed its route, whatever
+  its type. Where the two ends of a routed session also heard each other, a
+  disconnect was answered from the copy heard directly, over the relay's
+  repeat, and then again from the relay's copy, and a refusal overheard on
+  its way ended the call.
+- A station run with `-digipeat` repeats only calls, sessions, teardowns and
+  identification, never a frame of its own, and gives other stations ten
+  minutes of its transmitter at once and one second in ten after that. It
+  used to repeat any frame that named it, for anybody, without limit. A
+  transfer of more than about 190 kB through a relay (`anyradio`,
+  QAM16-3/4) now fails part-way. Counted in tests of the link layer; no
+  relay has been tried on the air.
+- The lead-in learned for each station is remembered for the 64 stations
+  most recently worked, not for every callsign that ever called.
 
 #### Host interface
 

@@ -734,7 +734,18 @@ contact, so carrier sense, the transmit guard and station identification all
 apply to a repeated frame exactly as they do to the station's own — and the
 operator is responsible for what it repeats.
 
-A frame the relay is named to carry is repeated every time it is heard —
+It repeats what calls and sessions are made of (a call and its answer, data
+and its acknowledgements, a teardown, and identification) and nothing else: a
+general call, a datagram or a path probe that names it is not repeated, and
+neither is a frame it sent itself. And it gives other stations a bounded
+share of its transmitter: ten minutes keyed at once, and one second in ten
+after that. That is about 190 kB through the relay on `anyradio` at
+QAM16-3/4. When it is spent the relay stops repeating, logs a warning at most
+once a minute, and starts again as the time comes back; the two ends see a
+relay that has gone quiet. No flag or command changes the figures, because
+nothing in a frame tells the relay a stranger's traffic from its friends'.
+
+Within that, a frame the relay is named to carry is repeated every time it is heard —
 there is no duplicate suppression. The relay is the two ends' only path and
 never learns whether its earlier repeat arrived, so a frame heard again is a
 retransmission to carry, not a copy already delivered. Measured in the test
