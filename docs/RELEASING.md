@@ -57,8 +57,9 @@ the race suite, but a failure there lands on the tag, so find it first.
    Of the hosted checks in step 4, the runs to read are those of the push to
    `main`, which ran on the commit that landed; the pull request's ran before
    that commit existed. `ci.yml` and `lint.yml` cancel a run still in
-   progress when a newer one starts on the same ref, so a second merge soon
-   after the first leaves the first one's commit without a finished run.
+   progress only on a pull request, when a newer push to it starts another; a
+   run on a push to `main` is left to finish, also when a second merge
+   follows soon after the first.
 
    A branch that is already on the remote can be brought up to a newer `main`
    and pushed again, also when `main` holds a commit that is neither the
@@ -71,10 +72,12 @@ the race suite, but a failure there lands on the tag, so find it first.
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
-   gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+   git ls-files -z -- '*.go' | xargs -0 gofmt -l && go vet ./... && go test -race -count=1 -timeout 30m ./...
    ```
 
-   `gofmt -l .` must print nothing. `phy/ofdm` takes about 500 s of the race run
+   gofmt runs over the tracked files, as the pre-push hook runs it, and not
+   over `.`, where it walks into dot-directories that are no part of the
+   repository. It must print nothing. `phy/ofdm` takes about 500 s of the race run
    on a fast workstation; `-timeout 30m` matters, because `go test`'s default of
    ten minutes is a hang detector, not a limit this suite is meant to fit in.
    Run it where `debug/` (the recorded on-air evidence the fixture tests read)
