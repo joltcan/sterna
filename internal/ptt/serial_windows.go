@@ -45,6 +45,13 @@ type serialKeyer struct {
 	dev  string
 	mode string
 
+	// closed is set by Close and never cleared, as in serial_unix.go and
+	// for its reason: without it a closed keyer looks like one whose port
+	// was lost, and an Unkey after Close would close the handle a second
+	// time (a number Windows may by then have given to something else) and
+	// open the port again, which tends to raise DTR and RTS and key the
+	// radio, and leave that port open with nobody to close it.
+	closed bool
 	// recovered counts releases that succeeded only on a reopened port.
 	recovered int
 }
@@ -190,12 +197,18 @@ func (k *serialKeyer) escape(ops []uintptr, keepGoing bool) error {
 func (k *serialKeyer) Key() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	return k.escape(k.keyOps, false)
 }
 
 func (k *serialKeyer) Unkey() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.closed {
+		return errClosed
+	}
 	err := k.release()
 	if err == nil {
 		return nil
@@ -209,9 +222,13 @@ func (k *serialKeyer) Unkey() error {
 	// fresh open of the same name reaches the re-enumerated device, so close
 	// the corpse, reopen, and drop the lines on the new handle. The old
 	// handle must go first: the exclusive open would otherwise block its own
-	// replacement in the case where the device never actually left.
-	syscall.CloseHandle(k.h)
-	k.h = syscall.InvalidHandle
+	// replacement in the case where the device never actually left. A
+	// handle already given up by an earlier failed reopen is not closed
+	// again.
+	if k.h != syscall.InvalidHandle {
+		syscall.CloseHandle(k.h)
+		k.h = syscall.InvalidHandle
+	}
 	h, rerr := openPort(k.dev)
 	if rerr != nil {
 		return fmt.Errorf("unkey failed and the port cannot be reopened — unplug the interface to be certain the transmitter is released: %v (reopen: %v)", err, rerr)
@@ -243,11 +260,17 @@ func (k *serialKeyer) release() error {
 func (k *serialKeyer) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.closed = true
 	if k.h == syscall.InvalidHandle {
 		return nil
 	}
 	_ = k.release()
-	return syscall.CloseHandle(k.h)
+	// Forgotten before it is closed, so that a second Close, or anything
+	// else that comes later, cannot reach through a handle that is no
+	// longer ours.
+	h := k.h
+	k.h = syscall.InvalidHandle
+	return syscall.CloseHandle(h)
 }
 
 func (k *serialKeyer) String() string {
