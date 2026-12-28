@@ -1603,6 +1603,13 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		// the timing right: skipping every start already tried cost 6 and 7
 		// of 40 frames 20 Hz off and 8 dB under a second of hiss, where
 		// this costs 4 and 1, and 1 and none are lost with no skip at all.
+		//
+		// The skip is for stretches, and only there can it fire. The list
+		// is emptied for each region, and the starts one acquisition offers
+		// are a symbol or more apart (acquireStarts merges closer hits;
+		// TestStartsOneAcquisitionOffersAreASymbolApart), so a region's own
+		// candidates never skip one another and a look that decodes at its
+		// region's level tries the starts it always tried.
 		at := r.base + int64(lo+start)
 		if slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
 			continue
@@ -1639,6 +1646,35 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		r.needRel += lo - origin
 		return nil, 0
 	}
+	// What a span holds under its own level is looked at only when nothing
+	// at that level decoded or is on its way. That leaves one loss as it
+	// has been since the level test was written, and makes "earliest first"
+	// (see quieterSpans) true of frames of one level and of a louder frame
+	// ahead of a quieter one, not of the reverse. A frame more than 6 dB
+	// under a louder frame behind it in the same look is refused at the
+	// region's level; the louder one decodes, the return above sends the
+	// scan to its end, and the quiet one is behind the scan, untried and
+	// uncounted. Two frames 50 ms apart handed over in one call or in
+	// 400 ms periods: 20 of 40 with the first 7 to 25 dB under the second,
+	// at 657e444 and now; 40 of 40 in 100 ms chunks, where the quiet frame
+	// decodes before the louder has arrived
+	// (TestAQuietFrameAheadOfALouderOneInOneLook; SPEC 20.9.2).
+	//
+	// What the descent costs is time in a look that decodes nothing, once
+	// more over the audio for each level it goes down. Measured 2026-12-28
+	// on an Apple M4 Pro at a load average of 4 to 5, one tree at a time,
+	// 657e444 (no descent) then this: the 252 decodes of the recordings
+	// under debug/ 233.6 s then 253.8 s, and the longest single call in
+	// 100 ms chunks 21 then 167 ms on 2048.wav (31 s of a foreign waveform,
+	// anyradio; seven spans in that look, the deepest two levels under its
+	// region), 38 then 154 ms on hiss stepping 3 dB every 300 ms, and 3378
+	// then 4191 ms on levels-frames-under-hum-20261102.wav (dataport;
+	// twelve spans, the deepest seven levels under, in a look that already
+	// took as long as 34 of its chunks last).
+	// Carrier sense is brought up to date when a look returns
+	// (internal/radio), so a long look is a late reading. Not measured on
+	// a Raspberry Pi.
+	//
 	// Nothing at this span's own level decoded or is on its way. What it
 	// holds under that level has not been looked at yet: both level tests,
 	// the one in precorrectCFO and the one in syncCandidates, are relative

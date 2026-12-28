@@ -348,6 +348,13 @@ what bears on transmitting safely:
   20 Hz off and 8 dB under a second of hiss handed over with them in one
   call (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
   `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`.
+  The cost is receiver time when nothing decodes. On an Apple M4 Pro the
+  recordings kept for the tests took 9 % longer to decode (233.6 s, now
+  253.8 s), and the longest single 100 ms look went from 21 to 167 ms on 31 s
+  of a foreign waveform and from 3.4 to 4.2 s on a recording of frames
+  under mains hum. Carrier sense is brought up to date when a look ends, so
+  a long look is a late reading. None of this has been measured on a
+  Raspberry Pi.
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.
@@ -640,6 +647,18 @@ what bears on transmitting safely:
 - A station with no client on its data port still answers calls and ends the
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
+- A quiet frame just ahead of a louder one is lost when both reach the
+  receiver in one piece of more than 100 ms. The timing search refuses
+  anything more than 6 dB under the loudest sustained level in the audio it
+  is looking at; the louder frame decodes, the receiver moves on from its
+  end, and the quiet frame is never tried and never counted. Two frames
+  50 ms apart: 20 of 40 delivered in one call and in 400 ms periods with
+  the first 7 to 25 dB under the second, 40 of 40 at 3 and 5 dB and at
+  every level in 100 ms chunks. It has been so since the level test was
+  written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
+  running station is not affected: the capture backends deliver 100 ms at a
+  time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a
+  skip that counts the cells on every run.
 - Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
   have not been tried on the air; a relay needs a third station.
 - The `PATH` report's usable-carrier threshold is provisional: a carrier whose

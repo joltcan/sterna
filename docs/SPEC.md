@@ -2209,6 +2209,24 @@ settled pass often tries the frame once more when its region ends; and the
 hum retry adds up to three passes. Delivery is decided by the CRCs at every
 look, and §20.9.3 counts what the extra looks cost.
 
+**Where stage 3 does not meet §20.9.1 item 5.** Its stretches under a
+level are looked at only when nothing decodes at that level. A frame more
+than 6 dB under a louder frame that follows it in the same look is
+therefore not tried: the louder frame decodes, the scan resumes at its end,
+and no counter moves. Measured 2026-12-28 with two frames 50 ms apart on
+one carrier, over twenty alignments: 20 of 40 delivered in one call and in
+400 ms periods with the first frame 7, 9, 15 or 25 dB under the second;
+40 of 40 at 3 and 5 dB, and at every level in 100 ms chunks, where the
+first frame decodes before the second has arrived. The loss is as old as
+the level test (the same counts before any stretch was looked at), and a
+louder frame ahead of a quieter one is delivered every way. The capture
+backends deliver 100 ms at a time, so a station does not meet it; a program
+that hands the receiver longer pieces does. Having the receiver take a long
+call 100 ms at a time removes it (40 of 40 in every cell), and is not done,
+for the reason given under stage 1. Of what stage 3 is known to lose, only
+its one remaining edge is counted: the four frames 20 Hz off read as three
+undecodable frames and one failed header.
+
 None of the constants in this subsection are interoperation requirements;
 all of them are answers to failures an independent implementation will
 eventually reproduce.

@@ -315,3 +315,85 @@ func TestADeadFrameUnderTheHissIsCountedOnce(t *testing.T) {
 		}
 	}
 }
+
+// A quiet frame ahead of a louder one in the same look is not tried.
+//
+// The look under a region's level is taken only when nothing decodes at
+// that level. When something does, the scan moves to the end of the frame
+// that decoded, and a frame ahead of it that the level test refused is
+// behind the scan. Traced 2026-12-28 on a 9 dB pair handed over in one
+// call: the region held -19.8 dBFS for a preamble, acquisition offered the
+// louder frame's start and one false start behind it, the louder frame
+// decoded, and the next region began past both frames; in 100 ms chunks
+// the quiet frame was decoded, at its own level, before the louder one had
+// arrived. No counter moves, because nothing was tried.
+//
+// Measured over twenty alignments, two frames 50 ms apart on one carrier,
+// no hiss, the floor from a mute: 20 of 40 delivered in one call and in
+// 400 ms periods with the first frame 7, 9, 15 or 25 dB under the second,
+// 40 of 40 at 3 and 5 dB (the level test refuses from 6), and 40 of 40 at
+// every level in 100 ms chunks. The same at 657e444, before the receiver
+// looked under a region's level at all, so the fault is as old as the
+// level test; a louder frame ahead of a quieter one is not affected (20 of
+// 20 every way). It is short of SPEC 20.9.1 item 5 for periods over
+// 100 ms, which no capture backend delivers, and SPEC 20.9.2 says so. A
+// receiver that takes a long call 100 ms at a time delivers 40 of 40 in
+// all eighteen cells (tried on a scratch copy, not adopted; see the test
+// of the one-call cell in chunkfloor_test.go for why).
+//
+// The 100 ms cells are asserted. The others end in a skip that counts
+// them, and fail if they ever deliver a frame they did not when measured,
+// so that whoever removes the fault is told to tighten this.
+func TestAQuietFrameAheadOfALouderOneInOneLook(t *testing.T) {
+	if raceEnabled {
+		t.Skip("a count over six alignments on one goroutine; the plain suite runs it")
+	}
+	w, want, frames := idAndConnect(t)
+	ms := func(n int) int { return n * sampleRate / 1000 }
+	const loud, carrier, mute = -20.0, -61.0, -92.0
+	const oneCall = 0
+	known := ""
+	for _, under := range []float64{5, 9, 25} {
+		for _, chunk := range []int{4800, 19200, oneCall} {
+			delivered, out, sent, counted := 0, 0, 0, 0
+			for a := 0; a < 6; a++ {
+				rng := rand.New(rand.NewSource(int64(a + 1)))
+				rx := w.NewRx()
+				if got := feed(rx, levelAt(rng, 3*sampleRate+a*240, mute), 4800); len(got) != 0 {
+					t.Fatalf("the radio's mute decoded as %d frames", len(got))
+				}
+				air := levelAt(rng, ms(300), carrier)
+				air = append(air, onCarrier(rng, frames[0], loud-under, carrier)...)
+				air = append(air, levelAt(rng, ms(50), carrier)...)
+				air = append(air, onCarrier(rng, frames[1], loud, carrier)...)
+				air = append(air, levelAt(rng, ms(230), carrier)...)
+				air = append(air, levelAt(rng, ms(1500), mute)...)
+				c := chunk
+				if c == oneCall {
+					c = len(air) - ms(600)
+				}
+				got := feed(rx, air, c)
+				delivered += inOrder(got, want)
+				out += len(got)
+				sent += len(want)
+				counted += rx.HeaderFails() + rx.Undecoded()
+			}
+			what := fmt.Sprintf("first frame %.0f dB under the second, %d-sample chunks (0 is one call)", under, chunk)
+			t.Logf("%s: %d of %d frames, %d failures counted", what, delivered, sent, counted)
+			switch {
+			case delivered == sent && out == sent:
+				if under > 6 && chunk != 4800 {
+					t.Errorf("%s: every frame delivered, where the quiet one was lost when this was measured; "+
+						"if the fault is gone, assert this cell and take it out of SPEC 20.9.2 and the known issues", what)
+				}
+			case under > 6 && chunk != 4800 && out == delivered:
+				known += fmt.Sprintf("; %s, %d of %d with %d failures counted", what, delivered, sent, counted)
+			default:
+				t.Errorf("%s: %d of %d frames in order, %d delivered", what, delivered, sent, out)
+			}
+		}
+	}
+	if known != "" {
+		t.Skipf("known fault: a frame more than 6 dB under a louder frame behind it in the same look is not tried%s", known)
+	}
+}
