@@ -185,6 +185,12 @@ type Event struct {
 	// CalledAs names which of our callsigns the peer used, for hosts that route
 	// an inbound session to an application by that name.
 	CalledAs string
+	// Session is this station's own number for the session, on EventConnected
+	// and EventData: what SendIn takes, so that data a host wrote for one
+	// station is never sent to another. It never goes on the air and is not
+	// the identifier that does, which the calling station chooses and may
+	// choose twice.
+	Session uint64
 	// Probe carries a completed probe's measurement and verdict, on
 	// EventProbeResult only. Nil everywhere else. Every field of it is a
 	// range-checked number or a token from a closed set — see ProbeResult.
@@ -469,6 +475,8 @@ type request struct {
 	// Done before the run loop takes the request up, the request is answered
 	// without transmitting anything. Nil for every other request.
 	stop context.Context
+	// sess is the session a send was handed over in; see SendIn.
+	sess uint64
 }
 
 // New creates a session.
@@ -699,13 +707,17 @@ func (s *Session) setState(st State, peer string) {
 // ended either, so a session opened later than the backstop's limit after the
 // previous one's last frame was dropped at the next tick, before its peer
 // was obliged to have sent anything.
-func (s *Session) sessionOpened(peer string) {
+//
+// It returns this station's number for the session, for the event that
+// announces it.
+func (s *Session) sessionOpened(peer string) uint64 {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.state, s.peer = StateConnected, peer
 	s.lastHeard = time.Now()
 	s.peerCall = peerCall{}
 	s.sessNo++
-	s.mu.Unlock()
+	return s.sessNo
 }
 
 // Standing is what a station does unattended, as it stands at the moment it
@@ -990,8 +1002,41 @@ func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
 // transmits nothing and ends the session at once.
 func (s *Session) Abort() error { return s.do("abort", "", nil) }
 
-// Send queues host data for transmission.
-func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
+// Send queues host data for transmission in the session that is up now. See
+// SendIn.
+func (s *Session) Send(data []byte) error {
+	s.mu.Lock()
+	no := s.sessNo
+	s.mu.Unlock()
+	return s.SendIn(no, data)
+}
+
+// SendIn queues host data for transmission in one session, the one
+// EventConnected numbered no, and in no other: with any other session up, or
+// none, it returns ErrNotConnected and nothing is transmitted.
+//
+// A send waits its turn behind whatever the run loop is doing, and what the
+// run loop does can end the session and open the next. A send that named no
+// session was then carried in the new one, to a station it was not written
+// for (H-3 of the 2026-12-28 security review: a DISC and another station's
+// CONNECT while the first part of a host's write waited for its
+// acknowledgement, and the rest of the write went to the second station).
+func (s *Session) SendIn(no uint64, data []byte) error {
+	if !s.inSessionNo(no) {
+		// Answered here rather than by the run loop, which may be busy for
+		// a long time, and nothing it does can bring that session back.
+		return ErrNotConnected
+	}
+	return s.request(request{kind: "send", data: data, sess: no})
+}
+
+// inSessionNo reports whether the station is connected in the session this
+// station numbered no. Sessions are numbered from 1, so 0 is never one.
+func (s *Session) inSessionNo(no uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == StateConnected && no != 0 && s.sessNo == no
+}
 
 // SendCQ transmits a general call announcing that this station is here and
 // what carrier it is running.
@@ -1038,17 +1083,22 @@ func notKeyed(err error) error {
 }
 
 func (s *Session) do(kind, arg string, data []byte) error {
+	return s.request(request{kind: kind, arg: arg, data: data})
+}
+
+func (s *Session) request(req request) error {
 	reply := make(chan error, 1)
+	req.reply = reply
 	select {
-	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
+	case s.requests <- req:
 		return <-reply
 	case <-s.stopped:
-		return notKeyed(s.notTakenUp(kind + " request"))
+		return notKeyed(s.notTakenUp(req.kind + " request"))
 	case <-time.After(s.requestWait):
 		// Never handed over, so nothing was transmitted for it and nothing
 		// will be: the queue has no buffer, and this arm is taken instead
 		// of the send, not after it.
-		return notKeyed(fmt.Errorf("arq: %s request timed out", kind))
+		return notKeyed(fmt.Errorf("arq: %s request timed out", req.kind))
 	}
 }
 
@@ -1118,6 +1168,10 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 	case "abort":
 		return s.abort(ctx)
 	case "send":
+		// Asked again now that its turn has come: see SendIn.
+		if !s.inSessionNo(req.sess) {
+			return ErrNotConnected
+		}
 		return s.sendData(ctx, req.data)
 	case "cq":
 		return s.sendCQ(ctx, req.arg)
@@ -1415,8 +1469,8 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			endCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
-		s.sessionOpened(dst)
-		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
+		no := s.sessionOpened(dst)
+		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route(), Session: no})
 		return nil
 	}
 	endCall()
@@ -1981,6 +2035,9 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 	if f != nil {
 		return f
 	}
+	if errors.Is(err, errSessionOver) {
+		return nil
+	}
 	if errors.Is(err, ErrReceiverStopped) {
 		// Nothing can be heard, and the wait above returned at once for
 		// it: the capture stream has ended (a sound card unplugged) with
@@ -2000,8 +2057,12 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 	}
 	limit := time.Now().Add(s.hearOutLimit())
 	for ctx.Err() == nil && s.State() == StateConnected && cs.Busy() && time.Now().Before(limit) {
-		if f, _ := s.awaitAny(ctx, hearOutStep, wire.TypeAck, wire.TypeSREJ); f != nil {
+		f, err := s.awaitAny(ctx, hearOutStep, wire.TypeAck, wire.TypeSREJ)
+		if f != nil {
 			return f
+		}
+		if errors.Is(err, errSessionOver) {
+			return nil
 		}
 	}
 	// The radio publishes a transmission's frames before it reports the
@@ -3143,6 +3204,9 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 		}
 		return false
 	}
+	s.mu.Lock()
+	connected, sess := s.state == StateConnected, sessionRef{s.sessID, s.sessNo}
+	s.mu.Unlock()
 	deadline := time.After(timeout)
 	for {
 		select {
@@ -3223,9 +3287,19 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 				return f, nil
 			}
 			s.dispatch(ctx, f)
+			// The reply waited for in a session cannot come once it is
+			// over. Waited out, the rest of the time (16 s for a group of
+			// four at the defaults) was the next session's: the host's data
+			// for it, and every other request, stood behind the wait.
+			if connected && !s.inSession(sess) {
+				return nil, errSessionOver
+			}
 		}
 	}
 }
+
+// errSessionOver ends a wait for a reply in a session that has ended.
+var errSessionOver = errors.New("arq: the session ended during the wait")
 
 // heard records that the far end is still there. Called from both receive
 // paths — the dispatcher and the acknowledgement wait — because they are
@@ -3888,9 +3962,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if s.rate != nil {
 			s.rate.begin(s.log, s.rungIndex())
 		}
-		s.sessionOpened(f.Src)
+		no := s.sessionOpened(f.Src)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
-			CalledAs: called, Via: s.route()})
+			CalledAs: called, Via: s.route(), Session: no})
 
 	case wire.TypeData:
 		if s.State() != StateConnected {
@@ -4737,8 +4811,11 @@ func (s *Session) emit(e Event) {
 // can only end with SIGKILL. At shutdown the payload is lost either way, and a
 // hung process loses it too.
 func (s *Session) deliver(ctx context.Context, p []byte) bool {
+	s.mu.Lock()
+	no := s.sessNo
+	s.mu.Unlock()
 	select {
-	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p}:
+	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p, Session: no}:
 		return true
 	case <-ctx.Done():
 		s.log.Info("stopping with received data the host never took", "bytes", len(p))

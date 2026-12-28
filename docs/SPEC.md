@@ -5088,11 +5088,13 @@ What this specification has to say about it:
   §30.10.1 and `ABORT` the abort of §30.10.2, which sends no DISC;
   `BUFFER` counts bytes accepted from the client but not yet
   acknowledged by the far end (§30.5).
-* Two of the dialect's rules exist to protect parties beyond the local
-  host, and any reimplementation of the dialect SHOULD keep them: strings
+* Three of the dialect's rules exist to protect parties beyond the local
+  host, and any reimplementation of the dialect SHOULD keep them: what a
+  host wrote in one session is transmitted in that session or discarded,
+  never carried in the next, which may be with another station; strings
   that arrived from the air (callsigns, bandwidth tokens) are validated
   before being echoed into the line-oriented client protocol — the
-  injection rationale of §10.12 and §30.11 — and the modem never claims
+  injection rationale of §10.12 and §30.11; and the modem never claims
   to be another mode (`VERSION` replies `VERSION sterna FM <version>`).
 * The dialect adds six commands beyond the VARA vocabulary, all
   documented in `docs/TNC.md`: the queries `PATH` (the receive-path health

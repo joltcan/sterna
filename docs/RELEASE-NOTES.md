@@ -369,6 +369,17 @@ both ends of a link, as before.
 - One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
   answers `WRONG`, and `ABORT` stops a call or probe in flight or still
   waiting to start.
+- What a client writes for one station is never sent to the next. When a
+  session ended with a long write still coming through and another station's
+  call was answered at once, the rest of the write was transmitted to that
+  station; a disconnect forged by anyone who had heard the session, with a
+  call behind it, was enough. Data is now carried in the session it was
+  written in or discarded, and the next `CONNECTED` waits until the data
+  socket has been read empty, at the earliest half a second after the
+  `DISCONNECTED` before it. Reproduced and tested over loopback with the link
+  layer at its shipped timers, not on the air. Also, a send whose session
+  ends no longer waits out its acknowledgement time (up to 16 s at the
+  defaults), during which the next session's data stood still.
 - `BUFFER` counts what the modem has read from the data socket as well as what
   the link layer holds, so it no longer reads 0 in the middle of a write;
   `sterna connect -send` used to hang up on that 0 and lose the tail of the

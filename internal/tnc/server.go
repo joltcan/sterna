@@ -113,7 +113,9 @@ type Session interface {
 	ConnectContext(ctx context.Context, dst string, via ...string) error
 	Disconnect() error
 	Abort() error
-	Send(data []byte) error
+	// SendIn carries host data in the session EventConnected numbered no, and
+	// refuses it once that session is over; see hostdata.go.
+	SendIn(no uint64, data []byte) error
 	SendCQ(bandwidth string) error
 	Outbound() int
 	State() arq.State
@@ -168,8 +170,13 @@ type Server struct {
 
 	mu       sync.Mutex
 	cmdConn  net.Conn
-	dataConn net.Conn
+	dataConn *dataClient
 	lastBuf  int
+	// hostSess is the session the client has been told of, by the link
+	// layer's number for it, and 0 when none is up; hostSessEnded is when it
+	// was last told that one was over. See hostdata.go.
+	hostSess      uint64
+	hostSessEnded time.Time
 	// bandwidth is the token reported in CONNECTED. VARA *HF* names bandwidths
 	// numerically (500/2300/2750); VARA *FM* names them NARROW and WIDE. This
 	// is an FM modem, so it must use the words: BPQ32 reads the token, and is
@@ -2150,8 +2157,9 @@ func (s *Server) hostGone(stopping bool) {
 }
 
 // serveData carries session payload in both directions as a raw byte stream.
-func (s *Server) serveData(ctx context.Context, conn net.Conn) {
-	tuneKeepAlive(conn, s.log)
+func (s *Server) serveData(ctx context.Context, tcp net.Conn) {
+	tuneKeepAlive(tcp, s.log)
+	conn := &dataClient{Conn: tcp}
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	s.mu.Lock()
 	prev := s.dataConn
@@ -2191,39 +2199,38 @@ func (s *Server) serveData(ctx context.Context, conn net.Conn) {
 	buf := make([]byte, 4096)
 	held := 0
 	defer func() { s.inHand.Add(-int64(held)) }()
-	// Data the link layer refuses, most often because no session is up, is
-	// discarded. The first refusal of a run is logged and the rest counted,
+	// Data the link layer refuses, because no session is up or the one it was
+	// written in is over, is discarded. The first refusal of a run is logged and the rest counted,
 	// then reported when the run ends: one line per 4096-octet read used to
 	// be about 2% of whatever a confused or hostile writer pushed, onto an SD
 	// card when stderr goes to a file.
 	var refused refusedRun
 	defer refused.end(s.log)
 	for {
-		var n int
-		var err error
+		// With a chunk still counted, only as long as it takes to see that
+		// the socket is empty.
+		var wait time.Duration
 		if held > 0 {
-			n, err = readMore(conn, buf)
-			if n == 0 && isTimeout(err) {
-				s.inHand.Add(-int64(held))
-				held = 0
-				continue
-			}
-		} else {
-			n, err = conn.Read(buf)
+			wait = drainLook
+		}
+		n, sess, err := conn.next(buf, wait, s.currentSession)
+		if held > 0 && n == 0 && isTimeout(err) {
+			s.inHand.Add(-int64(held))
+			held = 0
+			continue
 		}
 		if n > 0 {
 			s.inHand.Add(int64(n) - int64(held))
-			held = 0
+			// Counted until the socket is found empty even when it was
+			// refused: what is behind it in the socket cannot be counted,
+			// and BUFFER 0 says there is nothing.
+			held = n
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			if err := s.sess.Send(chunk); err != nil {
-				// Discarded, so no longer waiting for anything: counting it
-				// on would report data queued that is gone.
+			if err := s.sess.SendIn(sess, chunk); err != nil {
 				refused.add(s.log, n, err)
-				s.inHand.Add(-int64(n))
 			} else {
 				refused.end(s.log)
-				held = n
 			}
 		}
 		if err != nil {
@@ -2257,22 +2264,6 @@ func (r *refusedRun) end(log *slog.Logger) {
 	*r = refusedRun{}
 }
 
-// drainLook is how long serveData looks for more data on the socket, after a
-// chunk has gone, before it stops counting that chunk as in hand. Long enough
-// for the far side of a loopback connection to move what its client has
-// already written; short beside the seconds a chunk takes on the air.
-const drainLook = 20 * time.Millisecond
-
-// readMore reads whatever is already waiting, or times out after drainLook.
-// The deadline has to lie in the future: one already past fails the read
-// without trying it, and would report a socket full of data as empty.
-func readMore(conn net.Conn, buf []byte) (int, error) {
-	_ = conn.SetReadDeadline(time.Now().Add(drainLook))
-	n, err := conn.Read(buf)
-	_ = conn.SetReadDeadline(time.Time{})
-	return n, err
-}
-
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
@@ -2295,7 +2286,7 @@ func isTimeout(err error) bool {
 // it, Outbound is the exact figure, falling as frames are acknowledged; at
 // any other moment it is 0 and the chunk in hand stands in, overstating by
 // at most one chunk for the instant between its last acknowledgement and
-// Send returning, which is the safe direction. inHand reaches 0 only once
+// SendIn returning, which is the safe direction. inHand reaches 0 only once
 // the data socket has been found empty. Octets still in the client's own
 // socket buffer cannot be counted by anything on this side.
 func (s *Server) buffered() int {
@@ -2341,6 +2332,10 @@ func (s *Server) pumpEvents(ctx context.Context) {
 			}
 			switch ev.Kind {
 			case arq.EventConnected:
+				// Before the client is told, so that what it writes on
+				// reading the line is the new session's and nothing written
+				// earlier is.
+				s.openHostSession(ev.Session)
 				// A call that has become a session is no longer in flight,
 				// so a CONNECT sent on reading this line is answered as the
 				// CONNECT row of TNC.md says, not WRONG. See endCall.
@@ -2380,7 +2375,12 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				}
 			case arq.EventDisconnected:
 				s.reply("DISCONNECTED")
+				s.closeHostSession()
 			case arq.EventData:
+				if ev.Session != s.currentSession() {
+					// CONNECTED itself was the event dropped.
+					s.openHostSession(ev.Session)
+				}
 				s.writeData(ev.Data)
 				s.reportBlockSN()
 			case arq.EventPending:

@@ -893,6 +893,29 @@ one: there is nobody to send them to. Nothing on either socket says so; the
 station logs the first refusal and, when the client next has something accepted
 or closes the data connection, how much was discarded in all.
 
+**What is written in a session goes to that session's station or to nobody.**
+The stream has no marks in it, so the modem goes by the lines on the command
+socket: only octets written after `CONNECTED` was sent belong to the session it
+announces. When a session ends, whatever of a write has not been transmitted is
+discarded, wherever it is: in the modem, in the socket, or still leaving the
+client. Another station's call may already have been answered by then, and its
+`CONNECTED` is held back until the data socket has been read empty, and at the
+earliest half a second after the `DISCONNECTED` before it. The call itself is
+not held up: the caller has its answer. So a client
+
+- MUST NOT write for a session before it has read its `CONNECTED`;
+- MUST stop writing when it reads `DISCONNECTED`, and MUST do so within half a
+  second of being sent it. Data it writes for the old session later than that,
+  after a pause of 20 ms or more, cannot be told from data for the next;
+- may keep one data connection open for as long as it likes or open a new one
+  for each session. Both are safe. One that opens a new one, closing the old at
+  `DISCONNECTED` and opening the next at `CONNECTED`, leaves nothing to
+  timing on its own side.
+
+A client that is still writing without a pause five seconds later has its data
+connection closed, with a warning in the log, and the new session goes on
+without one until the client opens another.
+
 **Received data that cannot be delivered ends the session.** By the time it
 reaches this socket the link layer has decoded it, checked it and acknowledged
 it, so the far end believes it was delivered. If no client is attached to the
