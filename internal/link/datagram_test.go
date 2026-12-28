@@ -22,19 +22,24 @@ func (h *hostStation) datagramLines() []string {
 	return out
 }
 
-// awaitHeard waits until the station's heard list has call in it: the
-// frame was decoded and the link layer has seen it.
-func (h *hostStation) awaitHeard(call string, within time.Duration) {
+// awaitHeard waits until the station has decoded frames frames from call,
+// by its heard list: they crossed the cable and the link layer has seen
+// them.
+func (h *hostStation) awaitHeard(call string, frames int, within time.Duration) {
 	h.t.Helper()
 	deadline := time.Now().Add(within)
 	for {
+		got := 0
 		for _, st := range h.sess.Heard() {
 			if st.Call == call {
-				return
+				got = st.Frames
 			}
 		}
+		if got >= frames {
+			return
+		}
 		if time.Now().After(deadline) {
-			h.t.Fatalf("%s: never heard %s\n%s", h.call, call, h.diagnose())
+			h.t.Fatalf("%s: decoded %d frames from %s, want %d\n%s", h.call, got, call, frames, h.diagnose())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -173,7 +178,12 @@ func TestADatagramToAHostThatHasNotAskedAndDuringASession(t *testing.T) {
 	if got := a.hostLines()[i]; got != "DATAGRAM SENT m1" {
 		t.Fatalf("A's host was told %q\n%s", got, a.diagnose())
 	}
-	b.awaitHeard("TESTA", 30*time.Second)
+	// Two frames from A in its one transmission: the identification and
+	// the datagram behind it.
+	b.awaitHeard("TESTA", 2, 30*time.Second)
+	if keys, _ := a.keyer.counts(); keys != 1 {
+		t.Errorf("A keyed %d times for one datagram and its identification", keys)
+	}
 	a.waitClear(t, 10*time.Second)
 	b.waitClear(t, 10*time.Second)
 	if lines := b.datagramLines(); len(lines) != 0 {
