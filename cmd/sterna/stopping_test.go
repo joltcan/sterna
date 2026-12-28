@@ -151,6 +151,39 @@ func TestATransmitterLostOnTheWayDownIsStillReported(t *testing.T) {
 	}
 }
 
+// A stop that arrives after the station has begun to stop for another reason
+// still unkeys. run ends the context itself when its host interface fails,
+// and a lost transmitter or a stalled capture ends it too; a transmission may
+// be on the air then, or a farewell, and the operator's Ctrl-C used to be
+// watched for by nobody.
+func TestAStopAfterAnotherReasonStillCuts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(*cutRecorder, context.CancelCauseFunc)
+	}{
+		{"the host interface failed", func(_ *cutRecorder, cancel context.CancelCauseFunc) { cancel(nil) }},
+		{"the transmitter was lost", func(r *cutRecorder, _ context.CancelCauseFunc) { close(r.lost) }},
+		{"the capture stalled", func(r *cutRecorder, _ context.CancelCauseFunc) { close(r.stalled) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stop, stopNow := context.WithCancel(context.Background())
+			defer stopNow()
+			r := &cutRecorder{lost: make(chan struct{}), stalled: make(chan struct{}),
+				ctx: context.Background(), cutReturned: make(chan struct{})}
+			ctx, cancel := stationContext(stop, r, quietLogger())
+			defer cancel(nil)
+			tc.end(r, cancel)
+			<-ctx.Done()
+			stopNow()
+			select {
+			case <-r.cutReturned:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the stop cut nothing: a transmission still on the air would run to its end")
+			}
+		})
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer

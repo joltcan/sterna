@@ -207,7 +207,9 @@ what bears on transmitting safely:
   had already let through does not key. The audio the sound card was handed
   still plays out, into an unkeyed radio, and the DISC and identification
   that end the run go out after it, so the process can still take that long
-  to exit. A radio keyed by VOX (`-ptt none`) gains nothing from this: it
+  to exit. A stop that comes while the station is already stopping for
+  another reason, such as a failed host interface, unkeys it the same way. A
+  radio keyed by VOX (`-ptt none`) gains nothing from this: it
   has no line to release and transmits for as long as the audio plays.
   Shown with stand-ins, not on a radio.
 - A station that cannot release its transmitter stops, with exit status 3.

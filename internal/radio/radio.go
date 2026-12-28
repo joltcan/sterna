@@ -1769,6 +1769,11 @@ var ErrTransmissionCut = errors.New("radio: the transmission was cut short becau
 // transmitting for as long as the audio plays: for that station this changes
 // nothing, and a stop still takes up to -max-transmit to leave the air.
 //
+// A keyer that is inside Key when this is called is let finish: the release
+// follows it. A serial or GPIO line takes no time to speak of; a rigctld
+// slow to answer takes up to internal/rig's timeout, 3 s, and one that does
+// not answer longer, in the releases a failed key is followed by.
+//
 // Safe from any goroutine, any number of times, and with nothing being
 // transmitted, when it only moves the count.
 func (r *Radio) CutTransmission() {

@@ -128,17 +128,22 @@ that it exists is not news.
   either: it freezes the process with the guard's timer in it, and a radio
   keyed at that moment stays keyed until the process is continued. Set the
   radio's own time-out timer; it is the backstop.
-- **A stop releases the transmitter at once, and the process may still take
-  a while to end.** Ctrl-C, SIGTERM, a hangup or a lost terminal unkeys a
-  transmission in progress there and then, and the send it belonged to
-  fails. The sound card goes on playing what it had been handed, into a radio
-  that is no longer keyed, and sterna waits for that to end before it sends
-  its DISC and identification and exits: up to the rest of the
-  transmission, which `-max-transmit` bounds at 60 s by default. A second
-  Ctrl-C does not hurry it. A radio keyed by its own VOX (`-ptt none`) is
-  not covered: there is no line for sterna to release, the audio goes on
-  playing, and the radio transmits until it ends, as before. Shown with
-  stand-ins for the keyer and the sound card, not on a radio.
+- **A stop releases the transmitter at once, and the process may still take a
+  while to end.** Ctrl-C, SIGTERM, a hangup or a lost terminal unkeys a
+  transmission in progress there and then, and the send it belonged to fails.
+  With `-ptt rig` a key command still waiting for `rigctld`'s answer is let
+  finish first: up to 3 s, and longer when no answer comes, because the
+  release that follows a failed key is already being tried then. If the
+  station was already stopping for another reason, what is cut can be its
+  DISC or its closing identification. The sound card goes on playing what it
+  had been handed, into a radio that is no longer keyed, and sterna waits for
+  that to end before it sends its DISC and identification and exits: up to
+  the rest of the transmission, which `-max-transmit` bounds at 60 s by
+  default. A second Ctrl-C does not hurry it, and does not cut the DISC or
+  the identification. A radio keyed by its own VOX (`-ptt none`) is not
+  covered: there is no line for sterna to release, the audio goes on playing,
+  and the radio transmits until it ends, as before. Shown with stand-ins for
+  the keyer and the sound card, not on a radio.
 - **A PTT release that fails is retried on a fresh open of the same device
   name, and of that name only.** If the interface drops off USB while keyed,
   the serial backends (Linux, macOS and Windows) and Linux's CM108 one close

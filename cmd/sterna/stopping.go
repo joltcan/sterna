@@ -52,6 +52,12 @@ type stoppable interface {
 // matters: the shutdown that follows sends a DISC and an identification, and
 // cut after it had begun, those would be what was cut.
 //
+// A stop cuts whenever it comes, also when the station is already stopping
+// for another reason. A farewell on the air at that moment is then what is
+// cut, and the station may leave without that identification: whoever tells
+// a station to stop is not made to wait for its transmitter. Only the first
+// stop does; a second Ctrl-C finds the context already ended.
+//
 // When the PTT guard latches, the returned context ends with
 // errTransmitterLost as its cause. A latched station refuses every key and
 // did nothing else about it: the process stayed up, answered nothing it
@@ -64,15 +70,18 @@ type stoppable interface {
 // does not transmit, which is safe, and is as dead as the latched one, which
 // is not something to leave running unattended either.
 //
-// The returned func ends the context for any other reason and stops the
-// watching; nil is context.Canceled.
+// The returned func ends the context for any other reason, and the watch on
+// the transmitter and the capture with it; nil is context.Canceled.
 func stationContext(stop context.Context, r stoppable, logger *slog.Logger) (context.Context, context.CancelCauseFunc) {
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(stop))
+	// Not a case of the select below, which returns on the first thing that
+	// ends the station: a stop that comes after that has to cut as well.
+	context.AfterFunc(stop, func() {
+		r.CutTransmission()
+		cancel(nil)
+	})
 	go func() {
 		select {
-		case <-stop.Done():
-			r.CutTransmission()
-			cancel(nil)
 		case <-r.TransmitterLost():
 			logger.Error("stopping: the transmitter could not be released, so this station will " +
 				"not key again and there is nothing left for it to do. CHECK THE RADIO: it may " +
