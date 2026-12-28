@@ -2136,8 +2136,8 @@ The reference chain, in order, with the reason each stage exists:
    outside that; a sender with a shorter tail is not). So when the
    audio decodes nothing at its own level, and holds no header of a frame
    still arriving, each stretch of it 3 dB or more under that level is put
-   through stages 2 to 9 by itself, provided it is long enough for a frame
-   and holds a preamble's length over the gate's threshold; and so on down.
+   through stages 2 to 9 by itself, provided it is long enough for a frame;
+   and so on down.
    The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
    that no frame straddles one, and a look does not try again a frame
    start whose header it has judged, so that a frame between them is one

@@ -126,10 +126,6 @@ type Rx struct {
 	// receiver retries once when the frame is complete instead of rescanning
 	// the growing region on every chunk.
 	pendingScan bool
-	// gate is the block power the gate took for signal on its last look,
-	// which bounds what acquisition looks at under a region's own level;
-	// see quieterSpans.
-	gate        float64
 	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
 	needRel     int
 	pendingNeed int64
@@ -1268,7 +1264,6 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	if r.departing && dlo < thr {
 		thr = dlo
 	}
-	r.gate = thr
 	if mx := sorted[len(sorted)-1]; mx < thr && away == 0 {
 		// Nothing here stands above the noise — and quiet that has been
 		// scanned can be released. Every return on this page that concludes
@@ -1648,7 +1643,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// holds under that level has not been looked at yet: both level tests,
 	// the one in precorrectCFO and the one in syncCandidates, are relative
 	// to the loudest thing in the audio they are handed.
-	for _, q := range r.quieterSpans(heard) {
+	for _, q := range quieterSpans(heard) {
 		if p, at := r.decodeSpan(origin, lo+q[0], lo+q[1], end); p != nil || r.needRel > 0 {
 			return p, at
 		}
@@ -1659,7 +1654,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 // quieterSpans returns the stretches of x that sit under its own level,
 // earliest first: runs of lags whose windows are 3 dB or more under the level
 // x holds for a preamble (see underLevelFraction), long enough to hold a
-// frame, and themselves signal by the gate that offered the region.
+// frame.
 //
 // The level test asks that a sync symbol be about as loud as the
 // transmission it belongs to, and takes the loudest level the region holds
@@ -1710,21 +1705,24 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 // loudest window again and no cut, frames 20 Hz off and 16 dB or more under
 // a second of hiss are lost in one call.
 //
-// The gate's threshold bounds the descent. "A sync symbol cannot be where
-// the transmission is not" is why the level test exists, and it was written
-// for the quiet after a burst, where a normalised metric scores 1.000 on
-// nothing; a stretch that holds no preamble's length over the gate's
-// threshold is that quiet, and is not looked at.
-func (r *Rx) quieterSpans(x []float64) [][2]int {
+// Nothing else bounds the descent. A stretch was at first also required to
+// hold a preamble's length over the gate's threshold, so that the quiet
+// after a burst, where a normalised metric scores 1.000 on nothing, was not
+// looked at. Measured 2026-12-28, the requirement decided nothing. The gate
+// ends a region four symbols into the quiet that closes it and a stretch
+// needs five, so that quiet reaches a stretch only behind a short tail of
+// something quieter than the burst. In 96 scenes built to reach it (four
+// bursts of noise or of a cut frame at -20 dBFS, each with 12 to 80 ms at
+// -60 to -84 behind it and then the chain's silence at -80 or -92, forty
+// seeds, both profiles) the requirement refused 2397 stretches in 37 of
+// the scenes, and with it taken out the frames, HeaderFails, Undecoded and
+// Bursts of all 96 came out the same; so did every recording under debug/
+// and every test of this package. What keeps such a stretch silent is what
+// keeps any candidate silent: the header's CRC, and the reference SNR a
+// HeaderFails count requires.
+func quieterSpans(x []float64) [][2]int {
 	energy, peak := heldLevel(x, len(x)-fftN)
 	under := peak * underLevelFraction
-	held := func(d int) float64 {
-		h := energy[d]
-		for j := 1; j < preambleSyms; j++ {
-			h = min(h, energy[d+j*symLen])
-		}
-		return h
-	}
 	var out [][2]int
 	for d := 0; d < len(energy); d++ {
 		if energy[d] >= under {
@@ -1741,14 +1739,8 @@ func (r *Rx) quieterSpans(x []float64) [][2]int {
 			hi = e - 1 + fftN
 		}
 		d = e
-		if hi-lo < (preambleSyms+1)*symLen {
-			continue
-		}
-		for k := lo; k+(preambleSyms-1)*symLen < e; k++ {
-			if held(k) >= r.gate*fftN {
-				out = append(out, [2]int{lo, hi})
-				break
-			}
+		if hi-lo >= (preambleSyms+1)*symLen {
+			out = append(out, [2]int{lo, hi})
 		}
 	}
 	return out
