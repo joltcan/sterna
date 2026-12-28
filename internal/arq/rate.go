@@ -356,6 +356,11 @@ func (r *rater) begin(log *slog.Logger, abs func() (int, bool)) {
 
 // heldRung is where the ladder stood and what the controller was counting as
 // a call began (hold), for a call that opens no session to give back.
+//
+// As it began means after begin: at a ceiling of QAM16-3/4 or under that is
+// the rung and the counters the station held before the call, and above it
+// the opening rung with the record cleared, which is where the call's first
+// CONNECT went out from and where the next call would start anyway.
 type heldRung struct {
 	mode                  string
 	sent, ok, clean, need int
@@ -404,7 +409,7 @@ func (r *rater) giveBack(log *slog.Logger, h heldRung) {
 		return
 	}
 	if from := r.st.TxMode(); from != h.mode && r.jumpTo(h.mode) {
-		log.Info("rate control: the call opened no session, back to the rung it found",
+		log.Info("rate control: the call opened no session, back to the rung it began at",
 			"mode", h.mode, "from", from)
 	}
 	r.sent, r.ok, r.clean, r.need, r.quiet = h.sent, h.ok, h.clean, h.need, h.quiet

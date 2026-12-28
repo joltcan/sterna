@@ -440,7 +440,8 @@ what bears on transmitting safely:
   11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
   Against the default ceiling the higher one was still slower Digirig → AIOC
   at 8000 bytes, so the default stays `QAM16-3/4`.
-- A call that opens no session leaves the mode ladder where it found it.
+- A call that opens no session leaves the mode ladder where it found it
+  (with a `-mode` above `QAM16-3/4`, at the `QAM16-3/4` a session opens at).
   With `-adapt` on, each CONNECT that draws no answer steps the ladder down
   so that a session opened late starts lower, and a call nobody answered
   left it at the bottom: at the default `QAM16-3/4` ceiling nothing moves

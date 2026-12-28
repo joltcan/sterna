@@ -3278,8 +3278,11 @@ not protocol]**
   resumes at the rung the station held before the exchange. On the calling
   side each CONNECT that then drew no reply counts as a silence against that
   rung (§30.4.2), so data may open lower; a call that ends with no session —
-  nobody answered, it was refused, its host withdrew it — undoes those steps,
-  and the rung and the controller's counters are what the call found. Why
+  nobody answered, it was refused, its host withdrew it, a transmission could
+  not be made — undoes those steps, and the rung and the controller's counters
+  are what they were before the call's first CONNECT: what the station held
+  before the call at a ceiling of QAM16-3/4 or under, and the opening rung
+  above it. Why
   open low: a first group at a rung the far
   end cannot decode draws no reply and costs the whole group's timeout.
   Measured on the air at a QAM64-3/4 ceiling, one direction decoded 0 of 25
