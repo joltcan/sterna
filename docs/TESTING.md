@@ -35,7 +35,7 @@ runs. The hook additionally refuses a commit with no person's `Signed-off-by`
 commit it passes unsigned is one that Sterna Bot both authored and committed,
 which reaches `main` through a pull request the maintainer merges; see the DCO
 rules in `AI_POLICY.md`. The hook checks only the commits that no branch of
-the remote being pushed to has, as of the last fetch, whether the push is of
+any remote has, as of the last fetch, whether the push is of
 a new branch, of one already there, or of a tag. So a branch that was pushed
 before and then takes in a newer `main`, by rebase or by merge, is not
 refused over `main`'s own commits, the unsigned commit that merging a pull

@@ -48,7 +48,8 @@ would invite an argument about the number rather than about the code.
   on a branch, and reach `main` only through a pull request that the checks
   have passed and the maintainer has merged. The checks pass an unsigned
   commit under that identity only in a pull request from a branch of this
-  repository; in one from a fork every commit needs a person's sign-off,
+  repository; in one from a fork every commit they check (all but merge
+  commits) needs a person's sign-off,
   because anyone can put the bot's name on a commit. The merge is the maintainer
   accepting responsibility for the change; it is not a claim to have read
   every line of it. Until 2026-12-27 the rule was that the maintainer read and

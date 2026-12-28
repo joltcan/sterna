@@ -69,10 +69,6 @@ go test ./...
 bots='\[bot\]|sterna-bot@|sterna bot'
 botident='f+sterna-bot@mekk.com'
 
-# git gives the remote's name as the first argument, or its URL when the push
-# names no configured remote.
-remote="$1"
-
 # git supplies "<local-ref> <local-sha> <remote-ref> <remote-sha>" on stdin.
 echo "pre-push: sign-offs"
 unsigned=""
@@ -81,8 +77,8 @@ while read -r _ local_sha _ remote_sha; do
     # A deletion has an all-zero local sha; nothing to check.
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
 
-    # Only the commits this push would newly put on the remote: those that no
-    # branch of it has, as far as the last fetch knows. For a new branch and
+    # Only the commits this push would newly publish: those that no branch of
+    # any remote has, as far as the last fetch knows. For a new branch and
     # for one already there alike. Until 2026-12-28 an existing branch was
     # checked from its old tip to its new one, which took in whatever of main
     # had been merged or rebased in since, and main holds commits this check
@@ -90,17 +86,24 @@ while read -r _ local_sha _ remote_sha; do
     # neither the bot's nor signed off. So a pushed branch brought up to main
     # was refused over commits that were on the remote already.
     #
-    # Branches of the remote being pushed to, not of every remote: a fetched
-    # fork's commits are on a remote too, and are not on this one.
+    # Branches of every remote, not only of the one being pushed to. A
+    # contributor's clone has the project as one remote and their fork as
+    # another, and a branch cut from the project's main and pushed to a fork
+    # whose main is older carries main's commits there; with the pushed-to
+    # remote's branches alone that push was refused over them (tried
+    # 2026-12-28, and kept as a test in contrib/hook_test.go). The price: a
+    # commit fetched from anyone's remote counts as published, so an unsigned
+    # one merged from a fetched fork is not caught here. The dco job checks
+    # it on the pull request.
     #
     # This reads the remote-tracking refs, which are as old as the last fetch.
     # A stale one errs towards checking a commit the remote has by now. And a
-    # commit that got onto some branch of the remote unchecked is not checked
+    # commit that got onto some branch of a remote unchecked is not checked
     # again when it is merged from there.
-    set -- "$local_sha" --not "--remotes=$remote"
+    set -- "$local_sha" --not --remotes
     # The branch's own tip on the remote as well, which git has just read
-    # from the remote, where it is here: it covers a push by URL, which has
-    # no remote-tracking refs at all.
+    # from the remote, where it is here: a clone with no remote-tracking refs
+    # (a push by URL) has nothing else to go by.
     case "$remote_sha" in
         *[!0]*)
             if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
@@ -149,9 +152,9 @@ EOF
     echo "  --root: it rewrites every commit and re-stamps every author date. And not" >&2
     echo "  across Sterna Bot's own commits, which need no sign-off as they are: the" >&2
     echo "  rebase would make you their committer, and they would then need yours." >&2
-    if [ -z "$(git for-each-ref "refs/remotes/$remote" 2>/dev/null)" ]; then
-        echo "  Nothing is known here of what '$remote' already has, so commits it" >&2
-        echo "  has may be listed above: push to a remote by its name, after a fetch." >&2
+    if [ -z "$(git for-each-ref refs/remotes)" ]; then
+        echo "  This clone has no remote-tracking branches, so commits the remote" >&2
+        echo "  already has may be listed above: add it as a remote and fetch it." >&2
     fi
     exit 1
 fi

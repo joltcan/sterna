@@ -238,26 +238,38 @@ func TestHookChecksANewBranchForItsOwnCommits(t *testing.T) {
 	}
 }
 
-// A commit that only another remote has is not on the remote being pushed to,
-// so the hook still checks it: fetching somebody's fork must not launder its
-// unsigned commits into a push to origin.
-func TestHookDoesNotTrustAnotherRemote(t *testing.T) {
+// A contributor's clone has two remotes: the project's, which is fetched, and
+// their own fork, whose main is as old as the day it was made. A branch cut
+// from the project's main and pushed to the fork carries main's newer commits
+// to a remote that does not have them yet. They are the project's, on a
+// remote this clone knows, and not the contributor's to sign: a range of only
+// the pushed-to remote's branches refused this push over the web merge, which
+// is the refusal the test above is about, met from the other side.
+func TestHookTakesEveryRemotesBranchesAsPublished(t *testing.T) {
 	r := newHookRepos(t)
 	fork := filepath.Join(filepath.Dir(r.remote), "fork.git")
 	r.must(r.web, hookPerson, "clone", "-q", "--bare", r.remote, fork)
-	r.must(r.web, hookGitHub, "checkout", "-q", "-b", "theirs")
-	r.commit(r.web, hookGitHub, "unsigned in a fork", "")
-	r.must(r.web, hookGitHub, "push", "-q", fork, "theirs")
-
 	r.must(r.work, hookPerson, "remote", "add", "fork", fork)
 	r.must(r.work, hookPerson, "fetch", "-q", "fork")
-	r.must(r.work, hookBot, "checkout", "-q", "-b", "topic")
-	r.must(r.work, hookBot, "merge", "-q", "--no-ff", "-m", "take the fork's work", "fork/theirs")
-	out, err := r.git(r.work, hookBot, "push", "origin", "topic")
-	if err == nil {
-		t.Fatalf("a fork's unsigned commit was pushed to origin\n%s", out)
+
+	r.mergedOnTheWeb("merged after the fork was made")
+	r.must(r.work, hookPerson, "checkout", "-q", "-b", "topic", "origin/main")
+	r.commit(r.work, hookPerson, "the contributor's signed work", "Signed-off-by: "+hookPerson)
+	out, err := r.git(r.work, hookPerson, "push", "fork", "topic")
+	if err != nil {
+		t.Fatalf("a branch cut from the project's main was refused on its way to a fork with an older main: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "unsigned in a fork") {
-		t.Fatalf("the refusal does not name the fork's commit:\n%s", out)
+	if r.must(fork, hookPerson, "rev-parse", "topic") != r.must(r.work, hookPerson, "rev-parse", "HEAD") {
+		t.Fatalf("the push was let through but the fork's topic is not at HEAD\n%s", out)
+	}
+
+	// The contributor's own unsigned commit is still theirs to sign.
+	r.commit(r.work, hookPerson, "unsigned on the way to the fork", "")
+	out, err = r.git(r.work, hookPerson, "push", "fork", "topic")
+	if err == nil {
+		t.Fatalf("a person's unsigned commit was pushed to the fork\n%s", out)
+	}
+	if !strings.Contains(out, "unsigned on the way to the fork") || strings.Contains(out, "merged after the fork was made") {
+		t.Fatalf("the refusal names the wrong commits:\n%s", out)
 	}
 }

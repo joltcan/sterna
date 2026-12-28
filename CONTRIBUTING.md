@@ -32,7 +32,7 @@ included.
 
 A pushed branch can be brought up to a newer `main`, by rebase or by merge,
 and pushed again: the pre-push hook (below) checks only the commits that no
-branch of the remote has, as of your last fetch, so `main`'s own commits are
+branch of a remote has, as of your last fetch, so `main`'s own commits are
 not checked a second time. A merge commit you make on the way is yours, and
 needs your sign-off like any other (`git merge --signoff`).
 
@@ -63,8 +63,9 @@ the bot's. They reach `main` only through a pull request the maintainer
 merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
 promise. The exception is not open to contributors: anyone can set those two
 addresses, so the `dco` job applies it only to a pull request from a branch
-of this repository, and in a pull request from a fork every commit needs a
-person's sign-off, whoever its author and committer are said to be. The hook
+of this repository, and in a pull request from a fork every commit it checks
+(all but merge commits) needs a person's sign-off, whoever its author and
+committer are said to be. The hook
 runs on your own machine and cannot tell a fork from this repository; it
 passes such a commit, and the job then fails it.
 
