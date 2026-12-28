@@ -2632,26 +2632,40 @@ budget is exhausted the call has failed; nothing further is
 transmitted but the identification §30.7 owes a call that ends after a
 CONNECT sent without one.
 
-The caller matches the CONNACK **by destination address only**. The
-reference requires an accepting CONNACK to cite the proposed session
-identifier and ignores one that does not; refusals in fact cannot: a station
-refusing because it is busy stamps its *current* session's identifier
-(a session with a third station, the call it is making itself, or the
-session it is closing), and a station refusing because it is not accepting
-stamps 0. Therefore:
+**Every CONNACK cites the session identifier of the CONNECT it answers**,
+the one the caller proposed, whether it accepts, answers a repeated call
+again or refuses:
 
 - An accepting CONNACK (reason `normal`) MUST cite the caller's
   proposed session identifier; the reference ignores one that does not.
-- A refusing CONNACK carries whatever the refuser's current session
-  field holds; callers MUST NOT filter refusals by session
-  identifier.
+- A refusing CONNACK MUST cite it too. It MUST NOT cite an identifier the
+  refusing station holds: not the session it is in, not the call it is
+  making, not the session it is closing. A CONNECT whose Session is 0 is
+  refused citing 0 (§30.4.3).
+- The identification sent with a refusal (§30.4.3) MUST cite Session 0.
+
+> **Why a refusal says nothing of the refuser's session:** session frames
+> are accepted on the identifier alone (§30.3) and so is a DISC (§30.10.1),
+> so the identifier is all that stands between a session and a station that
+> has not heard it. The reference once stamped every CONNACK, and the
+> identification beside a refusal, with whatever session it held. One
+> CONNECT under any callsign, sent to either station of a session or to a
+> station making a call, drew a `busy` that cited that identifier; with it
+> the sender had its own DATA delivered to the host as the peer's, put a
+> frame of its own in place of one of the peer's, ended the session with a
+> DISC, and answered a call in flight as the station called. The caller's
+> own identifier tells it nothing it did not send.
+
+The reference caller matches a CONNACK by its destination address and, when
+it accepts, by its session identifier; it does not yet read the session
+identifier of a refusal.
 
 > **Flagged, not specified:** the reference caller does not check the source
 > callsign of a CONNACK — consistent with the protocol's deliberate absence of
-> authentication (anyone who could forge a CONNACK could forge worse). It does
-> now check the session identifier on an accepting CONNACK: a reason-`normal`
-> CONNACK citing the wrong session is ignored. Refusals are still matched by
-> destination address alone, since a refuser cannot cite the proposed session.
+> authentication (anyone who could forge a CONNACK could forge worse), and
+> because a station answers under its own callsign whatever alias it was
+> called by, so the source of a genuine CONNACK need not be the callsign
+> called.
 
 **A station MUST NOT call itself.** A connect request whose destination is one
 of the calling station's own callsigns is refused locally, before any CONNECT
@@ -2683,7 +2697,7 @@ Every CONNACK answering a CONNECT, whether it accepts, answers again or
 refuses, MUST go back along the route the CONNECT came by, reversed
 (§10.10.4, *Direction*), or direct when the CONNECT came direct, and never
 along a route of the answering station's own session or call. Its Session
-field is as §30.4.2 describes.
+field is that of the CONNECT it answers, as §30.4.2 requires.
 
 > **Why:** a refusal is for the caller, and a caller that came through a relay
 > hears only what the relay brings back. The reference once stamped every
@@ -2789,10 +2803,22 @@ reply, which §30.6 lets skip carrier sense; the reference carrier-senses
 it all the same — it has no separate path for replies.
 Every refusal identifies the refusing station, as an acceptance
 does (§30.7): the ID SHOULD share the CONNACK's transmission and precede
-it, and goes the way the CONNACK goes, back along the caller's route
-with the same Session field, so a relay that carries the one carries
-the other. A re-answer under rule 1 does not identify again; the
+it, and goes the way the CONNACK goes, back along the caller's route,
+so a relay that carries the one carries the other; it cites Session 0
+(§30.4.2). A re-answer under rule 1 does not identify again; the
 acceptance it repeats did.
+
+A CONNECTED station that refuses a call still owes its peer the
+identification of its interval, citing the session (§30.7): the one sent
+with the refusal cites none and MUST NOT be counted as that one. The
+reference leaves its interval where it was, so a refusal can be followed
+by an identification sooner than the interval alone would bring one.
+
+> **Why:** that identification is all an idle session's peer hears
+> (§30.8). Were the refusal's to stand in for it, a station that called a
+> connected one once an interval would keep it from ever sending the frame
+> its peer is listening for, and the peer would drop a session with both
+> stations in it.
 
 > **Why a refusal identifies:** it is a transmission like any other, and
 > for a station that is not listening, or is busy with someone else, it
@@ -3400,7 +3426,9 @@ station's own callsign, addressed to nobody (empty destination).
 The Session field of an ID is 0 outside a session. A CONNECTED station's
 identification MUST cite the session — the one it sends on its interval,
 with a data group or an acknowledgement, or with a CQ (§30.11) — because
-that frame is what tells its peer it is still there (§30.8). A receiver MUST NOT require any particular value there in
+that frame is what tells its peer it is still there (§30.8). The
+identification sent with a refusal is the exception: it cites 0 and does
+not count as the interval's (§30.4.3). A receiver MUST NOT require any particular value there in
 order to take an ID as an identification; only §30.8 reads the field.
 
 Identification MUST be transmitted:
@@ -4784,7 +4812,10 @@ As the called station:
     §30.4.4, and the refusal of the degenerate CONNECTs (no source callsign: drop it;
     Session 0: refuse with `protocol error`). When accepting or refusing,
     identify at the calling rung — in the CONNACK's transmission, ahead
-    of it, where you can (§30.4.3, §30.7).
+    of it, where you can (§30.4.3, §30.7). Cite the CONNECT's own
+    session identifier in every CONNACK, a refusal included, and Session
+    0 in the identification sent with a refusal: nothing sent for a
+    stranger's call may carry a session identifier you hold (§30.4.2).
 12. Adopt the caller's session identifier and cite it in the accepting
     CONNACK; accept session frames only for the current session
     identifier; treat session identifier 0 as "no session"; accept a
@@ -4804,9 +4835,8 @@ As the calling station:
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
-    refused call — and do not filter refusals by session identifier: a
-    refuser cannot cite the session you proposed (§30.4.2, §30.4.5). The
-    reference ignores an accepting CONNACK that cites another session.
+    refused call (§30.4.2, §30.4.5). Ignore an accepting CONNACK that
+    cites another session than the one you proposed.
 
 Data transfer, both roles:
 
@@ -5057,10 +5087,11 @@ meantime.
 
 **Q15 — CONNACK matching (§30.4.2). Partly closed.** The accepting case is
 now tightened: a reason-normal CONNACK whose Session is not the proposed one
-is ignored. Refusals genuinely cannot cite the proposed session (a busy
-refuser stamps its own current session's identifier) and so are not filtered
-by session. Src is still unchecked, consistent with the protocol's deliberate
-absence of authentication.
+is ignored. A refusal now cites the proposed session as well (2026-12-28):
+it used to carry the refuser's own current identifier, which told any
+caller the session it had been refused for. The reference caller does not
+yet read a refusal's session. Src is still unchecked, consistent with the
+protocol's deliberate absence of authentication.
 
 **Q16 — Simultaneous cross-connect now has a deterministic tiebreak (§30.4).**
 Two stations calling each other at the same moment resolve it without a coin

@@ -242,6 +242,15 @@ Changes that came out of a security review of the link layer (2026-12-28).
 Several change what is sent or accepted on the air, so run the same build at
 both ends of a link, as before.
 
+- A refused call is answered with the caller's own session identifier, and
+  the identification sent with the refusal cites none. A station that was
+  busy used to answer with the identifier of the session it was in, or of
+  the call it was making. Data and a disconnect are acted on when they cite
+  that identifier and on nothing else, so any station could ask for it with
+  one call under any callsign and then put data into the session as the
+  peer's, end it, or answer the call in flight. Shown in tests of the link
+  layer, not on the air.
+
 - A session's peer is given up as gone after three identification intervals
   counted from where the session opened. The count used to start at the
   first frame heard in the session: a station that answered one call and

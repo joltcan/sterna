@@ -3163,7 +3163,9 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // of its that cites no session say nothing here, and what keeps an idle
 // session up is the identification each end sends on its interval, which
 // cites the session (maybeIdentify; a general call made in a session
-// identifies the same way, see sendCQ).
+// identifies the same way, see sendCQ, and the identification sent with a
+// refusal, which cites none, is kept from standing in for it, see
+// answerCall).
 //
 // The probe types are excluded outright, whatever they cite: both carry
 // Session 0 by their own rule, and a probe arriving mid-session is answered
@@ -3872,9 +3874,19 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // station had no route of its own, so a caller that came through a relay never
 // heard it and spent its whole retry budget on a station that had answered;
 // along this station's route when it had one, so that route's relay repeated a
-// CONNACK meant for somebody else. The session field is still the current one,
-// as §30.4.2 describes: a refusal cites whatever the refuser holds, 0 when it
-// holds nothing, and a re-answer the session it confirms.
+// CONNACK meant for somebody else.
+//
+// Citing the identifier of the CONNECT it answers, the one the caller chose,
+// and never the one this station holds (H-1 of the 2026-12-28 security
+// review). For a repeated call answered again the two are the same. For a
+// refusal they are not, and the refusal used to carry this station's own:
+// the session it was in, the call it was making, the session it was closing.
+// Session frames are taken on the identifier alone, and a DISC too, so one
+// CONNECT under any callsign told a station that had heard nothing all it
+// needed to put its data into that session as the peer's, end it, or answer
+// the call in flight as the station called. Citing the caller's own tells
+// the caller nothing it did not send, and lets it know the refusal is for
+// its call and not somebody else's (connect).
 //
 // At the calling rung, exactly as the acceptance is: a caller who has never
 // heard us has no session to adapt with, and a refusal it cannot demodulate is
@@ -3886,25 +3898,41 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // after it where the two cannot share (see sendIdentified). It is a
 // transmission by this station like any other, often the only one an idle
 // station makes, and it went out naming nobody. The identification goes the
-// way the CONNACK goes, stamped as it is, so a relay that carries the one
-// carries the other. A re-answer to a repeated call does not identify again:
-// the acceptance it repeats did.
+// way the CONNACK goes, by the same route, so a relay that carries the one
+// carries the other, and it cites no session: the caller's identifier is not
+// this station's to identify under, and its own is not the caller's to know.
+// A re-answer to a repeated call does not identify again: the acceptance it
+// repeats did.
+//
+// In a session, that identification does not count as the one the interval
+// brings (lastIDAt is put back). The interval's cites the session, and it is
+// all the peer hears of an idle station (heard): were a refusal's to stand in
+// for it, a station that called this one every few minutes would keep it from
+// ever sending the frame its peer is listening for, and the peer would give
+// the session up with both stations still in it. The cost is an
+// identification sooner than the interval asked, after a refusal.
 func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
-	s.mu.Lock()
-	sess := s.sessID
-	s.mu.Unlock()
-	raw, err := s.frameBytesOn(sess, back, wire.TypeConnAck, f.Src, reason, nil)
+	raw, err := s.frameBytesOn(f.Session, back, wire.TypeConnAck, f.Src, reason, nil)
 	if err != nil {
 		return err
 	}
 	if reason == wire.ReasonNormal {
 		return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
 	}
-	id, err := s.frameBytesOn(sess, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+	id, err := s.frameBytesOn(0, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 	if err != nil {
 		return err
 	}
-	return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+	s.mu.Lock()
+	inSession, identifiedAt := s.state == StateConnected, s.lastIDAt
+	s.mu.Unlock()
+	err = s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+	if inSession {
+		s.mu.Lock()
+		s.lastIDAt = identifiedAt
+		s.mu.Unlock()
+	}
+	return err
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {

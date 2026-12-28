@@ -39,11 +39,21 @@ that it exists is not news.
 
 - **Version 1 authenticates nothing.** Frames carry no authentication, so a
   station that can hear a session can inject data into it or tear it down with
-  a forged disconnect. The random session identifier stops blind injection by
-  a station that never heard the session; it does nothing against one that
-  did. Authentication is reserved in the frame format (`FlagAuth` and the
-  `ExtAuthSuites` extension, [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not
-  yet built.
+  a forged disconnect. A session is named by a random 32-bit identifier, and
+  data and a disconnect are acted on only when they cite it. A station that
+  has heard no frame of the session does not have the identifier, and
+  nothing a station sends in answer to a stranger gives it out: a refused
+  call is answered with the caller's own identifier. So such a station can
+  inject data or forge a disconnect only by guessing among about four
+  thousand million values, each guess a transmission. The identifier does
+  nothing against a station that has heard the session: every data frame,
+  acknowledgement and in-session identification carries it in clear. And it
+  does not stop a station that has not heard the session from ending it
+  another way: a call under the peer's callsign is taken for the peer
+  having restarted, and the session is released for it
+  ([docs/SPEC.md](docs/SPEC.md) §30.4.4). Authentication is reserved in the
+  frame format (`FlagAuth` and the `ExtAuthSuites` extension,
+  [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not yet built.
 - **Callsigns are not authenticated either.** A station that answers calls
   (the default) answers a call under any callsign, and one CONNECT with
   nothing after it holds the station in that session, refusing other callers
