@@ -30,6 +30,13 @@ int ca_capture_depth_chunks(void);
 typedef struct ca_player ca_player;
 ca_player *ca_player_open(const char *uid, int *err);
 int ca_player_play(ca_player *p, const int16_t *samples, int n);
+// What ca_player_play returns when the output unit did not take the audio
+// within the audio's own length and a grace period. Not an OSStatus: CoreAudio
+// has none for a unit that has simply gone quiet.
+#define CA_PLAY_STALLED (-2000000001)
+// The wait ca_player_play makes, on a player nothing renders: nonzero when it
+// ran out of time, which is the only way it can end. For the deadline's test.
+int ca_player_wait_unrendered(double limit);
 void ca_player_close(ca_player *p);
 
 #endif

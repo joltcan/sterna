@@ -594,6 +594,16 @@ and any of this over radios.
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- macOS: playing a transmission through CoreAudio gives up when the output
+  has not taken the audio within its own length and two seconds, and the
+  send fails with "playback stalled", as it already did on Windows. The wait
+  had no end: an output that stopped asking for audio would have held the
+  transmitter keyed until the PTT guard released it, and the part of the
+  modem that transmits for good. Whether macOS stops asking when the
+  interface is unplugged has not been tried, and the deadline itself was
+  tested without a sound device, not on one. The `-record` wrapper's own
+  goroutine now ends when its capture is stopped, whatever the device under
+  it does.
 - Linux: `-ptt cm108:auto` takes a device with vendor id `1209` only when its
   product id is the AIOC's, `7388`. `1209` is the pid.codes pool, shared by
   every project that has a product id from it, and any such device with a HID
