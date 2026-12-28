@@ -964,6 +964,18 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 	}, nil
 }
 
+// listenConfig is where the host interface listens, as the command line said:
+// the part of its configuration that is known before the radio is opened,
+// which is all Listen needs. A function of its own so that a test can hold
+// each flag to reaching it: -kiss parsed and then not passed on would be a
+// station that says nothing and serves no KISS port.
+func listenConfig(opts runOptions) tnc.Config {
+	tcfg := tnc.DefaultConfig()
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
+	tcfg.KISS = opts.kiss
+	return tcfg
+}
+
 func cmdRun(args []string) error {
 	rf, opts, err := runFlags(args)
 	if err != nil {
@@ -972,9 +984,7 @@ func cmdRun(args []string) error {
 	call := opts.call
 	// The TNC ports are bound before the radio is opened, so a port another
 	// program holds stops the start here, with nothing touched: see tnc.Listen.
-	tcfg := tnc.DefaultConfig()
-	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
-	tcfg.KISS = opts.kiss
+	tcfg := listenConfig(opts)
 	ports, err := tnc.Listen(tcfg)
 	if err != nil {
 		return err

@@ -122,6 +122,16 @@ func TestTypeOctet(t *testing.T) {
 	if f := (Frame{Type: 0x35}); f.Port() != 3 || f.Command() != CmdFullDuplex || f.IsReturn() {
 		t.Errorf("0x35 is port %d command %d", f.Port(), f.Command())
 	}
+	// Return is the whole octet. Every other octet whose low nibble is 15
+	// is command 15 on some port, which is no command of the 1987 set.
+	for typ := 0; typ < 0xFF; typ++ {
+		if f := (Frame{Type: byte(typ)}); f.IsReturn() {
+			t.Errorf("0x%02X is read as Return; only 0xFF is", typ)
+		}
+	}
+	if f := (Frame{Type: 0x1F}); f.Port() != 1 || f.Command() != 15 {
+		t.Errorf("0x1F is port %d command %d", f.Port(), f.Command())
+	}
 }
 
 // Any stream at all: no panic, never more held than the limit, and every

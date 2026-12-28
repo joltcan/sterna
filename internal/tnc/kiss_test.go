@@ -614,3 +614,102 @@ func TestTheKISSSectionOfTheDocumentIsTheCodes(t *testing.T) {
 		}
 	}
 }
+
+// A frame written while a call or a general call of this station's own is
+// with the link layer is dropped as BUSY, and the link layer is not asked:
+// asked, it would hold the frame behind the call and send it when the call
+// ended. The DATAGRAM command has the same rule and a test of its own; this
+// one is the KISS port's, which reads the same two flags itself.
+func TestAKISSFrameBehindACallIsDroppedAsBusy(t *testing.T) {
+	for _, c := range []struct{ name, line string }{
+		{"a general call", "CQFRAME N0CALL NARROW"},
+		{"a call", "CONNECT N0CALL W1AW"},
+	} {
+		sess := newFakeSession()
+		sess.holdCQ(true)
+		sess.holdCalls()
+		srv, port, addr := startKISS(t, sess, false)
+		cmd, r := dialCmd(t, port)
+		t.Cleanup(func() { cmd.Close() })
+		send(t, cmd, c.line)
+		want(t, r, "OK")
+		k := dialKISS(t, addr)
+		kissWrite(t, k, testFrame(0x00, []byte("behind "+c.name)))
+		waitFor(t, func() bool { return srv.KISSCounts().NotSent["BUSY"] == 1 }, "a frame behind "+c.name+" to be counted BUSY")
+		if asked, sent, _ := sess.datagramCounts(); asked != 0 || len(sent) != 0 {
+			t.Errorf("behind %s the link layer was asked for %d datagrams", c.name, asked)
+		}
+		sess.holdCQ(false)
+	}
+}
+
+// Sent means it left the transmitter, not that the link layer took it. A
+// frame that was admitted and then keyed nothing, or failed while keyed, is
+// counted under that reason and not as sent.
+func TestAKISSFrameThatFailsAfterItIsAdmittedIsNotCountedSent(t *testing.T) {
+	for _, c := range []struct {
+		fail   error
+		reason string
+	}{
+		{arq.ErrNotKeyed, "NOTKEYED"},
+		{fmt.Errorf("the keyer failed"), "TXERROR"},
+	} {
+		sess := newFakeSession()
+		sess.datagramErr = c.fail
+		srv, _, addr := startKISS(t, sess, false)
+		k := dialKISS(t, addr)
+		kissWrite(t, k, testFrame(0x00, []byte("x")))
+		waitFor(t, func() bool { return srv.KISSCounts().NotSent[c.reason] == 1 }, "the failed send to be counted "+c.reason)
+		if got := srv.KISSCounts(); got.Sent != 0 || len(got.NotSent) != 1 {
+			t.Errorf("a send that ended %v was counted %+v; want nothing sent and one %s", c.fail, got, c.reason)
+		}
+		if asked, _, _ := sess.datagramCounts(); asked != 1 {
+			t.Errorf("the link layer was asked %d times; want 1", asked)
+		}
+	}
+}
+
+// 0x0F and 0x1F are not Return: only the whole octet 0xFF is. They are
+// commands outside the 1987 set, and are dropped and counted as that.
+func TestOnlyTheWholeOctetIsReturnAtTheKISSPort(t *testing.T) {
+	sess := newFakeSession()
+	srv, _, addr := startKISS(t, sess, false)
+	k := dialKISS(t, addr)
+	kissWrite(t, k, append(testFrame(0x0F, nil), testFrame(0x1F, []byte("x"))...))
+	waitFor(t, func() bool { return srv.KISSCounts().NotSent["COMMAND"] == 2 }, "0x0F and 0x1F to be counted COMMAND")
+	kissWrite(t, k, testFrame(0xFF, nil))
+	waitFor(t, func() bool { return srv.KISSCounts().Ignored == 1 }, "Return to be ignored")
+	if got := srv.KISSCounts(); got.Ignored != 1 || got.NotSent["COMMAND"] != 2 {
+		t.Errorf("counted %+v; want one frame ignored and two dropped", got)
+	}
+}
+
+// The KISS port binds the address the other two bind. Asked on the IPv6
+// loopback, which is not where a listener with the address left out or
+// written in would be, and which opens nothing off this machine whatever
+// the code does with it.
+func TestTheKISSPortBindsWhereTheOthersDo(t *testing.T) {
+	if ln, err := net.Listen("tcp", "[::1]:0"); err != nil {
+		t.Skipf("this machine has no IPv6 loopback: %v", err)
+	} else {
+		ln.Close()
+	}
+	port := threeFreePorts(t)
+	l, err := Listen(Config{Bind: "::1", CommandPort: port, KISS: true})
+	if err != nil {
+		t.Skipf("lost the ports to another process, or they are held on ::1: %v", err)
+	}
+	defer l.Close()
+	for which, ln := range map[string]net.Listener{"command": l.cmd, "data": l.data, "KISS": l.kiss} {
+		a := ln.Addr().(*net.TCPAddr)
+		if !a.IP.Equal(net.IPv6loopback) {
+			t.Errorf("with -bind ::1 the %s port is bound at %s", which, a)
+		}
+		if exposed(a) {
+			t.Errorf("the %s port at %s would be warned of as reachable beyond this machine", which, a)
+		}
+	}
+	if got := l.kiss.Addr().(*net.TCPAddr).Port; got != port+kissPortOffset {
+		t.Errorf("the KISS port is %d; want %d", got, port+kissPortOffset)
+	}
+}
