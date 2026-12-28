@@ -292,8 +292,9 @@ func (r *Rx) MER() []float64 { return r.mer }
 func (r *Rx) SNR() float64 { return r.snrDB }
 
 // ClockPPM returns the tracked sample-clock offset of the last frame, in
-// parts per million: positive when this receiver's clock runs fast against
-// the transmitter's, as phy.Sounding.ClockPPM states it.
+// parts per million: positive when the frame took fewer of this receiver's
+// samples than the transmitter made for it, as phy.Sounding.ClockPPM
+// states it.
 func (r *Rx) ClockPPM() float64 { return r.ppm }
 
 // CFOHz returns the carrier frequency offset measured on the last frame, in

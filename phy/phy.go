@@ -116,15 +116,18 @@ type Sounding struct {
 
 	// CFOHz is the carrier frequency offset the receiver measured on the
 	// frame, in Hz: positive when the spectrum arrived higher than it was
-	// sent. ClockPPM is the sample-clock offset it tracked, in parts per
-	// million: positive when this receiver's clock runs fast against the
-	// transmitter's. The signs are written down because the reading is how
-	// somebody finds which of two radios is off frequency, or which of two
-	// sound cards is the fast one, and a receiver that reports them the
-	// other way round sends that person to the wrong station. They are the
-	// signs of channel.Config's FreqOffsetHz and ClockPPM, and phy/ofdm's
-	// TestReportedClockAndCarrierOffsetsFollowTheChannel holds the
-	// reference receiver to them.
+	// sent (a 1000 Hz tone heard at 1020 is +20). ClockPPM is the
+	// sample-clock offset it tracked, in parts per million: positive when
+	// the frame took fewer of this receiver's samples than the transmitter
+	// made for it (999 for every 1000 is +1000), so that everything in it
+	// arrived quicker than it was sent. The signs are written down because
+	// the reading is how somebody finds which of two radios is off
+	// frequency, or which of two sound cards runs ahead of the other, and
+	// a receiver that reports them the other way round sends that person
+	// to the wrong station. They are the signs of channel.Config's
+	// FreqOffsetHz and ClockPPM as the simulator applies them, and
+	// phy/ofdm's TestReportedClockAndCarrierOffsetsFollowTheChannel holds
+	// the reference receiver to them.
 	CFOHz    float64
 	ClockPPM float64
 

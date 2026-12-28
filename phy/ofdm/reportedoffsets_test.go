@@ -22,10 +22,16 @@ import (
 //
 // The convention is written on phy.Sounding's two fields, which had no
 // comment at all, so that somebody implementing phy could not know which
-// sign to report (review of 2026-12-28): ClockPPM positive is a receiver
-// whose clock runs fast, CFOHz positive is a spectrum that arrived moved
-// up. Those are channel.Config's signs, and the channel is what the
-// readings are held to here. Measured on the cases below, QAM16-3/4 on
+// sign to report (review of 2026-12-28): CFOHz positive is a spectrum that
+// arrived moved up, ClockPPM positive a frame that took fewer of the
+// receiver's samples than were sent. Those are channel.Config's signs as
+// the simulator applies them, read off a tone put through it: +20 Hz
+// brings 1000 Hz out at 1020, and +1000 ppm brings 48000 samples out as
+// 47952. (channel.Config's comment calls that a receiver whose clock runs
+// fast. A converter that runs fast makes more samples of a second, not
+// fewer, so the words here are about samples and leave that phrase to
+// the channel package.) The channel is what the readings are held to
+// here. Measured on the cases below, QAM16-3/4 on
 // three profiles: the carrier within 0.04 Hz on a clean path with one
 // offset or with 1000 ppm beside 20 Hz, 0.30 Hz at 200 ppm beside -20 Hz,
 // 0.34 Hz at 22 dB; the clock within 3.6 ppm. So the bars of 1 Hz and
