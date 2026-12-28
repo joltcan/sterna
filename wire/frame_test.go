@@ -845,10 +845,12 @@ func TestMaxPDUIsExact(t *testing.T) {
 	}
 }
 
-// Decode's caller keeps the frame and reuses its receive buffer; the session
-// layer holds delivered payloads until the host has read them. So the Frame
-// must own its payload and its extension values: either one left as a view
-// into the input would change under the holder with the next burst received.
+// A decoded Frame outlives the buffer it was decoded from: the session layer
+// holds payloads until the host has read them, and nothing obliges a caller
+// to keep its receive buffer untouched meanwhile. So the Frame must own its
+// payload and its extension values, which Decode copies out; either one left
+// as a view into the input would change under the holder the moment the
+// buffer was reused.
 func TestDecodedFrameDoesNotAliasItsInput(t *testing.T) {
 	raw := mustEncode(t, &Frame{
 		Type: TypeConnect, Src: "N0CALL", Dst: "W1AW",
@@ -860,7 +862,7 @@ func TestDecodedFrameDoesNotAliasItsInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range raw {
-		raw[i] = 0xFF // the next burst arrives in the same buffer
+		raw[i] = 0xFF // the caller reuses its buffer
 	}
 	if string(f.Payload) != "payload" {
 		t.Errorf("the payload changed with the input buffer: %q", f.Payload)

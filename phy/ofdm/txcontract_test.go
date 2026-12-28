@@ -174,7 +174,7 @@ func TestTheTransmitSideRefusesWhatItCannotSend(t *testing.T) {
 	pref0, _ := w.PayloadHint()
 	for _, n := range []int{0, -1, 129, 1 << 20} {
 		w.SetPayloadBlocks(n)
-		if pref, max := w.PayloadHint(); w.MaxPayload() != max0 || max != max0 || pref != pref0 {
+		if pref, most := w.PayloadHint(); w.MaxPayload() != max0 || most != max0 || pref != pref0 {
 			t.Errorf("SetPayloadBlocks(%d) moved the payload from %d (preferred %d) to %d (preferred %d); "+
 				"a count the header cannot describe must change nothing", n, max0, pref0, w.MaxPayload(), pref)
 		}

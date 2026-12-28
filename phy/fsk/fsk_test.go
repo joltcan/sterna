@@ -383,7 +383,7 @@ func TestResetDiscardsAPartialFrame(t *testing.T) {
 // Neither branch was executed by a test.
 func TestAFalseSyncDoesNotHoldADecoder(t *testing.T) {
 	payload := []byte("the frame behind the false sync")
-	real := append([]byte{0x55, 0x55, 0x2D, 0xD4}, body(payload)...)
+	genuine := append([]byte{0x55, 0x55, 0x2D, 0xD4}, body(payload)...)
 
 	// 1025 is the first length the waveform cannot carry; 0xFFFF the worst.
 	for _, length := range [][]byte{{0x04, 0x01}, {0xFF, 0xFF}} {
@@ -392,7 +392,7 @@ func TestAFalseSyncDoesNotHoldADecoder(t *testing.T) {
 		if d.inFrame || len(got) != 0 {
 			t.Errorf("a length field of % x left the decoder in a frame (delivered %q)", length, got)
 		}
-		if got := feedOctets(&d, real...); len(got) != 1 || !bytes.Equal(got[0], payload) {
+		if got := feedOctets(&d, genuine...); len(got) != 1 || !bytes.Equal(got[0], payload) {
 			t.Errorf("after a false sync claiming % x octets, the real frame behind it delivered %q", length, got)
 		}
 	}
