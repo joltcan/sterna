@@ -30,13 +30,11 @@ Work on a branch, push that branch, and open a pull request. The maintainer
 reviews it and merges it. Nobody pushes `main` directly, the maintainer
 included.
 
-One limit of the pre-push hook (below) to know before you bring a pushed
-branch up to a newer `main`, by rebase or by merge: for a branch that is
-already on the remote the hook checks everything between the remote's tip and
-yours, `main`'s new commits included, and refuses the push over any of them
-that has no person's sign-off and is not Sterna Bot's own, a merge commit
-among them. That is not a fault in your commits. A new branch cut from the
-newer `main` is checked for its own commits only.
+A pushed branch can be brought up to a newer `main`, by rebase or by merge,
+and pushed again: the pre-push hook (below) checks only the commits that no
+branch of a remote has, as of your last fetch, so `main`'s own commits are
+not checked a second time. A merge commit you make on the way is yours, and
+needs your sign-off like any other (`git merge --signoff`).
 
 ## Developer Certificate of Origin
 
@@ -63,10 +61,15 @@ committed as `Sterna Bot <f+sterna-bot@mekk.com>` carry no sign-off, and the
 hook and the `dco` job pass exactly those: author and committer e-mail both
 the bot's. They reach `main` only through a pull request the maintainer
 merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
-promise. The exception is not open to contributors: a pull request from
-anyone else whose commits use that identity passes the `dco` job, which
-compares the two addresses and cannot tell whose machine made a commit, and
-is refused at review.
+promise. The exception is not open to contributors: anyone can set those two
+addresses, so the `dco` job applies it only on a branch of this repository
+(a pull request from one, or a run by hand), and in a pull request from a fork every commit it checks
+(all but merge commits) needs a person's sign-off, whoever its author and
+committer are said to be. The hook
+runs on your own machine and cannot tell a fork from this repository; it
+passes such a commit, and the job then fails it. The job is the workflow as
+the pull request has it, so a change to `.github/` is read before it is
+merged like any other.
 
 ## Set up the hooks, once per clone
 

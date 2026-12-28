@@ -15,9 +15,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request makes the run on the older one worthless, so
+# that one is cancelled. A push to main is never cancelled: each is a commit
+# that landed, and docs/RELEASING.md reads the run of the commit to be tagged.
+# cancel-in-progress alone would not see to that, because a group also holds
+# only one waiting run and drops the older when a newer one queues; so every
+# run that is not a pull request's is a group of its own, by its run id.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -157,7 +163,11 @@ jobs:
 
   # The pre-push hook refuses a commit with no person's Signed-off-by, but only
   # on a machine that has set core.hooksPath, and a contributor's fork never
-  # has. This is the same check where a pull request cannot skip it.
+  # has. This is the same check on the pull request itself, where no setting
+  # of the contributor's machine decides whether it runs. A pull request runs
+  # the workflow as the pull request has it, so one that edits this file can
+  # change the check or take it out: reading a change to .github/ before
+  # merging it stays the maintainer's part.
   # The sign-off is the Developer Certificate of Origin (see CONTRIBUTING.md):
   # only the person submitting the work can add it, so this job can fail a
   # commit but never fix one. Merge commits are skipped: GitHub's own "Update
@@ -169,7 +179,8 @@ jobs:
   # `Signed-off-by: dependabot[bot] <support@github.com>` to its own commits,
   # which is not a person certifying anything, so a pull request of its fails
   # here until the maintainer has re-signed it with the bot's line taken off
-  # (docs/RELEASING.md). Sterna Bot's own commits are the exception below.
+  # (docs/RELEASING.md). Sterna Bot's own commits are the exception below,
+  # on a branch of this repository and not on a fork's.
   dco:
     name: DCO sign-off
     # A push to main is a merged pull request, and the pull request is where
@@ -180,30 +191,55 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # the range below needs the history at both ends
+          fetch-depth: 0 # the check below needs the whole history, and the base branch as origin has it
           persist-credentials: false
 
-      - name: Every commit carries a person's Signed-off-by
+      - name: Every commit carries a person's Signed-off-by, or is Sterna Bot's own
         env:
           # Through env, never interpolated into the script, as with any value
-          # a pull request controls.
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          # a pull request controls. A fork's name is its owner's to choose.
+          BASE_REF: ${{ github.base_ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
         run: |
-          if [ -n "$PR_BASE" ]; then
-            range="$PR_BASE..$PR_HEAD"
+          # Whether Sterna Bot's unsigned commits pass. The exemption rests on
+          # two e-mail fields that anyone can set, so it holds only where it
+          # takes write access to have put the commits: a branch of this
+          # repository. A pull request
+          # from a fork gets none, and neither does one whose head repository
+          # no longer exists, which arrives here as an empty name. Run by
+          # hand there is no pull request; that takes write access as well,
+          # and runs on a ref of this repository.
+          own=0
+          if [ -z "$BASE_REF" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
+            own=1
+          fi
+          # What the pull request has that its base branch does not, with the
+          # base branch as the checkout above fetched it. Not from the
+          # event's base.sha: were that ever older than a main the pull
+          # request has merged in or been rebased onto, main's own commits
+          # would be checked as the pull request's, and in one from a fork
+          # the bot's unsigned commits on main would fail it. Whether GitHub
+          # sends such a value was not established; this range does not
+          # depend on it. The full ref name, so that no tag or branch called
+          # origin/NAME can be taken for it.
+          if [ -n "$BASE_REF" ]; then
+            tip="$PR_HEAD"
+            base="refs/remotes/origin/$BASE_REF"
           else
             # Run by hand: whatever this ref has that main does not.
-            range="origin/main..HEAD"
+            tip=HEAD
+            base=refs/remotes/origin/main
           fi
-          echo "checking $range"
+          echo "checking the commits of $tip that $base does not have"
           bad=0
           # Taken in an assignment, which bash -e checks, and not inside the
-          # for's word list, which it does not: a range that does not resolve
-          # (a base that a force-push made unreachable, a missing origin/main)
-          # must fail the job here, not pass it on an empty list. Do not copy
-          # the hook's `2>/dev/null` pattern into this step.
-          commits=$(git rev-list --no-merges "$range")
+          # for's word list, which it does not: a ref that does not resolve
+          # (a base branch the checkout did not fetch, a head that is not
+          # here) must fail the job here, not pass it on an empty list. The
+          # hook takes its list the same way, for the same reason.
+          commits=$(git rev-list --no-merges "$tip" --not "$base")
           # What marks a trailer as a bot's: [bot] in the name or the address
           # (dependabot[bot], 12345+dependabot[bot]@users.noreply.github.com),
           # or Sterna Bot, by address or by name.
@@ -221,14 +257,20 @@ jobs:
             idents=$(git show -s --format='%ae %ce' "$c")
             # Since 2026-12-27 a commit Sterna Bot both authored and committed
             # needs no sign-off (AI_POLICY.md); it still may not carry a bot's.
-            # The same rule as the pre-push hook. An outside pull request that
-            # borrows the identity passes here and is refused at review
-            # (CONTRIBUTING.md): this job cannot tell whose machine made it.
-            if [ -z "$botsigned" ] && [ "$idents" = "f+sterna-bot@mekk.com f+sterna-bot@mekk.com" ]; then
+            # The pre-push hook has the same rule without the fork test: it
+            # runs on the pusher's machine and cannot know where a commit is
+            # headed.
+            asbot=0
+            if [ "$idents" = "f+sterna-bot@mekk.com f+sterna-bot@mekk.com" ]; then
+              asbot=1
+            fi
+            if [ -z "$botsigned" ] && [ "$asbot" = 1 ] && [ "$own" = 1 ]; then
               continue
             fi
             if ! grep -q '[^[:space:]]' <<<"$people"; then
-              if [ -n "$botsigned" ]; then
+              if [ "$asbot" = 1 ] && [ "$own" = 0 ]; then
+                echo "::error::$what is authored and committed as Sterna Bot in a pull request from a fork; it needs a person's Signed-off-by there"
+              elif [ -n "$botsigned" ]; then
                 echo "::error::$what is signed off only by a bot"
               else
                 echo "::error::$what has no Signed-off-by trailer"
@@ -240,11 +282,16 @@ jobs:
             fi
           done
           if [ "$bad" = 1 ]; then
-            echo "Every commit needs a person's own Signed-off-by (CONTRIBUTING.md), and none may carry a bot's."
-            echo "To add it to the commits of a branch:"
+            echo "Every commit a person made needs that person's own Signed-off-by (CONTRIBUTING.md), and none may carry a bot's."
+            echo "Sterna Bot's own commits need none on a branch of this repository; in a pull request from a fork every commit needs one."
+            echo "To add it to your own commits, where BASE is the commit before the first that lacks it:"
             echo "  git rebase BASE --exec 'git commit --amend --no-edit -s'"
             echo "To add it and take a bot's line off (Dependabot's, Sterna Bot's):"
             echo "  git rebase BASE --exec 'git log -1 --format=%B | grep -viE \"^signed-off-by:.*(\\[bot\\]|sterna-bot@|sterna bot)\" | git commit --amend -s -F -'"
             exit 1
           fi
-          echo "every commit in the range is signed off by a person"
+          if [ "$own" = 1 ]; then
+            echo "every commit in the range is signed off by a person, or is Sterna Bot's own, unsigned, on a branch of this repository"
+          else
+            echo "every commit in the range is signed off by a person (a pull request from a fork: nothing is exempt)"
+          fi

@@ -46,7 +46,11 @@ would invite an argument about the number rather than about the code.
 - **Sterna Bot's commits carry no sign-off, and the maintainer has not
   necessarily read each one.** They are made under the maintainer's direction,
   on a branch, and reach `main` only through a pull request that the checks
-  have passed and the maintainer has merged. The merge is the maintainer
+  have passed and the maintainer has merged. The `dco` job passes an unsigned
+  commit under that identity only on a branch of this repository, in a pull
+  request from one or when run by hand on one; in a pull request from a fork
+  every commit it checks (all but merge commits) needs a person's sign-off,
+  because anyone can put the bot's name on a commit. The merge is the maintainer
   accepting responsibility for the change; it is not a claim to have read
   every line of it. Until 2026-12-27 the rule was that the maintainer read and
   signed every such commit; reading every commit of an agent that works for

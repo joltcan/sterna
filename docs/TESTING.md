@@ -34,15 +34,14 @@ runs. The hook additionally refuses a commit with no person's `Signed-off-by`
 `make check` is necessary for a push to succeed but not sufficient. The one
 commit it passes unsigned is one that Sterna Bot both authored and committed,
 which reaches `main` through a pull request the maintainer merges; see the DCO
-rules in `AI_POLICY.md`. For a branch that already exists on the remote the
-hook checks every commit between the remote's tip and the new one, commits
-that reached the remote on another branch included; for a new branch or a
-tag, only the commits that no branch of the remote has. So a branch that was
-pushed before and then takes in a newer `main`, by rebase or by merge, is
-refused over any commit of `main`'s that is neither Sterna Bot's own nor
-signed off by a person. The commit that merging a pull request makes is the
-likely one: the hook checks merge commits, which the `dco` job skips. A new
-branch cut from that `main` passes. Install the hook once per clone:
+rules in `AI_POLICY.md`. The hook checks only the commits that no branch of
+any remote has, as of the last fetch, whether the push is of
+a new branch, of one already there, or of a tag. So a branch that was pushed
+before and then takes in a newer `main`, by rebase or by merge, is not
+refused over `main`'s own commits, the unsigned commit that merging a pull
+request makes among them (`contrib/hook_test.go` plays that through against
+a remote in a temporary directory). A merge commit the push itself brings is
+checked, which the `dco` job skips. Install the hook once per clone:
 
 ```bash
 git config core.hooksPath .githooks
@@ -195,10 +194,13 @@ because the macOS release binaries are native CoreAudio (cgo) builds that the
 release workflow makes on a Mac. A separate `dco` job checks that every commit
 carries a person's `Signed-off-by` (a bot's, Dependabot's or Sterna Bot's, does
 not count, nor may one stay on a commit beside a person's), other than a commit
-whose author and committer are both Sterna Bot, which needs none. That is the
+whose author and committer are both Sterna Bot, which needs none when the pull
+request comes from a branch of this repository and is checked like anyone's
+when it comes from a fork. That is the
 same DCO check the pre-push hook makes locally, except that the job skips merge
-commits and the hook does not. On a pull request it checks the commits between
-the pull request's base and its head; dispatched by hand on a branch, what that
+commits and the hook does not, and that the hook cannot tell a fork and passes
+the bot's identity wherever the push is headed. On a pull request it checks the commits its
+head has that its base branch does not; dispatched by hand on a branch, what that
 branch has that `main` does not. The job runs on every pull request and when
 CI is dispatched, but never on a push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests

@@ -57,24 +57,27 @@ the race suite, but a failure there lands on the tag, so find it first.
    Of the hosted checks in step 4, the runs to read are those of the push to
    `main`, which ran on the commit that landed; the pull request's ran before
    that commit existed. `ci.yml` and `lint.yml` cancel a run still in
-   progress when a newer one starts on the same ref, so a second merge soon
-   after the first leaves the first one's commit without a finished run.
+   progress only on a pull request, when a newer push to it starts another; a
+   run on a push to `main` is left to finish, also when a second merge
+   follows soon after the first.
 
-   A branch that is already on the remote cannot be brought up to a newer
-   `main` and pushed again once `main` holds a commit that is neither the
+   A branch that is already on the remote can be brought up to a newer `main`
+   and pushed again, also when `main` holds a commit that is neither the
    bot's own nor signed off by a person, which a merge commit made on GitHub
-   is likely to be: for an existing branch the hook checks everything between
-   the remote's tip and the new one, `main`'s commits and merge commits
-   included ([`TESTING.md`](TESTING.md)). Until the hook is changed, cut a new
-   branch from the new `main` instead.
+   is likely to be: the hook checks only the commits that no branch of a
+   remote has, as of the last fetch ([`TESTING.md`](TESTING.md)). Until 2026-12-28 it checked
+   everything between the remote's tip of the branch and the new one, and
+   refused such a push.
 
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
-   gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+   git ls-files -z -- '*.go' | xargs -0 gofmt -l && go vet ./... && go test -race -count=1 -timeout 30m ./...
    ```
 
-   `gofmt -l .` must print nothing. `phy/ofdm` takes about 500 s of the race run
+   gofmt runs over the tracked files, as the pre-push hook runs it, and not
+   over `.`, where it walks into dot-directories that are no part of the
+   repository. It must print nothing. `phy/ofdm` takes about 500 s of the race run
    on a fast workstation; `-timeout 30m` matters, because `go test`'s default of
    ten minutes is a hang detector, not a limit this suite is meant to fit in.
    Run it where `debug/` (the recorded on-air evidence the fixture tests read)
@@ -290,10 +293,11 @@ and none is done by a session.
   until it is public, or until that one commit is reverted.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
-  commit between the pull request's base and its head, and passes without a
+  commit the pull request's head has that its base branch does not, and passes without a
   sign-off only a commit whose author and committer e-mail are both Sterna
-  Bot's (`f+sterna-bot@mekk.com`). An outside pull request that borrows that
-  identity passes the job and is refused at review
+  Bot's (`f+sterna-bot@mekk.com`), and only when the pull request's head is a
+  branch of this repository. In a pull request from a fork that identity
+  earns nothing, and every commit needs a person's sign-off
   ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). A sign-off by a bot does not
   count, because only a person can make
   the DCO's certification (`AI_POLICY.md`): the job ignores any `Signed-off-by`
@@ -315,13 +319,10 @@ and none is done by a session.
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
   to, so merge it promptly. The commits are re-signed where they are, from
-  the branch's merge base with `origin/main`, and not rebased onto
-  `origin/main`: the push is to a branch already on the remote, so the hook's
-  limit in step 2 of [Before tagging](#before-tagging) applies, and once
-  `main` holds an unsigned merge commit the hook refuses a branch rebased
-  onto it. The pre-push
-  hook makes the same check on every
-  push from a clone that has it installed, merge commits included, and the
+  the branch's merge base with `origin/main`; they need not be rebased onto
+  `origin/main` for it. The pre-push
+  hook makes the same check on the commits a
+  push newly puts on the remote, from a clone that has it installed, merge commits included, and the
   `dco` job on a pull request. The DCO GitHub App is the
   alternative if the sign-off should also be matched to the commit author,
   though it too would have to be told not to accept a bot, and to pass Sterna

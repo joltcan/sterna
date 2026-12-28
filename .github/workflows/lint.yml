@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# Cancel the older run on a pull request, never one on a push to main; ci.yml
+# says why the group falls back to the run id.
 concurrency:
-  group: lint-${{ github.ref }}
-  cancel-in-progress: true
+  group: lint-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
