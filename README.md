@@ -479,7 +479,9 @@ ID Application: ..."` for a real Apple identity.
 
 ## Licence and provenance
 
-Code is Apache-2.0. The protocol specification, [docs/SPEC.md](docs/SPEC.md),
+Copyright 2026 The Sterna authors.
+
+Code is Apache-2.0 ([LICENSE](LICENSE)). The protocol specification, [docs/SPEC.md](docs/SPEC.md),
 is CC BY 4.0. While it is a draft, this reference implementation is normative
 and the specification describes it; when the specification is published for
 review it becomes the normative artifact, and this program a reference

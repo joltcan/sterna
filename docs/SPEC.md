@@ -36,6 +36,8 @@ implementation must do.
 
 ## 2 License
 
+Copyright 2026 The Sterna authors.
+
 This specification is licensed under the **Creative Commons Attribution 4.0
 International License (CC BY 4.0)**. You may share and adapt it for any
 purpose, including commercially, provided you give appropriate credit,

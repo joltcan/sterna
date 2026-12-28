@@ -944,7 +944,3 @@ and any of this over radios.
 - A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
   startup with what it does offer and the `-audio alsa-exec` route to it, but
   that has been tested only without a sound card, never on such a card.
-- No copyright holder is named yet: `LICENSE`, the README and the
-  specification's licence section name none, so neither the Apache licence's
-  licensor nor the CC BY attribution has anyone to name. That is the
-  maintainer's to decide.

@@ -478,9 +478,10 @@ Every item is the maintainer's. None is done by an automated session.
 6. **The name.** Decided since this snapshot was taken: it is sterna, and it
    is kept. The repository, the module path, the binary and the macOS bundle
    identifier already carry it, so nothing changes.
-7. **The copyright holder.** None is named in the README, `LICENSE` or a
-   `NOTICE`, and `SPEC.md` §2 names no licensor, so neither the Apache-2.0
-   licensor nor the CC BY creator is identified.
+7. **The copyright holder.** Decided since this snapshot was taken: The
+   Sterna authors, named in the README's licence section and in `SPEC.md` §2.
+   `LICENSE` is the Apache-2.0 text as published and names nobody, and there
+   is no `NOTICE` file.
 8. **What BPQ32 and the Winlink CMS record a sterna session as.** Unverified;
    until it has been checked, no gateway should rely on sterna for Winlink
    traffic, and none may be listed under a VARA mode
