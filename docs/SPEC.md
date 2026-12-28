@@ -2821,12 +2821,58 @@ open a session with no second party.
 ### 30.4.3 Answering rules
 
 A station receiving a CONNECT addressed to one of its callsigns MUST
-answer it or refuse it; it MUST NOT stay silent by policy.
+answer it or refuse it; it MUST NOT stay silent by policy, with one
+exception: when the airtime it gives to answers nobody arranged is spent
+(below).
 
 > **Why:** to a caller, an unwilling station and an absent one are
 > indistinguishable from silence, and the caller spends its whole retry
 > budget finding out. One frame with a reason code answers the
 > question at once.
+
+**Answers nobody arranged are bounded.** Any station can draw a
+transmission from this one with a frame under any callsign, and by a route
+of its choosing from up to two relays as well. A station MUST bound the
+time its transmitter is keyed for the answers below, taken together, and
+MUST NOT leave that bound to a setting that removes it:
+
+- a refusal, whatever its reason and whatever the station is doing;
+- a repeated call answered again (rule 1);
+- the question put to a peer that seems to have called again (§30.4.4);
+- the DISCACK re-sent for the session closed before this one (§30.10.1).
+
+The reference keeps a store of 10 seconds of transmitter time, full when it
+starts: each such answer draws from it for as long as it keys, the
+identification included, and one sent by a route draws that again for every
+relay on the route. The store fills again at one second for every twenty that
+pass. An answer goes out while anything is left **[guidance as to the
+figures; having a bound is REQUIRED]**. When nothing is left the station
+transmits nothing, and nothing to say so.
+
+Accepting a call (rule 5) and answering the DISC of the current session are
+not on the bound: they are what a listening station has agreed to do. A
+station that stops listening stops both. The answer to a PING has a bound of
+its own (§30.13).
+
+> **Why a bound, against the rule above:** the reference answered every
+> CONNECT, listening or not. Asked every 2 s it was keyed for 54% of the
+> clock (counted in a test, from the frames' keyed time), under its
+> operator's licence, for anybody. A limit that says "I will not answer" is a
+> transmission and limits nothing.
+>
+> **Why these figures:** a refusal and its identification are 1.21 s keyed
+> at the calling rung on anyradio, 1.60 s at BPSK-1/2, so the store answers
+> all six attempts of a call, or eight calls that each hear their first
+> refusal. A twentieth of the clock is then one refusal in 24 s, inside the
+> half minute a call goes on for, so a caller that meets an empty store is
+> still answered unless somebody else takes that answer first. That is the
+> cost: while a stranger keeps the store empty, a station that is busy or not
+> listening looks absent.
+>
+> **Why the route is followed all the same:** a caller that came through a
+> relay hears only what comes back by it. The refusal is charged for what the
+> route makes it cost instead, and each relay has a bound of its own
+> (§10.10.4).
 
 **A routed call is answered once, and by its route.** A CONNECT carrying a
 route (ExtPath, §10.10.4) is dealt with before everything below:
@@ -4102,7 +4148,9 @@ A station receiving DISC addressed to it:
   session (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
-  identifying ahead of it as before (§30.7), and change nothing. Implementations MUST retain the last-closed
+  identifying ahead of it as before (§30.7), and change nothing. This
+  answer is on the bound of §30.4.3: whoever heard that DISC can send it
+  again. Implementations MUST retain the last-closed
   session identifier for this purpose. The re-answering DISCACK's
   Session field is not meaningful (the reference stamps 0);
   disconnecting stations match DISCACK by address, not session. If
@@ -4221,6 +4269,7 @@ Receiving — a CQ is information and nothing else:
 | Datagram interval              | 30 s from the end of the last datagram that keyed the transmitter or may have | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
+| Airtime for unasked answers    | 10 s keyed at once, then 1 s in 20 | a bound MUST exist that no setting removes (§30.4.3) |
 | Airtime for relaying others    | 10 min keyed at once, then 1 s in 10 | a relay MUST have a bound no setting removes (§10.10.4) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
@@ -5019,8 +5068,9 @@ and close the link cleanly.
 
 As the called station:
 
-11. Answer or refuse every CONNECT addressed to you — never silence by
-    policy — using the decision procedure of §30.4.3: the REQUIRED
+11. Answer or refuse every CONNECT addressed to you — silent only when
+    the airtime you allow for unasked answers is spent, and do have such
+    a bound (§30.4.3) — using the decision procedure of §30.4.3: the REQUIRED
     crossed-call tiebreak (the call whose CONNECT's Src is lower octet
     by octet after upper-casing ASCII letters alone, §10.12, wins), the
     teardown rule, the numbered rules with the restarted-peer rule of

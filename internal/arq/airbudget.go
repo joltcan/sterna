@@ -1,6 +1,10 @@
 package arq
 
-import "time"
+import (
+	"time"
+
+	"github.com/joltcan/sterna/wire"
+)
 
 // airBudget bounds how long other stations can keep this one keyed. It is a
 // store of transmitter time: full when the station starts, drawn down by what
@@ -74,6 +78,33 @@ const (
 	relayAirCapacity = 10 * time.Minute
 	relayAirRefill   = 10
 
+	// answerAirCapacity and answerAirRefill bound the answers a station gives
+	// to frames that ask nothing it has agreed to: a refused call, a repeated
+	// call answered again, a disconnect repeated for the session before this
+	// one, and the question put to a peer that seems to have called again
+	// (askThePeer). Ten seconds keyed at once and a twentieth of the clock
+	// after that.
+	//
+	// A refusal is an identification and a CONNACK in one transmission: at
+	// the calling rung 1.21 s on anyradio, 1.07 s on dataport and 0.94 s on
+	// dataport-wide, and 1.60 s on anyradio at BPSK-1/2 (KeyedTime, two
+	// six-letter callsigns). So the store holds an answer to every one of the
+	// six attempts of a call even at the slowest rung, and to eight calls
+	// that hear their first answer on the default profile. After that one
+	// refusal in 24 s is what a twentieth of the clock pays for, which is
+	// inside the half minute a call goes on trying: a caller that meets an
+	// empty store is still answered, if nobody else takes the answer first.
+	// Fed without end, the station is keyed for at most 190 s of the first
+	// hour and 180 s of each one after, 5%. A datagram's sender is held to
+	// 14.3% and a probe responder at its operator's fastest setting to 13.6%.
+	//
+	// Not on it, because they are what the station was told to do: accepting
+	// a call while it listens, and answering the disconnect of the session it
+	// is in. A caller that connects and disconnects over and over is thereby
+	// not bounded, and LISTEN OFF is what stops it.
+	answerAirCapacity = 10 * time.Second
+	answerAirRefill   = 20
+
 	// nominalFrameKeyed stands for a frame's keyed time where the
 	// transceiver cannot give one (KeyedTimer): a simulated channel, with no
 	// airtime to bound. Half a refusal's 1.21 s, so that such a station is
@@ -84,6 +115,44 @@ const (
 	// line per frame would be a log anyone on the channel could fill.
 	overBudgetLogEvery = time.Minute
 )
+
+// mayAnswer reports whether the store for unasked answers has anything left
+// for the answer named, and logs that it has not. Nothing is transmitted in
+// its place: a refusal to answer is a transmission too, and a limit that sends
+// one has not limited anything (the probe responder says the same). The cost
+// is the caller's, which cannot tell this station from an absent one for as
+// long as it lasts.
+func (s *Session) mayAnswer(what string, f *wire.Frame) bool {
+	if s.answerAir.open() {
+		return true
+	}
+	s.answersHeldBack++
+	if s.answersHeldAt.IsZero() || time.Since(s.answersHeldAt) >= overBudgetLogEvery {
+		s.log.Warn("not answering: this station has used the airtime it gives to answers nobody arranged",
+			"answer", what, "from", f.Src, "held_back", s.answersHeldBack,
+			"at_once", answerAirCapacity, "then_one_second_in", answerAirRefill*time.Second,
+			"next_report_after", overBudgetLogEvery)
+		s.answersHeldBack, s.answersHeldAt = 0, time.Now()
+	}
+	return false
+}
+
+// spendAnswer charges an answer of these frames, at the rung in use now. One
+// that goes by a route is charged once for itself and once for every relay on
+// it. The route is the calling frame's, reversed, so it is whoever wrote that
+// frame that names the relays, and each of them keys for as long as this
+// station does.
+func (s *Session) spendAnswer(hops int, frames ...[]byte) {
+	var d time.Duration
+	if s.oneKeyupFits(frames...) {
+		d = s.keyedFor(frames...)
+	} else {
+		for _, f := range frames {
+			d += s.keyedFor(f)
+		}
+	}
+	s.answerAir.spend(d * time.Duration(1+hops))
+}
 
 // keyedFor is how long one transmission of these frames keys the
 // transmitter, at the rung in use now.

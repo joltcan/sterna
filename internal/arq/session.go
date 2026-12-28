@@ -412,6 +412,11 @@ type Session struct {
 	// handles it before anything still waiting on the channel, which arrived
 	// later; see collectRepeats.
 	held [][]byte
+	// answerAir bounds the answers a stranger can draw (airBudget, mayAnswer),
+	// with a count and a time for the log as below.
+	answerAir       airBudget
+	answersHeldBack int
+	answersHeldAt   time.Time
 	// relayAir bounds what this station repeats for others (airBudget).
 	// relayHeldBack counts the frames it has held back since that was last
 	// logged, at relayHeldAt. All three are the run loop's alone.
@@ -495,7 +500,8 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		requestWait:   120 * time.Second,
 		timerCheck:    idCheckInterval,
 
-		relayAir: newAirBudget(relayAirCapacity, relayAirRefill),
+		answerAir: newAirBudget(answerAirCapacity, answerAirRefill),
+		relayAir:  newAirBudget(relayAirCapacity, relayAirRefill),
 
 		datagramGate:   datagramGate{now: time.Now},
 		datagrams:      make(chan Datagram, datagramQueue),
@@ -3640,6 +3646,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// spare and not by a relay, the rung is not what the caller
 				// missed: the preamble arrived while its radio was still
 				// coming back to receive. Hold carrier longer first.
+				//
+				// Asked about the airtime first: a repeat that is not
+				// answered must not count as an answer that went unheard.
+				if !s.mayAnswer("a repeated call answered again", f) {
+					return
+				}
 				heard := time.Now()
 				s.repeatedCall(len(back.Hops) > 0)
 				if s.answerCall(ctx, f, back, wire.ReasonNormal) == nil {
@@ -3908,6 +3920,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// idle by now and identifies on no timer. The identification
 			// takes the closed session's route as the DISCACK does, as the
 			// first answer's took it.
+			//
+			// Bounded, because whoever heard that DISC can send it again for
+			// as long as no other session has closed since.
+			if !s.mayAnswer("a disconnect repeated for a session already closed", f) {
+				break
+			}
 			raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
 			if err != nil {
 				break
@@ -3920,7 +3938,10 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// And not counted as the identification of a session this
 			// station may be in by now: it cites none (answerCall).
 			_ = s.identifyingOutsideTheSession(func() error {
-				return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, false) })
+				return s.atTheCallingRung(func() error {
+					s.spendAnswer(len(lastPath.Hops), id, raw)
+					return s.sendWithID(ctx, id, raw, false)
+				})
 			})
 		}
 	}
@@ -3973,20 +3994,37 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // ever sending the frame its peer is listening for, and the peer would give
 // the session up with both stations still in it. The cost is an
 // identification sooner than the interval asked, after a refusal.
+//
+// Every answer made here is drawn on a bounded store of airtime (answerAir),
+// and none is sent when that is spent: ErrNotKeyed says so. One CONNECT under
+// any callsign draws a transmission of about its own length from a station
+// that is not even listening, and by a route the CONNECT names, from up to
+// two relays as well. The route is still followed: a caller that came through
+// a relay hears nothing that does not come back by it. It is charged for
+// instead (spendAnswer).
 func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
+	if !s.mayAnswer("a call", f) {
+		return notKeyed(errors.New("arq: no airtime left for answers nobody arranged"))
+	}
 	raw, err := s.frameBytesOn(f.Session, back, wire.TypeConnAck, f.Src, reason, nil)
 	if err != nil {
 		return err
 	}
 	if reason == wire.ReasonNormal {
-		return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+		return s.atTheCallingRung(func() error {
+			s.spendAnswer(len(back.Hops), raw)
+			return s.send(ctx, raw)
+		})
 	}
 	id, err := s.frameBytesOn(0, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 	if err != nil {
 		return err
 	}
 	return s.identifyingOutsideTheSession(func() error {
-		return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+		return s.atTheCallingRung(func() error {
+			s.spendAnswer(len(back.Hops), id, raw)
+			return s.sendWithID(ctx, id, raw, true)
+		})
 	})
 }
 

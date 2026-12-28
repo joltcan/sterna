@@ -302,6 +302,14 @@ both ends of a link, as before.
   transfer of more than about 190 kB through a relay (`anyradio`,
   QAM16-3/4) now fails part-way. Counted in tests of the link layer; no
   relay has been tried on the air.
+- Answers that anybody can draw are bounded: refused calls, a repeated call
+  answered again, and a disconnect repeated for the session before this one
+  share ten seconds of transmitter time, which fills again at one second in
+  twenty. That is a refusal to every attempt of a call, and then one in
+  about 24 seconds. When it is spent the station stays silent and logs it. A
+  station that was not even listening used to answer every call it heard, and
+  one call every two seconds kept it keyed for half the time. Accepting calls
+  is not affected. No flag or command changes the figures.
 - The lead-in learned for each station is remembered for the 64 stations
   most recently worked, not for every callsign that ever called.
 
