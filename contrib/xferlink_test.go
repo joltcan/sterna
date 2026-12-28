@@ -2,6 +2,7 @@ package contrib
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -142,9 +143,15 @@ func issued(calls []string, host, what string) int {
 // because a dead link once keyed two stations in turn for 157 minutes, and
 // nothing ran it: no harness body was ever executed by a test.
 func TestXferLinkStopsATransferThatCarriesNothing(t *testing.T) {
-	out, calls, _ := xferLink(t, nil, "STALL=1")
+	out, calls, err := xferLink(t, nil, "STALL=1")
 	if !strings.Contains(out, "STALLED: no new byte at rx.invalid") {
 		t.Fatalf("a transfer whose file never grew was not reported as stalled:\n%s", out)
+	}
+	// And the run fails to whatever started it, by its status and not only
+	// in words: it ended on an echo, and so exited 0.
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 1 {
+		t.Errorf("a stalled transfer ended with %v; want exit status 1", err)
 	}
 	for _, h := range []string{"tx.invalid", "rx.invalid"} {
 		stopped, aborted := issued(calls, h, "modem_stop_connect"), issued(calls, h, `printf "ABORT\r" >&3`)
@@ -166,9 +173,12 @@ func TestXferLinkStopsATransferThatCarriesNothing(t *testing.T) {
 }
 
 // And one that completes is left alone: no client interrupted while it was
-// sending, no modem aborted, and the result is the checksum's.
+// sending, no modem aborted, and the result is the checksum's. The stall
+// limit is one it cannot reach: the harness counts it in whole seconds of the
+// wall clock, and at one second a stub sender slow to exit on a loaded
+// machine would have been cut as stalled.
 func TestXferLinkLeavesATransferThatCompletesAlone(t *testing.T) {
-	out, calls, err := xferLink(t, map[string]string{"completes": ""}, "STALL=1")
+	out, calls, err := xferLink(t, map[string]string{"completes": ""}, "STALL=600")
 	if err != nil || !strings.Contains(out, "PASS") {
 		t.Fatalf("a completed transfer: %v\n%s", err, out)
 	}
@@ -217,10 +227,12 @@ func TestXferLinkRefusesABenchItCannotTrust(t *testing.T) {
 
 // A callsign is pasted into a command line run on the far host, so one that
 // could be read as a flag or carry shell syntax is refused before anything
-// is asked of either station.
+// is asked of either station. The stall limit plays no part in a refusal; it
+// is short so that a refusal that was lost is reported in seconds, where the
+// default let each callsign run its whole harness to a two-minute stall.
 func TestXferLinkRefusesACallsignThatIsNotOne(t *testing.T) {
 	for _, bad := range []string{"TXCALL=-x", "RXCALL=N0CALL;reboot", "TXCALL=N0 CALL", "RXCALL=$(id)"} {
-		out, calls, err := xferLink(t, nil, bad)
+		out, calls, err := xferLink(t, nil, bad, "STALL=1")
 		if err == nil || !strings.Contains(out, "is not a callsign") {
 			t.Errorf("%s: %v, want it refused as not a callsign:\n%s", bad, err, out)
 		}
