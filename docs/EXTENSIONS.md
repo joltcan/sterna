@@ -160,7 +160,7 @@ in public each time the binary starts.
 
 | Kind | Where it runs | What it can touch | Number it needs |
 |---|---|---|---|
-| Application | Out of process, on the host interface (ports 8300 and 8301) | What any client can: commands and the data stream | None |
+| Application | Out of process, on the host interface (ports 8300 and 8301, and the KISS port, 8302, when it is on) | What any client can: commands and the data stream | None |
 | Authentication suite | In process, compiled in | Computes and checks a tag over octets the core chooses. Cannot change the octets of a frame; supplies a bounded tag and a bounded key identifier. | A suite identifier (SPEC PROPOSAL) |
 | Compression | In process, compiled in | The data stream of one session | A compression identifier (SPEC PROPOSAL) |
 | Confidentiality | In process, compiled in, **editions only** | The data stream of one session | A transform identifier (SPEC PROPOSAL) |

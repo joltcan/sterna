@@ -30,6 +30,15 @@ the same dialect and have not been tried against it yet — reports are
 welcome. That is a compatibility interface, not a disguise: this modem never
 claims to be another mode.
 
+Started with `-kiss`, it also serves a KISS port (8302), off by default, for
+APRS-style programs. It carries their frames between sterna stations only:
+**on the air they are sterna datagrams, not AX.25**, so no ordinary packet
+station, digipeater or APRS gateway hears them, and sterna hears none of
+theirs. A station sends one frame of up to 128 octets every 30 seconds, and
+KISS parameter frames change nothing. No such program has been run against it
+yet; [docs/TNC.md](docs/TNC.md#the-kiss-port-sterna-extension) says what one
+will experience.
+
 **On the air, sterna talks only to other sterna stations.** It cannot connect
 to a VARA FM station, or to a Winlink gateway running VARA FM. Both ends must
 run sterna, on the same profile.

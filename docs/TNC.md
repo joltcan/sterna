@@ -6,7 +6,10 @@ clients can drive it without modification. **Pat has been run end to end**: a
 Winlink message with an attachment, Pat to Pat over two radios, delivered
 byte-exact. **Winlink Express, BPQ32 and VarAC speak the same dialect and have
 not yet been tested against sterna**; reports are welcome. Two sockets:
-**commands on 8300**, **session data on 8301**.
+**commands on 8300**, **session data on 8301**. A third, the
+[KISS port](#the-kiss-port-sterna-extension) on 8302, is off unless the station
+is started with `-kiss`. It is not part of that dialect, and what it carries
+is not AX.25 on the air.
 
 This is a compatibility interface, not a disguise. sterna never claims to be
 another mode — see `VERSION` under [Commands](#commands) — and a node running it
@@ -39,13 +42,16 @@ upstream is not yet known: see
 - **Bind address defaults to loopback.** The command socket can key a
   transmitter and set the station callsign, so exposing it to a network without
   authentication lets anyone who can reach it transmit under your licence.
+  The KISS port, when it is on, binds the same address and can key the
+  transmitter too.
 - **Loopback is not the operator alone.** Every program on the machine can
   reach it, and so can a web page if the browser lets public pages reach local
   addresses. A browser's request is the one shape of input the command port
   recognises as hostile: a line shaped like HTTP (a request line ending in a
   protocol version such as HTTP/1.1, or a Host header) closes the connection
   unanswered, and nothing after it is read. The data port carries binary and cannot be screened the
-  same way — see [Robustness](#robustness).
+  same way — see [Robustness](#robustness). The KISS port carries binary
+  too, and is screened on the first octet a connection sends.
 
 ## Commands
 
@@ -549,11 +555,13 @@ The fields:
   not reported. With a source of at most 255 octets a `DATAGRAM RX` line is
   under 900 octets.
 - `<kind>` says what the content is, as a decimal number 0 to 255 written
-  one way: one to three digits, no sign, no leading zero. **Only kind 2 is
-  sent**: octets the application defines, to which the modem attaches no
-  meaning. Any other kind in a send answers `WRONG`. Received, every kind is
-  reported with its number, so a client must check the kind before it reads
-  the content: 0 and 1 are held for AX.25 forms and are not sent by sterna.
+  one way: one to three digits, no sign, no leading zero. **This command
+  sends only kind 2**: octets the application defines, to which the modem
+  attaches no meaning. Any other kind in a send answers `WRONG`. Received,
+  every kind is reported with its number, so a client must check the kind
+  before it reads the content: 3 is the data of a KISS frame, sent by a
+  station's [KISS port](#the-kiss-port-sterna-extension), and 0 and 1 are
+  held for AX.25 forms and are not sent by sterna.
 - `<ref>` names the datagram in its outcome line. The client chooses it: 1
   to 32 characters from `A-Z a-z 0-9 . _ -`. It is echoed exactly, is never
   sent on the air, and is not checked for uniqueness.
@@ -610,7 +618,8 @@ What the modem does with one:
   that keyed the transmitter or may have. One that keyed nothing does not
   count, so after `NOTKEYED`, `TOOLONG`, `BUSY` or `MONITOR` a client may
   try again at once. The interval is the station's: it carries over from
-  one client to the next, and **no command, flag or setting changes it**.
+  one client to the next, it is shared with the KISS port, and **no command,
+  flag or setting changes it**.
 - **At most 5 seconds keyed**, identification included. The keyed time grows
   with the callsign, with `-txdelay` and with a slower mode, so the interval
   alone would not bound a station's share of the channel; with this it is at
@@ -674,7 +683,7 @@ version closes the connection (see [Conventions](#conventions)); all five are
 in the base64 alphabet. A host that always sends a reference works with both
 shapes. Nothing else differs in shape. The reason words, the reference's
 alphabet, the base64 variant, the `-` for no measurement, the canonical
-number and that only kind 2 is sent are sterna's choices where the proposal,
+number and that the command sends only kind 2 are sterna's choices where the proposal,
 as recorded, gave none. A modem without datagrams answers `WRONG` to
 `DATAGRAM ON`, sterna before this included, so a host can probe for them.
 
@@ -891,6 +900,110 @@ speak first, sends nothing and times out instead. Whether such a station should
 refuse calls rather than answer them is an open decision; until it is taken,
 start the client before expecting traffic, or run with `-listen=false`.
 
+## The KISS port (sterna extension)
+
+Started with `-kiss`, sterna serves a third port two above the command port:
+**8302** unless `-port` moved it. **It is off by default.** It speaks standard
+KISS over TCP, the framing packet-radio programs use to hand frames to a TNC,
+so that an APRS-style program at one sterna station can exchange frames with
+programs at others. Only the framing of the 1987 KISS description is spoken
+(FEND, FESC and one type octet), and no other modem's additions to it.
+**No such program has been run against it**: it is shown between two
+stations on the simulated cable, with a test's own KISS encoder and decoder
+standing in for one.
+
+**On the air these frames are not AX.25.** A frame written to this port goes
+out as a sterna datagram of kind 3 (`docs/SPEC.md` §30.15), in sterna's own
+waveform, with the station's identification in front. Only another sterna
+station on the same profile decodes it, and only one started with `-kiss`
+hands it to a KISS program. No ordinary packet station, digipeater or APRS
+gateway hears it, and sterna hears none of theirs. The modem carries the
+octets as they are: it does not read the addresses, check that the frame is
+AX.25, digipeat, acknowledge or send again.
+
+| Frame from the client | What happens |
+|---|---|
+| A frame with a bad escape | Dropped whole. |
+| Any other command | Dropped. |
+| Data for KISS port 0, 1 to 128 octets | Sent once, if the station may send a datagram now; otherwise dropped. |
+| Data for KISS port 1 to 15 | Dropped: there is one radio. |
+| Data of more than 128 octets, or of none | Dropped whole, never cut. |
+| Return (0xFF) | Accepted and ignored. The connection stays open. |
+| TXDELAY, P, SlotTime, TXtail, FullDuplex, SetHardware, for any port and of any length | Accepted and ignored. |
+
+**Parameter frames change nothing.** The transmit lead is `-txdelay`; the
+slot, the persistence and carrier sense itself are fixed, and a client that
+could set FullDuplex could transmit over a busy channel. Identification and
+the datagram bounds cannot be reached from this port at all. A frame is
+judged by its type octet before its length: a parameter frame is ignored
+however long it is, and data for another port is dropped as that.
+
+**A KISS program is never told that a frame was not sent**: KISS has no way
+to say it. A frame that cannot go when it is written is dropped, counted and
+logged, never held and sent later. The station log says so the first time for
+each reason, then at most once a minute with the counts, and gives each
+client's totals when it disconnects. The reasons are the `DATAGRAM FAILED`
+words (`BUSY`, `MONITOR`, `NOTKEYED`, `RATE`, `TOOLONG`, `TXERROR`) and four
+of the port's own: `COMMAND`, `EMPTY`, `MALFORMED`, `PORT`.
+
+**What an APRS-style program will experience:**
+
+- **128 octets a frame**, addresses included. A UI frame's header is 16
+  octets, so that is 112 octets of information; each digipeater address in
+  the path takes 7 more, leaving 98 with two. A station started at a low mode
+  carries less (see
+  [datagrams](#datagrams-sterna-extension-proposed-for-sharing)): 103 octets
+  on anyradio started at QPSK-1/2, with a ten-character callsign.
+- **A busy channel delays a frame by up to 30 seconds**, and frames written
+  during the wait are dropped.
+- **An exchange that needs an answer and then another frame from the same
+  station within 30 seconds does not work.** That includes connected-mode
+  AX.25.
+- **Not during a session.** While this station has a session up, or a call, a
+  probe or a general call in flight, frames are dropped. Frames are received
+  all the time.
+- **Nothing confirms a frame.** No digipeater repeats it, so a program that
+  waits to hear its own frame come back hears nothing.
+- **One frame every 30 seconds**, counted from the end of the last one this
+  station sent, by this port or by the `DATAGRAM` command. A full frame keys
+  the transmitter for 2.01 s on anyradio at the calling rung, so a station
+  sending full frames as often as it may sends one every 32 seconds: 112 an
+  hour, 4 octets a second. No station sends 120 an hour. Of two frames
+  written together the first is sent and the second is dropped. Set the
+  program to send one frame at a time, more than 30 seconds apart.
+- **Received frames** arrive as data frames on KISS port 0, of up to 423
+  octets.
+
+**Clients.** Up to 4 programs may be connected at once. Each is written every
+frame received; what they send shares the station's one frame in 30 seconds.
+A fifth connection is closed. A connection that sends nothing is a client like
+any other and keeps its place, because a program that only listens never
+writes; so four idle connections, from any program on the machine or from a
+browser, shut out a fifth until they close. A connection must begin with the
+octet every KISS frame begins with, 0xC0; one that begins with anything else
+is closed and nothing it sent is acted on, which is what keeps a web page's
+request from being read as a frame. A program that stops reading has 16
+frames held for it and then loses the newest; a write to it that does not
+finish in 5 seconds closes its connection.
+
+**With a command client.** A client that has sent `DATAGRAM ON` is told of
+these frames too, as `DATAGRAM RX <source> 3 <snr> <base64>`; a KISS program
+is written kind 3 only, without the source. The transmission goes out under
+`MYCALL`, whatever addresses the frame carries. Because the 30 seconds are
+the station's, a `DATAGRAM` send may be answered `RATE` or `BUSY` on account
+of a KISS frame.
+
+**`-bind` and `-monitor`.** The port binds where the other two do, and an ssh
+tunnel needs it forwarded as well:
+
+```bash
+STATION=alder
+ssh -L 8300:127.0.0.1:8300 -L 8301:127.0.0.1:8301 -L 8302:127.0.0.1:8302 "$STATION"
+```
+
+Under `-monitor` frames are received and none is sent: a frame written to
+the port is dropped and counted `MONITOR`.
+
 ## Client lifecycle
 
 **Outgoing session:** client sends `CONNECT` → `OK` immediately → `PTT ON`/`OFF`
@@ -946,6 +1059,21 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   it — can therefore close the client's data connection and have what it sends
   carried as session payload while a session is up. Loopback, or an ssh tunnel
   to it, is the whole of the protection.
+- **The KISS port, when it is on, has a screen of its own and no takeover.**
+  A connection to it must begin with 0xC0, the octet every KISS frame begins
+  with: one that begins with anything else is closed and nothing it sent is
+  acted on, so a web page's request is not read as a frame. A connection
+  that sends nothing is left alone, since a program that only listens never
+  writes. Nothing a KISS program holds needs releasing, so a new connection
+  displaces nobody: up to 4 are served and a fifth is closed, which means
+  four idle connections shut the port to a fifth until one of them closes.
+  A KISS program that stops reading holds up nothing else: received frames
+  are dropped for it once 16 are waiting, and its connection is closed when
+  a write to it has not finished in 5 seconds, because a KISS frame cut
+  short is ended by the next one's first octet and would be read as a
+  shorter frame that nobody sent. The command client's `DATAGRAM OFF`, its
+  displacement and its going do not stop the KISS port receiving. See
+  [the KISS port](#the-kiss-port-sterna-extension).
 - **When the client disappears, everything it held is released**, which means
   a client that closes or is found gone, not one that is displaced: the radio link
   is torn down, a call or a probe it asked for is abandoned as `ABORT` abandons
@@ -1008,7 +1136,9 @@ are refused with `WRONG` and a logged reason, so a client is told plainly rather
 than watching a session fail to establish. `DATAGRAM ON` is accepted, since
 receiving is what a monitor station is for and `WRONG` to it is how a host
 finds a modem without datagrams; a datagram sent then is answered `OK` and
-`DATAGRAM FAILED <ref> MONITOR`, with nothing transmitted.
+`DATAGRAM FAILED <ref> MONITOR`, with nothing transmitted. The
+[KISS port](#the-kiss-port-sterna-extension), if it is on, receives as well,
+and a frame written to it is dropped and logged.
 
 This exists for sharing one antenna with another modem that owns the PTT line.
 Only one process can hold a serial port, and two modems on a channel cannot

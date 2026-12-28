@@ -259,6 +259,23 @@ what bears on transmitting safely:
   client treats the frame as it always treated a BEACON. Shown between two
   stations on the simulated cable through their command sockets. Not yet
   tried on the air.
+- A KISS port, off by default: `sterna run -kiss` serves standard KISS over
+  TCP two above the command port (8302). The data of each KISS data frame
+  written to it goes out as one datagram of a new kind, 3 (`docs/SPEC.md`
+  §30.15.1), through the same admission as the `DATAGRAM` command, so it
+  shares that command's bounds: one frame of at most 128 octets in 30
+  seconds for the station, identification in front, carrier sense, never
+  during a session, nothing under `-monitor`. A frame that cannot go when it
+  is written is dropped, counted and logged, never held: a KISS program
+  cannot be told. Each datagram of kind 3 that is decoded is written to
+  every KISS program connected, up to 4 of them, as a data frame on KISS
+  port 0. KISS parameter frames (TXDELAY, P, SlotTime, TXtail, FullDuplex,
+  SetHardware) and Return are accepted and change nothing. **On the air
+  these frames are not AX.25**: they are sterna datagrams, which no ordinary
+  packet station, digipeater or APRS gateway decodes. A connection that does
+  not begin with the KISS frame delimiter is closed, so a web page's request
+  is not read as a frame. Shown between two stations on the simulated cable,
+  with a test's own KISS encoder and decoder standing in for a client.
 - A BEACON no longer counts as hearing the far station of a session
   (`docs/SPEC.md` §30.8). A station in a session sends none, so one bearing
   the peer's callsign says nothing about the session; before, it postponed
@@ -793,6 +810,11 @@ and any of this over radios.
   under any callsign, and a station can do nothing about how many another
   station sends. A sterna datagram is not decoded by any other modem,
   vardeFM included: only the host lines are shaped to be shared.
+- The KISS port has not been on the air, and no APRS or other KISS program
+  and no browser has been run against it: what is known of it comes from
+  tests that stand in for one. At one frame of 128 octets in 30 seconds,
+  an exchange that needs several frames in quick succession, connected-mode
+  AX.25 included, does not work over it.
 - Which mode BPQ32 and the Winlink CMS record a sterna session under has not
   been verified, so no gateway should rely on sterna for Winlink traffic, and
   none may be listed in a Winlink channel list under a VARA mode (`docs/TNC.md`,
