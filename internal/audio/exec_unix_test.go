@@ -199,6 +199,39 @@ func TestACaptureHelpersStderrReachesTheLogToItsLastLine(t *testing.T) {
 	}
 }
 
+// A capture stopped by its context kills its helper and waits for it. Close
+// has a kill of its own, which is the one the test above reaches; a station
+// that cancels its capture and keeps the device, as a restart of the receiver
+// does, has only this one, and without it the helper runs on holding the
+// sound card (review 2026-12-28).
+//
+// The helper never ends by itself and never stops writing. That it was
+// reaped shows in its ProcessState, which Wait fills in before the stream
+// closes.
+func TestACancelledCaptureKillsItsHelper(t *testing.T) {
+	d, _ := shDevice(t, `exec cat /dev/zero`, `exit 1`, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := d.Capture(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whatever else happens, the test leaves no cat behind it.
+	t.Cleanup(func() { _ = d.captured.Process.Kill() })
+	if c, ok := next(t, stream); !ok || len(c) != 100 {
+		t.Fatalf("the first chunk: %d samples, stream open %v", len(c), ok)
+	}
+	cancel()
+	for {
+		if _, ok := next(t, stream); !ok {
+			break
+		}
+	}
+	if d.captured.ProcessState == nil {
+		t.Fatal("the stream closed with the helper not waited for")
+	}
+}
+
 // Play hands the helper the samples as S16LE and returns only when the
 // helper has exited. That wait is PTT timing: the radio unkeys when Play
 // returns, and a Play that returned once the samples were in the pipe would
@@ -236,6 +269,10 @@ func TestAPlaybackThatFailsIsAnError(t *testing.T) {
 		{"the helper exits non-zero after reading", `cat > /dev/null; echo "aplay: audio open error: Device or resource busy" >&2; exit 3`,
 			[]string{"playback failed", "Device or resource busy"}},
 		{"the helper exits without reading", `exit 1`, nil},
+		// The same with nothing wrong in its exit status: the write that
+		// could not be made is then the only sign, and it could be ignored
+		// with the row above passing on its status alone.
+		{"the helper exits without reading and reports success", `exit 0`, []string{"writing playback samples"}},
 	} {
 		d, _ := shDevice(t, `exit 1`, tc.play, "")
 		// More than a pipe holds, so a helper that reads nothing is noticed
