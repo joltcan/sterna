@@ -199,47 +199,68 @@ func TestAStrangerCannotAnswerACallItNeverHeard(t *testing.T) {
 	}
 }
 
-// A refusal's identification is not the session's. A connected station owes
-// its peer an identification citing the session once an interval, and that
-// frame is all an idle session lives on (heard). The one sent with a refusal
-// cites none, so it must not count as that one: if it did, a station calling
-// a connected one every few minutes would keep it from ever sending the
+// An identification that cites no session is not the session's. A connected
+// station owes its peer an identification citing the session once an
+// interval, and that frame is all an idle session lives on (heard). Two
+// things a stranger can draw from a connected station carry an
+// identification that cites none: the refusal of a call, and the answer to a
+// DISC repeated for the session before this one. Neither may count as the
+// interval's: if it did, a station calling a connected one every few
+// minutes, or playing an old DISC at it, would keep it from ever sending the
 // identification its peer is listening for, and the peer would give the
 // session up with both stations in it.
-func TestARefusalsIdentificationDoesNotStandInForTheSessions(t *testing.T) {
-	const live = 0x5ec2e700
-	cfg := DefaultConfig()
-	cfg.MyCall = "W1AW"
-	tx := &recordingTx{}
-	s, err := New(cfg, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	putIn(s, StateConnected, "N0CALL", live)
-	// The interval ran out a moment ago; the next tick identifies.
-	due := time.Now().Add(-cfg.IDInterval)
-	s.mu.Lock()
-	s.lastIDAt = due
-	s.mu.Unlock()
-	ctx := context.Background()
+func TestAnIdentificationCitingNoSessionDoesNotStandInForTheSessions(t *testing.T) {
+	const live, before = 0x5ec2e700, 0x11111111
+	for _, c := range []struct {
+		name string
+		f    *wire.Frame
+		want wire.Type // what the frame draws, beside the identification
+	}{
+		{"with the refusal of a call",
+			&wire.Frame{Type: wire.TypeConnect, Src: "K9EVIL", Dst: "W1AW", Session: 0x33}, wire.TypeConnAck},
+		{"with the answer to a DISC repeated for the last session",
+			&wire.Frame{Type: wire.TypeDisc, Src: "SM0OLD", Dst: "W1AW", Session: before}, wire.TypeDiscAck},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.MyCall = "W1AW"
+			tx := &recordingTx{}
+			s, err := New(cfg, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putIn(s, StateConnected, "N0CALL", live)
+			// The interval ran out a moment ago; the next tick identifies.
+			s.mu.Lock()
+			s.lastID = before
+			s.lastIDAt = time.Now().Add(-cfg.IDInterval)
+			s.mu.Unlock()
+			ctx := context.Background()
 
-	s.handleIncoming(ctx, encoded(t, &wire.Frame{Type: wire.TypeConnect, Src: "K9EVIL", Dst: "W1AW", Session: 0x33}))
-	if n := tx.countType(wire.TypeConnAck); n != 1 {
-		t.Fatalf("the stranger's call drew %d CONNACK(s), want the refusal", n)
-	}
-	tx.mu.Lock()
-	before := len(tx.sent)
-	tx.mu.Unlock()
+			s.handleIncoming(ctx, encoded(t, c.f))
+			if n := tx.countType(c.want); n != 1 {
+				t.Fatalf("the frame drew %d %v, want one", n, c.want)
+			}
+			tx.mu.Lock()
+			sent := append([][]byte(nil), tx.sent...)
+			tx.mu.Unlock()
+			for _, raw := range sent {
+				if f, err := wire.Decode(raw); err != nil || f.Session == live {
+					t.Fatalf("a frame drawn by a stranger cites the live session, or does not decode: %+v (%v)", f, err)
+				}
+			}
 
-	s.maybeIdentify(ctx) // the tick
-	tx.mu.Lock()
-	after := append([][]byte(nil), tx.sent[before:]...)
-	tx.mu.Unlock()
-	if len(after) != 1 {
-		t.Fatalf("the tick after a refusal sent %d frame(s), want the session's identification: "+
-			"the refusal's, which cites no session, was taken for it", len(after))
-	}
-	if f, err := wire.Decode(after[0]); err != nil || f.Type != wire.TypeID || f.Session != live {
-		t.Fatalf("the tick sent %+v (%v), want an identification citing %#x", f, err, live)
+			s.maybeIdentify(ctx) // the tick
+			tx.mu.Lock()
+			after := append([][]byte(nil), tx.sent[len(sent):]...)
+			tx.mu.Unlock()
+			if len(after) != 1 {
+				t.Fatalf("the tick sent %d frame(s), want the session's identification: "+
+					"the one sent %s, which cites no session, was taken for it", len(after), c.name)
+			}
+			if f, err := wire.Decode(after[0]); err != nil || f.Type != wire.TypeID || f.Session != live {
+				t.Fatalf("the tick sent %+v (%v), want an identification citing %#x", f, err, live)
+			}
+		})
 	}
 }

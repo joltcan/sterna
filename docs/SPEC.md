@@ -2906,7 +2906,10 @@ A CONNECTED station that refuses a call still owes its peer the
 identification of its interval, citing the session (§30.7): the one sent
 with the refusal cites none and MUST NOT be counted as that one. The
 reference leaves its interval where it was, so a refusal can be followed
-by an identification sooner than the interval alone would bring one.
+by an identification sooner than the interval alone would bring one. The
+same holds for the identification sent with a DISCACK re-answering a DISC
+for the session just closed (§30.10.1), which cites 0 as well and can
+reach a station that is already in its next session.
 
 > **Why:** that identification is all an idle session's peer hears
 > (§30.8). Were the refusal's to stand in for it, a station that called a
@@ -3545,12 +3548,18 @@ aborts the operation that needed it.
 Stations MUST identify in cleartext: an ID frame whose payload is the
 station's own callsign, addressed to nobody (empty destination).
 
-The Session field of an ID is 0 outside a session. A CONNECTED station's
+The Session field of an ID is whatever identifier the station holds when
+it sends it: the session's while it is CONNECTED or closing that session,
+the identifier of its own call while it is calling, and 0 otherwise (the
+reference clears the field when a session or a call ends, so the
+identification that closes a failed call cites 0). A CONNECTED station's
 identification MUST cite the session — the one it sends on its interval,
 with a data group or an acknowledgement, or with a CQ (§30.11) — because
-that frame is what tells its peer it is still there (§30.8). The
-identification sent with a refusal is the exception: it cites 0 and does
-not count as the interval's (§30.4.3). A receiver MUST NOT require any particular value there in
+that frame is what tells its peer it is still there (§30.8). Two
+identifications are the exception, because a station that has not heard
+the session can draw them: the one sent with a refusal (§30.4.3) and the
+one sent with a re-answered DISCACK (§30.10.1) cite 0, whatever the
+station holds, and do not count as the interval's. A receiver MUST NOT require any particular value there in
 order to take an ID as an identification; only §30.8 reads the field.
 
 Identification MUST be transmitted:

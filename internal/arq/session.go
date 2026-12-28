@@ -3891,7 +3891,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			if err != nil {
 				break
 			}
-			_ = s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, false) })
+			//
+			// And not counted as the identification of a session this
+			// station may be in by now: it cites none (answerCall).
+			_ = s.identifyingOutsideTheSession(func() error {
+				return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, false) })
+			})
 		}
 	}
 }
@@ -3955,10 +3960,22 @@ func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path,
 	if err != nil {
 		return err
 	}
+	return s.identifyingOutsideTheSession(func() error {
+		return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+	})
+}
+
+// identifyingOutsideTheSession runs a transmission whose identification
+// cites no session, and in a session keeps that identification from counting
+// as the one the interval brings: lastIDAt is put back. answerCall says why.
+// There are two such transmissions, and a station that has never heard the
+// session can draw either: the refusal of a call, and the answer to a DISC
+// repeated for the session before this one.
+func (s *Session) identifyingOutsideTheSession(send func() error) error {
 	s.mu.Lock()
 	inSession, identifiedAt := s.state == StateConnected, s.lastIDAt
 	s.mu.Unlock()
-	err = s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+	err := send()
 	if inSession {
 		s.mu.Lock()
 		s.lastIDAt = identifiedAt
