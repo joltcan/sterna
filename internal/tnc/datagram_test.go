@@ -3,6 +3,7 @@ package tnc
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -551,8 +552,13 @@ type tearingConn struct {
 	mu     sync.Mutex
 	got    bytes.Buffer
 	tear   bool // the next write gets half its octets through
+	tearAt int  // or this many, where it is set
 	stall  bool // the next write gets none through
 	closed bool
+	// during runs in the middle of a write that tears: after the half that
+	// gets through and before the write returns, with the connection free
+	// for another writer, as a socket is.
+	during func()
 }
 
 func (c *tearingConn) Write(b []byte) (int, error) {
@@ -566,8 +572,17 @@ func (c *tearingConn) Write(b []byte) (int, error) {
 		return 0, os.ErrDeadlineExceeded
 	case c.tear:
 		c.tear = false
-		c.got.Write(b[:len(b)/2])
-		return len(b) / 2, os.ErrDeadlineExceeded
+		n := len(b) / 2
+		if c.tearAt != 0 {
+			n = c.tearAt
+		}
+		c.got.Write(b[:n])
+		if c.during != nil {
+			c.mu.Unlock()
+			c.during()
+			c.mu.Lock()
+		}
+		return n, os.ErrDeadlineExceeded
 	}
 	return c.got.Write(b)
 }
@@ -578,6 +593,19 @@ func (c *tearingConn) Close() error {
 	return nil
 }
 func (c *tearingConn) SetWriteDeadline(time.Time) error { return nil }
+
+// writeOnWarn is a log that does something each time a warning is logged.
+type writeOnWarn struct{ do func() }
+
+func (writeOnWarn) Enabled(context.Context, slog.Level) bool { return true }
+func (h writeOnWarn) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		h.do()
+	}
+	return nil
+}
+func (h writeOnWarn) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h writeOnWarn) WithGroup(string) slog.Handler      { return h }
 
 // A client that stopped reading is never handed a line made of two. A
 // DATAGRAM line that reaches the socket in part closes the connection, so
@@ -645,6 +673,75 @@ func TestADatagramLineWrittenInPartClosesTheConnection(t *testing.T) {
 		}
 		if rest == "" || !strings.HasPrefix(rest, "DATAGRAM RX N0PEER 2 - ") {
 			t.Errorf("the stream ends with %.40q; want the cut line and nothing after it", rest)
+		}
+	})
+	t.Run("while another line is being written", func(t *testing.T) {
+		// The keepalive, an event and a command's answer are written by
+		// other goroutines. One of them that got its line in between the
+		// part write and the close would be the continuation the close is
+		// there to prevent. The other writer is started while the cut
+		// write is still in the connection and given time to land; with
+		// the writes in turn it cannot, however long it is given.
+		srv, conn := newServer()
+		rx(srv, 1)
+		done := make(chan struct{})
+		conn.tear = true
+		conn.during = func() {
+			started := make(chan struct{})
+			go func() {
+				defer close(done)
+				close(started)
+				srv.reply("IAMALIVE")
+			}()
+			<-started
+			time.Sleep(50 * time.Millisecond)
+		}
+		rx(srv, 2)
+		<-done
+		whole, rest := check(t, conn)
+		if whole != 1 || !strings.HasPrefix(rest, "DATAGRAM RX N0PEER 2 - ") || strings.Contains(rest, "IAMALIVE\r") {
+			t.Errorf("%d whole lines, then %.40q; want line 1 and the cut line with nothing after it", whole, rest)
+		}
+	})
+	t.Run("closed before anything else is done", func(t *testing.T) {
+		// Whatever the server does on finding the line cut, the close comes
+		// first. Here its own log line is the occasion for another write,
+		// which is the most that can be put between the two from outside.
+		conn := &tearingConn{}
+		srv := New(DefaultConfig(), newFakeSession(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		srv.log = slog.New(writeOnWarn{func() { srv.reply("IAMALIVE") }})
+		srv.cmdConn, srv.datagramConn = conn, conn
+		rx(srv, 1)
+		conn.tear = true
+		rx(srv, 2)
+		if whole, rest := check(t, conn); whole != 1 || !strings.HasPrefix(rest, "DATAGRAM RX N0PEER 2 - ") {
+			t.Errorf("%d whole lines, then %.40q; want line 1 and the cut line with nothing after it", whole, rest)
+		}
+	})
+	t.Run("the cut line is itself well formed", func(t *testing.T) {
+		// What closing cannot do: the cut line is still the last thing in
+		// the stream, and cut after a multiple of four characters its
+		// token is canonical base64 for content shorter than was sent. A
+		// client that took the end of the stream for the end of a line
+		// would read it. So the document says a line without its
+		// terminator is discarded, and this holds it to that.
+		srv, conn := newServer()
+		conn.tear, conn.tearAt = true, len("DATAGRAM RX N0PEER 2 - ")+8
+		rx(srv, 1)
+		_, rest := check(t, conn)
+		f := strings.Split(rest, " ")
+		got, ok := datagramContent(f[len(f)-1])
+		if len(f) != 6 || !ok || bytes.Equal(got, content(1)) {
+			t.Fatalf("the stream ends with %q; the case is a whole-looking line with a shorter token", rest)
+		}
+		doc, err := os.ReadFile("../../docs/TNC.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(string(doc)), " "),
+			"whatever precedes the end of the stream without one MUST be discarded, a `DATAGRAM` line in particular") {
+			t.Error("docs/TNC.md does not tell a client to discard a line that has no carriage return; " +
+				"the last line of a closed stream can be a well-formed DATAGRAM line nobody sent")
 		}
 	})
 	t.Run("not at all", func(t *testing.T) {

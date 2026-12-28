@@ -20,6 +20,10 @@ upstream is not yet known: see
   Never CRLF: clients split their read buffer on `\r`, so a stray newline
   becomes the first byte of the next token and breaks their parsing. Inbound,
   sterna also tolerates lines ending in LF, because humans reach for `telnet`.
+  A line from the modem is complete only when its carriage return has
+  arrived: what a stream ends with, without one, is not a line and is
+  discarded (see [robustness](#robustness) for the one case where it could
+  be mistaken for one).
   On Windows, which ships PowerShell but not `nc`,
   [`contrib/tnc-terminal.ps1`](../contrib/tnc-terminal.ps1) is a minimal line
   terminal that needs nothing installed and ends each line with a bare CR
@@ -981,7 +985,13 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   command connection is closed, and everything the client held is released
   as above. A line cut short is continued by the next line written, and for
   these lines the result could be a well-formed base64 token that decodes to
-  content nobody sent, or an outcome for a reference nobody chose. Received
+  content nobody sent, or an outcome for a reference nobody chose. The cut
+  line is then the last thing the client reads before the end of the
+  stream, and it can be well formed by itself: a token cut after a multiple
+  of four characters is still canonical base64, and a reference cut short
+  is still a reference. So a line is complete only when its carriage return
+  has arrived, and whatever precedes the end of the stream without one MUST
+  be discarded, a `DATAGRAM` line in particular. Received
   datagrams that such a client is not reading are dropped meanwhile, and
   they wait on a queue of their own, so they do not push `CONNECTED` or
   `DISCONNECTED` out of the queue those travel in.

@@ -4,10 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/joltcan/sterna/internal/arq"
 )
@@ -312,28 +310,15 @@ func (s *Server) replyDatagram(d arq.Datagram) {
 // To conn and not to whoever is attached: see the note at the top. Closed on
 // a part write, where reply leaves the connection open: a line without its
 // terminator is continued by the next one, and for these lines the result
-// can be a well-formed token or reference that nobody sent. The client sees
-// its stream end. A write that put nothing on the wire tore nothing, and
+// can be a well-formed token or reference that nobody sent. The close comes
+// before anything else, the log line included, and with no other line let
+// in between (writeLine). The client sees its stream end, with the cut line
+// as the last thing in it: docs/TNC.md tells it to discard a line that has
+// no terminator. A write that put nothing on the wire tore nothing, and
 // the line is dropped as a datagram's may be.
 func (s *Server) replyWhole(conn net.Conn, msg string) {
-	s.mu.Lock()
-	current := conn != nil && s.cmdConn == conn
-	s.mu.Unlock()
-	if !current {
-		s.log.Debug("a datagram line was not written: the client it was for has gone")
+	if conn == nil {
 		return
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(s.cmdWait))
-	n, err := io.WriteString(conn, msg+"\r")
-	if err == nil {
-		return
-	}
-	if n == 0 {
-		s.log.Debug("command write failed", "err", err)
-		return
-	}
-	s.log.Warn("a datagram line reached the command client in part; closing its connection "+
-		"so that the next line is not read as the rest of this one",
-		"written", n, "of", len(msg)+1, "err", err)
-	conn.Close()
+	s.writeLine(conn, msg, true)
 }

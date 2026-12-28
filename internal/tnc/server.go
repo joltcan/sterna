@@ -290,6 +290,9 @@ type Server struct {
 	// leave it queueing for a client that never asked. Taken before mu,
 	// never inside it, and never across a write to the client.
 	dgMu sync.Mutex
+	// wmu is held for each line written to the command client. See
+	// writeLine. Taken before mu, and never together with dgMu.
+	wmu sync.Mutex
 	// cmdWait bounds one write to the command client, five seconds. A field
 	// so that a test of a client that has stopped reading need not wait it
 	// out.
@@ -2541,30 +2544,59 @@ func (s *Server) pumpEdges(ctx context.Context) {
 	}
 }
 
-func (s *Server) reply(msg string) {
-	s.mu.Lock()
-	conn := s.cmdConn
-	s.mu.Unlock()
-	s.writeLine(conn, msg)
-}
+func (s *Server) reply(msg string) { s.writeLine(nil, msg, false) }
 
 // replyTo answers conn, if conn is still the command client: for the one
 // command whose answer belongs to the connection that sent it (DATAGRAM).
 func (s *Server) replyTo(conn net.Conn, msg string) {
-	s.mu.Lock()
-	current := conn != nil && s.cmdConn == conn
-	s.mu.Unlock()
-	if current {
-		s.writeLine(conn, msg)
+	if conn != nil {
+		s.writeLine(conn, msg, false)
 	}
 }
 
-func (s *Server) writeLine(conn net.Conn, msg string) {
-	if conn == nil {
+// writeLine writes one line to the command client: to whoever that is when
+// only is nil, and otherwise to only, or to nobody if only is no longer the
+// client. whole closes the connection when the line went out in part; see
+// replyWhole, whose lines are the ones that need it.
+//
+// One line at a time, under wmu, from the look at who the client is to the
+// end of the write and the close. The lines come from several goroutines:
+// a command's reader, the event pump with its keepalive, and those that
+// report a call, a probe, a general call or a datagram. The socket takes
+// their writes one at a time by itself, but not a write and what is done
+// about how it ended: a keepalive written between a DATAGRAM line cut
+// short and the close that follows it is the continuation the close is
+// there to prevent. A writer may now wait out another's deadline before
+// its own begins, which a stalled client already cost every line written
+// from one goroutine.
+//
+// Nothing is logged under wmu: a log that wrote to the client would wait
+// for itself.
+func (s *Server) writeLine(only net.Conn, msg string, whole bool) {
+	s.wmu.Lock()
+	s.mu.Lock()
+	conn := s.cmdConn
+	s.mu.Unlock()
+	if conn == nil || (only != nil && conn != only) {
+		s.wmu.Unlock()
+		if only != nil {
+			s.log.Debug("a line was not written: the client it was for has gone")
+		}
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.cmdWait))
-	if _, err := io.WriteString(conn, msg+"\r"); err != nil {
+	n, err := io.WriteString(conn, msg+"\r")
+	torn := whole && err != nil && n > 0
+	if torn {
+		conn.Close()
+	}
+	s.wmu.Unlock()
+	switch {
+	case torn:
+		s.log.Warn("a datagram line reached the command client in part; its connection was "+
+			"closed so that the next line is not read as the rest of this one",
+			"written", n, "of", len(msg)+1, "err", err)
+	case err != nil:
 		s.log.Debug("command write failed", "err", err)
 	}
 }
