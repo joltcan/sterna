@@ -2,7 +2,7 @@ package tnc
 
 import (
 	"bufio"
-	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -188,6 +188,16 @@ func TestTheCommandLineLimitIsExact(t *testing.T) {
 	}
 }
 
+// clientHello is the first message of a real TLS client, Go's own, asking
+// for example.org: what https://127.0.0.1:8300 puts on the wire. Recorded
+// here because this module imports no cipher package, tests included
+// (internal/ext).
+const clientHello = "16030100ca010000c60303b23188c6d1b3483669aa53cad7295d2dd2c72503f7a6a6f324f52fb1cc693eb220cebcdc38" +
+	"c4ff68cd2713f3bd6b3c3231442e57ecb5c289e5210942018c0bae7e0002c02f0100007b00000010000e00000b657861" +
+	"6d706c652e6f7267000b00020100ff010001000017000000120000000500050100000000000a000400020017000d001a" +
+	"00180804040308070805080604010501060105030603020102030032001a001808040403080708050806040105010601" +
+	"0503060302010203002b0003020303"
+
 // Nothing that is not a client takes the port, and nothing behind it is
 // obeyed: the client that has it is still served, and still listening when
 // the intruder has gone. A TLS client's first message used to take it, being
@@ -202,11 +212,11 @@ func TestWhatIsNotAClientDoesNotTakeThePort(t *testing.T) {
 		closed bool // by the server, unasked
 	}{
 		{"a TLS client", func(t *testing.T, c net.Conn) {
-			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-			if err := tls.Client(c, &tls.Config{InsecureSkipVerify: true, ServerName: "example.org"}).Handshake(); err == nil {
-				t.Error("a TLS handshake with the command port succeeded")
+			hello, err := hex.DecodeString(clientHello)
+			if err != nil {
+				t.Fatal(err)
 			}
-			_ = c.SetDeadline(time.Time{})
+			_, _ = c.Write(hello)
 		}, true},
 		{"commands inside a TLS message", func(t *testing.T, c net.Conn) {
 			_, _ = io.WriteString(c, "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03"+strings.Repeat("\xa7", 32)+

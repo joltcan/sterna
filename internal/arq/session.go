@@ -1008,7 +1008,7 @@ func (s *Session) Send(data []byte) error {
 	s.mu.Lock()
 	no := s.sessNo
 	s.mu.Unlock()
-	return s.SendIn(no, data)
+	return s.request(request{kind: "send", data: data, sess: no})
 }
 
 // SendIn queues host data for transmission in one session, the one
@@ -1024,18 +1024,24 @@ func (s *Session) Send(data []byte) error {
 func (s *Session) SendIn(no uint64, data []byte) error {
 	if !s.inSessionNo(no) {
 		// Answered here rather than by the run loop, which may be busy for
-		// a long time, and nothing it does can bring that session back.
-		return ErrNotConnected
+		// a long time, and nothing it does can bring that session back. A
+		// station that has stopped says that instead, as every request does.
+		select {
+		case <-s.stopped:
+			return notKeyed(s.notTakenUp("send request"))
+		default:
+			return ErrNotConnected
+		}
 	}
 	return s.request(request{kind: "send", data: data, sess: no})
 }
 
 // inSessionNo reports whether the station is connected in the session this
-// station numbered no. Sessions are numbered from 1, so 0 is never one.
+// station numbered no. Sessions are numbered from 1, so 0 matches none.
 func (s *Session) inSessionNo(no uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state == StateConnected && no != 0 && s.sessNo == no
+	return s.state == StateConnected && s.sessNo == no
 }
 
 // SendCQ transmits a general call announcing that this station is here and
