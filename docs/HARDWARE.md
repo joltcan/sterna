@@ -301,6 +301,9 @@ unexpected.
 - **AIOC**: one USB device, `1209:7388`, carrying the audio, a HID interface
   that emulates a CM108, and a CDC serial port — hence both `cm108:auto` and
   `serial:/dev/ttyACM0:dtr-rts`. Its serial number is unique to the unit.
+  `1209` is not the AIOC's own vendor id but the pid.codes pool, so
+  `cm108:auto` asks for the product id `7388` as well; for C-Media (`0d8c`)
+  and SSS/JMTek (`0c76`) devices it goes by the vendor id alone.
 - **Digirig Mobile**: separate USB devices behind an internal hub — the
   C-Media codec (`0d8c:013c` on the unit measured here, `0d8c:0012` on
   others) and the CP2102N serial bridge (`10c4:ea60`). The bridge's serial

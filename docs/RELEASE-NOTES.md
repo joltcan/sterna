@@ -594,6 +594,14 @@ and any of this over radios.
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- Linux: `-ptt cm108:auto` takes a device with vendor id `1209` only when its
+  product id is the AIOC's, `7388`. `1209` is the pid.codes pool, shared by
+  every project that has a product id from it, and any such device with a HID
+  interface was taken for the PTT interface when it was the only candidate:
+  the keying report went to it and the radio was never keyed. C-Media
+  (`0d8c`) and SSS/JMTek (`0c76`) devices are still taken on the vendor id
+  alone. The rule is tested on every system; the search of
+  `/sys/class/hidraw` that uses it runs on Linux only.
 - A frame under open-squelch hiss is found when the hiss is in the same
   look. A frame over a carrier that quiets the hiss sits under the hiss,
   and the receiver's timing search refused every part of a frame more than

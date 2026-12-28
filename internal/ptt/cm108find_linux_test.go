@@ -45,6 +45,9 @@ func TestCM108AutoPicksTheOnlyCandidateAndRefusesToChoose(t *testing.T) {
 		fob      = "0003:00000D8C:0000013C" // C-Media
 		clone    = "0003:00000C76:00001605" // SSS/JMTek
 		aioc     = "0003:00001209:00007388" // pid.codes, the AIOC
+		// Another project's device from the pid.codes pool, which shares
+		// the AIOC's vendor id and nothing else with it.
+		pidCodes = "0003:00001209:00002301"
 	)
 	for _, tc := range []struct {
 		name  string
@@ -57,6 +60,10 @@ func TestCM108AutoPicksTheOnlyCandidateAndRefusesToChoose(t *testing.T) {
 			nodes: map[string]string{"hidraw0": keyboard, "hidraw1": fob, "hidraw2": ""}, want: "/dev/hidraw1"},
 		{name: "an AIOC", nodes: map[string]string{"hidraw4": aioc}, want: "/dev/hidraw4"},
 		{name: "a clone's vendor id", nodes: map[string]string{"hidraw0": keyboard, "hidraw7": clone}, want: "/dev/hidraw7"},
+		{name: "an AIOC beside another pid.codes device",
+			nodes: map[string]string{"hidraw0": pidCodes, "hidraw4": aioc}, want: "/dev/hidraw4"},
+		{name: "only another pid.codes device", nodes: map[string]string{"hidraw0": pidCodes},
+			refusal: []string{"no CMedia-compatible HID device"}},
 		{name: "no candidate", nodes: map[string]string{"hidraw0": keyboard},
 			refusal: []string{"no CMedia-compatible HID device", "cm108:/dev/hidraw"}},
 		{name: "no HID devices at all", nodes: nil, refusal: []string{"no CMedia-compatible HID device"}},
