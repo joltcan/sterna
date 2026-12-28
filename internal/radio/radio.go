@@ -1222,6 +1222,14 @@ const echoWindowSeconds = 3
 // The deepest pipeline in this tree holds 3.8 s; a report of more than ten is
 // likelier a fault in the report than a buffer, and the window is also how
 // long a peer's acknowledgement that happens to equal ours can be discarded.
+//
+// Ten seconds is a judgement and not a measurement, and it is longer than
+// arq's acknowledgement timeout (4 s). Nothing in the tree reports more than
+// that timeout, so today a window never reaches a peer's retransmission. A
+// backend that did would let one be discarded too, when it is byte for byte
+// this station's last frame: both ends sending the same payload under the
+// same sequence number. The day a deeper backend is added is the day to set
+// this ceiling against that timeout.
 const echoWindowCeiling = 10 * time.Second
 
 // echoWindow is how much captured audio after this unkey may still hold the
