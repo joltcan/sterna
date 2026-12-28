@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joltcan/sterna/internal/audio"
 	"github.com/joltcan/sterna/phy/fsk"
 )
 
@@ -304,5 +305,74 @@ func TestTheOperatorIsToldOnceWhenTheCaptureStops(t *testing.T) {
 	}
 	if n := said("is taken to be gone"); n != 1 {
 		t.Errorf("giving the capture up was said %d times, want once:\n%s", n, f.log.String())
+	}
+}
+
+// The stamp on a reading is never ahead of the latch it dates. After this
+// station's own keyup the latch is still the one from before it; stamped
+// first, that old "clear" stood for a moment with a fresh date on it, and a
+// transmission waiting for exactly that keyed over the station the chunk had
+// just heard.
+//
+// The host is told of the edge as the latch is written, so what carrier sense
+// says there is what it says in that moment.
+func TestARisingEdgeIsInTheLatchBeforeItsReadingIsDated(t *testing.T) {
+	f := newFedRadio(t)
+	f.feed(40, quietAmp)
+	if err := f.r.Send(context.Background(), []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	type sense struct{ on, busy, deaf bool }
+	var mu sync.Mutex
+	var seen []sense
+	f.r.SetBusyHandler(func(on bool) {
+		busy, deaf := f.r.carrierSense()
+		mu.Lock()
+		seen = append(seen, sense{on, busy, deaf})
+		mu.Unlock()
+	})
+	f.feed(1, loudAmp)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || !seen[0].on {
+		t.Fatalf("the other station's keyup gave the edges %+v, want one, rising", seen)
+	}
+	if !seen[0].busy || !seen[0].deaf {
+		t.Fatalf("at the edge carrier sense says %+v: the reading was dated before the latch was written", seen[0])
+	}
+	if busy, deaf := f.r.carrierSense(); !busy || deaf {
+		t.Fatalf("after the chunk: busy=%v deaf=%v, want busy on a reading", busy, deaf)
+	}
+}
+
+// A capture that never delivered anything is given up as one that stopped is.
+// The device the null backend stands for is not: it hears nothing by design.
+func TestACaptureThatNeverStartedIsGivenUp(t *testing.T) {
+	f := newFedRadio(t)
+	waitFor(t, "the capture loop to be waiting for its first chunk", func() bool {
+		f.r.mu.Lock()
+		defer f.r.mu.Unlock()
+		return !f.r.waitingSince.IsZero()
+	})
+	f.clk.advance(captureGiveUp)
+	from := f.r.stallLooks.Load()
+	waitFor(t, "the watcher to have looked", func() bool { return f.r.stallLooks.Load() >= from+2 })
+	select {
+	case <-f.r.CaptureStalled():
+		t.Fatal("given up at exactly the limit, want only past it")
+	default:
+	}
+	f.clk.advance(time.Second)
+	select {
+	case <-f.r.CaptureStalled():
+	case <-time.After(10 * time.Second):
+		t.Fatal("a capture that never delivered a chunk was never given up")
+	}
+	null, err := audio.Open(audio.Config{Backend: "null"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !audio.IsUnclocked(null) {
+		t.Error("the null device reads as a sound card, and a station on it would be stopped as deaf")
 	}
 }

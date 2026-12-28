@@ -548,10 +548,13 @@ func (r *Radio) Start(ctx context.Context) error {
 	}()
 
 	// A recording has no clock for a reading to be old by: see readingStale.
-	r.mu.Lock()
-	r.listening = !audio.IsUnclocked(r.dev)
-	r.mu.Unlock()
-	go r.watchCapture(ctx)
+	// Nor does a stream of nothing at all mean anything there.
+	if clocked := !audio.IsUnclocked(r.dev); clocked {
+		r.mu.Lock()
+		r.listening = true
+		r.mu.Unlock()
+		go r.watchCapture(ctx)
+	}
 
 	go func() {
 		defer close(r.frames)
@@ -702,7 +705,6 @@ func (r *Radio) Start(ctx context.Context) error {
 			// the "busy" edge and wait for the matching "clear" edge before
 			// transmitting, so a missing clear leaves them blocked forever.
 			was, now := r.busy.Load(), r.sq.busyBand(lvl, band)
-			r.noteJudged(len(chunk), unkeys)
 			offerHum(humChunks, chunk, now)
 			edge := func() {
 				r.busy.Store(now)
@@ -737,6 +739,13 @@ func (r *Radio) Start(ctx context.Context) error {
 			if now && !was {
 				edge()
 			}
+			// The reading's stamp goes on after a rising edge is in the
+			// latch and before a falling one is, so a current stamp never
+			// stands beside a "clear" this chunk has just refuted. Stamped
+			// ahead of the edge, the moment between the two read clear with
+			// a fresh date on it, after the station's own keyup above all,
+			// when the latch is still the one from before it.
+			r.noteJudged(len(chunk), unkeys)
 			for _, f := range frames {
 				if r.ownEcho(f) {
 					continue
@@ -1043,8 +1052,10 @@ func (r *Radio) CaptureStalled() <-chan struct{} { return r.stalled }
 // It is the wait for the device that is timed, not the time since the last
 // chunk: a receiver that spends seconds inside one call has not lost its
 // device, and the device is not to be blamed for it. A capture that never
-// delivered anything is the first-chunk watchdog's, whose advice is for that
-// case.
+// delivered anything is named by the first-chunk watchdog, whose advice is for
+// that case, and is given up here at captureGiveUp like any other: a station
+// brought up at boot on a wedged interface is as deaf, and as unattended, as
+// one whose interface wedged later.
 func (r *Radio) watchCapture(ctx context.Context) {
 	tick := time.NewTicker(r.stallTick)
 	defer tick.Stop()
@@ -1062,9 +1073,6 @@ func (r *Radio) watchCapture(ctx context.Context) {
 		r.mu.Lock()
 		since, heard := r.waitingSince, r.heardAny
 		r.mu.Unlock()
-		if !heard {
-			continue
-		}
 		var silent time.Duration
 		if !since.IsZero() {
 			silent = r.now().Sub(since)
@@ -1078,6 +1086,8 @@ func (r *Radio) watchCapture(ctx context.Context) {
 			return
 		}
 		switch {
+		case !heard:
+			// Said already, by the first-chunk watchdog.
 		case silent > captureDeadline && !told:
 			told = true
 			r.log.Error("the capture device has stopped delivering audio: nothing for "+
@@ -1847,7 +1857,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 			// the release that could not get through.
 			r.log.Warn("a transmitter that could not be released earlier has now been released, "+
 				"on its PTT device reopened: it may have been keyed until now. The station "+
-				"stays stopped until it is restarted",
+				"does not key again until it is restarted",
 				"ptt", r.key.String(), "recovered_releases", recovered)
 		case rose && keyed:
 			r.log.Warn("the PTT interface dropped while the transmitter was keyed and came back: "+

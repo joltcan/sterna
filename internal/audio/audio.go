@@ -91,7 +91,8 @@ func CaptureBacklog(dev Device) (depth time.Duration, known bool) {
 }
 
 // Unclocked is implemented by a Device whose capture is not tied to the clock:
-// a recording, delivered as fast as it is read and then over.
+// a recording, delivered as fast as it is read and then over, or the null
+// device, which hears nothing for as long as it is open.
 //
 // A consumer that judges how old its last chunk is needs to know. Against a
 // sound card, audio that stops arriving is a fault and the last thing heard
