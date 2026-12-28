@@ -2936,6 +2936,13 @@ At the reference timeout the two retransmissions are therefore at least 1 s
 apart. A station whose peer draws some other way is no worse off than two
 stations drawing alike.
 
+The sender SHOULD spend that delay listening, and SHOULD NOT retransmit while
+it can hear a transmission arriving **[guidance]**. What it receives in that
+time it acts on as at any other time: a polled DATA frame is answered, and an
+ACK or SREJ for the group ends the wait as it would have a moment earlier. A
+retransmission that still goes out states in its Ack field what was received
+in the meantime (§30.5.4).
+
 > **Why:** two stations that transmit at the same instant collide,
 > both time out, and both retransmit a few tens of milliseconds apart,
 > every attempt, until both sessions die having delivered nothing.
@@ -2961,6 +2968,14 @@ stations drawing alike.
 > and after a round in which the two transmitted one after the other those
 > timeouts are a frame apart, so exchanging the quarters puts the two
 > retransmissions back together (measured, same source).
+>
+> **Why listen through the delay:** the station that draws late is, by
+> construction, waiting while the other's retransmission arrives. Asleep, it
+> then transmitted a frame built before that arrival, acknowledging nothing
+> of it; both ends next acknowledged each other at the same moment, one
+> acknowledgement was lost under the other's carrier, and the exchange took
+> a further round to finish. Listening, it answers the frame it has just
+> received and its own retransmission carries the acknowledgement as well.
 
 ### 30.5.8 Link failure
 
@@ -3582,7 +3597,7 @@ Receiving — a CQ is information and nothing else:
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
-| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite | randomness itself is REQUIRED (§30.5.7) |
+| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite; spent listening | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
@@ -4101,8 +4116,9 @@ Data transfer, both roles:
     you send yourself (§30.5.2).
 21. Delay a random interval before every retransmission; the randomness
     is REQUIRED, its distribution is guidance, and the reference's keeps the
-    two ends of a session apart (§30.5.7). Fill in the Ack field of a
-    retransmitted DATA frame again; never its Seq (§30.5.7).
+    two ends of a session apart and is spent listening (§30.5.7). Fill in
+    the Ack field of a retransmitted DATA frame again; never its Seq
+    (§30.5.7).
 22. Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).

@@ -1598,6 +1598,60 @@ func (s *Session) retryBackoff() time.Duration {
 	return late + time.Duration(n)                       //nolint:gosec // bounded by quarter
 }
 
+// ChannelSenser is an optional Transceiver capability: whether the channel is
+// carrying something right now, as the station's carrier sense judges it.
+type ChannelSenser interface {
+	Busy() bool
+}
+
+// hearOutLimit bounds how long hearOut stays with a busy channel after the
+// backoff has run: the longest this station would itself wait for the reply to
+// a full window. Past it the transmission goes to the radio, whose own carrier
+// sense holds it or gives up as it always has.
+func (s *Session) hearOutLimit() time.Duration {
+	return s.cfg.AckTimeout * time.Duration(max(1, s.cfg.Window))
+}
+
+// hearOut spends the backoff before a retransmission listening, and stays
+// listening while a transmission is still arriving. It returns the
+// acknowledgement or selective reject that came in, if one did; everything
+// else it heard has been acted on as the wait for a reply acts on it.
+//
+// The backoff used to be slept through, and the retransmission was then built
+// from what the station knew before it. Both halves of that cost something.
+// A reply that was merely late, held by the far end's carrier sense, sat in
+// the queue while the group it answered went out again. And a station whose
+// retransmission was held by the far end's own transmission sent, the moment
+// that transmission ended, a frame that acknowledged nothing of it, although
+// every frame of it had been received: the far end's data was acknowledged by
+// a reply only, at the same moment the far end acknowledged ours, and after a
+// collision that is the exchange that fails (see sendChunks' encode).
+func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
+	if f, _ := s.awaitAny(ctx, wait, wire.TypeAck, wire.TypeSREJ); f != nil {
+		return f
+	}
+	cs, ok := s.tx.(ChannelSenser)
+	if !ok {
+		return nil
+	}
+	limit := time.Now().Add(s.hearOutLimit())
+	for ctx.Err() == nil && s.State() == StateConnected && cs.Busy() && time.Now().Before(limit) {
+		if f, _ := s.awaitAny(ctx, hearOutStep, wire.TypeAck, wire.TypeSREJ); f != nil {
+			return f
+		}
+	}
+	// The radio publishes a transmission's frames before it reports the
+	// channel clear, so what ended the loop above is already queued: one more
+	// look takes it.
+	if f, _ := s.awaitAny(ctx, hearOutStep/10, wire.TypeAck, wire.TypeSREJ); f != nil {
+		return f
+	}
+	return nil
+}
+
+// hearOutStep is how often hearOut looks at the channel while it is busy.
+const hearOutStep = 50 * time.Millisecond
+
 // backsOffLate reports which end of the backoff span this station draws
 // from: see retryBackoff.
 func (s *Session) backsOffLate() bool {
@@ -1924,10 +1978,29 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					"attempt", attempt+1,
 					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch))*time.Duration(1+hops),
 					"backoff", wait.Round(time.Millisecond))
-				select {
-				case <-ctx.Done():
+				// The backoff is spent listening: see hearOut.
+				late := s.hearOut(ctx, wait)
+				if s.State() != StateConnected {
+					return ErrNotConnected
+				}
+				if ctx.Err() != nil {
 					return ctx.Err()
-				case <-time.After(wait):
+				}
+				if late != nil {
+					replied = true
+					s.applyAck(late, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+					for _, i := range idx {
+						if !confirmed[i] {
+							missed[i] = true
+						}
+					}
+					continue
+				}
+				if s.foldPeerAck(first, idx, confirmed) {
+					s.log.Debug("the group was acknowledged on the far end's own data, heard before retransmitting",
+						"from", first+uint16(idx[0]), "frames", len(idx)) //nolint:gosec // bounded above
+					replied = true
+					continue
 				}
 			}
 			if attempt > 0 {

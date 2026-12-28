@@ -316,6 +316,7 @@ A run in which one station deferred instead of colliding is left out.
 | before | 2 of 19 | 6 of 19 | 36 s, the two that finished |
 | a retransmission states the current acknowledgement | 10 of 20 | 12 of 20 | 23 s |
 | and the two ends of a session back off apart | 19 of 19 | 0 of 19 | 23 s |
+| and the backoff is spent listening | 20 of 20 | 0 of 20 | 13 s |
 
 Before, a session rarely survived this: counting the earlier runs of those
 two days as well, 49 of 51 were lost, the link reported down at both ends 41
@@ -337,12 +338,18 @@ had been delivered by then.
   2 s fall inside that more often than not. The end that waits longer does so
   before every retransmission of the session, on a link that is losing frames
   to noise as well: 1.75 s on average where it was 1 s.
+- A station listens through that wait, and for as long as it can then hear a
+  transmission arriving, and acts on what it hears before it retransmits. It
+  slept through the wait, so a reply that was only late was retransmitted
+  over, and a frame from the far station that arrived in it was acknowledged
+  after the retransmission and not by it.
 
 With the TX delay at 900 ms at both stations, which the modem reaches by
-itself for a far station that misses replies, the last line kept 12 of 12
-sessions, in 29 s (median; load average 3.9 to 6.9), and in one of the twelve
-the first retransmissions collided again: the second apart is then no longer
-more than a station's deaf time. Not measured: two stations of
+itself for a far station that misses replies, the last two lines kept 12 of
+12 and 12 of 12 sessions, in 29 s and 15 s (medians; twelve runs of each,
+taken in turn, load average 3.8 to 6.9), and in one run of each the first
+retransmissions collided again: the second apart is then no longer more than
+a station's deaf time. Not measured: two stations of
 different sessions colliding, a collision under noise, and any of it over
 radios.
 
