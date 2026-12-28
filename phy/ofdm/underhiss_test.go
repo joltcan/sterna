@@ -24,12 +24,16 @@ import (
 // its own time after that, so a sterna sender at its defaults is just
 // outside this; a sender with a shorter tail is not.
 //
-// One edge is left. With no tail at all, the hiss back on the sample after
-// the frame's audio ends, and the floor learned from hiss, 38 of 40 (34
-// before): the stretch is cut a few milliseconds inside the quiet side of
-// the edge, and in the alignment traced that left it 78 samples short of
-// the frame's stated end, which a pending scan takes for a frame still
-// arriving.
+// With no tail at all, the hiss back on the sample after the frame's audio
+// ends, and the floor learned from hiss and not from a mute, 34 of 40
+// before, and 38 while a stretch was cut half a symbol inside each edge it
+// shares with the louder level: in both alignments that lost a frame the
+// stretch stopped 78 and 202 samples short of the frame's stated end, the
+// header was read, and the appointment a stretch cannot keep was dropped
+// with nothing counted. 40 of 40 at tails of 0, 1, 2 and 3 ms since the
+// stretch runs to the end of its last window (2026-12-28; see
+// quieterSpans). The last case below is that scene; alignments 4 and 5 of
+// its six are the two that lost.
 //
 // Measured 2026-12-27 at birch's levels (frames -52 dBFS over a carrier at
 // -61) over twenty alignments, frames delivered of 40 before the receiver
@@ -71,6 +75,7 @@ func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 		ahead = iota // 1 s of hiss, then the keyup in one call
 		both         // the same, and 1 s of hiss after it in the same call
 		after        // the hiss back tailMs after the last frame, streamed
+		idle         // the same, at a receiver that has idled in the hiss and heard no mute
 	)
 	cases := []struct {
 		how           int
@@ -84,17 +89,21 @@ func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 		{after, 9, 10, 4800, clean},
 		{after, 22, 10, 256, clean},
 		{ahead, 22, 0, 0, offset},
+		{idle, 22, 0, 4800, clean},
 	}
 	for _, c := range cases {
 		delivered, out, sent := 0, 0, 0
 		for a := 0; a < 6; a++ {
 			rng := rand.New(rand.NewSource(int64(a + 1)))
 			rx := w.NewRx()
-			if got := feed(rx, levelAt(rng, 3*sampleRate+a*240, mute), 4800); len(got) != 0 {
+			hiss := frame + c.over
+			var keyup []int16
+			if c.how == idle {
+				keyup = levelAt(rng, 4*sampleRate+a*240, hiss)
+			} else if got := feed(rx, levelAt(rng, 3*sampleRate+a*240, mute), 4800); len(got) != 0 {
 				t.Fatalf("the radio's mute decoded as %d frames", len(got))
 			}
-			hiss := frame + c.over
-			keyup := levelAt(rng, ms(430), carrier)
+			keyup = append(keyup, levelAt(rng, ms(430), carrier)...)
 			for i, f := range c.frames {
 				if i > 0 {
 					keyup = append(keyup, levelAt(rng, ms(50), carrier)...)
@@ -103,7 +112,7 @@ func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 			}
 			var got [][]byte
 			switch c.how {
-			case after:
+			case after, idle:
 				keyup = append(keyup, levelAt(rng, ms(c.tailMs), carrier)...)
 				keyup = append(keyup, levelAt(rng, 3*sampleRate, hiss)...)
 				got = feed(rx, keyup, c.chunk)
@@ -129,6 +138,8 @@ func TestAFrameThatSharesALookWithHiss(t *testing.T) {
 			what += "1 s of it either side of a keyup, in one call"
 		case after:
 			what += fmt.Sprintf("back %d ms after the last frame, in %d-sample chunks", c.tailMs, c.chunk)
+		case idle:
+			what += fmt.Sprintf("the floor learned from it, back %d ms after the last frame, in %d-sample chunks", c.tailMs, c.chunk)
 		}
 		if &c.frames[0][0] == &offset[0][0] {
 			what += ", the frames 20 Hz off"

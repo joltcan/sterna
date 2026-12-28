@@ -342,10 +342,11 @@ what bears on transmitting safely:
   outside the last case, and no recording decoded in 100 ms chunks changed.
   These now decode, a frame that fails under the hiss is counted where it
   was not, and one recording of 2026-11-05 that gave 8 frames in 400 ms
-  periods gives the 10 it gives in 100 ms chunks. Two edges are left: hiss
-  back on the very sample after a frame ends (38 of 40, was 34), and
-  frames 20 Hz off and 8 dB under a second of hiss handed over with them
-  (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
+  periods gives the 10 it gives in 100 ms chunks. Hiss back on the very
+  sample after a frame ends, at a receiver that learned its floor from the
+  hiss, lost 6 of 40 frames and now loses none. One edge is left: frames
+  20 Hz off and 8 dB under a second of hiss handed over with them in one
+  call (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
   `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`.
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not

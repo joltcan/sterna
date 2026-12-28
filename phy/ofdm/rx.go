@@ -1691,11 +1691,24 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 // nothing: a look that decodes a frame, or reads the header of one still
 // arriving, goes exactly as it did before, and the frames of a region still
 // come out earliest first because each decode sends the scan back for the
-// rest. A stretch ends half a symbol inside the first and the last window
-// under the line: a window that straddles the edge stays over the line until
-// less than half of it is loud, so that is where the louder audio stops, and
-// a remnant of it left in the stretch would stand over precorrectCFO's own
-// 13 dB test as the whole of it did.
+// rest.
+//
+// A stretch is all the audio its windows cover, to the last sample of the
+// last window under the line. It used to stop half a symbol inside each edge
+// it shares with the louder level, to keep a remnant of that level out of
+// precorrectCFO's 13 dB test, which then judged by the loudest single
+// window. That test judges by the level held for a preamble now (heldFor in
+// cfo.go), which half a window of anything is not, and the cut cost the
+// frame beside the edge: with hiss back on the very sample after a frame's
+// audio ends, the floor learned from hiss and 100 ms chunks, the stretch
+// stopped short of the frame's stated end, a header was read, the scan took
+// the frame for one still arriving behind louder audio and dropped the
+// appointment (see decodeSpan), and nothing was counted. 38 of 40 frames
+// over twenty alignments at tails of 0 to 3 ms, 40 of 40 without the cut
+// (2026-12-28). The cut may not come back while heldFor stands, and heldFor
+// may not go while the cut is out: with the offset search judging by the
+// loudest window again and no cut, frames 20 Hz off and 16 dB or more under
+// a second of hiss are lost in one call.
 //
 // The gate's threshold bounds the descent. "A sync symbol cannot be where
 // the transmission is not" is why the level test exists, and it was written
@@ -1722,14 +1735,10 @@ func (r *Rx) quieterSpans(x []float64) [][2]int {
 			e++
 		}
 		// Lags d to e-1 sit under the line; their windows cover
-		// x[d : e-1+fftN], less the half window at an edge shared with the
-		// louder level.
+		// x[d : e-1+fftN].
 		lo, hi := d, len(x)
-		if d > 0 {
-			lo += fftN / 2
-		}
 		if e < len(energy) {
-			hi = e - 1 + fftN/2
+			hi = e - 1 + fftN
 		}
 		d = e
 		if hi-lo < (preambleSyms+1)*symLen {

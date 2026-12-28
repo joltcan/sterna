@@ -2142,10 +2142,13 @@ The reference chain, in order, with the reason each stage exists:
    that no frame straddles one, and a look does not try again a frame
    start whose header it has judged, so that a frame between them is one
    trial against its block CRCs (§20.9.3) and one count when it fails.
-   Two edges remain, measured over twenty alignments of two frames: with
-   the hiss back on the very sample after a frame's audio ends, 38 of 40
-   (34 before), and with frames 20 Hz off and 8 dB under a second of hiss
-   handed over with them, 36 of 40 (1 before).
+   A stretch runs to the last sample of its last window under the line;
+   cut half a symbol inside the louder audio's edge, it stopped short of
+   the stated end of a frame that the hiss follows on the very next sample
+   (38 of 40 over twenty alignments of two frames, 34 before any of this,
+   40 uncut), and uncut it relies on stage 2 judging by the level held for
+   a preamble. One edge remains: frames 20 Hz off and 8 dB under a second
+   of hiss handed over with them in one call, 36 of 40 (1 before).
 4. **Fine timing by matched filter** against the profile's known
    time-domain sync symbol, searched asymmetrically (the correlation
    plateau extends up to 212 samples early — prefix plus cyclic ramp),
