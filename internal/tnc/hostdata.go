@@ -201,7 +201,7 @@ func (s *Server) openHostSession(no uint64) {
 		s.mu.Unlock()
 		resume()
 		if !empty {
-			s.log.Warn("the data client went on writing after its session ended; its data "+
+			s.warn("the data client went on writing after its session ended; its data "+
 				"connection was closed so that none of it goes to the next station",
 				"discarded_bytes", dropped, "after", handoverLimit)
 		}
@@ -210,6 +210,6 @@ func (s *Server) openHostSession(no uint64) {
 		}
 	}
 	if dropped > 0 {
-		s.log.Info("discarded data the client wrote before this session opened", "bytes", dropped)
+		s.info("discarded data the client wrote before this session opened", "bytes", dropped)
 	}
 }

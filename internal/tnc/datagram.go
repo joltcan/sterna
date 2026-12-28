@@ -266,7 +266,7 @@ func (s *Server) logDatagramFailure(reason string, err error) {
 	repeat := s.datagramFailLogged == reason
 	s.datagramFailLogged = reason
 	s.mu.Unlock()
-	say := s.log.Info
+	say := s.info
 	if repeat {
 		say = s.log.Debug
 	}
@@ -287,7 +287,7 @@ func (s *Server) replyDatagram(d arq.Datagram) {
 		// The two words and four fields, or nothing. The link layer hands over only a source
 		// that wire.Decode validated, so this is for a Session that is not
 		// the link layer.
-		s.log.Info("a datagram with no usable source was not reported", "source", d.Source)
+		s.info("a datagram with no usable source was not reported", "source", d.Source)
 		return
 	}
 	// The receiver's newest measurement, as the SN line gives it, and not

@@ -34,7 +34,11 @@ upstream is not yet known: see
 - Every command answers `OK` or `WRONG`, except the queries noted below. A
   command this station does not know, or a bandwidth it refuses, is logged at
   the default level once per client, naming the verb, so the operator can see
-  what a client that failed to initialise asked for.
+  what a client that failed to initialise asked for. What clients make the
+  station log is bounded, whoever they are and however often they reconnect:
+  eight lines of any one message at once (32 of a refused verb or bandwidth),
+  then one a minute, which says how many were held back. `sterna run -v`
+  shows them all.
 - A command line may be at most **64 KiB**. A longer one closes the connection.
 - **Bind address defaults to loopback.** The command socket can key a
   transmitter and set the station callsign, so exposing it to a network without

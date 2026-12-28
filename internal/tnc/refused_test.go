@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // logBuffer collects a server's log lines for a test to read.
@@ -132,5 +133,94 @@ func TestRefusedVerbLoggingIsBounded(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "unsupported command"); n != refusedVerbsLogged {
 		t.Errorf("%d refusals logged at Info, want at most %d", n, refusedVerbsLogged)
+	}
+}
+
+// A client that repeats a refused command, or anything else that is logged,
+// does not fill the log, and neither does one that reconnects to do it.
+func TestWhatAClientMakesTheStationLogIsBounded(t *testing.T) {
+	const n = 300
+	repeat := func(line, answer string) func(t *testing.T, port int) {
+		return func(t *testing.T, port int) {
+			c, r := dialCmd(t, port)
+			defer c.Close()
+			for range n {
+				send(t, c, line)
+				want(t, r, answer)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		monitor bool
+		msg     string
+		drive   func(t *testing.T, port int)
+	}{
+		{"MYCALL CQ", false, "refused MYCALL", repeat("MYCALL CQ", "WRONG")},
+		{"MYCALL", false, "station callsigns set", repeat("MYCALL N0CALL", "OK")},
+		{"LISTEN ON to a monitor", true, "refused LISTEN ON", repeat("LISTEN ON", "WRONG")},
+		{"CHAT ON to a monitor", true, "refused CHAT ON", repeat("CHAT ON", "WRONG")},
+		{"CONNECT to a monitor", true, "refused CONNECT", repeat("CONNECT N0CALL W1AW", "WRONG")},
+		{"CONNECT VIA too many", false, "refused CONNECT VIA", repeat("CONNECT N0CALL W1AW VIA A B C", "WRONG")},
+		{"CQFRAME to a monitor", true, "refused CQFRAME", repeat("CQFRAME N0CALL", "WRONG")},
+		{"PROBE to a monitor", true, "refused PROBE", repeat("PROBE W1AW", "WRONG")},
+		{"PROBERESPOND ON to a monitor", true, "refused PROBERESPOND ON", repeat("PROBERESPOND ON", "WRONG")},
+		{"PROBEBUDGET out of range", false, "refused PROBEBUDGET", repeat("PROBEBUDGET 1", "WRONG")},
+		{"reconnecting with an unknown verb", false, "unsupported command", func(t *testing.T, port int) {
+			c, r := dialCmd(t, port)
+			quiet(t, c, r)
+			for range n / 3 {
+				send(t, c, "TUNE")
+				want(t, r, "WRONG")
+				c.Close()
+				c, r = dialCmd(t, port)
+				quiet(t, c, r)
+			}
+			c.Close()
+		}},
+		{"HTTP", false, "spoke HTTP", func(t *testing.T, port int) {
+			for range n / 3 {
+				c, _ := dialCmd(t, port)
+				send(t, c, "GET / HTTP/1.1")
+				closedByTheServer(t, c, "a connection that spoke HTTP")
+				c.Close()
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &logBuffer{}
+			port := startServer(t, newFakeSession(), func(cfg *Config) { cfg.Monitor = tc.monitor }, func(srv *Server) {
+				srv.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			})
+			tc.drive(t, port)
+			got := strings.Count(logs.String(), tc.msg)
+			if got == 0 || got > refusedVerbsLogged+1 {
+				t.Errorf("%q was logged %d times; want at least once and at most %d", tc.msg, got, refusedVerbsLogged+1)
+			}
+		})
+	}
+}
+
+// The store fills again, and the line that goes out then says how many did
+// not. Each message has its own.
+func TestTheLogBoundFillsAgain(t *testing.T) {
+	var b logBound
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	logged := 0
+	for range 24 * 60 * 60 { // once a second for a day
+		if _, ok := b.take("refused", logBurst, now); ok {
+			logged++
+		}
+		now = now.Add(time.Second)
+	}
+	if want := logBurst + 24*60; logged < want-2 || logged > want {
+		t.Errorf("a command refused every second for a day was logged %d times, want about %d", logged, want)
+	}
+	if _, ok := b.take("something else", logBurst, now); !ok {
+		t.Error("one message's lines were held back for another's")
+	}
+	now = now.Add(2 * time.Minute)
+	if held, ok := b.take("refused", logBurst, now); !ok || held < 50 {
+		t.Errorf("after two quiet minutes: logged %v, saying %d were held back", ok, held)
 	}
 }

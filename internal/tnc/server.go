@@ -251,6 +251,8 @@ type Server struct {
 	// refusedVerbs are the verbs this client has already been refused and
 	// had logged at Info. See logRefusedVerb.
 	refusedVerbs map[string]bool
+	// logged bounds what clients make this server log. See logbound.go.
+	logged logBound
 
 	// edges carries the radio's BUSY and PTT transitions to pumpEdges, so
 	// the radio's goroutines never write to a socket. edgeNow and edgeKnown
@@ -817,10 +819,10 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		// Closed at once, before anything here waits for cmdMu: a command of
 		// its that is writing to a client which has stopped reading holds
 		// that for as long as the write does, and the close ends the write.
-		s.log.Warn("displacing the previous command client", "previous", prev.RemoteAddr(), "new", conn.RemoteAddr())
+		s.warn("displacing the previous command client", "previous", prev.RemoteAddr(), "new", conn.RemoteAddr())
 		prev.Close()
 	}
-	s.log.Info("client connected to command port", "peer", conn.RemoteAddr())
+	s.info("client connected to command port", "peer", conn.RemoteAddr())
 
 	defer func() {
 		// Under cmdMu, so a client that takes the port in the meantime does
@@ -881,7 +883,7 @@ func (s *Server) readCommand(r *bufio.Reader, conn net.Conn) (string, error) {
 	for {
 		line, err := readCommandLine(r)
 		if errors.Is(err, errLineTooLong) {
-			s.log.Warn("closing a command connection: a line ran past the limit",
+			s.warn("closing a command connection: a line ran past the limit",
 				"peer", conn.RemoteAddr(), "limit_bytes", maxCommandLine)
 		}
 		if err != nil {
@@ -892,7 +894,7 @@ func (s *Server) readCommand(r *bufio.Reader, conn net.Conn) (string, error) {
 			continue
 		}
 		if httpShaped(cmd) {
-			s.log.Warn("closing a command connection that spoke HTTP: a web page or "+
+			s.warn("closing a command connection that spoke HTTP: a web page or "+
 				"another web client reached the command port, and nothing from that "+
 				"line on is acted on", "peer", conn.RemoteAddr())
 			return "", errHTTP
@@ -990,7 +992,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// identification under it identifies nobody.
 		for _, a := range args {
 			if wire.IsBroadcast(a) {
-				s.log.Warn("refused MYCALL: a broadcast name is not a station and cannot be this "+
+				s.warn("refused MYCALL: a broadcast name is not a station and cannot be this "+
 					"station's callsign or alias", "call", upperCall(a))
 				s.replyTo(conn, "WRONG")
 				return
@@ -1018,13 +1020,13 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		s.callMu.Unlock()
 		if err != nil {
-			s.log.Warn("refused MYCALL", "err", err)
+			s.warn("refused MYCALL", "err", err)
 			s.replyTo(conn, "WRONG")
 			return
 		}
-		s.log.Info("station callsigns set", "mycall", calls[0], "aliases", calls[1:])
+		s.info("station callsigns set", "mycall", calls[0], "aliases", calls[1:])
 		if doubt := callDoubt(calls[0]); doubt != "" {
-			s.log.Warn(doubt, "mycall", calls[0])
+			s.warn(doubt, "mycall", calls[0])
 		}
 		s.replyTo(conn, "OK")
 
@@ -1035,7 +1037,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		if s.cfg.Monitor && !strings.EqualFold(args[0], "OFF") {
 			// Answering a call means transmitting an acknowledgement.
-			s.log.Warn("refused LISTEN ON: this station is monitor-only")
+			s.warn("refused LISTEN ON: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1054,7 +1056,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// arguments, was refused as a bad count, and the log line explaining
 		// why never fired. The refusal was right and the reason was invisible.
 		if s.cfg.Monitor {
-			s.log.Warn("refused CONNECT: this station is monitor-only")
+			s.warn("refused CONNECT: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1079,7 +1081,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			}
 			via = rest[1:]
 			if len(via) == 0 || len(via) > wire.MaxPathHops {
-				s.log.Warn("refused CONNECT VIA: unusable path",
+				s.warn("refused CONNECT VIA: unusable path",
 					"target", args[1], "path", via, "max_hops", wire.MaxPathHops)
 				s.replyTo(conn, "WRONG")
 				return
@@ -1091,7 +1093,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		target := upperCall(args[1])
 		call, ok := s.claimCall(false)
 		if !ok {
-			s.log.Info("refused CONNECT: a call or a probe is already in flight", "target", target)
+			s.info("refused CONNECT: a call or a probe is already in flight", "target", target)
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1117,7 +1119,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 							"check that both stations run the same -profile: a station on "+
 							"another profile cannot hear the call at all")
 				}
-				s.log.Info("connect failed", attrs...)
+				s.info("connect failed", attrs...)
 				s.outcome("DISCONNECTED")
 			}
 		}()
@@ -1187,7 +1189,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		on := !strings.EqualFold(args[0], "OFF")
 		if on && s.cfg.Monitor {
-			s.log.Warn("refused CHAT ON: this station is monitor-only")
+			s.warn("refused CHAT ON: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1234,7 +1236,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		if s.cfg.Monitor {
 			// A CQ is a transmission by this station like any other, so the
 			// interlock applies to it on the same terms.
-			s.log.Warn("refused CQFRAME: this station is monitor-only")
+			s.warn("refused CQFRAME: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1301,7 +1303,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// transmission the operator has no way to stop. A general call is not
 		// something to have a queue of.
 		if busy {
-			s.log.Info("refused CQFRAME: one is already being transmitted")
+			s.info("refused CQFRAME: one is already being transmitted")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1309,14 +1311,14 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			// Once per call, not once per refusal: a client that asks again
 			// every second would otherwise write thirty lines per call.
 			if sayWait {
-				s.log.Info("refused CQFRAME: too soon after the last general call",
+				s.info("refused CQFRAME: too soon after the last general call",
 					"interval", s.cqInterval, "wait", wait.Round(time.Second))
 			}
 			s.replyTo(conn, "WRONG")
 			return
 		}
 		if asked != bw {
-			s.log.Info("CQFRAME asked for a bandwidth this station does not run; "+
+			s.info("CQFRAME asked for a bandwidth this station does not run; "+
 				"transmitting its own", "asked", asked, "transmitting", bw)
 		}
 		s.replyTo(conn, "OK")
@@ -1349,7 +1351,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 				// a client asking in a loop gets here as fast as the link
 				// layer refuses it: the same reason twice running is said
 				// once at the default level.
-				say := s.log.Info
+				say := s.info
 				if repeat {
 					say = s.log.Debug
 				}
@@ -1454,7 +1456,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		if s.cfg.Monitor {
 			// A probe is a transmission by this station like any other.
-			s.log.Warn("refused PROBE: this station is monitor-only")
+			s.warn("refused PROBE: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1469,7 +1471,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		claim, ok := s.claimCall(true)
 		if !ok {
-			s.log.Info("refused PROBE: a call or a probe is already in flight", "call", call)
+			s.info("refused PROBE: a call or a probe is already in flight", "call", call)
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1497,7 +1499,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			s.txMu.Unlock()
 			s.releaseCall(claim)
 			if err != nil {
-				s.log.Info("probe did not complete", "call", call, "err", err)
+				s.info("probe did not complete", "call", call, "err", err)
 				s.outcome("PROBE FAILED " + call + " NOANSWER")
 			}
 		}()
@@ -1517,13 +1519,13 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 			return
 		}
 		if on && s.cfg.Monitor {
-			s.log.Warn("refused PROBERESPOND ON: this station is monitor-only")
+			s.warn("refused PROBERESPOND ON: this station is monitor-only")
 			s.replyTo(conn, "WRONG")
 			return
 		}
 		s.overrideProbes()
 		s.sess.SetAnswerProbes(on)
-		s.log.Info("probe answering", "on", on)
+		s.info("probe answering", "on", on)
 		s.replyTo(conn, "OK")
 
 	case "PROBEBUDGET":
@@ -1546,13 +1548,13 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		// asking for "practically never" was told OK and got the most
 		// permissive interval there is.
 		if n < int(probe.MinBudget/time.Second) || n > int(probe.MaxBudget/time.Second) {
-			s.log.Info("refused PROBEBUDGET: outside the configurable range", "seconds", args[0],
+			s.info("refused PROBEBUDGET: outside the configurable range", "seconds", args[0],
 				"min", probe.MinBudget, "max", probe.MaxBudget)
 			s.replyTo(conn, "WRONG")
 			return
 		}
 		if err := s.sess.SetProbeBudget(time.Duration(n) * time.Second); err != nil {
-			s.log.Info("refused PROBEBUDGET", "seconds", n, "err", err)
+			s.info("refused PROBEBUDGET", "seconds", n, "err", err)
 			s.replyTo(conn, "WRONG")
 			return
 		}
@@ -1647,7 +1649,7 @@ func (s *Server) logRefusedVerb(verb, msg string, attrs ...any) {
 	if len(verb) > 32 {
 		verb = verb[:32] + "..."
 	}
-	s.log.Info(msg, append([]any{"verb", verb}, attrs...)...)
+	s.say(slog.LevelInfo, refusedVerbsLogged, msg, append([]any{"verb", verb}, attrs...))
 }
 
 // callClaim is one CONNECT's or PROBE's hold on the slot (see callInFlight),
@@ -1734,7 +1736,7 @@ func (s *Server) orphaned(c *callClaim) {
 	s.mu.Unlock()
 	connected := s.sess.State() == arq.StateConnected
 	if orphan && connected {
-		s.log.Warn("an abandoned call became a session after its client had gone; tearing it down")
+		s.warn("an abandoned call became a session after its client had gone; tearing it down")
 		s.queueDisconnect()
 		return
 	}
@@ -1820,7 +1822,7 @@ func (s *Server) queueDisconnect() {
 			// up and not a failure worth an operator's attention.
 			s.log.Debug("disconnect left to the link layer's own shutdown", "err", err)
 		case err != nil:
-			s.log.Info("disconnect failed", "err", err)
+			s.info("disconnect failed", "err", err)
 		}
 		// Cleared, and the restore claimed, in the one step that also
 		// frees the slot, so a hostGone that finds the slot taken can
@@ -1844,10 +1846,10 @@ func (s *Server) queueDisconnect() {
 // gone. Called with callMu held.
 func (s *Server) restoreCallsign() {
 	if err := s.sess.SetCallsigns(s.cfg.MyCall); err != nil {
-		s.log.Warn("could not restore the configured callsign", "err", err)
+		s.warn("could not restore the configured callsign", "err", err)
 		return
 	}
-	s.log.Info("restored the station's configured callsign", "mycall", s.cfg.MyCall)
+	s.info("restored the station's configured callsign", "mycall", s.cfg.MyCall)
 }
 
 // overrideProbes records that a client has changed probe answering, so
@@ -2094,7 +2096,7 @@ const (
 // the session's last identification and DISC at that moment: they went out
 // under whichever callsign won the race.
 func (s *Server) hostGone(stopping bool) {
-	s.log.Info("command client disconnected; releasing what it held")
+	s.info("command client disconnected; releasing what it held")
 
 	// Stop answering calls: the client that asked us to is gone.
 	s.dgMu.Lock()
@@ -2126,9 +2128,9 @@ func (s *Server) hostGone(stopping bool) {
 	if restoreProbes {
 		s.sess.SetAnswerProbes(s.cfg.AnswerProbes)
 		if err := s.sess.SetProbeBudget(s.cfg.ProbeBudget); err != nil {
-			s.log.Warn("could not restore the configured probe budget", "err", err)
+			s.warn("could not restore the configured probe budget", "err", err)
 		}
-		s.log.Info("restored the station's probe answering",
+		s.info("restored the station's probe answering",
 			"answer_probes", s.cfg.AnswerProbes, "budget", s.cfg.ProbeBudget)
 	}
 
@@ -2151,9 +2153,9 @@ func (s *Server) hostGone(stopping bool) {
 	case connected && stopping:
 		// Queued all the same, for a link layer that goes on running; one
 		// stopping with this server ends the session itself (see serve).
-		s.log.Info("stopping mid-session; the radio link ends with the station's shutdown")
+		s.info("stopping mid-session; the radio link ends with the station's shutdown")
 	case connected:
-		s.log.Warn("host disconnected mid-session; tearing down the radio link")
+		s.warn("host disconnected mid-session; tearing down the radio link")
 	}
 
 	// And give the station its own name back. A client's MYCALL lasts as
@@ -2222,7 +2224,7 @@ func (s *Server) serveData(ctx context.Context, tcp net.Conn) {
 		cmdHost, _, _ := net.SplitHostPort(cmdConn.RemoteAddr().String())
 		dataHost, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 		if cmdHost != dataHost {
-			s.log.Warn("data and command connections come from different hosts",
+			s.warn("data and command connections come from different hosts",
 				"command", cmdHost, "data", dataHost)
 		}
 	}
@@ -2248,7 +2250,7 @@ func (s *Server) serveData(ctx context.Context, tcp net.Conn) {
 	// be about 2% of whatever a confused or hostile writer pushed, onto an SD
 	// card when stderr goes to a file.
 	var refused refusedRun
-	defer refused.end(s.log)
+	defer refused.end(s)
 	for {
 		// With a chunk still counted, only as long as it takes to see that
 		// the socket is empty.
@@ -2271,9 +2273,9 @@ func (s *Server) serveData(ctx context.Context, tcp net.Conn) {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			if err := s.sess.SendIn(sess, chunk); err != nil {
-				refused.add(s.log, n, err)
+				refused.add(s, n, err)
 			} else {
-				refused.end(s.log)
+				refused.end(s)
 			}
 		}
 		if err != nil {
@@ -2291,18 +2293,18 @@ type refusedRun struct {
 	writes, octets int
 }
 
-func (r *refusedRun) add(log *slog.Logger, n int, err error) {
+func (r *refusedRun) add(s *Server, n int, err error) {
 	if r.writes == 0 {
-		log.Info("data from the client was refused and discarded; "+
+		s.info("data from the client was refused and discarded; "+
 			"further refusals are counted until one is accepted", "err", err, "bytes", n)
 	}
 	r.writes++
 	r.octets += n
 }
 
-func (r *refusedRun) end(log *slog.Logger) {
+func (r *refusedRun) end(s *Server) {
 	if r.writes > 1 {
-		log.Info("data from the client refused and discarded", "writes", r.writes, "bytes", r.octets)
+		s.info("data from the client refused and discarded", "writes", r.writes, "bytes", r.octets)
 	}
 	*r = refusedRun{}
 }
