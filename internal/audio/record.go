@@ -65,7 +65,22 @@ func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
-		for chunk := range in {
+		// Both waits end on the context. The wrapped device is expected to
+		// close its stream when the capture is cancelled, and a reader to
+		// keep reading, but this goroutine used to rely on both: with either
+		// gone it stayed for the life of the process, holding the device's
+		// own capture goroutine blocked behind it.
+		for {
+			var chunk []int16
+			select {
+			case c, open := <-in:
+				if !open {
+					return
+				}
+				chunk = c
+			case <-ctx.Done():
+				return
+			}
 			if n := int64(len(chunk)); n > r.chunk.Load() {
 				r.chunk.Store(n)
 			}
@@ -81,7 +96,11 @@ func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 					"path", r.path,
 					"recorded", (time.Duration(r.limit) * time.Second / SampleRate).Round(time.Second))
 			}
-			out <- chunk
+			select {
+			case out <- chunk:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return out, nil
