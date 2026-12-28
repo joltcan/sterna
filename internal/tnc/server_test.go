@@ -29,6 +29,9 @@ type fakeSession struct {
 	paths       [][]string
 	disconnects int
 	aborts      int
+	// outbound is what Outbound answers: octets the link layer holds
+	// unacknowledged. 0 unless a test sets it.
+	outbound int
 	// withdrawn counts the calls and probes this link layer saw withdrawn
 	// through their context while it held them.
 	withdrawn int
@@ -306,7 +309,11 @@ func (f *fakeSession) AdmitDatagram(kind uint8, content []byte) (func() error, e
 		return err
 	}, nil
 }
-func (f *fakeSession) Outbound() int { return 0 }
+func (f *fakeSession) Outbound() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.outbound
+}
 func (f *fakeSession) Heard() []arq.HeardStation {
 	f.mu.Lock()
 	defer f.mu.Unlock()
