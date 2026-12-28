@@ -511,14 +511,25 @@ func (d *coreAudioDevice) Play(samples []int16) error {
 	if len(samples) == 0 {
 		return nil
 	}
+	// A closed device says so at once. Asked only after the wait below, a
+	// Play that came after Close would stand behind the transmission still
+	// playing to be told, and into a device that has gone that one may
+	// never come out.
+	d.mu.Lock()
+	closed := d.closed || d.player == nil
+	d.mu.Unlock()
+	if closed {
+		return fmt.Errorf("audio: device closed")
+	}
 	// One transmission at a time. The queue is shared and half-duplex is not a
 	// suggestion here — two overlapping calls would interleave their samples.
 	d.playMu.Lock()
 	defer d.playMu.Unlock()
 
-	// Looked up only now, with the turn in hand. The player used to be read
-	// before the wait for the turn, and a Close in that wait freed it: the
-	// transmission then went into memory that was no longer the player's.
+	// Asked again, and the player looked up only now, with the turn in
+	// hand. The player used to be read before the wait for the turn, and a
+	// Close in that wait freed it: the transmission then went into memory
+	// that was no longer the player's.
 	d.mu.Lock()
 	if d.closed || d.player == nil {
 		d.mu.Unlock()

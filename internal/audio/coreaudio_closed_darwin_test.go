@@ -145,6 +145,19 @@ func TestCloseDuringATransmissionLeavesThePlayerToIt(t *testing.T) {
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// A transmission asked for now is refused now. It is not made to wait
+	// its turn behind the one still playing to be told so: into a device
+	// that has gone, that one may never come out.
+	late := make(chan error, 1)
+	go func() { late <- d.Play([]int16{7, 8, 9}) }()
+	select {
+	case err := <-late:
+		if err == nil || !strings.Contains(err.Error(), "device closed") {
+			t.Errorf("a transmission asked for after Close returned %v; want it refused as closed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a transmission asked for after Close waited behind the one still playing")
+	}
 
 	close(f.release)
 	if err := <-first; err != nil {
