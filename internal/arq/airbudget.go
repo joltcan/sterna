@@ -105,6 +105,16 @@ const (
 	answerAirCapacity = 10 * time.Second
 	answerAirRefill   = 20
 
+	// denialAirCapacity bounds the answers to a peer's question about a call
+	// in this station's name (denyCall), refilled as answerAir is. A minute,
+	// because running it dry is a way to end a session: a stranger that puts
+	// the question to this station until it can say nothing more can then
+	// call the peer in its name. At 0.84 s a denial (anyradio, the calling
+	// rung) that takes 71 forged questions, and with the turnarounds more
+	// than three minutes of continuous transmitting. A station willing to do
+	// that can end the session by transmitting over it.
+	denialAirCapacity = time.Minute
+
 	// nominalFrameKeyed stands for a frame's keyed time where the
 	// transceiver cannot give one (KeyedTimer): a simulated channel, with no
 	// airtime to bound. Half a refusal's 1.21 s, so that such a station is

@@ -733,10 +733,12 @@ Details:
   session 0 and is tagged with the suite state kept from that session.
 - **A plain `CONNECT` still ends an authenticated session.** A `CONNECT` is
   never tagged, and today a `CONNECT` from the current peer's callsign with a
-  new session identifier releases the connected session, so that a peer that
-  restarted is not locked out. Under this design any station that sends one
-  with the peer's callsign ends an authenticated session, under require as
-  well. Whether such a session should be released only after the new call's
+  new session identifier releases the connected session once the peer has been
+  asked and has not answered (`docs/SPEC.md` §30.4.4), so that a peer that
+  restarted is not locked out. Neither the question nor the answer is tagged
+  either. Under this design a station that sends one with the peer's callsign,
+  and keeps the peer's answer from being heard, ends an authenticated session,
+  under require as well. Whether such a session should be released only after the new call's
   own authentication succeeds is an [open question](#open-questions).
 - **A failed tag draws no reply.** No reason code is sent for a frame that may
   be forged.
@@ -1030,7 +1032,7 @@ What this does not show:
 - **An unauthenticated `CONNECT` ends an authenticated session.** Should a
   session with a selected suite be released by a new `CONNECT` from the peer's
   callsign only after that call's own authentication succeeds? The present
-  release exists so that a peer that restarted is not locked out, and that
+  release, which first asks the peer (`docs/SPEC.md` §30.4.4), exists so that a peer that restarted is not locked out, and that
   case must keep working.
 - **A number for content encryption in the core specification.** 0x0F would be
   assigned in a specification whose core binary carries no encryption. The

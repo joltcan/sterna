@@ -133,6 +133,7 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 			s.mu.Unlock()
 		}},
 		{"being called", func() {
+			peerSilent(s)
 			s.dispatch(context.Background(), &wire.Frame{
 				Type: wire.TypeConnect, Src: "W1AW", Dst: "N0CALL", Session: 7})
 		}},

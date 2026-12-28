@@ -310,6 +310,15 @@ both ends of a link, as before.
   station that was not even listening used to answer every call it heard, and
   one call every two seconds kept it keyed for half the time. Accepting calls
   is not affected. No flag or command changes the figures.
+- A call under the callsign of the station a session is with no longer ends
+  the session by itself. The station asks its peer first, and a peer that is
+  still there says it made no such call. Before, any station could end a
+  session it had never heard with one call. A station that really has
+  restarted, or dropped its side, gets back in one round later: 9.1 to 9.5 s
+  against 2.8 to 3.3 in the link simulator at the shipped defaults, five
+  runs each. The callsign is compared without regard to case, as
+  everywhere; a peer whose callsign came back in another case used to be
+  refused as a stranger.
 - The lead-in learned for each station is remembered for the 64 stations
   most recently worked, not for every callsign that ever called.
 

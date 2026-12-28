@@ -1103,7 +1103,7 @@ blindly for half a minute and knowing to come back later.
 | 0x04  | ReasonNotAccepting        | Not accepting connections. |
 | 0x05  | ReasonAuthRequired        | Authentication required. |
 | 0x06  | ReasonAuthFailed          | Authentication failed. |
-| 0x07  | ReasonRetryLater          | Retry later. |
+| 0x07  | ReasonRetryLater          | Retry later. On a CONNACK, not a refusal (§30.4.4). |
 | 0x08  | ReasonProtocolError       | Protocol error. |
 | 0x09  | ReasonIdleTimeout         | Idle timeout. |
 
@@ -2743,6 +2743,9 @@ On CONNACK with reason `normal` (0x00), citing the proposed identifier
 (below), the session is open: the caller is CONNECTED, and the identifier
 proposed in the CONNECT is the session's identifier.
 
+On CONNACK with reason `retry later` (0x07), citing it likewise, the call
+stands and is made again: §30.4.4.
+
 On CONNACK with any other reason, citing it likewise, the call has been **refused, and a
 refusal is final**: the caller MUST NOT retransmit the CONNECT.
 Retrying a station that said "busy" wastes airtime and tells the
@@ -2944,7 +2947,7 @@ The decision procedure, in order:
    reply (§30.6). No state changes.
 2. **In a session, and the CONNECT is from the current peer but cites
    a different session identifier:** the restarted-peer rule,
-   §30.4.4.
+   §30.4.4, which asks the peer before it gives the session up.
 3. **In a session, or calling out, and the CONNECT is from a third
    station:** refuse with CONNACK reason `busy` (0x01), whether
    listening or not. The existing session, or the call in flight, is
@@ -3028,11 +3031,52 @@ means the peer restarted, or tore its side down without the teardown
 ever reaching the air — which is exactly what happens when the peer's
 own send failed because its carrier sense was jammed.
 
-The receiver MUST release the old session (locally, without
-transmitting a DISC) and then process the CONNECT as a fresh call
-under rules 4–5 of §30.4.3 — including the listening check, so a
-station whose operator has since disabled listening refuses with
-`not accepting`.
+Or it means somebody else is using the peer's callsign, which is public.
+The receiver MUST NOT release the session on that CONNECT alone. It asks
+its peer first:
+
+1. **The question.** The receiver transmits a CONNACK with reason
+   `retry later` (0x07), citing the CONNECT's session identifier, addressed
+   to the peer, along the session's own route and not the CONNECT's, at the
+   calling rung. It MUST NOT cite the session, nor ask by any frame that
+   does. It counts against the airtime bound of §30.4.3, and it carries no
+   identification: a CONNECTED station identifies on its interval. A
+   receiver that cannot send the question stays silent, and MUST NOT take
+   the silence that follows for an answer.
+2. **The answer.** A CONNECTED station that receives a CONNACK with reason
+   `retry later`, citing a non-zero identifier that is not its session's,
+   MUST answer with a DISC citing that same identifier, reason `busy`,
+   addressed to its own peer along its session's route, at the calling rung.
+   Its session is untouched. The answers are bounded like those of §30.4.3
+   but MUST NOT share that bound (reference: 60 seconds keyed at once,
+   filling at one second in twenty **[guidance]**).
+3. **What the receiver does with it.** The peer is there if, since the
+   CONNECT, the receiver has been sent a DISC citing the identifier it asked
+   about, or has heard any frame citing the session (§30.8). The session
+   then stands, that CONNECT when repeated is refused `busy`, and a CONNECT
+   citing yet another identifier is a new question. The DISC closes nothing
+   and does not refresh the liveness clock.
+4. **Silence.** If neither has come within the wait for one reply to one
+   frame (§30.5.7; the acknowledgement timeout, times one plus the number of
+   relays), the next CONNECT from the peer's callsign, whatever identifier
+   it cites, is the restarted peer's: the receiver MUST release the old
+   session (locally, without transmitting a DISC) and process that CONNECT
+   as a fresh call under rules 4–5 of §30.4.3 — including the listening
+   check, so a station whose operator has since disabled listening refuses
+   with `not accepting`. A CONNECT that comes sooner is passed over. The
+   reference counts three quarters of the wait as enough, since the CONNECT
+   takes the rest to arrive, and forgets an unanswered question after the
+   length of a call **[guidance]**.
+
+A CONNECT in the peer's callsign that would be refused if there were no
+session, because its Session is 0 or it bears an unknown critical extension,
+is refused `busy` and asks nothing. The callsigns are compared as everywhere
+(§10.12), ignoring ASCII case.
+
+**The calling side.** `retry later` citing its call is not a refusal
+(§30.4.2). The caller starts its wait for the CONNACK again from it, once per
+CONNECT, and then sends its next CONNECT as after silence; it does not step
+its mode down for that attempt (§30.9), because the CONNECT was heard.
 
 Releasing the old session ends everything that was outstanding in it. DATA
 the receiver had sent in the old session and not yet seen acknowledged MUST
@@ -3050,10 +3094,30 @@ octets with no mark of which session they were meant for (`docs/TNC.md`).
 > caller burns its retry budget on every attempt. Measured on the
 > reference harness, this state did not heal on its own.
 >
-> **Why it adds no exposure:** anyone who can forge this callsign can
-> already forge a DISC, which tears the session down with less effort.
-> The protocol authenticates nothing, deliberately; the answer to that
-> is not to refuse the honest case.
+> **Why the peer is asked:** the reference released the session on the
+> CONNECT alone, on the reasoning that anyone who can forge the callsign can
+> forge a DISC. A DISC has to cite the session, and a callsign is public: a
+> station that had never heard the session ended it with one frame. In the
+> reference's tests three such calls left the station in a stranger's
+> session, and now leave it where it was.
+>
+> **Why not simply poll the session:** a polled DATA frame is a question
+> every receiver answers already. It carries the session identifier. A
+> station that sent one CONNECT in the peer's name and listened would have
+> been handed it, and with it could inject DATA or send the DISC that ends
+> the session: the leak §30.4.2 closes for refusals. Question and answer here
+> cite only what the caller chose.
+>
+> **What it costs the honest case:** one more round. In the link simulator at
+> the reference's shipped defaults (anyradio, 500 ms TX delay, 4 s timeout) a
+> station that dropped its side and called again was back in after 9.1 to
+> 9.5 s, five runs, against 2.8 to 3.3 s before. It is the second CONNECT of
+> six that is accepted.
+>
+> **What is left:** a question or an answer lost on the air reads as a peer
+> that is gone, so on a poor path a stranger may still end an idle session
+> by trying often enough; a session with traffic in it answers for itself. A
+> station that has heard the session needs none of this (§30.13).
 
 ### 30.4.5 Reason codes on CONNACK
 
@@ -3066,18 +3130,19 @@ CONNACK:
 | busy                 | 0x01  | in or closing a session, or making a call       |
 | unsupported critical | 0x03  | the CONNECT bears a critical extension this station does not implement (§10.10.2) |
 | not accepting        | 0x04  | listening disabled; try later or not at all     |
+| retry later          | 0x07  | not a refusal: the station is in a session with this callsign and is asking whether its peer is still there (§30.4.4) |
 | protocol error       | 0x08  | the CONNECT's route cannot be decoded, or its Session is 0 (§30.4.3) |
 
 Where in the decision procedure each is chosen is §30.4.3's: normal at rules 1
 and 5, busy at the teardown rule and rule 3, not accepting at rule 4, protocol
 error for an undecodable route ahead of the numbered rules and for Session 0
-after rule 4, and unsupported critical after that.
+after rule 4, and unsupported critical after that; retry later at rule 2.
 
 The remaining reason codes defined by chapter 10 (§10.11)
-(unsupported version, authentication codes, retry later, idle timeout)
+(unsupported version, authentication codes, idle timeout)
 are reserved for their stated purposes; a v1 caller MUST treat **any**
-non-zero reason as a final refusal, including codes it does not
-recognise.
+non-zero reason but `retry later` as a final refusal, including codes it does
+not recognise.
 
 ---
 
@@ -4157,6 +4222,9 @@ A station receiving DISC addressed to it:
   that session was routed, the re-answer goes by its route (§10.10.4),
   which is retained with the identifier: the peer may hear this
   station only through the relay.
+- **citing a call it has asked its peer about** (§30.4.4): the peer is
+  still in the session and did not make that call. The session stands,
+  and nothing is transmitted;
 - **citing anything else:** ignore it.
 
 On process shutdown while connected, a station SHOULD make one
@@ -4270,6 +4338,7 @@ Receiving — a CQ is information and nothing else:
 | Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
 | Airtime for unasked answers    | 10 s keyed at once, then 1 s in 20 | a bound MUST exist that no setting removes (§30.4.3) |
+| Airtime for denying a call in one's name | 60 s keyed at once, then 1 s in 20 | a bound MUST exist, apart from the one above (§30.4.4) |
 | Airtime for relaying others    | 10 min keyed at once, then 1 s in 10 | a relay MUST have a bound no setting removes (§10.10.4) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
@@ -5074,7 +5143,9 @@ As the called station:
     crossed-call tiebreak (the call whose CONNECT's Src is lower octet
     by octet after upper-casing ASCII letters alone, §10.12, wins), the
     teardown rule, the numbered rules with the restarted-peer rule of
-    §30.4.4, and the refusal of the degenerate CONNECTs (no source callsign: drop it;
+    §30.4.4 (ask the peer with CONNACK `retry later` before giving a
+    session up, never in a frame citing the session; in a session, answer
+    such a question with a DISC citing the call), and the refusal of the degenerate CONNECTs (no source callsign: drop it;
     Session 0: refuse with `protocol error`). When accepting or refusing,
     identify at the calling rung — in the CONNACK's transmission, ahead
     of it, where you can (§30.4.3, §30.7). Cite the CONNECT's own
@@ -5102,8 +5173,9 @@ As the calling station:
     included (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
-15. Treat any non-zero CONNACK reason as a final refusal — never retry a
-    refused call (§30.4.2, §30.4.5). Ignore a CONNACK, accepting or
+15. Treat any non-zero CONNACK reason but `retry later` as a final
+    refusal — never retry a refused call (§30.4.2, §30.4.5); on `retry
+    later` wait again and send the next CONNECT (§30.4.4). Ignore a CONNACK, accepting or
     refusing, that cites another session than the one you proposed, and
     let the wait for the answer run on past it (§30.4.2).
 

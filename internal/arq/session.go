@@ -407,6 +407,9 @@ type Session struct {
 	// several of its own identification intervals is not quiet, it is gone.
 	lastHeard time.Time
 	outbound  int
+	// peerCall is a call in the peer's name that the peer is being asked
+	// about; see peerIsBack.
+	peerCall peerCall
 	// held is what the relay took off the receive channel while assembling
 	// a transmission and was not named to carry, oldest first. The run loop
 	// handles it before anything still waiting on the channel, which arrived
@@ -414,7 +417,10 @@ type Session struct {
 	held [][]byte
 	// answerAir bounds the answers a stranger can draw (airBudget, mayAnswer),
 	// with a count and a time for the log as below.
+	// denialAir is the same for the one answer with a store of its own; see
+	// denyCall.
 	answerAir       airBudget
+	denialAir       airBudget
 	answersHeldBack int
 	answersHeldAt   time.Time
 	// relayAir bounds what this station repeats for others (airBudget).
@@ -501,6 +507,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		timerCheck:    idCheckInterval,
 
 		answerAir: newAirBudget(answerAirCapacity, answerAirRefill),
+		denialAir: newAirBudget(denialAirCapacity, answerAirRefill),
 		relayAir:  newAirBudget(relayAirCapacity, relayAirRefill),
 
 		datagramGate:   datagramGate{now: time.Now},
@@ -688,6 +695,7 @@ func (s *Session) sessionOpened(peer string) {
 	s.mu.Lock()
 	s.state, s.peer = StateConnected, peer
 	s.lastHeard = time.Now()
+	s.peerCall = peerCall{}
 	s.mu.Unlock()
 }
 
@@ -1326,11 +1334,32 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// heard its CONNECT. The CONNACK's source is still not compared: a
 		// station answers under its own callsign whatever alias it was
 		// called by.
+		//
+		// `Retry later` is an answer and not a refusal: the called station
+		// has a session with this callsign, from before this station
+		// restarted, and is asking whether anybody is still in it
+		// (peerIsBack). Nobody is, so there is nothing to say, and the wait
+		// starts again from here: that is how long the called station gives
+		// the answer before it takes the next CONNECT. Once in an attempt,
+		// so that a station that keeps saying it cannot hold the call.
 		var reply *wire.Frame
 		var err error
+		heardUs := false
 		for until := time.Now().Add(replyWait); ; {
 			reply, err = s.await(ctx, wire.TypeConnAck, time.Until(until))
-			if err != nil || reply == nil || reply.Session == ours {
+			if err != nil || reply == nil {
+				break
+			}
+			if reply.Session == ours && reply.Reason == wire.ReasonRetryLater {
+				if !heardUs {
+					heardUs = true
+					until = time.Now().Add(replyWait)
+					s.log.Info("the station called is looking into a session it still has with us; calling again",
+						"peer", dst, "after", replyWait)
+				}
+				continue
+			}
+			if reply.Session == ours {
 				break
 			}
 			s.log.Info("ignoring a CONNACK that does not cite this call",
@@ -1357,7 +1386,10 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// simulated channel at -3 dB, where a QAM64-3/4 ceiling could not
 			// connect while fixed QPSK-3/4 moved 1223 bit/s over the same
 			// cable in the same second.
-			if s.rate != nil {
+			//
+			// One answered `retry later` was heard, so its rung is not what
+			// is in the way.
+			if s.rate != nil && !heardUs {
 				s.rate.silence(s.log)
 			}
 			continue
@@ -3570,6 +3602,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// made to render a result off an unrequested frame from a stranger.
 		s.log.Debug("heard an unsolicited PONG", "from", f.Src)
 
+	case wire.TypeConnAck:
+		// Not the answer to a call of ours: a call takes those out of its own
+		// wait. Outside one, a CONNACK means something only to a station in
+		// a session, and only as its peer's question.
+		s.denyCall(ctx, f)
+
 	case wire.TypeConnect:
 		s.mu.Lock()
 		listening, state, ours := s.listen, s.state, s.sessID
@@ -3659,26 +3697,25 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				}
 				return
 			}
-			if f.Src == s.Peer() {
+			if peer := s.Peer(); wire.SameCall(f.Src, peer) {
 				// A new session identifier from the station we believe we are
-				// already talking to. It is not a retry — it restarted, or it
+				// already talking to. It is not a retry: it restarted, or it
 				// tore its side down and we never heard, which is exactly what
 				// happens when its own carrier sense was jammed and its
-				// teardown frame never went out.
+				// teardown frame never went out. Or it is somebody else using
+				// its callsign, which peerIsBack finds out.
 				//
 				// Dropping this was a lockout with no way back: we would sit
 				// connected to a station that had gone, forever, refusing the
 				// only frame it could use to reach us, while it burned its
 				// retry budget on every attempt. Measured, and it did not heal
 				// on its own.
-				//
-				// No new exposure. Anyone who can forge this callsign can
-				// already forge a DISC, which tears the session down with less
-				// effort; the protocol authenticates nothing, deliberately, and
-				// the answer to that is not to refuse the honest case.
+				if !s.peerIsBack(ctx, f, back) {
+					return
+				}
 				s.log.Info("peer reconnected under a new session; releasing the old one",
 					"peer", f.Src, "was", ours, "now", f.Session)
-				s.finishSession(f.Src)
+				s.finishSession(peer)
 				s.mu.Lock()
 				listening = s.listen
 				s.mu.Unlock()
@@ -3879,6 +3916,11 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		}
 
 	case wire.TypeDisc:
+		if s.callDenied(f) {
+			s.log.Info("our peer is still in the session: the call in its name was not its own",
+				"peer", s.Peer(), "call", f.Session)
+			return
+		}
 		s.mu.Lock()
 		ours, last, connected := s.sessID, s.lastID, s.state == StateConnected
 		lastPath := s.lastPath

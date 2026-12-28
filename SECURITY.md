@@ -47,11 +47,13 @@ that it exists is not news.
   inject data or forge a disconnect only by guessing among about four
   thousand million values, each guess a transmission. The identifier does
   nothing against a station that has heard the session: every data frame,
-  acknowledgement and in-session identification carries it in clear. And it
-  does not stop a station that has not heard the session from ending it
-  another way: a call under the peer's callsign is taken for the peer
-  having restarted, and the session is released for it
-  ([docs/SPEC.md](docs/SPEC.md) §30.4.4). A call in flight is the same: an
+  acknowledgement and in-session identification carries it in clear. A call
+  under the peer's callsign may be the peer having restarted, so the station
+  asks its peer before it gives the session up, in frames that do not name
+  the session ([docs/SPEC.md](docs/SPEC.md) §30.4.4). It gives it up when no
+  answer comes. On a path that loses frames an answer can be lost too, and a
+  station that calls in the peer's name often enough may then end an idle
+  session it has never heard. A call in flight is the same: an
   answer has to cite the call's identifier, so a station must have heard
   the call to answer or refuse it, and one that has can do either in the
   called station's place. A station does not take its own data frames or
