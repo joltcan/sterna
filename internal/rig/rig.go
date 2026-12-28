@@ -93,7 +93,8 @@ func (c *Controller) reset() {
 // rigctld answers a command that returns no data with "RPRT <code>", where 0
 // means success and anything else is a hamlib error. Commands that return data
 // emit that data as bare lines instead, with no RPRT at all — so the number of
-// lines expected has to come from the caller.
+// lines expected has to come from the caller. With none expected, "RPRT 0"
+// is the only reply that counts as success.
 func (c *Controller) exchange(cmd string, wantLines int) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -131,6 +132,19 @@ func (c *Controller) exchangeLocked(cmd string, wantLines int) ([]string, error)
 				return lines, nil
 			}
 			return nil, fmt.Errorf("rig: %q failed: hamlib error %s", cmd, code)
+		}
+		if wantLines == 0 {
+			// A command that returns no data is answered by its report and
+			// by nothing else, so this line is the answer to something
+			// asked earlier and the connection is out of step. It used to
+			// be returned as success, and for "T 0" that is a release
+			// believed on no word from rigctld that it was made: a
+			// transmitter left keyed with nothing trying again. An error
+			// has Unkey ask again and Key release. The connection goes
+			// too: the report still to come on it would otherwise be read
+			// as the answer to the next command, which may be that "T 0".
+			c.reset()
+			return nil, fmt.Errorf("rig: %q was answered with %q, not with a report: the connection to rigctld is out of step", cmd, line)
 		}
 		lines = append(lines, line)
 	}
