@@ -2213,6 +2213,33 @@ func (r *Radio) MaxBatch(sizes []int) int {
 	return len(sizes)
 }
 
+// KeyedTime reports how long one transmission of frames of these encoded
+// sizes keeps the transmitter keyed, from key to unkey, at the current
+// transmit rung: the lead in force now, the frames, the gaps between them
+// and the tail.
+//
+// The link layer bounds an unconnected datagram by it (arq.KeyedTimer). The
+// figure has to be the radio's own because the three things that move it are
+// all here and none is the link layer's to know: the lead (-txdelay, and
+// whatever a session stretched it to), the rung, and the waveform's frame
+// duration, which is the modulator's sample count and so agrees with what
+// keyAndPlay will play.
+func (r *Radio) KeyedTime(sizes []int) time.Duration {
+	if len(sizes) == 0 {
+		return 0
+	}
+	d := r.LeadTime() + r.cfg.TXTail
+	r.ladderMu.Lock()
+	defer r.ladderMu.Unlock()
+	for k, n := range sizes {
+		if k > 0 {
+			d += r.cfg.InterFrameGap
+		}
+		d += r.modem.FrameDuration(n)
+	}
+	return d
+}
+
 // BatchFitsAt reports whether frames of these encoded sizes, each at the rung
 // modes names for it as SendBatchAt reads it, fit one transmission under
 // MaxTransmit. It judges the whole batch, with none of MaxBatch's at-least-one

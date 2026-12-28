@@ -130,6 +130,14 @@ type Session interface {
 	// knobs. Answering is off until something turns it on.
 	SetAnswerProbes(on bool)
 	SetProbeBudget(d time.Duration) error
+	// SetDatagrams, Datagrams and AdmitDatagram are the unconnected
+	// datagrams of SPEC §30.15: the receive opt-in, the lane received ones
+	// arrive on, and the send, decided at once and then carried out by the
+	// function it returns. Their bounds are the link layer's and nothing
+	// here reaches them.
+	SetDatagrams(on bool)
+	Datagrams() <-chan arq.Datagram
+	AdmitDatagram(kind uint8, content []byte) (send func() error, err error)
 }
 
 // Server exposes a Session over the TNC dialect.
@@ -265,6 +273,30 @@ type Server struct {
 	// received data block is followed by an SN line.
 	// See reportBlockSN.
 	chat bool
+	// datagramConn is the command connection that sent DATAGRAM ON, from
+	// then until its DATAGRAM OFF or until it goes, closed or displaced:
+	// received datagrams are written to it and to no other, and only it
+	// may send. The connection and not a yes or no, because a displaced
+	// client's reader goes on handling the lines already in its buffer: a
+	// flag set by one of those would be the next client's opt-in, which it
+	// never gave. datagramFailLogged is the reason last logged for a
+	// datagram that was not sent. See datagram.go.
+	datagramConn       net.Conn
+	datagramFailLogged string
+	// dgMu makes one step of changing datagramConn and telling the link
+	// layer, and of a send's check that its connection is still the client
+	// and its admission. Without it a DATAGRAM ON that had set the field
+	// could tell the link layer after a takeover had told it to stop, and
+	// leave it queueing for a client that never asked. Taken before mu,
+	// never inside it, and never across a write to the client.
+	dgMu sync.Mutex
+	// wmu is held for each line written to the command client. See
+	// writeLine. Taken before mu, and never together with dgMu.
+	wmu sync.Mutex
+	// cmdWait bounds one write to the command client, five seconds. A field
+	// so that a test of a client that has stopped reading need not wait it
+	// out.
+	cmdWait time.Duration
 }
 
 // SetPathSource wires the diagnostic queries to the radio. Called once at
@@ -353,7 +385,8 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	}
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
-		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now}
+		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now,
+		cmdWait: 5 * time.Second}
 }
 
 // cqNotSent tells the host that a general call it was answered OK for did
@@ -737,6 +770,7 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	s.dgMu.Lock()
 	s.mu.Lock()
 	prev := s.cmdConn
 	s.cmdConn = conn
@@ -754,7 +788,13 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// is: the newer connection has taken the state over (see the deferred
 	// function below).
 	s.chat = false
+	// Nor for datagrams: the opt-in is the connection's, and content
+	// another station chose is written only to one that asked for it. From
+	// here the displaced connection's DATAGRAM lines do nothing (dgMu).
+	s.datagramConn = nil
 	s.mu.Unlock()
+	s.sess.SetDatagrams(false)
+	s.dgMu.Unlock()
 
 	if prev != nil {
 		// Last connection wins. A client that died without closing its socket
@@ -783,14 +823,14 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	}()
 
 	if first != "" {
-		s.handleCommand(first)
+		s.handleCommand(conn, first)
 	}
 	for {
 		cmd, err := s.readCommand(r, conn)
 		if err != nil {
 			return
 		}
-		s.handleCommand(cmd)
+		s.handleCommand(conn, cmd)
 	}
 }
 
@@ -873,7 +913,10 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-func (s *Server) handleCommand(line string) {
+// handleCommand runs one command line read from conn. conn is used only by
+// DATAGRAM, whose opt-in and answers belong to the connection: every other
+// command acts for, and is answered to, whoever is the client now.
+func (s *Server) handleCommand(conn net.Conn, line string) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return
@@ -1278,6 +1321,10 @@ func (s *Server) handleCommand(line string) {
 				s.reply(cqNotSent)
 			}
 		}()
+
+	case "DATAGRAM":
+		// A sterna extension: unconnected datagrams. See datagram.go.
+		s.handleDatagram(conn, args)
 
 	case "PUBLIC", "CWID", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
 		// Accepted for client compatibility. Compression and bandwidth are
@@ -2000,6 +2047,7 @@ func (s *Server) hostGone(stopping bool) {
 	s.log.Info("command client disconnected; releasing what it held")
 
 	// Stop answering calls: the client that asked us to is gone.
+	s.dgMu.Lock()
 	s.mu.Lock()
 	dataConn := s.dataConn
 	s.dataConn = nil
@@ -2012,7 +2060,12 @@ func (s *Server) hostGone(stopping bool) {
 	// displaced the line ends in serveCommand's takeover and the listening
 	// carries over.
 	s.chat = false
+	// And the datagram opt-in, with the link layer told to stop queueing
+	// them for a reader that has gone.
+	s.datagramConn = nil
 	s.mu.Unlock()
+	s.sess.SetDatagrams(false)
+	s.dgMu.Unlock()
 	s.sess.SetListen(false)
 
 	// Probe answering goes back to what the operator chose, for the reason
@@ -2279,6 +2332,9 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.reply(fmt.Sprintf("BUFFER %d", n))
 			}
 
+		case d := <-s.sess.Datagrams():
+			s.replyDatagram(d)
+
 		case ev, ok := <-s.sess.Events():
 			if !ok {
 				return
@@ -2488,15 +2544,59 @@ func (s *Server) pumpEdges(ctx context.Context) {
 	}
 }
 
-func (s *Server) reply(msg string) {
+func (s *Server) reply(msg string) { s.writeLine(nil, msg, false) }
+
+// replyTo answers conn, if conn is still the command client: for the one
+// command whose answer belongs to the connection that sent it (DATAGRAM).
+func (s *Server) replyTo(conn net.Conn, msg string) {
+	if conn != nil {
+		s.writeLine(conn, msg, false)
+	}
+}
+
+// writeLine writes one line to the command client: to whoever that is when
+// only is nil, and otherwise to only, or to nobody if only is no longer the
+// client. whole closes the connection when the line went out in part; see
+// replyWhole, whose lines are the ones that need it.
+//
+// One line at a time, under wmu, from the look at who the client is to the
+// end of the write and the close. The lines come from several goroutines:
+// a command's reader, the event pump with its keepalive, and those that
+// report a call, a probe, a general call or a datagram. The socket takes
+// their writes one at a time by itself, but not a write and what is done
+// about how it ended: a keepalive written between a DATAGRAM line cut
+// short and the close that follows it is the continuation the close is
+// there to prevent. A writer may now wait out another's deadline before
+// its own begins, which a stalled client already cost every line written
+// from one goroutine.
+//
+// Nothing is logged under wmu: a log that wrote to the client would wait
+// for itself.
+func (s *Server) writeLine(only net.Conn, msg string, whole bool) {
+	s.wmu.Lock()
 	s.mu.Lock()
 	conn := s.cmdConn
 	s.mu.Unlock()
-	if conn == nil {
+	if conn == nil || (only != nil && conn != only) {
+		s.wmu.Unlock()
+		if only != nil {
+			s.log.Debug("a line was not written: the client it was for has gone")
+		}
 		return
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(conn, msg+"\r"); err != nil {
+	_ = conn.SetWriteDeadline(time.Now().Add(s.cmdWait))
+	n, err := io.WriteString(conn, msg+"\r")
+	torn := whole && err != nil && n > 0
+	if torn {
+		conn.Close()
+	}
+	s.wmu.Unlock()
+	switch {
+	case torn:
+		s.log.Warn("a datagram line reached the command client in part; its connection was "+
+			"closed so that the next line is not read as the rest of this one",
+			"written", n, "of", len(msg)+1, "err", err)
+	case err != nil:
 		s.log.Debug("command write failed", "err", err)
 	}
 }

@@ -20,6 +20,10 @@ upstream is not yet known: see
   Never CRLF: clients split their read buffer on `\r`, so a stray newline
   becomes the first byte of the next token and breaks their parsing. Inbound,
   sterna also tolerates lines ending in LF, because humans reach for `telnet`.
+  A line from the modem is complete only when its carriage return has
+  arrived: what a stream ends with, without one, is not a line and is
+  discarded (see [robustness](#robustness) for the one case where it could
+  be mistaken for one).
   On Windows, which ships PowerShell but not `nc`,
   [`contrib/tnc-terminal.ps1`](../contrib/tnc-terminal.ps1) is a minimal line
   terminal that needs nothing installed and ends each line with a bare CR
@@ -52,6 +56,7 @@ upstream is not yet known: see
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission; `PENDING` and `CANCELPENDING` then bracket the call from the moment the link layer takes it up, so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
+| `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64> <ref>` | A **sterna extension**, proposed for sharing with other open modems and not a VARA command: receive and send unconnected datagrams, short messages to every station in range outside any session. `ON` and `OFF` answer `OK`. A send answers `OK` and then exactly one `DATAGRAM SENT` or `DATAGRAM FAILED` line; it transmits, with the station's identification in front, at most once every 30 seconds. See [datagrams](#datagrams-sterna-extension-proposed-for-sharing). |
 | `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
 | `ABORT` | Drop the session — queue discarded, no DISC frame, far end left to time out. The one thing it may transmit is the station's identification, once and best effort, when anything has gone out since the station last identified, as when a link is lost (see [Accepted but not acted on](#accepted-but-not-acted-on)). `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start, without transmitting at all, wherever it waits: behind this station's own general call, or behind anything else the link layer is doing (an identification, a frame being answered). A probe is stopped the same way, in flight or waiting, and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a general call) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
@@ -59,7 +64,7 @@ upstream is not yet known: see
 | `BITRATE` | Query: replies `BITRATE (<mode>) <bps> BPS` — the current transmit mode and its nominal payload rate over one frame's airtime. The mode ladder sources it; it is not a promise about the channel. `WRONG` when no waveform figure exists. |
 | `PATH` | Query, and a **sterna extension**: the receive-path health report. Replies a series of `PATH`-prefixed lines ending in `PATH END`: see [the path report](#the-path-report-sterna-extension). Never transmits. |
 | `HEARD` | Query, and a **sterna extension** — not part of the VARA dialect, so no existing client sends it. Replies `HEARD <n>`, then one line per station heard: see [the heard list](#the-heard-list-sterna-extension). |
-| `PROBE <call>` | A **sterna extension**, and the only one that transmits: ask a named station to measure this station's transmit path and report what it heard. Answers `OK` immediately; the result arrives later as `PROBE`-prefixed notifications. `WRONG` while a call or another probe is in flight, as for `CONNECT`; a `PROBE` sent on reading `PROBE DONE` or `PROBE FAILED` is taken. See [the path probe](#the-path-probe-sterna-extension). |
+| `PROBE <call>` | A **sterna extension** that transmits: ask a named station to measure this station's transmit path and report what it heard. Answers `OK` immediately; the result arrives later as `PROBE`-prefixed notifications. `WRONG` while a call or another probe is in flight, as for `CONNECT`; a `PROBE` sent on reading `PROBE DONE` or `PROBE FAILED` is taken. See [the path probe](#the-path-probe-sterna-extension). |
 | `PROBERESPOND ON` / `OFF` | A **sterna extension**: answer other stations' probes, or stop. **Off at startup unless `-answer-probes` was given**, and back to that when the client goes. Unlike `LISTEN`, the argument must be exactly `ON` or `OFF` — anything else answers `WRONG`, because a typo must not be what authorises a transmitter. |
 | `PROBEBUDGET <seconds>` | A **sterna extension**: the shortest interval between probe answers, across all callers. Default 60, or `-probe-budget`, and back to that when the client goes. Refused with `WRONG` outside 10 seconds to 24 hours rather than clamped, so a client is never told a limit that is not in force. The floor is what the worst case is worth quoting against, since a caller does not choose the default: at 10 seconds a station answering forged probes from a fresh callsign each time transmits 8640 times in 24 hours, **9.65% duty** (13.6% counting the identification frames), against 1.6% at the default. |
 | `VERSION` | Query: replies `VERSION sterna FM <version>`. A release build reports its tag; a source build that was not stamped reports the commit it was built from, as Go recorded it, for example `0.1.0-dev+d222cd04eb94`, with `-dirty` appended when the tree had changes. The version is one token, since clients split the reply on spaces. |
@@ -497,6 +502,182 @@ NOANSWER`, and nothing is transmitted. An *incoming* probe is refused for the sa
 silently. Otherwise a stranger, rather than the operator, would be the one
 deciding to spend a live link.
 
+### Datagrams (sterna extension, proposed for sharing)
+
+A datagram is a short message to every station in range, outside any session:
+the thing a group chat or a bulletin needs and a session between two stations
+cannot give. Nothing acknowledges one, repeats it or routes it. The modem
+sends it once and reports that it left the transmitter; whether anybody
+decoded it is not known to either end.
+
+**These are not VARA commands**, and no VARA modem answers them. They are a
+sterna extension, shaped so that they could be shared: the lines follow the
+`DATAGRAM` command-port lines proposed for vardeFM, another open modem (its
+issue #26), as that proposal stood when it was read on 2026-12-27. Nothing
+has been agreed with that project, the proposal was not on its main
+branch then, and the frames the two modems put on the air are different, so a
+datagram from one is not decoded by the other. What is the same is what a
+chat program would write to either. On the air a datagram is sterna's own
+BEACON frame (`docs/SPEC.md` §30.15). It is not AX.25.
+
+Host to modem:
+
+| Line | Answer |
+|---|---|
+| `DATAGRAM OFF` | `OK`. No more `DATAGRAM RX` lines, and no sending. The outcome of a datagram already answered `OK` still arrives. |
+| `DATAGRAM ON` | `OK`. From now on this client is sent a `DATAGRAM RX` line for each datagram decoded, and may send. Accepted under `-monitor`. |
+| `DATAGRAM <kind> <base64> <ref>` | `OK`, and then exactly one `DATAGRAM SENT <ref>` or `DATAGRAM FAILED <ref> <reason>`. `WRONG`, with nothing following and nothing transmitted, when the client has not sent `DATAGRAM ON`, a field is missing or malformed, or the kind is not one this station sends. |
+
+Modem to host. `DATAGRAM RX` is written only to the connection that sent
+`DATAGRAM ON`, and only while that is in force. `DATAGRAM SENT` and
+`DATAGRAM FAILED` are written to the connection that sent the datagram and
+to no other, exactly once, also after `DATAGRAM OFF`:
+
+| Line | Meaning |
+|---|---|
+| `DATAGRAM FAILED <ref> <reason>` | It was not sent, or cannot be vouched for. |
+| `DATAGRAM RX <source> <kind> <snr> <base64>` | A datagram was decoded. Always the two words and these four fields. |
+| `DATAGRAM SENT <ref>` | The frame left this transmitter. Nothing more: no station is known to have decoded it. |
+
+The fields:
+
+- `<base64>` is the content: RFC 4648 section 4, the standard alphabet, with
+  `=` padding, one token, canonical (unused trailing bits zero). A token that
+  is not all of that answers `WRONG`, and so does empty content. Up to 128
+  octets may be sent, which is 172 characters. A received token is at most
+  564 characters, 423 octets: a datagram with more content is dropped and
+  not reported. With a source of at most 255 octets a `DATAGRAM RX` line is
+  under 900 octets.
+- `<kind>` says what the content is, as a decimal number 0 to 255 written
+  one way: one to three digits, no sign, no leading zero. **Only kind 2 is
+  sent**: octets the application defines, to which the modem attaches no
+  meaning. Any other kind in a send answers `WRONG`. Received, every kind is
+  reported with its number, so a client must check the kind before it reads
+  the content: 0 and 1 are held for AX.25 forms and are not sent by sterna.
+- `<ref>` names the datagram in its outcome line. The client chooses it: 1
+  to 32 characters from `A-Z a-z 0-9 . _ -`. It is echoed exactly, is never
+  sent on the air, and is not checked for uniqueness.
+- `<snr>` is the figure the `SN` line gives, to one decimal, or `-` when
+  there is no measurement younger than 60 seconds. It is the receiver's
+  newest measurement and is not tied to this frame.
+- `<source>` is the sending station's callsign as it sent it: one field,
+  not necessarily ASCII (see [Notifications](#notifications)). Nothing
+  authenticates it: any station can send a datagram under any callsign.
+
+The reasons, a closed set. A client treats a word it does not know as a
+failure.
+
+| Reason | Meaning | Starts the 30 seconds |
+|---|---|---|
+| `BUSY` | A session is up, being set up or torn down; or a call, a probe, a general call or another datagram of this station's is in flight. | No |
+| `MONITOR` | The station is receive-only (`-monitor`). | No |
+| `NOTKEYED` | Nothing was transmitted: the channel did not clear in 30 seconds, the station was stopping, or the link layer was busy with something else and did not take the datagram up within 5 seconds. | No |
+| `RATE` | Less than 30 seconds since the last datagram that keyed the transmitter. | No |
+| `TOOLONG` | More than 128 content octets; or the frame does not fit this station's waveform or its `-max-transmit`; or the transmission would keep the transmitter keyed for more than 5 seconds. | No |
+| `TXERROR` | It failed after the transmitter was keyed, or the radio cannot say whether it keyed. The identification may have gone out. | Yes |
+
+```
+DATAGRAM ON
+OK
+DATAGRAM 2 aGk= m1
+OK
+DATAGRAM SENT m1
+DATAGRAM 2 aGk= m2
+OK
+DATAGRAM FAILED m2 RATE
+DATAGRAM RX N0PEER 2 11.3 aGk=
+DATAGRAM RX N0PEER 2 - aGk=
+```
+
+What the modem does with one:
+
+- **It identifies.** The station's identification goes out in front of every
+  datagram, in the same transmission, under `MYCALL`. If the identification
+  cannot be sent, neither is the datagram.
+- **It waits for a clear channel**, like every transmission, and gives up
+  after 30 seconds of a busy one (`NOTKEYED`).
+- **It is never queued and never sent later.** A datagram that cannot go
+  when it is asked for fails with a reason and is forgotten; the client
+  decides whether to send it again. Without that a datagram asked for while
+  a call was being set up would go out when the call ended, at a moment
+  nobody chose. `ABORT` does not withdraw one already taken up, and nor does
+  the client leaving: it is one bounded transmission, as a general call is.
+- **Not during a session.** A datagram is refused `BUSY` while a session is
+  up or a call is in flight. Datagrams are *received* during a session.
+- **No `PENDING` and `CANCELPENDING` around it.** `PTT ON` and `PTT OFF`
+  show the transmission, and the outcome line reports it.
+- **At most one every 30 seconds**, counted from the end of the last one
+  that keyed the transmitter or may have. One that keyed nothing does not
+  count, so after `NOTKEYED`, `TOOLONG`, `BUSY` or `MONITOR` a client may
+  try again at once. The interval is the station's: it carries over from
+  one client to the next, and **no command, flag or setting changes it**.
+- **At most 5 seconds keyed**, identification included. The keyed time grows
+  with the callsign, with `-txdelay` and with a slower mode, so the interval
+  alone would not bound a station's share of the channel; with this it is at
+  most 5 seconds in every 35, 14.3%, whatever those are. No command changes
+  this either.
+
+What a datagram costs, counted from the waveform's samples: the
+identification and 128 content octets in one transmission from a callsign of
+ten characters, from key to unkey at the default 500 ms PTT lead, 50 ms gap
+and 30 ms tail, and the share of the time a client sending as often as it is
+allowed keeps the transmitter keyed. A datagram goes at the calling rung,
+QPSK-1/2, the mode a call is made at; a station run with `-adapt=false`
+sends it at its pinned mode, and one whose last session ended at BPSK-1/2
+sends it there.
+
+| Mode | anyradio | dataport | dataport-wide |
+|---|---|---|---|
+| QAM16-3/4 | 1.21 s, 3.9% | 1.10 s, 3.5% | 0.94 s, 3.1% |
+| QAM16-1/2 | 1.40 s, 4.5% | 1.23 s, 3.9% | 1.01 s, 3.3% |
+| QPSK-3/4 | 1.60 s, 5.1% | 1.38 s, 4.4% | 1.10 s, 3.5% |
+| QPSK-1/2, the calling rung | 2.01 s, 6.3% | 1.66 s, 5.2% | 1.23 s, 3.9% |
+| BPSK-1/2 | 3.21 s, 9.7% | 2.53 s, 7.8% | 1.66 s, 5.2% |
+
+On anyradio at BPSK-1/2, the slowest case: a callsign of 24 characters keys
+for 4.03 s, 11.8%; a 2 s lead (`-txdelay 2s`, the longest) for 4.71 s, 13.6%;
+and a station that has to send the identification and the datagram as two
+transmissions for 3.69 s, 10.9%. Three cases that pass 5 seconds there, and
+so answer `TOOLONG` for a full datagram while a shorter one still goes: 24
+characters at a 2 s lead (5.53 s), two transmissions at a 2 s lead (6.69 s),
+and a callsign of 64 characters (5.62 s). At the calling rung the first
+keys for 3.90 s and the third for 3.21 s, and only the second still passes
+it, at 5.49 s. `TestWhatTheDatagramIntervalCosts` holds every figure here.
+
+**How much content this station can send** is not always 128 octets, and
+there is no query for it: `TOOLONG` keys nothing and starts no interval, so
+a client that gets it may send a shorter datagram at once. The frame a
+station can transmit is fixed by the mode it was started at (`-mode`), and a
+datagram needs 15 octets and the callsign beside its content:
+
+| Started at | anyradio | dataport | dataport-wide |
+|---|---|---|---|
+| QAM16-3/4 (the default) | 448 | 640 | 1280 |
+| QAM16-1/2 | 288 | 416 | 864 |
+| QPSK-3/4 | 224 | 320 | 640 |
+| QPSK-1/2 | 128 | 192 | 416 |
+| BPSK-1/2 | 64 | 96 | 192 |
+
+So with a ten-character callsign a station started at QPSK-3/4 or above
+sends the full 128 octets on every profile; anyradio started at QPSK-1/2
+sends at most 103 and at BPSK-1/2 at most 39, and dataport started at
+BPSK-1/2 at most 71. Every station *receives* a datagram of any length up to
+423 octets whatever it was started at.
+
+Differences from the proposal's lines, as they were recorded
+(`DATAGRAM type base64 [ref]`, `DATAGRAM SENT ref`, `DATAGRAM FAILED ref
+reason`, `DATAGRAM RX source type snr base64`, `DATAGRAM ON|OFF`): **the
+reference is required here**, where the proposal has it optional. With no
+reference the base64 token would be the last field of the line, and a
+command line whose last field begins with the five characters of an HTTP
+version closes the connection (see [Conventions](#conventions)); all five are
+in the base64 alphabet. A host that always sends a reference works with both
+shapes. Nothing else differs in shape. The reason words, the reference's
+alphabet, the base64 variant, the `-` for no measurement, the canonical
+number and that only kind 2 is sent are sterna's choices where the proposal,
+as recorded, gave none. A modem without datagrams answers `WRONG` to
+`DATAGRAM ON`, sterna before this included, so a host can probe for them.
+
 ### Accepted but not acted on
 
 These are accepted with `OK` so clients initialise cleanly, and are listed here
@@ -648,6 +829,9 @@ is told `BUFFER` within about half a second of it.
 | `CQFRAME <sourcecall> <bandwidth>` | Another station's general call was decoded. `<bandwidth>` is what **they** advertised, since it is what a client needs to decide whether it can work them; it is reported as `NARROW` or `WIDE` whichever vocabulary they used, and a token in neither vocabulary is reported as `NARROW` with a logged warning. A call whose source callsign is empty is not reported at all — the notification has three fields or none, and a client splitting on whitespace would otherwise read the bandwidth as the caller. |
 | `CONNECTED <caller> <called> [VIA <d1> [d2]] <bw>` | Session established. Callsigns are in **call order**: caller first. A routed session names its digipeaters after the callsigns and before the bandwidth, VARA FM's own form; a direct one omits the clause entirely. Each station names the route **its own** frames take, so the two ends of a two-hop session report the hops in opposite order — that is the honest reading, since a route is directional and "we got through" is a different fact from "we got through via the hilltop". The second field is the callsign that was actually called, which is how hosts route a session to an application. `<bw>` is `NARROW` or `WIDE` — VARA FM names bandwidths in words where VARA HF uses a number of hertz, and BPQ32 reads the token, so a number here, which is HF vocabulary, risks an FM station being filed upstream as something it is not. What BPQ32 does file a sterna session as is unverified: see [what a gateway reports upstream](#what-a-gateway-reports-upstream). |
 | `CQ NOTSENT` | A **sterna extension**: a general call answered `OK` was not transmitted. It goes to the client connected when the call comes back, which after a reconnect is not the one that asked. See [the general call](#the-general-call). |
+| `DATAGRAM FAILED <ref> <reason>` | A **sterna extension**: a datagram answered `OK` was not sent, or cannot be vouched for. Only to the connection that sent it. See [datagrams](#datagrams-sterna-extension-proposed-for-sharing). |
+| `DATAGRAM RX <source> <kind> <snr> <base64>` | A **sterna extension**: a datagram from another station was decoded. Only to a client that has sent `DATAGRAM ON`. Dropped, not held, for a client that is not reading. |
+| `DATAGRAM SENT <ref>` | A **sterna extension**: a datagram answered `OK` left this transmitter. Only to the connection that sent it. |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client takes the port over, so every client is told the current value, `BUFFER 0` when nothing is queued, within about half a second of its first command without asking. This is the only flow-control signal clients have; they block on it. |
 | `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
@@ -656,9 +840,10 @@ is told `BUFFER` within about half a second of it.
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
 
 **What a line can contain.** No free text from the air reaches the command
-socket. The only strings on it that another station chose are callsigns: the
-far station in `CONNECTED`, the digipeaters after its `VIA`, the caller in
-`CQFRAME`, and the stations in `HEARD`. A callsign that gets this far is
+socket of a client that has not asked for it. For a client that never sends
+`DATAGRAM ON`, the only strings on it that another station chose are
+callsigns: the far station in `CONNECTED`, the digipeaters after its `VIA`,
+the caller in `CQFRAME`, and the stations in `HEARD`. A callsign that gets this far is
 valid UTF-8 of at most 255 octets with no whitespace, control or format
 character in it, because a frame carrying any other is not decoded at all; so
 it is always exactly one field, it is not necessarily ASCII, and its case is
@@ -666,9 +851,17 @@ as the station sent it. Everything else is a number this station computed or
 a word from a fixed set compiled into it: a bandwidth heard in a general call
 is mapped onto `NARROW` or `WIDE` and never echoed, and a probe result names
 profiles and verdicts from this station's own tables. The callsign in the
-`PROBE` lines is the one the client asked for. The link layer has no event
-that carries text, so there is no path by which a message composed by another
-station could appear as a line here.
+`PROBE` lines is the one the client asked for.
+
+A client that has sent `DATAGRAM ON` is also sent content another station
+chose, in `DATAGRAM RX` lines and nowhere else, and always as one base64
+token: the alphabet has no whitespace and no control character, so no
+content can end a line or begin a field. The source in that line is a
+callsign as above, the kind and the signal-to-noise figure are numbers this
+station wrote, and the line always has its two words and four fields. What the token decodes
+to is arbitrary octets from a station nothing authenticates, and is the
+client's to treat as that. There is no other path by which a message
+composed by another station could appear as a line here.
 
 ## The data socket
 
@@ -710,6 +903,13 @@ nobody answers.
 
 **Teardown:** `DISCONNECT` or `ABORT` → `OK` → `DISCONNECTED`. Sent while no session exists and no call or probe is in flight, both still answer `OK` and nothing follows. An `ABORT` that stops a call or a probe is followed by that request's own outcome, `DISCONNECTED` or `PROBE FAILED <call> NOANSWER`, after its `OK`.
 
+**Datagrams:** client sends `DATAGRAM ON` → `OK`; from then on a
+`DATAGRAM RX` line arrives for each datagram decoded. Client sends
+`DATAGRAM 2 <base64> <ref>` → `OK` immediately → `PTT ON`/`OFF` as the
+identification and the datagram go out → `DATAGRAM SENT <ref>`; or, if it
+did not go, `DATAGRAM FAILED <ref> <reason>` after the `OK`, with no `PTT`
+line when nothing was keyed.
+
 **Discovery:** client sends `CQFRAME` → `OK` immediately → `PENDING` →
 `PTT ON`/`OFF` as the identification and the call go out → `CANCELPENDING`
 (bare, no callsign). If the call could not be transmitted, `CQ NOTSENT`
@@ -728,7 +928,16 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   held by leaving in its turn. The takeover itself releases nothing: a
   session, a call or a probe in flight, listening, a callsign set with
   `MYCALL`, the probe settings and the data connection all pass to the new
-  client as they are, and only `CHAT ON`'s `SN` line per block ends. They
+  client as they are, and only two things end: `CHAT ON`'s `SN` line per
+  block, and `DATAGRAM ON`, so the new client is sent no datagram it has not
+  asked for and sends `DATAGRAM ON` itself. The outcome of a datagram the
+  displaced client sent is written to nobody: an outcome goes to the
+  connection that sent the datagram and to no other, so a client is never
+  told about a reference it did not choose. A `DATAGRAM` line that the
+  displaced client had sent and the modem had not yet handled is dropped
+  unanswered, the switch and a send alike, so nothing a client wrote before
+  it was displaced can opt its successor in, or key the transmitter after
+  the takeover. They
   are released when the client that took them over goes, as below.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
@@ -744,7 +953,8 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   with `MYCALL` reverts to the one the station was started with — once the
   session it left up has been torn down, unless a new client has set its own
   by then — and probe answering and its budget, if the client changed them,
-  revert to `-answer-probes` and `-probe-budget`. Identity belongs to the station, not to
+  revert to `-answer-probes` and `-probe-budget`, and `DATAGRAM ON` ends. A
+  datagram already with the link layer still goes out, once. Identity belongs to the station, not to
   whoever connected last — a licence field the operator configured — so a new
   client must send its own `MYCALL` again; and answering probes is an
   authorisation to transmit unattended, which a client that has gone cannot go
@@ -773,6 +983,21 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   **not** disconnected for it: dropping it would close the data socket too, and
   data the link layer has already acknowledged to the far end would be thrown
   away. A client that freezes for long enough is the operator's to restart.
+  **One exception, for a client that has sent `DATAGRAM ON`:** if a
+  `DATAGRAM` line reaches it only in part before the 5 seconds run out, the
+  command connection is closed, and everything the client held is released
+  as above. A line cut short is continued by the next line written, and for
+  these lines the result could be a well-formed base64 token that decodes to
+  content nobody sent, or an outcome for a reference nobody chose. The cut
+  line is then the last thing the client reads before the end of the
+  stream, and it can be well formed by itself: a token cut after a multiple
+  of four characters is still canonical base64, and a reference cut short
+  is still a reference. So a line is complete only when its carriage return
+  has arrived, and whatever precedes the end of the stream without one MUST
+  be discarded, a `DATAGRAM` line in particular. Received
+  datagrams that such a client is not reading are dropped meanwhile, and
+  they wait on a queue of their own, so they do not push `CONNECTED` or
+  `DISCONNECTED` out of the queue those travel in.
 
 ## Monitor mode
 
@@ -780,7 +1005,10 @@ Started with `-monitor`, sterna is receive-only as a structural guarantee, not a
 setting: transmission is refused at the single point every frame passes through
 and the PTT device is never opened. `LISTEN ON`, `CHAT ON`, `CONNECT`, `CQFRAME`, `PROBE` and `PROBERESPOND ON`
 are refused with `WRONG` and a logged reason, so a client is told plainly rather
-than watching a session fail to establish.
+than watching a session fail to establish. `DATAGRAM ON` is accepted, since
+receiving is what a monitor station is for and `WRONG` to it is how a host
+finds a modem without datagrams; a datagram sent then is answered `OK` and
+`DATAGRAM FAILED <ref> MONITOR`, with nothing transmitted.
 
 This exists for sharing one antenna with another modem that owns the PTT line.
 Only one process can hold a serial port, and two modems on a channel cannot

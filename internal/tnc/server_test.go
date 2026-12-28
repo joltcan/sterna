@@ -67,10 +67,34 @@ type fakeSession struct {
 	sendErr   error
 	sendCalls int
 	sentBytes int
+
+	// datagrams is the lane received datagrams arrive on. datagramRefuse is
+	// what AdmitDatagram refuses with, datagramErr what an admitted send
+	// comes back with, and datagramHold parks it. datagramSent is each
+	// admitted datagram, kind octet first.
+	datagrams      chan arq.Datagram
+	datagramSwitch []bool
+	datagramAsked  int
+	datagramRefuse error
+	datagramErr    error
+	datagramHold   chan struct{}
+	datagramSent   [][]byte
+
+	// datagramOnHold parks SetDatagrams(true), and only that, before it is
+	// recorded: the moment between a DATAGRAM ON being decided and the
+	// link layer hearing of it. datagramOnBegun counts those calls begun.
+	datagramOnHold  chan struct{}
+	datagramOnBegun int
+
+	// listenHold parks SetListen, which a command's reader calls itself, so
+	// a test can hold a client's reader between two of its lines.
+	// listenWaits counts the calls begun.
+	listenHold  chan struct{}
+	listenWaits int
 }
 
 func newFakeSession() *fakeSession {
-	return &fakeSession{events: make(chan arq.Event, 16)}
+	return &fakeSession{events: make(chan arq.Event, 16), datagrams: make(chan arq.Datagram, 16)}
 }
 
 func (f *fakeSession) SetCallsigns(mycall string, aliases ...string) error {
@@ -96,8 +120,22 @@ func (f *fakeSession) Abort() error {
 }
 func (f *fakeSession) SetListen(on bool) {
 	f.mu.Lock()
+	f.listenWaits++
+	hold := f.listenHold
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listenCalls = append(f.listenCalls, on)
+}
+
+// listenWaiting is how many SetListen calls have begun, held or not.
+func (f *fakeSession) listenWaiting() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listenWaits
 }
 func (f *fakeSession) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	f.mu.Lock()
@@ -234,7 +272,41 @@ func (f *fakeSession) probeSnapshot() ([]string, []bool, []time.Duration) {
 
 // emit pushes an event as the link layer would.
 func (f *fakeSession) emit(ev arq.Event) { f.events <- ev }
-func (f *fakeSession) Outbound() int     { return 0 }
+
+// The datagram half of the link layer, as the host interface drives it:
+// what it switched, what it asked to send, and what each send comes to.
+func (f *fakeSession) SetDatagrams(on bool) {
+	f.mu.Lock()
+	hold := f.datagramOnHold
+	if on {
+		f.datagramOnBegun++
+	}
+	f.mu.Unlock()
+	if on && hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.datagramSwitch = append(f.datagramSwitch, on)
+}
+func (f *fakeSession) Datagrams() <-chan arq.Datagram { return f.datagrams }
+func (f *fakeSession) AdmitDatagram(kind uint8, content []byte) (func() error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.datagramAsked++
+	if f.datagramRefuse != nil {
+		return nil, f.datagramRefuse
+	}
+	f.datagramSent = append(f.datagramSent, append([]byte{kind}, content...))
+	hold, err := f.datagramHold, f.datagramErr
+	return func() error {
+		if hold != nil {
+			<-hold
+		}
+		return err
+	}, nil
+}
+func (f *fakeSession) Outbound() int { return 0 }
 func (f *fakeSession) Heard() []arq.HeardStation {
 	f.mu.Lock()
 	defer f.mu.Unlock()

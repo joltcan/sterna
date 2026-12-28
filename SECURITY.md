@@ -49,6 +49,17 @@ that it exists is not news.
   probe budget. Answering is off unless `-answer-probes` or a client's
   `PROBERESPOND ON` turns it on. See the path probe in
   [docs/TNC.md](docs/TNC.md).
+- **A datagram's source is not authenticated, and its content is a
+  stranger's.** An unconnected datagram (`docs/SPEC.md` §30.15) is reported
+  to a client that asked for datagrams under whatever callsign its frame
+  carries, and any station can send one under any callsign. Its content is
+  arbitrary octets of up to 423 at a time, at whatever rate the sender
+  chooses: sterna holds its own sending to one datagram in 30 seconds and
+  cannot hold anybody else's. The content reaches the command socket only
+  as a base64 token, so it cannot forge a line of the host protocol, but
+  what a client does with the decoded octets (shows them, stores them,
+  parses them) is the client's to make safe. A client that never sends
+  `DATAGRAM ON` is sent none of it.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer — nothing in it is left to unkey the radio, and

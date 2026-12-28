@@ -413,6 +413,17 @@ type Session struct {
 	// versionWarnedAt is when a frame of another protocol version was last
 	// reported at Warn; see reportedVersion. Touched only by the run loop.
 	versionWarnedAt time.Time
+
+	// Unconnected datagrams; see datagram.go. datagramGate guards itself.
+	// datagramsOn is the host's opt-in, under mu. datagrams is the receive
+	// lane. The drop count and its log time are the run loop's alone.
+	// datagramTakeUp is a field for the reason requestWait is one.
+	datagramGate         datagramGate
+	datagramsOn          bool
+	datagrams            chan Datagram
+	datagramsDropped     int
+	datagramDropLoggedAt time.Time
+	datagramTakeUp       time.Duration
 }
 
 type request struct {
@@ -475,6 +486,10 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		probeDeadline: probe.HardDeadline,
 		requestWait:   120 * time.Second,
 		timerCheck:    idCheckInterval,
+
+		datagramGate:   datagramGate{now: time.Now},
+		datagrams:      make(chan Datagram, datagramQueue),
+		datagramTakeUp: datagramTakeUp,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -941,8 +956,9 @@ func (s *Session) SendCQ(bandwidth string) error { return s.do("cq", bandwidth, 
 //
 // The host interface reads it for the general call, whose minimum interval
 // exists to bound airtime and so must not be started by a call that used
-// none. Only the general call and the requests the run loop never ran carry
-// it today.
+// none, and the datagram's gate reads it for the same reason (datagram.go).
+// The general call, the datagram and the requests the run loop never ran
+// carry it today.
 var ErrNotKeyed = errors.New("arq: nothing was transmitted")
 
 // notKeyedError is err, marked ErrNotKeyed. It reads as err reads and unwraps
@@ -1045,6 +1061,8 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 		return s.sendData(ctx, req.data)
 	case "cq":
 		return s.sendCQ(ctx, req.arg)
+	case "datagram":
+		return s.sendDatagram(ctx, req.data)
 	case "probe":
 		return s.probe(ctx, req.arg, req.out, stop)
 	default:
@@ -3106,8 +3124,19 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // backstop open on a peer that has gone off the air. Every other
 // callsign-carrying type still resets it from a spoofed Src; that is older than
 // the probe exchange, and this is the pair it added.
+//
+// BEACON is excluded as well, since it began to carry datagrams (SPEC
+// §30.15). A station in a session sends none, so one bearing the peer's
+// callsign comes from a peer whose side of the session has already gone, or
+// from somebody else: a peer that lost the session and went on chatting
+// every half minute would hold this end connected, refusing other callers
+// busy, for as long as it chatted. And the type's own rule is that it
+// changes no state, which it did not keep while one citing the live session
+// reset the count of unanswered transmissions below. A station built before
+// this still refreshes from a peer's BEACON; that cannot be changed from
+// here.
 func (s *Session) heard(f *wire.Frame) {
-	if f.Type == wire.TypePing || f.Type == wire.TypePong {
+	if f.Type == wire.TypePing || f.Type == wire.TypePong || f.Type == wire.TypeBeacon {
 		return
 	}
 	s.mu.Lock()
@@ -3366,8 +3395,14 @@ func (s *Session) reportedVersion(raw []byte, err error) bool {
 
 func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 	switch f.Type {
-	case wire.TypeID, wire.TypeBeacon:
-		// Informational for now.
+	case wire.TypeID:
+		// Informational.
+
+	case wire.TypeBeacon:
+		// An unconnected datagram, or nothing: see handleBeacon. Like a CQ
+		// it is accepted from anybody on its type, so like a CQ it may
+		// only ever be reported.
+		s.handleBeacon(f)
 
 	case wire.TypeCQ:
 		// A general call, and the only thing done with it is to tell the host.

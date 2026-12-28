@@ -264,6 +264,12 @@ second implementation may expose any host interface or none.
   - 30.12 Timers and tunables (summary, all [guidance])
   - 30.13 Wire machinery defined but unused in version 1
   - 30.14 Unresolved points, flagged deliberately
+  - 30.15 Unconnected datagrams (BEACON)
+    - 30.15.1 Layout
+    - 30.15.2 Sending
+    - 30.15.3 Receiving
+    - 30.15.4 A station that does not implement this section
+    - 30.15.5 Reserved for later revisions
 - 40 Test vectors
   - 40.1 Frame vectors
     - 40.1.1 ID frame
@@ -271,6 +277,7 @@ second implementation may expose any host interface or none.
     - 40.1.3 DATA with acknowledgement fields
     - 40.1.4 ACK with advisory flags set
     - 40.1.5 CONNACK carrying a reason code
+    - 40.1.6 BEACON carrying an unconnected datagram
   - 40.2 CRC-16 worked examples
   - 40.3 FEC vectors
     - 40.3.1 Mode ladder and per-frame capacity (dataport profile)
@@ -442,7 +449,7 @@ type is **ignore** if the type is ≥ 0xC0, and **reject** otherwise.
 | 0x06  | NAK     | session   | yes | Negative acknowledgement.                         |
 | 0x07  | DISC    | callsigns | yes | Session teardown request.                         |
 | 0x08  | DISCACK | callsigns | yes | Teardown confirmation.                            |
-| 0x09  | BEACON  | callsigns | no  | Connectionless, one-to-many.                      |
+| 0x09  | BEACON  | callsigns | no  | Unconnected datagram, one-to-many (§30.15).       |
 | 0x0A  | CQ      | callsigns | no  | Calling; the discovery half of chat applications. |
 | 0x0B  | SREJ    | session   | no  | Selective reject: a bitmap of what is missing (§10.9.2). |
 | 0x0C  | MODE    | session   | no  | Rate and mode negotiation.                        |
@@ -2492,7 +2499,8 @@ Requirements:
 
 - **Absent identifiers** (the delegation of §10.8.1, answered): version 1
   transmits an empty destination only on ID (§30.7), the pseudo-callsign
-  `CQ` as the destination only on CQ (§30.11), and both callsigns present
+  `CQ` as the destination only on CQ (§30.11), `ALL` as the destination
+  only on BEACON (§30.15), and both callsigns present
   on every other addressed frame it generates. On receive, the reference
   imposes no explicit presence check; the matching rules above make an
   absent destination unanswerable except on the one-to-many types, and an
@@ -3319,7 +3327,7 @@ extension block that carries the path (§30.5.2).
 ## 30.6 Replies, carrier sense and channel behaviour
 
 Every transmission a station originates — calls, data groups, ID,
-CQ, DISC — MUST wait for a clear channel first (carrier sense, with
+CQ, a datagram (§30.15), DISC — MUST wait for a clear channel first (carrier sense, with
 p-persistent backoff on a busy channel; the mechanism and its
 parameters are currently specified only by the reference
 implementation — Appendix B, Q21).
@@ -3337,7 +3345,7 @@ have always had.
 
 The exemption is narrow: it applies only to a frame that is genuinely
 an immediate answer, and to nothing else — never to data, calls,
-identification or CQ. An identification that shares an immediate
+identification, CQ or a datagram. An identification that shares an immediate
 answer's transmission and precedes it (§30.7) is part of that answer and
 takes its exemption: it adds airtime to a transmission the channel has
 already cleared, not a new channel access. Sent as a transmission of its
@@ -3354,8 +3362,8 @@ for its carrier-sense and host-notification purposes, and MUST NOT
 answer or act on frames not addressed to it (§30.3).
 
 A monitor-only station MUST refuse every transmission at the transmit
-choke point, including identification and CQ; the refusal aborts the
-operation that needed it.
+choke point, including identification, CQ and a datagram; the refusal
+aborts the operation that needed it.
 
 ---
 
@@ -3398,6 +3406,9 @@ Identification MUST be transmitted:
   not identify again;
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
+- before every datagram (§30.15.2), for the same reason and one more: a
+  station outside a session identifies on no interval, so nothing would
+  follow the last datagram of a run to identify it;
 - during a session, at least every identification interval — when
   adapting, at the calling rung, for the same reason: a station that has
   only received may still be at its configured ceiling (§30.10.1). A
@@ -3425,7 +3436,7 @@ Identification MUST be transmitted:
 
 An identification owed with a frame — the first CONNECT of a call
 attempt and the last of its retry budget, the accepting or refusing
-CONNACK, a CQ, a relay's repeats (§10.10.4), the data group or
+CONNACK, a CQ, a datagram, a relay's repeats (§10.10.4), the data group or
 acknowledgement a connected station sends once the interval has lapsed,
 the DISCACK answering a DISC that cites the session or the session
 just closed, and the shutdown DISC — SHOULD share that frame's
@@ -3435,8 +3446,8 @@ far station is waiting for.
 Where the two cannot share a transmission — a station that cannot batch,
 or a transmit-time limit with no room for both — the requirement is
 still the identification, not its placement, and the order SHOULD keep
-a carrier drop away from the awaited frame: a call and a CQ identify
-first; an answer sends the CONNACK first and identifies after it. The
+a carrier drop away from the awaited frame: a call, a CQ and a datagram
+identify first; an answer sends the CONNACK first and identifies after it. The
 last CONNECT of a retry budget goes alone, and the identification
 follows the wait for its answer: sent first it would leave the call
 ending on a bare CONNECT, behind a carrier drop. A call of one attempt
@@ -3511,8 +3522,9 @@ more often than that tick. A data group or acknowledgement made once the
 interval has lapsed brings the identification with it (above), whatever
 the tick.
 
-Received ID and BEACON frames are informational. They MUST NOT change
-session state and need no reply.
+Received ID frames are informational. They MUST NOT change session
+state and need no reply. A received BEACON is a datagram or is dropped
+(§30.15.3); either way it changes no state and draws no reply.
 
 ---
 
@@ -3520,11 +3532,14 @@ session state and need no reply.
 
 A connected station tracks when it last heard **its peer**: a frame
 that cites the current session, or any frame whose source is the peer's
-callsign — including an unaddressed ID, beacon or CQ from the peer, the
+callsign — including an unaddressed ID or CQ from the peer, the
 strongest liveness evidence there is. Nothing else refreshes the clock —
 not a stranger's CQ, not third-party traffic, however well it decodes; and
 never a frame this station sourced itself, heard back through a relay or a
-loop.
+loop. Three types never refresh it, whatever their source and whatever
+session they cite: PING and PONG (§30.13), and BEACON, because a station
+in a session sends none (§30.15.3 says why; a station from before §30.15
+does refresh it from a BEACON in its peer's callsign, §30.15.4).
 
 > **Why so strict:** a liveness timer that anybody on the frequency
 > can reset is not a liveness timer. Measured before the rule: one
@@ -3934,6 +3949,10 @@ Receiving — a CQ is information and nothing else:
 | Timer tick                     | 30 s               | liveness floor uses the real beacon rate |
 | Peer-gone backstop             | 3 × max(interval, tick) | a backstop MUST exist (§30.8)        |
 | DISCACK wait                   | timeout × (1 + relays) | teardown proceeds regardless (§30.10.1) |
+| Datagram interval              | 30 s from the end of the last datagram that keyed the transmitter or may have | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
+| Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
+| Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
+| Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
 | TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
@@ -3964,7 +3983,9 @@ note):
   and the optional extension with them (§10.10.2).
 - **FlagAuth**: never set; it awaits an authentication suite (§10.5.2).
   Received, it decodes, its trailer is folded into the payload (§10.5.2),
-  and this layer ignores the flag. **0x20**, formerly FlagMore, is retired:
+  and this layer ignores the flag, except on a BEACON, which is dropped
+  for it: there the payload goes to the host, and octets nobody sent as
+  content would go with it (§30.15.3). **0x20**, formerly FlagMore, is retired:
   no v1 station sets it, and the decoder rejects a frame carrying it as an
   unknown critical bit (§10.5; Appendix B, Q23).
 - **ExtMaxRecvPayload, ExtARQWindow** and the other negotiation TLVs:
@@ -3983,7 +4004,7 @@ note):
   transmitted by a v1 station (§10.3, §10.4); the wire layer defines it for a
   future revision.
 - **Received payload octets** on types this layer assigns none — every
-  type except DATA, SREJ and CQ (an ID's payload is at most displayed)
+  type except DATA, SREJ, CQ and BEACON (an ID's payload is at most displayed)
   — are tolerated and ignored (§10.8). That includes PING and PONG, whose
   probe content rides in their extension block.
 - (The piggybacked Ack on DATA, formerly listed here as unused, is now
@@ -4006,8 +4027,269 @@ by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
 are refused (§30.4.3, Q25). Of Appendix B's link-layer group only Q15 is
 not wholly closed, and what it leaves open is by design: the CONNACK's
 source stays unchecked, for want of authentication. The probe exchange's
-layout (§30.13) is open as Q26, outside the interoperability contract.
+layout (§30.13) is open as Q26, outside the interoperability contract, and
+Q27 holds two datagram kind numbers without defining them (§30.15.1).
 Independent implementers should still handle establishment defensively.
+
+---
+
+## 30.15 Unconnected datagrams (BEACON)
+
+A datagram is one frame sent to every station in range, outside any
+session. Nothing acknowledges it, repeats it, routes it or removes a
+duplicate of it: what arrives is handed to the host, and what does not
+is lost without either end being told. It is what a group chat or a
+bulletin stands on, where a session between two stations cannot serve.
+It is carried by the BEACON frame type (0x09, §10.3.1).
+
+Sending datagrams is OPTIONAL (Appendix A.4). The receiver rules of
+§30.15.3 bind every station that hands a BEACON to its host.
+
+### 30.15.1 Layout
+
+```
+0        Type      0x09 BEACON
+1        Version   0x01
+2..3     Length    whole PDU, big endian
+4        Flags     0x00
+5..8     Session   0x00000000
+9        SrcLen    1..255
+10       DstLen    3
+11..     Src       the transmitting station's callsign (§10.12)
+..       Dst       "ALL"
+payload:
++0       Kind      what the content is (below)
++1..     Content   to the end of the payload; 1..128 octets as sent
+```
+
+The frame is 15 octets longer than its content and its source callsign
+together: 153 octets for 128 octets of content from a ten-character
+callsign. §40.1.6 is a vector.
+
+Kind, one octet:
+
+| Value | Meaning |
+|---|---|
+| 0x00, 0x01 | Reserved: MUST NOT be sent. Held for AX.25 carriage (Appendix B, Q27). |
+| 0x02 | Application-defined octets. The link layer attaches no meaning to them. |
+| 0x03–0xEF | Unassigned: MUST NOT be sent. |
+| 0xF0–0xFF | Private and experimental. Never assigned by this specification, and MUST NOT be sent in this revision. |
+
+The content of kind 0x02 is the application's: to whom a line is
+addressed, which group it belongs to and how a long bulletin is cut
+into several datagrams are all inside it. The link layer addresses a
+datagram to everyone and filters nothing.
+
+> **Why BEACON and not a new type:** a core type this revision does not
+> assign (0x0F–0x3F) is rejected by every version-1 decoder, and BEACON
+> already decodes everywhere, is accepted on a broadcast destination
+> (§30.3) and was acted on by nobody. §30.15.4 says exactly what a
+> station from before this section does with one.
+
+> **Why a kind octet:** one octet lets a chat program and a later
+> packet-radio port share the frame without either guessing what the
+> other sent, and a receiver that reports every kind with its number
+> (§30.15.3) needs no upgrade when a new one is assigned.
+
+### 30.15.2 Sending
+
+A station that sends a datagram:
+
+- MUST send Kind 0x02 and no other, with at least one content octet;
+  Session 0, the destination `ALL`, no flags, no extensions, and its own
+  callsign as the source.
+- MUST NOT send more than **128** content octets. This cap binds senders
+  only (§30.15.3 gives the receiver's), so that raising it later breaks
+  no receiver.
+- MUST identify first (§30.7): an ID frame precedes every datagram, in
+  the same transmission where the two fit one, built as a CQ's is with
+  Session 0 and no route. If the identification cannot be transmitted,
+  the datagram MUST NOT follow it.
+
+  > **Why every time, and not when the interval has lapsed:** a station
+  > outside a session identifies on no timer, so an identification sent
+  > only once per interval would leave the last datagrams of a run
+  > followed by nothing that identifies them. The datagram's own source
+  > field names its sender in a header and identifies nobody (§30.7).
+
+- MUST wait for a clear channel (§30.6). A monitor-only station sends
+  none: the refusal is at the transmit choke point, as for every frame.
+- when adapting, MUST send the identification and the datagram at the
+  calling rung (§30.4.1), and restore its mode afterwards; with
+  adaptation disabled, at the pinned mode. There is no session for rate
+  control to converge on and nothing is repeated, the reasons §30.4.1
+  gives for calls and teardowns.
+- MUST NOT send one while it has a session up, is setting one up or is
+  tearing one down, and MUST NOT hold one back to send later. A datagram
+  that cannot go when it is asked for is refused to the host. The
+  reference also gives one up, unsent, if nothing has taken it up within
+  5 s of the request **[guidance]**.
+
+  > **Why not during a session:** a transmission of up to several
+  > seconds at the calling rung inside a session costs the peer a group,
+  > which its rate control reads as loss. Not measured; the safe side is
+  > taken. **Why never later:** a datagram sent late goes out at a
+  > moment nobody chose, perhaps after the program that asked has gone.
+  > The reference serves host requests one at a time, so without the
+  > rule a datagram asked for while a call was being set up would wait
+  > behind the call and go on the air when the call ended.
+
+- MUST NOT repeat it, and MUST NOT expect an answer: no frame answers a
+  datagram.
+
+**The rate bound.** A station MUST bound both how often it sends a
+datagram and how long one keeps its transmitter keyed, and no host
+command, setting or option may lift either bound **[the two figures are
+guidance; that both bounds exist and that the host cannot move them are
+REQUIRED]**. The reference:
+
+- sends at most one datagram at a time, and refuses the next until
+  **30 s** after the end of the last one that keyed the transmitter or
+  may have. One that keyed nothing (the channel never cleared, the
+  station was stopping) does not start the interval. A refused datagram
+  is not queued;
+- refuses, before anything is keyed, a datagram whose identification and
+  frame together would keep the transmitter keyed for more than **5 s**,
+  counted from key to unkey at the mode and the lead-in actually in use,
+  and as two transmissions where the two frames cannot share one.
+
+The second is what makes the first a bound on airtime: the keyed time
+grows with the callsign (carried three times, in the ID's source and
+payload and in the datagram's source), with the lead-in and with a more
+robust mode, and the host sets the callsign. With both, a station's
+datagrams keep its transmitter keyed for at most 5 s in every 35 s,
+**14.3%**, whatever its callsign, lead-in or mode. The general call's own
+interval (§30.11) is separate and is not shared with this one.
+
+What a datagram costs on the reference waveform, identification and
+128 content octets in one transmission from a ten-character callsign,
+key to unkey at the reference's 500 ms lead-in, 50 ms gap and 30 ms
+tail, with the share of the time a station sending as often as it may
+is keyed:
+
+| Mode | `anyradio` | `dataport` | `dataport-wide` |
+|---|---|---|---|
+| QAM16-3/4 | 1.21 s, 3.9% | 1.10 s, 3.5% | 0.94 s, 3.1% |
+| QAM16-1/2 | 1.40 s, 4.5% | 1.23 s, 3.9% | 1.01 s, 3.3% |
+| QPSK-3/4 | 1.60 s, 5.1% | 1.38 s, 4.4% | 1.10 s, 3.5% |
+| QPSK-1/2 (the calling rung) | 2.01 s, 6.3% | 1.66 s, 5.2% | 1.23 s, 3.9% |
+| BPSK-1/2 | 3.21 s, 9.7% | 2.53 s, 7.8% | 1.66 s, 5.2% |
+
+The bottom row is a station pinned there, or one already at the most
+robust mode: the calling rung is the row above it. On `anyradio` at
+BPSK-1/2, the slowest case: one content octet, 1.60 s and 5.1%; a
+24-character callsign, 4.03 s and 11.8% (2.40 s and 7.4% at QPSK-1/2);
+a 2 s lead-in, the longest the reference grants, 4.71 s and 13.6%; as
+two transmissions at the default lead-in, 3.69 s and 10.9%. Past 5 s,
+and refused there at 128 content octets while a shorter datagram still
+goes: a 24-character callsign at a 2 s lead-in (5.53 s), two
+transmissions at a 2 s lead-in (6.69 s), a 64-character callsign
+(5.62 s).
+
+> **Why 30 s and 128 octets:** the interval is about how often a person
+> sends a line, and it leaves the channel to the others. Five stations
+> all sending as often as they may, on `dataport` at the calling rung,
+> key 5 × 1.66 s in every 31.66 s, 26% of the channel; at 10 s they
+> would take 71%, and at 60 s 13%, with one line a minute each. 128
+> octets is a chat line or a short bulletin, and fits the frame of every
+> profile built at QPSK-3/4 or above with a ten-character callsign.
+> **Why 5 s:** it admits the slowest ordinary case at the longest
+> lead-in (4.71 s) and nothing much longer.
+
+A station's own waveform may carry less than the cap. The reference's
+frame is fixed when its waveform is built: 448 octets on `anyradio` as
+shipped, and 128 or 64 octets when built at QPSK-1/2 or BPSK-1/2 (96
+octets for `dataport` built at BPSK-1/2), which is 103, 39 and 71
+content octets from a ten-character callsign. Such a station refuses
+what does not fit, before anything is keyed.
+
+### 30.15.3 Receiving
+
+A received BEACON is a datagram, and is handed to the host, only if
+**all** of these hold; otherwise it MUST be dropped without a host event:
+
+- the destination is `ALL`, compared as callsigns are (§10.12);
+- the source is present, is not a broadcast name, and is not one of the
+  receiving station's own callsigns (its own transmission, heard back
+  through a relay or a loop);
+- Session is 0;
+- FlagAuth is clear;
+- the frame carries no ExtPath and no critical extension the receiver
+  does not implement (§10.10.2). An optional extension it does not know
+  is ignored and the datagram is still delivered;
+- the payload is a kind octet and at least one content octet;
+- the content is at most **423** octets. That is what the smallest frame
+  the reference ships (448 octets, `anyradio`) carries from a
+  ten-character callsign, more than three times what a sender may send;
+  it bounds what one stranger's frame can make a station write to its
+  host.
+
+A receiver MUST deliver every kind value, with its number: the kind
+registry binds senders. It MUST NOT deliver a datagram to a host that
+has not asked for datagrams.
+
+Delivery MAY be dropped when the host is not keeping up: nothing was
+acknowledged, so nothing is owed, and a delivery that waits would let
+any station on the channel stall a session. Datagrams are received
+during a session as outside one.
+
+**A received BEACON changes no state and draws no transmission of the
+receiving station's own**, delivered or dropped: it opens no session,
+answers nothing, and MUST NOT refresh peer liveness (§30.8), whatever
+its source and whatever session it cites. It MAY enter its source in a
+heard list, as any decoded frame does. The one transmission a BEACON can
+occasion is a relay's repeat of one whose ExtPath names that relay
+(§10.10.4): that is the route's rule, which holds for every frame type,
+and the repeat is delivered to no host (§30.15.4).
+
+> **Why not liveness:** a station in a session sends no datagram
+> (§30.15.2), so a BEACON bearing the peer's callsign comes from a peer
+> whose side of the session is already gone, or from somebody else. Let
+> through, a peer that lost the session and went on chatting every
+> 30 s would hold the other end connected for as long as it chatted,
+> answering other callers busy. In the reference before the rule, a
+> BEACON in the peer's callsign moved the liveness clock, and so did a
+> stranger's BEACON that cited the live session identifier.
+
+### 30.15.4 A station that does not implement this section
+
+A version-1 station from before this section decodes a datagram like
+any BEACON, and the reference's behaviour is pinned by test: it raises
+no host event and transmits nothing, and it enters the sender in its
+heard list. Two things about such a station cannot be changed from
+here:
+
+- it refreshes peer liveness from a BEACON bearing its session peer's
+  callsign, as §30.8 stood then;
+- one that relays repeats a BEACON whose ExtPath names it, because a
+  relay carries every frame type (§10.10.4). So does a relay of this
+  revision: the route's rule is not changed here, and the relay hands
+  the frame it repeats to no host of its own. A conforming datagram
+  carries no path, and a conforming receiver drops a BEACON that has
+  one, so a relayed BEACON is delivered nowhere.
+
+### 30.15.5 Reserved for later revisions
+
+Each of these is refused by the receiver rules above, so that a later
+use of it is invisible to a station of this revision and not
+misdelivered by it:
+
+- **A destination other than `ALL`** (empty, `CQ`, a callsign, a group
+  name) and **a Session other than 0**.
+- **FlagAuth.** No suite is negotiated for a datagram, so a receiver
+  cannot find a trailer's length from a session (§10.5.2). A datagram
+  bearing FlagAuth MUST therefore name its suite, and whatever
+  identifies its key, in its own extension block; `ExtAuthSuiteSelect`
+  (0x83) is critical, so a station without the suite drops the frame
+  on that as well as on the flag. Nothing in the payload sits at its
+  tail, so a trailer after the content is not in the way of the kind
+  octet or of the content.
+- **Anything that changes what the content means** — a fragment
+  number, a sequence number, compression — MUST be a new kind value or
+  a critical extension, never an optional one: a station of this
+  revision ignores an optional extension and delivers the content as
+  it stands.
+- **ExtPath.** Routing datagrams is not defined.
 
 ---
 
@@ -4188,6 +4470,37 @@ Encoded frame, 24 octets:
 
 CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x74B8`.
 
+### 40.1.6 BEACON carrying an unconnected datagram
+
+An unconnected datagram (§30.15) from `"N0CALL"`: a BEACON addressed to
+the broadcast name `ALL`, Session 0, no flags and no extensions. The
+payload is one kind octet, `0x02` (application-defined octets), and then
+the content, here the two ASCII octets `"hi"`. The frame layer does not
+know the split: the table below shows the payload as the three octets
+it carries.
+
+Encoded frame, 23 octets:
+
+```
+0000  09 01 00 17 00 00 00 00  00 06 03 4e 30 43 41 4c
+0010  4c 41 4c 4c 02 68 69
+```
+
+| Offset | Octets | Field | Value |
+|-------:|--------|-------|-------|
+| 0 | `09` | Type | 0x09 BEACON (frozen position) |
+| 1 | `01` | Version | 1 (frozen position) |
+| 2 | `00 17` | Length | 23 octets, whole PDU incl. header (frozen position, big endian) |
+| 4 | `00` | Flags | 0x00 (none set) |
+| 5 | `00 00 00 00` | Session | 0x00000000 |
+| 9 | `06` | Src length | 6 |
+| 10 | `03` | Dst length | 3 |
+| 11 | `4E 30 43 41 4C 4C` | Src | "N0CALL" |
+| 17 | `41 4C 4C` | Dst | "ALL" |
+| 20 | `02 68 69` | Payload | 3 octets |
+
+CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x5959`.
+
 ## 40.2 CRC-16 worked examples
 
 The checksum everywhere in sterna is CRC-16/CCITT-FALSE: polynomial 0x1021,
@@ -4328,11 +4641,14 @@ What this specification has to say about it:
   before being echoed into the line-oriented client protocol — the
   injection rationale of §10.12 and §30.11 — and the modem never claims
   to be another mode (`VERSION` replies `VERSION sterna FM <version>`).
-* The dialect adds five commands beyond the VARA vocabulary, all
+* The dialect adds six commands beyond the VARA vocabulary, all
   documented in `docs/TNC.md`: the queries `PATH` (the receive-path health
-  report) and `HEARD` (a passive who-is-on-channel list), and `PROBE`,
+  report) and `HEARD` (a passive who-is-on-channel list); `PROBE`,
   `PROBERESPOND` and `PROBEBUDGET`, which drive the channel-sounding probe
-  of §30.13.
+  of §30.13; and `DATAGRAM`, which sends and reports the unconnected
+  datagrams of §30.15. A datagram's content is the one thing from the air
+  that reaches the client as another station wrote it, and it does so only
+  as a base64 token, to a client that asked for it.
 
 ---
 
@@ -4488,6 +4804,13 @@ Housekeeping:
     calling rung — and drop the session; retain the last-closed session
     identifier and re-answer a repeated DISC for it, identifying ahead
     of the DISCACK as before (§30.10.1, §30.7).
+28. A received BEACON opens no session, changes no state, refreshes no
+    liveness clock and draws no transmission but a relay's repeat of a
+    routed one (§10.10.4). Hand one to a host only
+    when the host has asked for datagrams and every rule of §30.15.3
+    holds — destination `ALL`, a source that is a station and not your
+    own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
+    content octets — and then with its kind number, whatever that is.
 
 ## A.4 Explicitly not required
 
@@ -4499,6 +4822,9 @@ Housekeeping:
 * Generating NAK, MODE or any extension TLV, or sending or answering the
   PING/PONG probe (§30.13) — but you must tolerate them as chapter 10
   directs.
+* Sending datagrams, or handing received ones to a host (§30.15). A
+  station that sends one is bound by §30.15.2 whole: identification,
+  carrier sense, the content cap and a rate bound its host cannot lift.
 * Routing (ExtPath, §10.10.4, §30.5.9) — neither relaying nor answering
   by a route. A station that does not implement ExtPath MUST NOT act on a
   routed frame as though it understood it, and refuses a routed CONNECT,
@@ -4692,6 +5018,14 @@ the accepting path: a Session-0 CONNECT with a CONNACK bearing
 and a CONNECT with no source callsign dropped silently (its CONNACK would be
 addressed to nobody, and there is no station to refuse to). No conforming
 caller emits either; the spec now requires both be rejected.
+
+**Q27 — Datagram kinds 0 and 1 are held, not defined (§30.15.1).** The
+one other open design for unconnected frames this project knows of, the
+`DATAGRAM` proposal in vardeFM's issue #26, numbers its types 0 (AX.25),
+1 (AX.25 with 8-byte addresses) and 2 (unformatted). Kind 0x02 here is
+that unformatted type. What the two AX.25 forms are, octet for octet, has
+not been established, so 0x00 and 0x01 are reserved and never sent;
+they are for the stage that adds a KISS port to define, or to release.
 
 ## Test vectors
 

@@ -260,7 +260,7 @@ lasts as long as the command port has a client, through the teardown of a
 session the last client left up, and through a shutdown
 ([TNC.md](docs/TNC.md#accepted-but-not-acted-on) has the details). It
 identifies before every call, when it answers one, refusals included, before
-every general call, at the start and at the end of every session, and during a
+every general call and every datagram, at the start and at the end of every session, and during a
 session whenever nine minutes have passed since it last did, never more than
 ten minutes apart while the channel lets it transmit. A session that ends
 without a teardown — the link lost, the far station gone, an abort — is
