@@ -119,8 +119,7 @@ func TestBufferNeverReadsZeroBetweenChunks(t *testing.T) {
 // either.
 //
 // Taking over is the point at which lines start: a connection is sent
-// nothing until it has sent its first command (or has stayed silent for
-// firstCommandWait), so that something which is not a client cannot push the
+// nothing until it has sent its first command, so that something which is not a client cannot push the
 // working client off. The first version of this test read before writing and
 // timed out, which is how that came to be written down in docs/TNC.md.
 func TestANewClientIsToldBufferWithoutAsking(t *testing.T) {

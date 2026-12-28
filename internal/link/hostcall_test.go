@@ -289,7 +289,7 @@ func TestGeneralCallAndBlockSNThroughTheHostInterface(t *testing.T) {
 
 	// Each host says who it is first, as a host program does. A connection
 	// is not the station's client until it has sent a command, and one that
-	// has sent none is told nothing for a minute (tnc's firstCommandWait).
+	// has sent none is told nothing.
 	a.command("MYCALL TESTA")
 	b.command("MYCALL TESTB")
 

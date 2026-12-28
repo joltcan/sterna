@@ -45,11 +45,15 @@ upstream is not yet known: see
   authentication lets anyone who can reach it transmit under your licence.
 - **Loopback is not the operator alone.** Every program on the machine can
   reach it, and so can a web page if the browser lets public pages reach local
-  addresses. A browser's request is the one shape of input the command port
-  recognises as hostile: a line shaped like HTTP (a request line ending in a
-  protocol version such as HTTP/1.1, or a Host header) closes the connection
-  unanswered, and nothing after it is read. The data port carries binary and cannot be screened the
-  same way — see [Robustness](#robustness).
+  addresses. So the command port closes a connection that sends what no client
+  does, without answering it and without acting on anything behind it: a line
+  shaped like HTTP (a request line ending in a protocol version such as
+  HTTP/1.1, or a Host header), and anything that is not text, which is what a
+  TLS client and most other protocols send. Text is UTF-8 with no control
+  character but the tab and the line ends; one NUL ahead of a line is let
+  pass, because telnet may end a line with CR NUL. A line of text that is not
+  a command is answered `WRONG`, whoever sent it. The data port carries binary
+  and cannot be screened the same way — see [Robustness](#robustness).
 
 ## Commands
 
@@ -838,11 +842,11 @@ Winlink maintainers, not to report something else.
 Sent unsolicited on the command socket, interleaved with command replies.
 
 **A connection is sent nothing until it has taken the port over**, which it
-does with its first command, or after a minute of silence (see
+does with the first command it sends that this station knows (see
 [Robustness](#robustness)). Until then it gets no `BUFFER`, no `IAMALIVE` and
-no other line, and the lines go to the client it has not yet displaced, if
-there is one. A client that waits to be spoken to before it sends anything
-therefore waits a minute; one that starts with `MYCALL` or any other command
+no other line but `WRONG` to a command this station does not know, and the
+lines go to the client it has not yet displaced, if there is one. A client that waits to be spoken to before it sends anything
+therefore waits for ever; one that starts with `MYCALL` or any other command
 is told `BUFFER` within about half a second of it.
 
 | Notification | Meaning |
@@ -965,10 +969,10 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
 
 ## Robustness
 
-- **A new client displaces the old one** once it has sent its first command, or
-  after a minute of saying nothing. A client that died without closing its
+- **A new client displaces the old one** once it has sent a command this
+  station knows, whatever the answer to it is. A client that died without closing its
   socket can never lock the modem out — the failure this dialect is otherwise
-  prone to. Waiting for the first command is what stops a connection that is
+  prone to. Waiting for a command is what stops a connection that is
   not a client — a port scan, a health check, a web page's request — from
   pushing the working client off, and from releasing everything that client
   held by leaving in its turn. The takeover itself releases nothing: a
@@ -985,6 +989,13 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   the station under its successor or key the transmitter after the takeover,
   and a client is answered only for its own commands. What passed to the new
   client is released when that client goes, as below.
+- **A connection that has not become the client is not kept for ever.** One
+  that has sent anything at all has a minute from its first octet to send a
+  command, and is then closed. One that has sent nothing is left open, since
+  a client may open its sockets long before its operator does anything; but
+  at most 16 connections wait at a time, and one more closes the one that has
+  waited longest. A client that sends a command as it connects does not
+  notice either limit.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
   one at once, since a receive-only client may never write a byte. Anything

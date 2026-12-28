@@ -23,12 +23,14 @@ import (
 	"log/slog"
 	"net"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/joltcan/sterna/internal/arq"
 	"github.com/joltcan/sterna/internal/hum"
@@ -308,6 +310,11 @@ type Server struct {
 	// wmu is held for each line written to the command client. See
 	// writeLine. Taken before mu, and never together with dgMu.
 	wmu sync.Mutex
+	// waiting is the command connections that have not taken the port over,
+	// the one that has waited longest first. See maxWaiting. firstWait is
+	// firstCommandWait, and a field so that a test need not wait it out.
+	waiting   []net.Conn
+	firstWait time.Duration
 	// cmdWait bounds one write to the command client, five seconds. A field
 	// so that a test of a client that has stopped reading need not wait it
 	// out.
@@ -401,7 +408,7 @@ func New(cfg Config, sess Session, logger *slog.Logger) *Server {
 	return &Server{cfg: cfg, sess: sess, log: logger, bandwidth: bw, lastBuf: -1,
 		refusedVerbs: map[string]bool{}, edges: make(chan radioEdge, radioEdgeQueue),
 		dataWait: 30 * time.Second, cqInterval: cqMinInterval, now: time.Now,
-		cmdWait: 5 * time.Second}
+		cmdWait: 5 * time.Second, firstWait: firstCommandWait}
 }
 
 // cqNotSent tells the host that a general call it was answered OK for did
@@ -732,21 +739,26 @@ const (
 	// bound one connection could make the station allocate until it ran out
 	// of memory, and an unattended gateway that does is off the air.
 	maxCommandLine = 64 << 10
-	// firstCommandWait is how long a new connection may stay silent before
-	// it takes the command port over anyway. See serveCommand. A minute
-	// rather than the 10 s it was, because a browser can hold a silent
-	// socket open too: a page that preconnects to the port leaves one unused
-	// for as long as the browser keeps such sockets, which nothing here
-	// controls and nobody has measured, and 10 s may not outlast it. No
-	// client that speaks first loses anything by the longer wait, since it
-	// takes over with its first command, and none is known that waits to be
-	// spoken to.
+	// firstCommandWait is how long a new connection has, from its first
+	// octet, to send a command this station knows. One that never does is
+	// not a client, and used to be kept for ever: one octet with no line end
+	// was enough. A person typing at a terminal has done it well within a
+	// minute. A connection that has sent nothing is not timed, because a
+	// client may open its sockets when it starts and speak when its operator
+	// does; maxWaiting bounds those.
 	firstCommandWait = time.Minute
+	// maxWaiting is how many connections may wait without having taken the
+	// port over. One more closes the one that has waited longest, and not
+	// the newcomer: refused at the door, a working client would be locked
+	// out by whoever holds the places, where a client that speaks as it
+	// connects needs its place for a moment only.
+	maxWaiting = 16
 )
 
 var (
 	errLineTooLong = errors.New("tnc: command line too long")
 	errHTTP        = errors.New("tnc: an HTTP request on the command port")
+	errNotText     = errors.New("tnc: not text on the command port")
 )
 
 // serveCommand handles the control socket. One client at a time, matching how
@@ -762,15 +774,22 @@ var (
 // this machine; whether one delivers such a request depends on its own
 // protections for local addresses, which nothing here controls. So a line
 // shaped like HTTP ends the connection before anything after it is read, the
-// defence Redis uses on its own plain-text port.
+// defence Redis uses on its own plain-text port. HTTP is not the only thing
+// that arrives: a TLS client's first message carries octets its server chose
+// (a session ticket), which can be commands between two carriage returns. So
+// does any octet no command line can hold (readCommandLine), and that is
+// every protocol that is not text, whatever it is.
 //
-// And a new connection does not take the port over until it has sent one
-// command that is not HTTP. "Last connection wins" used to happen at accept,
-// so the same page, or a port scan, closed the working client's connection
-// and ran hostGone, which switches listening off. A connection that sends
-// nothing at all still takes over after firstCommandWait, because a client
-// that connects and waits to be spoken to must still get the port; a browser
-// never does that, since its request goes out with the connection.
+// And a new connection does not take the port over until it has sent a
+// command this station knows. "Last connection wins" used to happen at
+// accept, and then at the first line that was not HTTP, so a port scan or a
+// TLS client closed the working client's connection, and listening was
+// switched off when it left in its turn. A connection that said nothing took
+// over after a minute, for the sake of a client that waits to be spoken to;
+// none is known, and a page that preconnects to the port and is closed did
+// the same. Until it has the port a connection is written nothing but WRONG
+// to a line that is not a command, so a client whose first command is one
+// this station lacks is told so and can go on to the next.
 func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	tuneKeepAlive(conn, s.log)
 	// Closed when the server stops, so this reader returns and its cleanup
@@ -779,8 +798,10 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// Commands are carriage-return terminated. Tolerate LF too: some clients
 	// and every human with a telnet session send it.
 	r := bufio.NewReader(conn)
-	first, ok := s.firstCommand(r, conn)
-	if !ok {
+	s.startWaiting(conn)
+	refused := map[string]bool{}
+	first, ok := s.firstCommand(r, conn, refused)
+	if !s.stopWaiting(conn) || !ok {
 		conn.Close()
 		return
 	}
@@ -794,8 +815,9 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// send or finish sending data.
 	s.lastBuf = -1
 	// A new client's refusals are worth logging even where an earlier
-	// client's identical ones were: it may be a different program.
-	s.refusedVerbs = map[string]bool{}
+	// client's identical ones were: it may be a different program. Those it
+	// had before it took the port have been.
+	s.refusedVerbs = refused
 	// Nor has it asked for a line per block. hostGone clears this for a
 	// client that closes; one that is displaced never reaches hostGone, so
 	// it is cleared here. The answering that CHAT ON turned on is left as it
@@ -845,7 +867,7 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	if first != "" && !s.runCommand(conn, first) {
+	if !s.runCommand(conn, first) {
 		return
 	}
 	for {
@@ -859,32 +881,114 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// firstCommand waits for a new connection's first command. ok is false when
-// the connection must be closed without ever having taken the port over: it
-// went away first, or what it sent ended it. One that stays silent for
-// firstCommandWait takes over with no command to run.
-func (s *Server) firstCommand(r *bufio.Reader, conn net.Conn) (cmd string, ok bool) {
-	// Peek rather than read the line under the deadline, so a deadline that
-	// fires partway through a line cannot cost the bytes already read.
-	_ = conn.SetReadDeadline(time.Now().Add(firstCommandWait))
-	_, err := r.Peek(1)
-	_ = conn.SetReadDeadline(time.Time{})
-	if err != nil {
-		return "", isTimeout(err)
+// startWaiting counts conn among the connections that have not taken the
+// port over, and closes the one that has waited longest if there are now too
+// many.
+func (s *Server) startWaiting(conn net.Conn) {
+	s.mu.Lock()
+	s.waiting = append(s.waiting, conn)
+	var oldest net.Conn
+	if len(s.waiting) > maxWaiting {
+		oldest = s.waiting[0]
+		s.waiting = slices.Delete(s.waiting, 0, 1)
 	}
-	cmd, err = s.readCommand(r, conn)
-	return cmd, err == nil
+	s.mu.Unlock()
+	if oldest != nil {
+		s.warn("closing a command connection: too many are open that have sent no command, "+
+			"and it has waited longest", "peer", oldest.RemoteAddr(), "limit", maxWaiting)
+		oldest.Close()
+	}
+}
+
+// stopWaiting ends that, and reports false when conn had been closed to make
+// room.
+func (s *Server) stopWaiting(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.Index(s.waiting, conn)
+	if i < 0 {
+		return false
+	}
+	s.waiting = slices.Delete(s.waiting, i, i+1)
+	return true
+}
+
+// firstCommand waits for the command a new connection takes the port over
+// with. ok is false when the connection must be closed without ever having
+// taken it: it went away, or what it sent ended it, or it sent something and
+// no command within firstWait. refused collects the verbs refused meanwhile, as
+// refusedVerbs does.
+func (s *Server) firstCommand(r *bufio.Reader, conn net.Conn, refused map[string]bool) (cmd string, ok bool) {
+	if _, err := r.Peek(1); err != nil {
+		return "", false
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(s.firstWait))
+	for {
+		cmd, err := s.readCommand(r, conn)
+		if err != nil {
+			if isTimeout(err) {
+				s.info("closing a command connection: it sent something and then no command "+
+					"this station knows", "peer", conn.RemoteAddr(), "within", s.firstWait)
+			}
+			return "", false
+		}
+		verb, known := knownVerb(cmd)
+		if known {
+			_ = conn.SetReadDeadline(time.Time{})
+			return cmd, true
+		}
+		s.logRefusedIn(refused, verb, unsupportedCommand)
+		// Written here, past writeLine: this is not the command client and
+		// nothing else writes to it.
+		_ = conn.SetWriteDeadline(time.Now().Add(s.cmdWait))
+		if _, err := io.WriteString(conn, "WRONG\r"); err != nil {
+			return "", false
+		}
+	}
+}
+
+// unsupportedCommand is logged for a verb this station does not have.
+const unsupportedCommand = "unsupported command"
+
+// commandVerbs is every verb handleCommand has a case for. The bandwidth
+// commands, a verb with a number in it, are knownVerb's.
+var commandVerbs = map[string]bool{
+	"ABORT": true, "BITRATE": true, "BUFFER": true, "CALLINT": true, "CHAT": true,
+	"CLEANTXBUFFER": true, "COMPRESSION": true, "CONNECT": true, "CQFRAME": true, "CWID": true,
+	"DATAGRAM": true, "DISCONNECT": true, "HEARD": true, "IGNOREKISSDCD": true, "LISTEN": true,
+	"MYCALL": true, "P2P": true, "PATH": true, "PROBE": true, "PROBEBUDGET": true,
+	"PROBERESPOND": true, "PUBLIC": true, "RETRIES": true, "SN": true, "VERSION": true,
+	"WINLINK": true,
+}
+
+// knownVerb returns a command line's verb and whether this station has it,
+// whatever it then makes of the arguments.
+func knownVerb(line string) (verb string, known bool) {
+	if f := strings.Fields(line); len(f) > 0 {
+		verb = strings.ToUpper(f[0])
+	}
+	if n, isBW := strings.CutPrefix(verb, "BW"); isBW {
+		_, known = positiveDecimal(n)
+		return verb, known
+	}
+	return verb, commandVerbs[verb]
 }
 
 // readCommand returns the next command, skipping empty lines. A line that is
-// too long, or shaped like HTTP, ends the connection, and is logged here with
-// the peer it came from.
+// too long, is not text, or is shaped like HTTP, ends the connection, and is
+// logged here with the peer it came from.
 func (s *Server) readCommand(r *bufio.Reader, conn net.Conn) (string, error) {
 	for {
 		line, err := readCommandLine(r)
 		if errors.Is(err, errLineTooLong) {
 			s.warn("closing a command connection: a line ran past the limit",
 				"peer", conn.RemoteAddr(), "limit_bytes", maxCommandLine)
+		}
+		if errors.Is(err, errNotText) {
+			s.warn("closing a command connection that sent something no command line can "+
+				"hold: a TLS client, or another program that speaks another protocol, reached "+
+				"the command port, and nothing from that line on is acted on",
+				"peer", conn.RemoteAddr())
 		}
 		if err != nil {
 			return "", err
@@ -921,15 +1025,34 @@ func httpShaped(line string) bool {
 // dead modem rather than a framing mismatch. Accepting either terminator is
 // unambiguous: commands never contain either byte. The empty-line skip in
 // the caller absorbs the second half of a CRLF pair.
+//
+// A command line is text: UTF-8, since a callsign need not be ASCII
+// (wire.ValidCallsign), with no control character but the tab, which
+// separates fields as a space does. The first octet that is a control
+// character ends the line and the connection there, without waiting for a
+// line end that a binary protocol may never send, or may send with a command
+// behind it; what is not UTF-8 is found at the line's end. One NUL ahead of a
+// line is let pass, because telnet may send a carriage return as CR NUL
+// (RFC 854), and so does a program that sends its C strings with their
+// terminator.
 func readCommandLine(r *bufio.Reader) (string, error) {
 	var sb strings.Builder
-	for {
+	for n := 0; ; n++ {
 		b, err := r.ReadByte()
 		if err != nil {
 			return "", err
 		}
 		if b == '\r' || b == '\n' {
+			if !utf8.ValidString(sb.String()) {
+				return "", errNotText
+			}
 			return sb.String(), nil
+		}
+		if b == 0 && n == 0 {
+			continue
+		}
+		if (b < ' ' && b != '\t') || b == 0x7f {
+			return "", errNotText
 		}
 		if sb.Len() >= maxCommandLine {
 			return "", errLineTooLong
@@ -1618,7 +1741,7 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 				return
 			}
 		}
-		s.logRefusedVerb(verb, "unsupported command")
+		s.logRefusedVerb(verb, unsupportedCommand)
 		s.replyTo(conn, "WRONG")
 	}
 }
@@ -1635,11 +1758,16 @@ const refusedVerbsLogged = 32
 // to say, would otherwise fill the log.
 func (s *Server) logRefusedVerb(verb, msg string, attrs ...any) {
 	s.mu.Lock()
-	seen := s.refusedVerbs[verb]
-	if !seen && len(s.refusedVerbs) < refusedVerbsLogged {
-		s.refusedVerbs[verb] = true
-	} else {
-		seen = true
+	logged := s.refusedVerbs
+	s.mu.Unlock()
+	s.logRefusedIn(logged, verb, msg, attrs...)
+}
+
+func (s *Server) logRefusedIn(logged map[string]bool, verb, msg string, attrs ...any) {
+	s.mu.Lock()
+	seen := logged[verb] || len(logged) >= refusedVerbsLogged
+	if !seen {
+		logged[verb] = true
 	}
 	s.mu.Unlock()
 	if seen {

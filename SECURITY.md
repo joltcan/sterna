@@ -23,11 +23,11 @@ not ordinary bugs:
 The host ports bind to the loopback interface by default. That keeps them off
 the network, not away from everything on the machine: any local program can
 reach them, and so can a web page if the browser lets it reach a local address.
-The command port closes a connection that speaks HTTP, and a connection that
-says nothing takes the port from a working client only after a minute; the
-data port carries binary data and cannot be screened that way. See
-[docs/TNC.md](docs/TNC.md). Exposing the ports to a network without
-authentication lets anyone who can reach them transmit under the operator's
+The command port closes a connection that speaks HTTP or sends anything that
+is not text, as a TLS client does, and a connection takes the port from a
+working client only by sending a command; the data port carries binary data
+and cannot be screened that way. See [docs/TNC.md](docs/TNC.md). Exposing the
+ports to a network without authentication lets anyone who can reach them transmit under the operator's
 licence; that is a documented consequence of overriding the default, not a
 vulnerability in itself.
 

@@ -365,7 +365,14 @@ both ends of a link, as before.
 - The command port closes a connection that speaks HTTP, so a web page's
   request is no longer obeyed; a command line is capped at 64 KiB; and a new
   connection takes the port from a working client only once it has sent a
-  command, or after a minute of silence.
+  command this station knows.
+- It also closes a connection that sends anything but text. A TLS client is
+  not HTTP and used to take the port: the working client was closed, commands
+  hidden in the TLS message were obeyed, and listening went off when the
+  intruder left. A connection that stays silent no longer takes the port over
+  after a minute, one that sends something and no command is closed after
+  one, and at most 16 may wait. A client that sent nothing and waited to be
+  spoken to would now wait for ever; none is known.
 - One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
   answers `WRONG`, and `ABORT` stops a call or probe in flight or still
   waiting to start.
