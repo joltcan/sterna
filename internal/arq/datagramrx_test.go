@@ -359,12 +359,20 @@ func TestABeaconIsNotEvidenceOfASession(t *testing.T) {
 // A datagram that arrives while the station waits for a reply of its own is
 // handed over from inside the wait: here, the wait for an answer to a call
 // nobody answers.
+//
+// The wait is made to outlast the test, and the call is withdrawn when the
+// datagram has been read. With the ordinary second or so of waiting, a slow
+// machine could read the datagram after the call had given up, when the run
+// loop and not the wait had handed it over; the test then skipped, and a
+// skip is a pass to anyone not reading the verbose output.
 func TestADatagramIsDeliveredFromInsideAWait(t *testing.T) {
 	tx := newDGRadio()
-	st := newDGStation(t, "N0CALL", tx, false)
+	st := newDGStationWith(t, "N0CALL", tx, false, func(cfg *Config) { cfg.AckTimeout = 10 * time.Minute })
 	st.s.SetDatagrams(true)
+	ctx, withdraw := context.WithCancel(context.Background())
+	defer withdraw()
 	called := make(chan error, 1)
-	go func() { called <- st.s.Connect("W1AW") }()
+	go func() { called <- st.s.ConnectContext(ctx, "W1AW") }()
 	deadline := time.Now().Add(5 * time.Second)
 	for len(tx.sent()) == 0 {
 		if time.Now().After(deadline) {
@@ -374,19 +382,31 @@ func TestADatagramIsDeliveredFromInsideAWait(t *testing.T) {
 	}
 	tx.inbox <- encode(t, kind2("SM0ABC", 'w', 'a', 'i', 't'))
 	d := nextDatagram(t, st.s)
-	if st.s.State() != StateConnecting {
-		t.Skip("the call ended before the datagram was read; nothing was shown either way")
+	select {
+	case err := <-called:
+		t.Fatalf("the call ended (%v) before the datagram was read: it was not shown to come from inside the wait", err)
+	default:
+	}
+	if got := st.s.State(); got != StateConnecting {
+		t.Fatalf("the station is %s with its call unanswered and not withdrawn; want %s", got, StateConnecting)
 	}
 	if string(d.Content) != "wait" {
 		t.Fatalf("handed over %+v", d)
 	}
-	<-called
+	// Before the call is withdrawn, so that what a withdrawal transmits is
+	// not this test's to know.
 	for _, k := range tx.sent() {
 		for _, s := range k {
 			if s.f.Type != wire.TypeID && s.f.Type != wire.TypeConnect {
 				t.Fatalf("the station transmitted a %s; a datagram draws no transmission", s.f.Type)
 			}
 		}
+	}
+	withdraw()
+	select {
+	case <-called:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the withdrawn call did not return")
 	}
 }
 

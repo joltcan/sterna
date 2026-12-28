@@ -196,11 +196,21 @@ func (c *fakeClock) advance(d time.Duration) {
 
 func newDGStation(t *testing.T, call string, tx Transceiver, adapt bool) *dgStation {
 	t.Helper()
+	return newDGStationWith(t, call, tx, adapt, nil)
+}
+
+// newDGStationWith is newDGStation with the configuration changed by tweak
+// before the station is built.
+func newDGStationWith(t *testing.T, call string, tx Transceiver, adapt bool, tweak func(*Config)) *dgStation {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.MyCall = call
 	cfg.Adapt = adapt
 	cfg.AckTimeout = 300 * time.Millisecond
 	cfg.Retries = 2
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	s, err := New(cfg, tx)
 	if err != nil {
 		t.Fatal(err)
