@@ -175,7 +175,9 @@ jobs:
       # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
       # it carries the version beside it; it has not been checked against
       # GitHub. Check it before the first run:
-      #   git ls-remote https://github.com/actions/upload-artifact refs/tags/v7.0.1
+      #   git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
+      # The hash wanted is the one on the line ending in ^{} if there is
+      # one: an annotated tag's own line shows the tag object, not the commit.
       # Dependabot's github-actions entry keeps the pin current.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -203,7 +205,9 @@ jobs:
       # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
       # it carries the version beside it; it has not been checked against
       # GitHub. Check it before the first run:
-      #   git ls-remote https://github.com/actions/download-artifact refs/tags/v8.0.1
+      #   git ls-remote https://github.com/actions/download-artifact 'refs/tags/v8.0.1*'
+      # The hash wanted is the one on the line ending in ^{} if there is
+      # one: an annotated tag's own line shows the tag object, not the commit.
       # Dependabot's github-actions entry keeps the pin current.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

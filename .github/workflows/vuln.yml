@@ -38,7 +38,9 @@ jobs:
       # maintainer's machine (github.com/modelcontextprotocol/go-sdk@v1.6.0, nightly.yml), where
       # it carries the version beside it; it has not been checked against
       # GitHub. Check it before the first run:
-      #   git ls-remote https://github.com/golang/govulncheck-action refs/tags/v1.0.4
+      #   git ls-remote https://github.com/golang/govulncheck-action 'refs/tags/v1.0.4*'
+      # The hash wanted is the one on the line ending in ^{} if there is
+      # one: an annotated tag's own line shows the tag object, not the commit.
       # Dependabot's github-actions entry keeps the pin current.
       - uses: golang/govulncheck-action@b625fbe08f3bccbe446d94fbf87fcc875a4f50ee # v1.0.4
         with:

@@ -343,8 +343,17 @@ and none is done by a session.
   when it was pinned. `actions/upload-artifact` (v7.0.1),
   `actions/download-artifact` (v8.0.1) and `golang/govulncheck-action`
   (v1.0.4) were pinned on 2026-12-28 from commits read in other projects'
-  workflow files on the maintainer's machine, with no network: confirm each
-  with `git ls-remote https://github.com/OWNER/NAME refs/tags/VERSION`.
+  workflow files on the maintainer's machine, with no network. Confirm each:
+
+  ```bash
+  git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
+  git ls-remote https://github.com/actions/download-artifact 'refs/tags/v8.0.1*'
+  git ls-remote https://github.com/golang/govulncheck-action 'refs/tags/v1.0.4*'
+  ```
+
+  Where a tag gives two lines, the commit is the one ending in `^{}`; the
+  other is the tag object, and comparing the pin with that makes a right pin
+  look wrong.
   `actions/checkout@v5`, `actions/setup-go@v7` and
   `golangci/golangci-lint-action@v9` are still pinned by tag, because no
   commit for those versions could be read locally; pin them the same way.
