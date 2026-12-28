@@ -181,7 +181,7 @@ func TestARefusedTransmissionIdentifiesNobody(t *testing.T) {
 }
 
 // The two-transmission forms of an identified frame (sendWithID), each with
-// its second transmission refused or its first.
+// its first transmission refused and each with its second.
 func TestARefusedHalfOfAnIdentifiedFrame(t *testing.T) {
 	frames := func(t *testing.T, s *Session) (id, raw []byte) {
 		t.Helper()
@@ -227,6 +227,26 @@ func TestARefusedHalfOfAnIdentifiedFrame(t *testing.T) {
 		if !s.identificationOwed() {
 			t.Error("a frame went out unidentified and the station does not hold that it owes an identification")
 		}
+	})
+
+	// The answer itself refused, in the same form. Its error is the caller's:
+	// swallowed as the identification's is, the caller would count an answer
+	// given that no station heard. And the identification does not go out
+	// for it: an identification owed to a frame that never left is owed to
+	// nothing, and keying it into the channel that just refused is a second
+	// attempt nobody asked for.
+	t.Run("the frame ahead of its identification, refused", func(t *testing.T) {
+		tx := &refusable{refuse: map[string]bool{"Send": true}}
+		s := refusedStation(t, tx, nil)
+		id, raw := frames(t, s)
+		if err := s.sendWithID(context.Background(), id, raw, true); !errors.Is(err, errRefused) {
+			t.Fatalf("the frame was refused and the call returned %v", err)
+		}
+		if len(tx.tried) != 1 || len(tx.keyups) != 0 {
+			t.Fatalf("tried %v, on the air %v; want the frame alone, refused, and no identification behind it",
+				tx.tried, tx.keyups)
+		}
+		notIdentified(t, s)
 	})
 
 	// A call's identification goes first. Refused, the frame it was for
