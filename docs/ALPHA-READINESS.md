@@ -110,16 +110,17 @@ provisional `D_step` of 6 dB.
 
 - **Licence:** Apache-2.0 for the code, CC BY 4.0 for `SPEC.md`.
 - **Workflows:** five. `ci.yml`, `lint.yml`, `vuln.yml` and `licenses.yml`
-  run only when dispatched by hand while the repository is private (their
-  only trigger is `workflow_dispatch`); restoring the push and pull-request
-  triggers is on the going-public list in [RELEASING.md](RELEASING.md).
+  run on a pull request, on a push to `main` and when dispatched by hand, and
+  `vuln.yml` weekly as well. When this snapshot was taken their only trigger
+  was `workflow_dispatch`, to save a private repository's Actions minutes.
   `release.yml` runs when a `v` tag is pushed, or when it is dispatched by
   hand on a tag, and has never run.
 - **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
   and Windows against Go 1.23, the floor in `go.mod`, and the current Go. The
   run ends its log with the tests it skipped and why. It cross-builds five
   targets and keeps four of them as artifacts, and a `dco` job checks that
-  every commit carries a person's `Signed-off-by`.
+  every commit carries a person's `Signed-off-by`, other than one Sterna Bot
+  both authored and committed.
 - **Release:** a verify job runs `go vet` and the race suite on Linux with the
   newest Go, then six targets are built: four on Linux with `CGO_ENABLED=0`,
   and the two macOS ones on a macOS runner with cgo, in a job that fails if a
@@ -131,6 +132,7 @@ provisional `D_step` of 6 dB.
   that a linter release cannot turn a green branch red without a commit.
 - **Hook:** `.githooks/pre-push` runs gofmt, `go vet` and `go test`, and
   refuses a commit with no person's `Signed-off-by`; a bot's does not count.
+  It passes unsigned only a commit Sterna Bot both authored and committed.
 
 ### The release-readiness audit
 
@@ -451,12 +453,14 @@ and [TESTING.md](TESTING.md). Each hardware check needs one; see
 
 ## What stands between here and a public release
 
-Every item is the maintainer's. None is done by an automated session.
+Every open item is the maintainer's, and none of those is done by an
+automated session. The items settled since the snapshot was taken say so.
 
-1. **Sign off and push.** The alpha's commits are authored by Sterna Bot and
-   carry no `Signed-off-by`. The maintainer reads them, signs them off and
-   pushes ([RELEASING.md](RELEASING.md#before-tagging), step 2). None of them
-   has been pushed, and the alpha is not tagged.
+1. **Get the alpha's commits onto `main`.** They are authored and committed
+   by Sterna Bot and carry no `Signed-off-by`. Since 2026-12-27 they need
+   none: they reach `main` through a pull request the maintainer merges
+   ([RELEASING.md](RELEASING.md#before-tagging), step 2). The alpha is not
+   tagged.
 2. **The local gate and the `LINK_SOAK` contracts, on the commit to be
    tagged** (steps 3 and 5). The commit the measurements were taken on passed
    the race suite with the recordings present, and the three contracts,
@@ -465,8 +469,8 @@ Every item is the maintainer's. None is done by an automated session.
    is still private. The workflow has never run, so its publish path — the
    artifact download, the archives, the checksums and the release action — is
    untested ([RELEASING.md](RELEASING.md#the-dry-run)).
-4. **The first hosted CI run, Windows included.** Dispatch `CI`, `Lint`,
-   `Vulnerabilities` and `Licenses` (step 4). That run is the first time
+4. **The first hosted CI run, Windows included.** The first pull request
+   runs `CI`, `Lint`, `Vulnerabilities` and `Licenses` (step 4). That run is the first time
    Windows tests run at all, and the first check of the Windows legs' shell
    (Git Bash's gawk, the summary file's path, scripts checked out with LF
    endings through the root `.gitattributes`) and of the skipped-tests list on
@@ -475,26 +479,28 @@ Every item is the maintainer's. None is done by an automated session.
    job still has to meet a real Dependabot pull request.
 5. **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
    before the first public release. It has not been run.
-6. **The name.** The README calls it a working title. The repository, the
-   module path, the binary and the macOS bundle identifier change together,
-   before anyone imports `wire` and `phy`.
-7. **The copyright holder.** None is named in the README, `LICENSE` or a
-   `NOTICE`, and `SPEC.md` §2 names no licensor, so neither the Apache-2.0
-   licensor nor the CC BY creator is identified.
+6. **The name.** Decided since this snapshot was taken: it is sterna, and it
+   is kept. The repository, the module path, the binary and the macOS bundle
+   identifier already carry it, so nothing changes.
+7. **The copyright holder.** Decided since this snapshot was taken: The
+   Sterna authors, named in the README's licence section and in `SPEC.md` §2.
+   `LICENSE` is the Apache-2.0 text as published and names nobody, and there
+   is no `NOTICE` file.
 8. **What BPQ32 and the Winlink CMS record a sterna session as.** Unverified;
    until it has been checked, no gateway should rely on sterna for Winlink
    traffic, and none may be listed under a VARA mode
    ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
 9. **The rest of the going-public list** in
    [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
-   reporting, restore the automatic triggers, and make `CI`, `Lint` and the
-   DCO check required for `main`.
-10. **Four open decisions.**
+   reporting, require a pull request for `main`, and make `CI`, `Lint` and
+   the DCO check required for it.
+10. **Three open decisions**, and one taken since this snapshot.
     - Whether a station with no client should refuse calls
       ([TNC.md](TNC.md#the-data-socket)).
-    - Whether the tracked `CLAUDE.md`, the instructions for AI sessions,
+    - Decided: the tracked `CLAUDE.md`, the instructions for AI sessions,
       stays in the public repository. It is not in the release archives, and
-      the search for private paths in RELEASING.md step 6 finds it.
+      the maintainer's name and the private paths have been taken out of it,
+      so the search in RELEASING.md step 6 no longer finds it.
     - Whether to keep a change the second round made, or revert it. A client
       that leaves with a session up keeps its callsign until that session's
       teardown has returned, so the DISC and the closing identification go

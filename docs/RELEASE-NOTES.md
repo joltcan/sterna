@@ -716,10 +716,11 @@ and any of this over radios.
   licence, and are assembled deterministically; SHA256SUMS lists each bare
   binary as well as each archive. Only the publishing job holds a write token,
   and the release action is pinned by commit.
-- CI has a DCO job that fails a commit without a person's Signed-off-by (a
+- CI has a DCO job: only a commit Sterna Bot both authored and committed
+  passes it unsigned, and it fails any other with no person's Signed-off-by (a
   bot's does not count), and CI and the release gate end their logs with every
-  skipped test and its reason. CI stays manual-only while the repository is
-  private.
+  skipped test and its reason. CI, Lint, Licenses and Vulnerabilities run on
+  a pull request and on a push to `main`, and Vulnerabilities weekly.
 - `sterna eval` keeps one baseline per profile: `eval/baselines.json` for
   the default profile, as before, and `eval/baselines-PROFILE.json` for any
   other, so `sterna eval -profile dataport -check` now has
@@ -928,8 +929,10 @@ and any of this over radios.
   no Raspberry Pi took part.
 - No Windows machine took part in these measurements: the Windows build was
   vetted and compiled for them, nothing more. CI runs the suite on a hosted
-  Windows runner as well, and `docs/RELEASING.md` dispatches CI before a tag.
+  Windows runner as well, on every pull request.
 - CI's `dco` job has not yet checked a real Dependabot pull request.
+- No hosted CI run has taken place yet, so the Windows legs, set to run on
+  every pull request, have not run either.
 - SHA256SUMS is not signed, and signing it is a decision to take before the
   first stable release; the macOS binaries are not signed by Apple or
   notarised; and the release page says what each means for a download.
@@ -944,8 +947,3 @@ and any of this over radios.
 - A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
   startup with what it does offer and the `-audio alsa-exec` route to it, but
   that has been tested only without a sound card, never on such a card.
-- No copyright holder is named yet: `LICENSE`, the README and the
-  specification's licence section name none, so neither the Apache licence's
-  licensor nor the CC BY attribution has anyone to name. That is the
-  maintainer's to decide.
-- The name is a working title.

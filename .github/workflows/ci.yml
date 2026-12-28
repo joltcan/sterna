@@ -1,12 +1,15 @@
 name: CI
 
-# Manual-only while the project is private: the free Actions minutes are
-# few and this matrix is expensive (macOS bills 10x, Windows 2x). Run
-# `make check` and golangci-lint locally instead; dispatch this by hand
-# before a release or when a platform-specific change needs proving.
-# Restore the push/pull_request triggers when the project goes public;
-# docs/RELEASING.md has the exact block and the rest of that checklist.
+# On a pull request, on a push to main (which is a merged pull request), and
+# by hand. It was manual-only until the project was made ready to go public:
+# a private repository's free Actions minutes are few and this matrix is
+# expensive there (macOS bills 10x, Windows 2x). The triggers are in a commit
+# of their own, so that reverting it makes the four check workflows
+# manual-only again.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -157,9 +160,8 @@ jobs:
   # has. This is the same check where a pull request cannot skip it.
   # The sign-off is the Developer Certificate of Origin (see CONTRIBUTING.md):
   # only the person submitting the work can add it, so this job can fail a
-  # commit but never fix one. Merge commits are skipped: the flow here is
-  # rebase, and GitHub's own "Update branch" button makes a merge commit nobody
-  # could sign.
+  # commit but never fix one. Merge commits are skipped: GitHub's own "Update
+  # branch" button makes a merge commit nobody could sign.
   #
   # A Signed-off-by from a bot does not count, and one left on a commit even
   # next to a person's fails it (AI_POLICY.md: sign-off is made by humans only,
@@ -170,8 +172,9 @@ jobs:
   # (docs/RELEASING.md). Sterna Bot's own commits are the exception below.
   dco:
     name: DCO sign-off
-    # A push to main is the maintainer's, behind the hook; this is for pull
-    # requests, and for running by hand on a branch.
+    # A push to main is a merged pull request, and the pull request is where
+    # its commits are checked; this is for pull requests, and for running by
+    # hand on a branch.
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:

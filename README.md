@@ -10,7 +10,6 @@ An open, permissively licensed soundcard modem for amateur radio data over FM.
 > not, and the Go API is not stable. It has carried Winlink messages between
 > two stations over the air, Pat to Pat, and nothing here has been on the air
 > at scale yet.
-> The name is a working title.
 
 ## Why
 
@@ -480,7 +479,9 @@ ID Application: ..."` for a real Apple identity.
 
 ## Licence and provenance
 
-Code is Apache-2.0. The protocol specification, [docs/SPEC.md](docs/SPEC.md),
+Copyright 2026 The Sterna authors.
+
+Code is Apache-2.0 ([LICENSE](LICENSE)). The protocol specification, [docs/SPEC.md](docs/SPEC.md),
 is CC BY 4.0. While it is a draft, this reference implementation is normative
 and the specification describes it; when the specification is published for
 review it becomes the normative artifact, and this program a reference
@@ -488,14 +489,20 @@ implementation of it. Anyone may implement the protocol independently, in any
 language, under any licence.
 
 **Provenance:** this codebase was written with substantial AI assistance
-(Claude). Every line has been reviewed, tested, and is maintained by a human who
-takes responsibility for it under the DCO. The full policy, including how to
-contribute without touching AI-assisted code, is in [AI_POLICY.md](AI_POLICY.md).
+(Claude), directed and maintained by a human who takes responsibility for
+everything in it. Since 2026-12-27, commits an agent makes are authored and
+committed as `Sterna Bot`, carry no sign-off, and reach `main` only through a
+pull request that the maintainer merges; the project does not claim that a
+human has read every line. A person's commit carries that person's sign-off
+under the DCO. The full policy, the history of commit attribution before that
+date, and how to contribute without touching AI-assisted code are in
+[AI_POLICY.md](AI_POLICY.md).
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Design and specification review, hardware
-reports, and on-air measurements are worth more right now than code.
+reports, and on-air measurements are worth more right now than code. A change
+arrives as a pull request from a branch; nobody pushes `main` directly.
 
 ### Measuring a change
 
