@@ -446,6 +446,17 @@ is far more certain on silence than on hiss: with the squelch open it has
 about 3 dB to tell a signal from noise, and closed about 50
 ([FIELD-TEST](docs/FIELD-TEST.md) step 11).
 
+Carrier sense cannot be switched off, and it is still yours to back up by
+listening. It judges level, not content, so it has limits: a signal sterna
+cannot decode (voice, another data mode, a carrier) that stays over the
+threshold for about five seconds is taken for a change in the channel's
+noise, and the channel then reads clear with the signal still on it; with
+the squelch open, a signal about as loud as the hiss it replaces is not seen
+at all; and a station started while someone is transmitting learns that
+signal as its quiet. Listen before you start a station, and do not leave one
+unattended on a channel shared with other modes. The measurements are in
+[SECURITY.md](SECURITY.md), "Known limitations".
+
 ### Signing the macOS build
 
 Skip this unless you run sterna from a LaunchAgent or a cron job. Launched

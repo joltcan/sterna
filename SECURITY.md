@@ -60,6 +60,48 @@ that it exists is not news.
   what a client does with the decoded octets (shows them, stores them,
   parses them) is the client's to make safe. A client that never sends
   `DATAGRAM ON` is sent none of it.
+- **Carrier sense is a measurement of level, and a signal sterna cannot
+  decode can be transmitted over.** It cannot be switched off, and it is not
+  a guarantee. It learns what this station's quiet sounds like and reads the
+  channel busy when the level stands 6 dB over that, or, with the radio's
+  squelch open, 6 dB under it (a carrier quiets the hiss). Three limits
+  follow, and a station operator is responsible for all three:
+  - *A signal that holds over the threshold for about three seconds with no
+    sterna frame found in it is taken for the new quiet, and about two
+    seconds later the channel reads clear with the signal still there.* The
+    rule exists because a receive volume turned up looks the same, and
+    without it that read busy for a median of 53.0 and 51.5 s per recording
+    at the two bench stations in replay.
+    Shown on the squelch alone with a constant level 20 dB over the floor:
+    clear at the 49th reading of 100 ms. It is how voice, another data mode
+    or a steady carrier would be read through a closed squelch or a data
+    port's hiss if it stood over the floor that long. No kept recording
+    holds such a signal, so this has not been measured on one: replayed,
+    the 22 recordings under `debug/` (13,074 readings, as either profile)
+    and two recordings of VARA FM calls (712 readings) never triggered the
+    rule, because in all of them the far station arrives under the hiss or
+    in bursts shorter than three seconds. A narrower rule was looked at and
+    not built: how steady the level is does not tell a turned-up volume from
+    a steady signal, and there is no recording to test anything finer on.
+  - *With the squelch open, a signal that arrives about as loud as the hiss
+    it replaces is not seen.* In the two VARA FM recordings, one station
+    heard the other's call 7 to 13 dB under its hiss and its bare carrier 25
+    to 26 dB under, and read all 28 of those readings busy; the other heard
+    the call within 1.5 dB of its hiss and read busy only for the 8 readings
+    of bare carrier around it, not for the call itself. On the `anyradio`
+    profile sterna's own
+    frames are caught there by a second measurement, in a band sterna leaves
+    empty; another mode need not leave it empty.
+  - *A station that starts while a signal is on the channel learns that
+    signal as its quiet.* The first two seconds heard are the floor. This
+    one is from reading the code, not from a measurement.
+
+  What it does not do is transmit on a channel it has stopped hearing: a
+  reading older than the 100 ms of audio it was taken from and 200 ms more
+  reads busy, as does a channel not heard since the station's own last
+  transmission, and a station whose sound card has stopped delivering audio
+  does not transmit at all. That age is counted from when the audio was
+  judged; a sound card's own buffering, up to a few seconds, is not in it.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not

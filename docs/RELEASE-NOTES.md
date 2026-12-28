@@ -859,6 +859,17 @@ and any of this over radios.
 
 ### Known issues and limitations
 
+- Carrier sense can be transmitted through by a signal sterna cannot decode.
+  One that holds over the busy threshold for about three seconds with no
+  sterna frame found in it is taken for a change in the channel's noise, as
+  a receive volume turned up would be, and about two seconds later the
+  channel reads clear with the signal still there. With the squelch open, a
+  signal that arrives about as loud as the hiss it replaces is not seen at
+  all, and a station started while someone is transmitting learns that
+  signal as its quiet. None of this is new in this release and none of it
+  has been seen on the air; the first was shown on the squelch alone and
+  could not be measured on a recording, because no kept recording holds a
+  long signal louder than the floor (`SECURITY.md`, "Known limitations").
 - Of the clients, only Pat has been tried. It has driven sterna unmodified,
   end to end over the air: a Winlink message with an attachment, Pat to Pat
   over two radios, delivered byte-exact. That run is not among this release's

@@ -103,6 +103,39 @@ const (
 	// of birch's already there at constant volume, where this rule reads a
 	// tenth of a second at the most. A frame heard restarts the count; see
 	// heardTraffic.
+	//
+	// What the upward half costs, and it is a cost in the direction this
+	// file exists to avoid: the rule cannot tell a volume knob from a
+	// signal. Anything that holds over the threshold for thirty readings
+	// with no frame found in it starts the floor again, twenty readings
+	// later the floor is that signal, and the channel reads clear with it
+	// still there (a constant level 20 dB over the floor: clear at the 49th
+	// reading). Voice, another mode or a carrier through a closed squelch
+	// would be read that way, and the station could then key over it. The
+	// security review of 2026-12-28 raised it (M-5) and asked for a narrower
+	// rule if the recordings supported one. They do not, either way:
+	//
+	//   - Replayed through this code (TestForeignSignalReplay), the 22
+	//     recordings in debug/, heard as anyradio and as dataport, and two
+	//     recordings of VARA FM calls from 2026-11-13, never started the
+	//     floor again: 0 times in 13,074 readings per profile and 0 in 712.
+	//     The far station arrives under the hiss in the open-squelch ones,
+	//     and in the cabled ones no transmission holds three seconds
+	//     without a gap. So no recording here shows the rule adopting a
+	//     signal, and none can show a narrower rule refusing one.
+	//   - "Adopt only a steady level" does not separate the cases. With the
+	//     volume turned up 9 dB from 20 s into eight of those recordings,
+	//     the thirty readings that set the rule off spread 1.6 to 2.5 dB
+	//     where the recording was idle hiss at the time and 7.6 to 44 dB
+	//     where traffic fell among them; a steady foreign signal spreads
+	//     less than hiss does. In the first adoption of each replay the
+	//     noise band rose with the level (9.5 to 12.6 dB against a level up
+	//     9.5 to 10.1 dB) in seven of the eight, which is what a gain
+	//     change does to every band at once; whether a foreign signal's
+	//     band rises differently needs a recording of one.
+	//
+	// So the rule stands as measured and the limit is written where an
+	// operator reads it: SECURITY.md, README and docs/FIELD-TEST.md.
 	squelchRebaseline = 30
 
 	// squelchAwayRatio is how far under the floor a reading of the chain's
