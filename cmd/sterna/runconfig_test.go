@@ -15,16 +15,26 @@ import (
 	"github.com/joltcan/sterna/wire"
 )
 
-// What run hands the link layer is what its flags said, and nothing they did
-// not say. Every test that starts run uses N0CALL and the defaults, so each
-// of these was invisible: a callsign that was not the operator's, and a
-// station that relays for strangers or answers their probes by default, both
-// of which key its operator's transmitter unattended. The flags' own
-// defaults are read from the help in TestAnswerProbesDefaultsOff and TestDigipeatDefaultsOff.
-func TestRunsLinkConfigIsWhatTheFlagsSaid(t *testing.T) {
+// runOptionsFor reads a run command line as run does. Nothing is opened or
+// bound by it.
+func runOptionsFor(t *testing.T, args ...string) runOptions {
+	t.Helper()
+	_, o, err := runFlags(args)
+	if err != nil {
+		t.Fatalf("run %s: %v", strings.Join(args, " "), err)
+	}
+	return o
+}
+
+// What run hands the link layer is what its command line said, and nothing
+// it did not say. Every test that starts run uses N0CALL and the defaults,
+// and run cannot be made to transmit over -audio null or a recording, so
+// each of these was invisible: a callsign that was not the operator's, and a
+// station that relays for strangers or answers their probes without having
+// been told to, both of which key its operator's transmitter unattended.
+// Read from the command line through to the configuration arq.New is given.
+func TestRunsLinkConfigIsWhatTheCommandLineSaid(t *testing.T) {
 	modem := mustOFDM(t, "QAM16-3/4")
-	// A run with no flag but the callsign: the flags' defaults.
-	plain := runOptions{call: "W1AW", adapt: true, probeBudget: probe.DefaultBudget}
 	want := func(change func(*arq.Config)) arq.Config {
 		c := arq.DefaultConfig()
 		c.MyCall = "W1AW"
@@ -38,37 +48,62 @@ func TestRunsLinkConfigIsWhatTheFlagsSaid(t *testing.T) {
 		return c
 	}
 	for _, c := range []struct {
-		name string
-		opts func(o *runOptions)
+		args []string
 		want arq.Config
 	}{
-		{"no flags", func(*runOptions) {}, want(nil)},
-		{"-mycall", func(o *runOptions) { o.call = "SM0ABC-7" }, want(func(c *arq.Config) { c.MyCall = "SM0ABC-7" })},
-		{"-digipeat", func(o *runOptions) { o.digipeat = true }, want(func(c *arq.Config) { c.Digipeat = true })},
-		{"-answer-probes", func(o *runOptions) { o.answerProbes = true },
-			want(func(c *arq.Config) { c.AnswerProbes = true })},
-		{"-probe-budget", func(o *runOptions) { o.probeBudget = 10 * time.Minute },
+		{[]string{"-mycall", "W1AW"}, want(nil)},
+		// As typed, in either case: the station identifies in capitals.
+		{[]string{"-mycall", "w1aw"}, want(nil)},
+		{[]string{"-mycall", "sm0abc-7"}, want(func(c *arq.Config) { c.MyCall = "SM0ABC-7" })},
+		{[]string{"-mycall", "W1AW", "-digipeat"}, want(func(c *arq.Config) { c.Digipeat = true })},
+		{[]string{"-mycall", "W1AW", "-answer-probes"}, want(func(c *arq.Config) { c.AnswerProbes = true })},
+		{[]string{"-mycall", "W1AW", "-probe-budget", "10m"},
 			want(func(c *arq.Config) { c.ProbeBudget = 10 * time.Minute })},
-		{"-adapt=false", func(o *runOptions) { o.adapt = false }, want(func(c *arq.Config) { c.Adapt = false })},
-		{"-window", func(o *runOptions) { o.window = 3 }, want(func(c *arq.Config) { c.Window = 3 })},
+		{[]string{"-mycall", "W1AW", "-adapt=false"}, want(func(c *arq.Config) { c.Adapt = false })},
+		{[]string{"-mycall", "W1AW", "-window", "3"}, want(func(c *arq.Config) { c.Window = 3 })},
 		// The interlock is the radio's and the host interface's; the link
-		// layer's configuration has no field for it and must not grow a
-		// difference from it.
-		{"-monitor", func(o *runOptions) { o.monitor = true }, want(nil)},
+		// layer's configuration has no field for it and is the same with it.
+		{[]string{"-mycall", "W1AW", "-monitor"}, want(nil)},
+		// Flags that are about something else change nothing here.
+		{[]string{"-mycall", "W1AW", "-listen=false", "-port", "9100", "-probe", "SM0XYZ"}, want(nil)},
 	} {
-		o := plain
-		c.opts(&o)
-		got, err := linkConfig(o, modem)
+		got, err := linkConfig(runOptionsFor(t, c.args...), modem)
 		if err != nil {
-			t.Errorf("%s: %v", c.name, err)
+			t.Errorf("run %s: %v", strings.Join(c.args, " "), err)
 			continue
 		}
 		if !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: the link layer is configured\n%+v\nwant\n%+v", c.name, got, c.want)
+			t.Errorf("run %s: the link layer is configured\n%+v\nwant\n%+v", strings.Join(c.args, " "), got, c.want)
 		}
 	}
 	if d := arq.DefaultConfig(); d.MyCall != "" || d.Digipeat || d.AnswerProbes {
 		t.Errorf("the link layer's own defaults already identify, relay or answer: %+v", d)
+	}
+}
+
+// The rest of what the command line decides, which run reads straight from
+// the options: where the host interface is bound, whether the station
+// answers calls from the start, and who it probes.
+func TestRunsOptionsAreWhatTheCommandLineSaid(t *testing.T) {
+	o := runOptionsFor(t, "-mycall", "W1AW")
+	if o.bind != "127.0.0.1" || o.port != 8300 || !o.listen || o.probeCall != "" || o.monitor {
+		t.Errorf("run with no flags: %+v; want loopback, port 8300, answering, no probe, not monitor", o)
+	}
+	o = runOptionsFor(t, "-mycall", "W1AW", "-bind", "127.0.0.2", "-port", "9100", "-listen=false",
+		"-probe", "SM0XYZ", "-monitor")
+	if o.bind != "127.0.0.2" || o.port != 9100 || o.listen || o.probeCall != "SM0XYZ" || !o.monitor {
+		t.Errorf("run -bind 127.0.0.2 -port 9100 -listen=false -probe SM0XYZ -monitor: %+v", o)
+	}
+	// The refusals that need nothing opened are made here, before anything is.
+	for _, args := range [][]string{
+		{"-bind", "127.0.0.1"},                         // no callsign
+		{"-mycall", "W1AW", "-probe-budget", "1ms"},    // under the floor
+		{"-mycall", "W1AW", "-bind", "192.0.2.1"},      // a network, unsaid
+		{"-mycall", "W1AW", "-bind", "localhost.test"}, // a name that is not loopback's
+	} {
+		if _, _, err := runFlags(args); err == nil {
+			t.Errorf("run %s was accepted", strings.Join(args, " "))
+		}
 	}
 }
 
@@ -81,7 +116,7 @@ func TestRunsPayloadCapIsWhatTheWaveformCarriesWrapped(t *testing.T) {
 	for _, modem := range []phy.Modem{
 		fsk.New(), mustOFDM(t, "QPSK-1/2"), mustOFDM(t, "QAM16-3/4"), mustOFDM(t, "QAM256-3/4"),
 	} {
-		lcfg, err := linkConfig(runOptions{call: "W1AW"}, modem)
+		lcfg, err := linkConfig(runOptionsFor(t, "-mycall", "W1AW"), modem)
 		if err != nil {
 			t.Errorf("%s: %v", modem.Name(), err)
 			continue
@@ -114,20 +149,20 @@ func TestRunsHostConfigCarriesWhatAClientMustGiveBack(t *testing.T) {
 	bound := tnc.DefaultConfig()
 	bound.Bind, bound.CommandPort, bound.DataPort = "127.0.0.1", 9100, 9101
 
-	o := runOptions{call: "W1AW", adapt: true, probeBudget: 10 * time.Minute, answerProbes: true}
+	o := runOptionsFor(t, "-mycall", "w1aw", "-answer-probes", "-probe-budget", "10m")
 	got := hostConfig(bound, o, modem)
 	if got.MyCall != "W1AW" || !got.AnswerProbes || got.ProbeBudget != 10*time.Minute || got.Monitor {
-		t.Errorf("a station answering probes every 10 min as W1AW gave the host interface "+
+		t.Errorf("run -mycall w1aw -answer-probes -probe-budget 10m gave the host interface "+
 			"mycall=%q answer_probes=%v budget=%s monitor=%v", got.MyCall, got.AnswerProbes, got.ProbeBudget, got.Monitor)
 	}
 	if got.Bind != bound.Bind || got.CommandPort != bound.CommandPort || got.DataPort != bound.DataPort {
 		t.Errorf("the ports that were bound are not the ones served: %+v", got)
 	}
 
-	o = runOptions{call: "SM0ABC", adapt: true, probeBudget: probe.DefaultBudget, monitor: true}
+	o = runOptionsFor(t, "-mycall", "SM0ABC", "-monitor")
 	got = hostConfig(bound, o, modem)
 	if got.MyCall != "SM0ABC" || got.AnswerProbes || got.ProbeBudget != probe.DefaultBudget || !got.Monitor {
-		t.Errorf("a monitor station at the defaults as SM0ABC gave the host interface "+
+		t.Errorf("run -mycall SM0ABC -monitor gave the host interface "+
 			"mycall=%q answer_probes=%v budget=%s monitor=%v", got.MyCall, got.AnswerProbes, got.ProbeBudget, got.Monitor)
 	}
 	// The version reply names this software and never the modem whose
