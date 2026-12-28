@@ -334,7 +334,8 @@ func (s *Server) admitDatagram(kind uint8, content []byte, callBusy bool) (send 
 // datagrams: the command client that sent DATAGRAM ON, or the KISS port,
 // whose clients ask by connecting. One place, so that the command client
 // going does not switch off what the KISS port is still reading. Called
-// with dgMu held, or before anything is served.
+// with dgMu held: two callers that each read the state and then told the
+// link layer could otherwise tell it in the other order.
 func (s *Server) syncDatagrams() {
 	s.mu.Lock()
 	on := s.datagramConn != nil || s.kissOn

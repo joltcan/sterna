@@ -4248,10 +4248,15 @@ A receiver MUST deliver every kind value, with its number: the kind
 registry binds senders. It MUST NOT deliver a datagram to a host that
 has not asked for datagrams. How a host asks is the host interface's
 matter; in the reference it is the `DATAGRAM ON` command, or the
-station having been started with its KISS port on. A host interface
-that has no field for the kind, as KISS has none, MUST hand over only
-the kind it is for: the reference's KISS port hands over kind 0x03 and
-drops every other.
+station having been started with its KISS port on.
+
+The rule to deliver every kind is for an interface that can state the
+number beside the content. Through one that cannot, as KISS cannot, a
+receiver MUST hand over only the kind that interface is for and MUST
+NOT hand over any other: its host could not tell the content of
+another kind from its own. The reference's KISS port hands over kind
+0x03 and no other, and a host that sent `DATAGRAM ON` is still told of
+every kind.
 
 Delivery MAY be dropped when the host is not keeping up: nothing was
 acknowledged, so nothing is owed, and a delivery that waits would let
@@ -4847,6 +4852,8 @@ Housekeeping:
     holds — destination `ALL`, a source that is a station and not your
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
     content octets — and then with its kind number, whatever that is.
+    Through an interface with no field for the number, such as a KISS
+    port, hand over only the kind that interface is for (§30.15.3).
 
 ## A.4 Explicitly not required
 

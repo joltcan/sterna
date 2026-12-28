@@ -594,9 +594,6 @@ func (s *Server) servePorts(ctx context.Context, cmdLn, dataLn, kissLn net.Liste
 			"reach it can transmit under your callsign", "bind", cmdLn.Addr().String())
 	}
 
-	failed := make(chan error, 3)
-	go func() { failed <- s.acceptLoop(ctx, cmdLn, "command", s.serveCommand) }()
-	go func() { failed <- s.acceptLoop(ctx, dataLn, "data", s.serveData) }()
 	if kissLn != nil {
 		s.log.Info("KISS port ready: it carries KISS data frames between sterna stations, "+
 			"and on the air they are not AX.25", "kiss", kissLn.Addr().String())
@@ -607,10 +604,23 @@ func (s *Server) servePorts(ctx context.Context, cmdLn, dataLn, kissLn net.Liste
 		// Received datagrams are on for as long as the port is, whether or
 		// not a client is attached: its clients ask by connecting, and tying
 		// the switch to a count of them would race a command client's going.
+		//
+		// Before any port accepts, the command port included. A command
+		// client taking the port over calls syncDatagrams too, and one that
+		// read kissOn before it was set and reached the link layer after
+		// this call would switch the lane off under a port that is on.
+		s.dgMu.Lock()
 		s.mu.Lock()
 		s.kissOn = true
 		s.mu.Unlock()
 		s.syncDatagrams()
+		s.dgMu.Unlock()
+	}
+
+	failed := make(chan error, 3)
+	go func() { failed <- s.acceptLoop(ctx, cmdLn, "command", s.serveCommand) }()
+	go func() { failed <- s.acceptLoop(ctx, dataLn, "data", s.serveData) }()
+	if kissLn != nil {
 		go func() { failed <- s.acceptLoop(ctx, kissLn, "KISS", s.serveKISS) }()
 	}
 	go s.pumpEvents(ctx)
