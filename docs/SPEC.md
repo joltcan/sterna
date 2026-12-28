@@ -3958,7 +3958,10 @@ note):
   layout — a payload version, 1, in its first octet, then flag and
   measurement fields, some of them arrays whose length the geometry fields
   set — is defined only by the reference implementation (`internal/probe`),
-  not by this document (Appendix B, Q26). The exchange is outside the v1
+  not by this document (Appendix B, Q26). The reference limits how often it
+  answers, and counts an answer against that limit when it decides to give
+  it: an answer its transmitter then refused to send still costs the
+  responder's budget, as one that was sent does. The exchange is outside the v1
   interoperability contract: a station need neither send nor answer a probe
   (Appendix A.4), and one that does not implement it ignores both types,
   and the optional extension with them (§10.10.2).
