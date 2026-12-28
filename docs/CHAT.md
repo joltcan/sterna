@@ -9,8 +9,8 @@ The program knows the modem only through [TNC.md](TNC.md): the two TCP
 sockets and the lines that document lists. It imports nothing of the
 modem's, and a test holds it to that, so it is also a second worked example
 of the host interface beside `sterna connect`, and could be written again
-from that document in any language. Every place where the document was not
-enough to write it was treated as a fault in the document and fixed there.
+from that document in any language. Where the document was found not to be
+enough, that was treated as a fault in the document and fixed there.
 
 It claims compatibility with no other program and with no other modem. On
 the air a station running it talks to other sterna stations, as every sterna
@@ -35,6 +35,12 @@ Start the modem first (`sterna run`, with its `-mycall`), then:
 not `127.0.0.1` and `8300`; the data port is the command port plus one. There
 is nothing else to set. A release archive does not carry the program yet:
 whether it should is not decided.
+
+**The modem serves one program at a time, and this one takes it over.**
+Starting `sterna-chat` closes the connection of any other program using the
+modem, a Winlink client in the middle of a message included. The modem does
+not say whether a session was up, so the program cannot either: if one was,
+its text is not shown, and leaving the program hangs it up.
 
 **The callsign is the modem's.** The program has no callsign flag and never
 sends `MYCALL`: a second place to type a callsign could only disagree with
@@ -67,7 +73,11 @@ Anything else after a `/` prints the list.
 - **`/cq` is not available while you are connected or calling**, and the
   modem allows one general call every 30 seconds.
 - **`/quit` a second time leaves at once**, and so does Ctrl-C or closing
-  the terminal. The modem hangs up by itself when its client goes.
+  the terminal. The modem hangs up by itself when its client goes. `/quit`
+  shows what became of every line still waiting for its mark; Ctrl-C and
+  closing the terminal do not.
+- **What you type before the modem has answered the program's first two
+  commands waits for those answers**, for five seconds at most.
 - **An incoming call is announced when it has connected**, not before. The
   modem's `PENDING` line does not say whether a station is calling or the
   modem is working on your own general call.
@@ -97,15 +107,20 @@ file.
 - `* ...` is the program speaking.
 - `> text  (...)` is a line of your own, shown when its fate is known and
   not when you typed it; your terminal has already shown you the typing.
+- A callsign made of anything but letters, digits, `/` and `-` is shown in
+  quotation marks. The modem lets a station be called `>` or `*`, and its
+  lines would otherwise read as yours or as the program's.
 - `CALLSIGN to everyone: text` is a message to everyone. **Nothing proves
   who sent it:** any station can send one under any callsign.
 - `CALLSIGN: text` is a line from the station you are connected to.
 
 Everything that came off the air is made safe to print: control characters,
-characters that reorder or hide text, and bytes that are not UTF-8 are each
-shown as a dot, and a tab as a space. The two joining characters that
+characters that reorder or hide text, line and paragraph separators, letters
+that are drawn as nothing, and bytes that are not UTF-8 are each shown as a
+dot, and a tab or any other kind of space as a space. The two joining characters that
 Persian, the Indic scripts and many emoji are written with (U+200C and
-U+200D) are kept; other invisible format characters are not, so text that
+U+200D) are kept, as are the variation selectors that choose how the character
+before them is drawn; other invisible format characters are not, so text that
 relies on one shows a dot in its place.
 
 ## What "delivered" means
@@ -121,7 +136,7 @@ not a receipt for one line ([TNC.md](TNC.md), "Knowing that data arrived").
 So the program writes one batch of lines at a time and marks it delivered
 only when, after writing it, it has read a count above 0, then 0, and no
 `DISCONNECTED` before that 0. Lines typed meanwhile wait and go together in
-the next write. The other marks:
+the next write, at most 4096 bytes at a time. The other marks:
 
 - `NOT confirmed: the connection ended first. It may not have arrived.` The
   session ended with the line unacknowledged. It may still have arrived: on
@@ -131,10 +146,13 @@ the next write. The other marks:
   passed with no count above 0. Not seen on the simulated cable: a count
   above 0 was read for every one of 40 lines in ten runs of the program's
   own test, and for 40 of 40 in the measurement below.
+- `NOT confirmed: this program ended first. It may still arrive.` and `NOT
+  sent: this program ended first.` The program ended with the line on its way,
+  or not yet given to the modem: you left without waiting, or the modem went.
 
 A message to everyone is marked `sent` when the modem says it left the
 transmitter (`DATAGRAM SENT`). Nobody acknowledges one, so nothing more is
-known. A general call has no line for success at all; the program says it
+known. If the program ends before that, it is marked `NOT known to be sent`. A general call has no line for success at all; the program says it
 was sent only when it saw the transmitter keyed (`PTT ON`) between the two
 lines that bracket the call (`PENDING` and `CANCELPENDING`). See the known
 limits for the one way that can mislead.
@@ -208,6 +226,11 @@ program and was not repeated here. See the first known limit below.
   first two were read in the code. None was run at the default nine-minute
   interval, where the same arithmetic gives 27 minutes. Until they are
   fixed, a line typed now and then keeps the clock fed.
+- **A long line can be made to look like two.** The program does not know how
+  wide your terminal is. A line that wraps continues at the start of the next
+  row, and the far station can choose words that look like a line of the
+  program's own there. A real one always begins where the program began it: in
+  a copy made with `tee` the two cannot be confused.
 - **The longest line is derived, not measured.** See the next section.
 - **While a general call of yours waits its turn in the modem, a call
   from another station that fails to connect can be read as yours having
@@ -223,8 +246,10 @@ What the program says for each thing the modem can answer:
 
 | The modem said | The program says |
 |---|---|
-| `CONNECT` answered `WRONG` | The modem refused to call CALLSIGN. Check the callsign; the modem's own log says why. |
+| `CONNECT` answered `WRONG` | The modem refused to call CALLSIGN: it is busy with another call, or set to receive only. Try again shortly; its own log says why. |
+| `CONNECTED` naming another station, during a call | The call to CALLSIGN was not made: OTHER called first. Then: Connected to OTHER. |
 | `CQ NOTSENT` | The general call was not sent: the channel stayed busy, or the modem was. Try /cq again. |
+| nothing about a general call: 5 s after its bracket closed with no transmission seen in it, or 3 minutes after the `OK` | The modem did not say whether the general call went out. |
 | `CQFRAME` answered `WRONG` | The modem refused the general call. One is allowed every 30 seconds; try again shortly. |
 | `DATAGRAM ...` answered `WRONG` | NOT sent: the modem refused it. Its own log says why. |
 | `DATAGRAM FAILED ... BUSY` | NOT sent: the modem is busy with a call or a connection. Try again when it is over. |
@@ -236,15 +261,25 @@ What the program says for each thing the modem can answer:
 | `DATAGRAM FAILED ...` with another word | NOT sent: the modem gave the reason WORD. |
 | `DISCONNECTED` after `/bye` during a call | Stopped calling CALLSIGN. |
 | `DISCONNECTED` after `/bye` in a session | Disconnected from CALLSIGN. |
-| `DISCONNECTED` during a call | No connection to CALLSIGN after N s: it did not answer, or it declined (busy or not taking calls). If it is on the air, both stations must run the same -profile. |
+| `DISCONNECTED` after `/bye` during a call that was answered at that moment | The connection to CALLSIGN was dropped: it came up as you gave up calling. |
+| `DISCONNECTED` during a call, while another station's call is being answered | The call to CALLSIGN was not made: another station is calling you. |
+| `DISCONNECTED` during a call, with no `PTT ON` since `/call` | The call to CALLSIGN was not made: the modem transmitted nothing. The channel may have stayed busy, or it is not a callsign this station can call, its own for one. The modem's own log says why. |
+| `DISCONNECTED` during a call, otherwise | No connection to CALLSIGN after N s: it did not answer, or it declined (busy or not taking calls). If it is on the air, both stations must run the same -profile. |
 | `DISCONNECTED` in a session | The connection to CALLSIGN has ended: it hung up, or the radio link was lost. |
 | `WRONG` to `CHAT ON` at the start | This modem is set to receive only (-monitor). You can read what is said to everyone, and cannot call or send. |
 | `WRONG` to `DATAGRAM ON` at the start | This modem has no messages to everyone, so /all is not available. |
+| no answer to the first two commands in 5 s | The modem has not answered. Is it a sterna modem's command port? |
 | the command or the data connection closed | lost the connection to the modem, and the program ends. The modem closes the connection of a client that another program has displaced. |
 
 `DISCONNECTED` carries no reason. A call that was declined and a call nobody
 heard differ only in how long they took, so the program prints the seconds
 and infers nothing.
+
+**Another station can call as you call a third one.** The modem then refuses
+your call with a `DISCONNECTED` that may be read before or after the
+`CONNECTED` of the call it answered ([TNC.md](TNC.md), "Two calls at once").
+The program knows that one is still to come and does not take it for the end
+of the new session, and holds what you type until it has.
 
 ## The text on the air
 

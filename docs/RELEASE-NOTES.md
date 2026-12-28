@@ -272,7 +272,10 @@ what bears on transmitting safely:
   arrived"), that `PENDING` does not say whose call it reports, that a
   general call is not refused during a session, that the datagram and
   general-call intervals are separate, the grammar of an age in `HEARD`,
-  and that a displaced client's connection is closed. No behaviour changed
+  that a displaced client's connection is closed and that the client that
+  displaced it is not told of a session it took over, how the refusal of a
+  `CONNECT` is told from the end of a session that came up meanwhile ("Two
+  calls at once"), and which lines have no order between them. No behaviour changed
   for any of these.
 - Unconnected datagrams: `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64>
   <ref>`, and `DATAGRAM SENT`, `FAILED` and `RX` lines, for a short message

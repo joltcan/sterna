@@ -29,6 +29,9 @@ upstream is not yet known: see
   terminal that needs nothing installed and ends each line with a bare CR
   (`.\tnc-terminal.ps1 -Port 8300` for the command port; the data port is its
   default).
+- The fields of a command are separated by white space, and any Unicode
+  space counts: a no-break space inside a callsign ends the field there. A
+  host that puts typed text into a command checks it for every kind.
 - Commands are uppercase. Several may arrive before any reply is read, and
   several replies may arrive in one packet — neither side may assume lock-step.
 - Every command that is not a query is answered by exactly one `OK` or
@@ -62,10 +65,10 @@ upstream is not yet known: see
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. A host need not send `MYCALL` at all: a station started with `-mycall` has its callsign already. There is no query for the callsign; a host that has not set it learns it from `CONNECTED`, where it is the field that is not the far station. |
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). The line per block lasts until `CHAT OFF` or until the client goes, whether it closes or another client displaces it. A client that displaces it is left the answering it turned on, as with `LISTEN ON`, and gets no `SN` per block until it sends `CHAT ON` itself. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
 | `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
-| `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. Nothing in that `DISCONNECTED` sets it apart from the one that ends the session, so a host that is connected should not send `CONNECT`. While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
+| `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. The ASCII letters of `<target>` are upper-cased and nothing else in it is changed, and `CONNECTED` names the station as called. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. Nothing in that `DISCONNECTED` sets it apart from the one that ends the session, so a host that is connected should not send `CONNECT`. A host cannot always know that it is about to be connected: see [two calls at once](#two-calls-at-once). While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission; `PENDING` and `CANCELPENDING` then bracket the call from the moment the link layer takes it up, so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
 | `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64> <ref>` | A **sterna extension**, proposed for sharing with other open modems and not a VARA command: receive and send unconnected datagrams, short messages to every station in range outside any session. `ON` and `OFF` answer `OK`. A send answers `OK` and then exactly one `DATAGRAM SENT` or `DATAGRAM FAILED` line; it transmits, with the station's identification in front, at most once every 30 seconds. See [datagrams](#datagrams-sterna-extension-proposed-for-sharing). |
-| `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits for `BUFFER 0` after its last write before it sends `DISCONNECT`. A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
+| `DISCONNECT` | Close the session once the link layer has carried what it already holds. That is not everything the client has written: data still on its way through the data socket is not waited for, so a client that wants all of it delivered waits, before it sends `DISCONNECT`, until its last write has been acknowledged. A `BUFFER 0` alone does not show that: see [knowing that data arrived](#knowing-that-data-arrived). A second `DISCONNECT` while one is waiting answers `OK` and adds nothing. A call that arrives while the teardown is under way is refused busy, from the old peer as well. |
 | `ABORT` | Drop the session — queue discarded, no DISC frame, far end left to time out. The one thing it may transmit is the station's identification, once and best effort, when anything has gone out since the station last identified, as when a link is lost (see [Accepted but not acted on](#accepted-but-not-acted-on)). `OK` is answered at once. A call attempt in flight is abandoned at once, before its next transmission, and reported as `DISCONNECTED`. So is one still waiting to start, without transmitting at all, wherever it waits: behind this station's own general call, or behind anything else the link layer is doing (an identification, a frame being answered). A probe is stopped the same way, in flight or waiting, and reported as `PROBE FAILED <call> NOANSWER`. Any other request already in progress (a data block, a general call) finishes first, since the link layer serves host requests one at a time. |
 | `BUFFER` | Query: replies `BUFFER <n>`. |
 | `SN` | Query: replies `SN <value>` — the last measured signal-to-noise ratio, in dB over the **whole sample band** (the figure other soundcard modems report), not the in-band figure, which reads higher by a fixed amount set by the profile's carrier count: 11.5 dB on `anyradio`, 10.1 on `dataport`, 7.1 on `dataport-wide`. Answers `WRONG` before the first measurement and whenever the newest measurement is older than 60 seconds: the alternative is reporting a five-minute-old number as current, which is worse than none. |
@@ -855,7 +858,7 @@ is told `BUFFER` within about half a second of it.
 | `DATAGRAM SENT <ref>` | A **sterna extension**: a datagram answered `OK` left this transmitter. Only to the connection that sent it. |
 | `DISCONNECTED` | Session ended, or a connect attempt failed. Both, deliberately: the dialect has no distinct failure code and clients infer failure from context. |
 | `BUFFER <n>` | Bytes accepted from the client but not yet acknowledged by the far end — including what the modem has read from the data socket and not yet handed to the link layer, so it does not dip to 0 between two pieces of one long write. It reaches 0 only once the modem has found the data socket empty. Bytes still in the client's own socket buffer cannot be seen from this side. Repeated identical values are suppressed, and the suppression resets when a client takes the port over, so every client is told the current value, `BUFFER 0` when nothing is queued, within about half a second of its first command without asking. This is the only flow-control signal clients have; they block on it. |
-| `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. |
+| `PTT ON` / `PTT OFF` | The transmitter was keyed or released. Hosts that own rig control act on these. They are written apart from every other line, `BUSY` excepted, so that nothing holds them up, and so have no guaranteed order against the rest: a `PTT ON` can be read before the `PENDING` of the call it belongs to. |
 | `BUSY ON` / `BUSY OFF` | Channel occupancy changed. Both edges are always sent — a missing clear edge leaves a client blocked forever. The one exception is a client 64 or more edges behind on reading, which is sent the current state when it catches up rather than every edge it missed: see [Robustness](#robustness). |
 | `SN <value>` | Unsolicited signal-to-noise update, wideband, same figure as the query. **While `CHAT ON` is in force**, one follows every data block received in a session, as the published command document describes; a block with no measurement younger than 60 seconds behind it gets no line, where the query would answer `WRONG`. The figure is the receiver's newest measurement, which is not tied to that block. **Otherwise**, and between blocks, it is sent only on a change of about 1 dB and at most every 10 seconds, on the same precedent as the `BUFFER` suppression of repeated identical values. Unlike `BUFFER`, this suppression is **not** reset when a client takes the port over, so a freshly connected client should query `SN` once and will then be notified only of subsequent changes. The damped line with `CHAT OFF` is a deliberate difference from the published document, which sends `SN` only while `CHAT ON` is active: see [the published chat commands](#the-published-chat-commands). |
 | `IAMALIVE` | Sign of life, sent every 60 seconds whether or not anything else has been sent. |
@@ -895,6 +898,12 @@ one: there is nobody to send them to. Nothing on either socket says so; the
 station logs the first refusal and, when the client next has something accepted
 or closes the data connection, how much was discarded in all.
 
+**The two sockets have no order between them for a reader.** The modem writes a
+session's `CONNECTED` before its first data and `DISCONNECTED` after its last,
+but on two connections, so a client can read data before the `CONNECTED` it
+belongs to, or after the `DISCONNECTED`. A client that shows data under a
+callsign has to allow for both.
+
 **Received data that cannot be delivered ends the session.** By the time it
 reaches this socket the link layer has decoded it, checked it and acknowledged
 it, so the far end believes it was delivered. If no client is attached to the
@@ -931,11 +940,16 @@ say "this arrived" about something it wrote has to allow for four things:
 - **A session that ends takes the count to 0 with it**, whatever was still
   unacknowledged. `DISCONNECTED` is the line that says so, and it is written
   before the `BUFFER 0` that the session's end causes: the unsolicited
-  `BUFFER 0` is held back while a notification is waiting to be written.
+  `BUFFER 0` is held back while anything from the link layer is waiting to
+  be written, received data included (not `PTT`, `BUSY` or `DATAGRAM`
+  lines, which travel apart). The one exception is a client that has
+  stopped reading for so long that 64 such events are waiting: later ones
+  are dropped, a `DISCONNECTED` among them, and the `BUFFER 0` still comes.
   The answer to a `BUFFER` query has no such order, so a host that wants to
   know whether data arrived reads the unsolicited lines and does not ask.
 - **Data written with no session up is counted before it is discarded**, so
-  a figure above 0 and then `BUFFER 0` follow it although nothing was sent.
+  a figure above 0 and then `BUFFER 0` may follow it although nothing was
+  sent.
 
 So `BUFFER 0` shows that a write was acknowledged only for a host that
 keeps to one write at a time: after the write it has read a `BUFFER` line
@@ -946,6 +960,28 @@ session that ends with data unacknowledged leaves the host not knowing: the
 data may have arrived and only its acknowledgement been lost.
 
 ## Client lifecycle
+
+### Two calls at once
+
+Another station's call can be answered just as a host sends `CONNECT` for a
+third one. The session that comes up is the other station's, and the `CONNECT`
+is refused as one sent while connected is: `OK`, then `DISCONNECTED`, with
+nothing transmitted for it. **That `DISCONNECTED` and the session's `CONNECTED`
+have no order**, and nothing in the line sets it apart from the one that will
+end the session. On the simulated cable the two were written within the same 10
+ms, either one first.
+
+What a host can go by is the count. **A `CONNECT` answered `OK` has exactly one
+outcome:** a `CONNECTED` in which the far station is the target, whichever of
+the two called, or a `DISCONNECTED`. So a host that reads a `CONNECTED` naming
+another station while its own `CONNECT` has had no outcome has one
+`DISCONNECTED` still to come that is not the session's end. It should skip that
+one, and write no session data until it has read it, since until then it could
+not tell a session that ended from the refusal. A host that reads the
+`DISCONNECTED` first needs to do nothing. A `CONNECT` answered `WRONG` has no
+outcome to come.
+
+### In order
 
 **Outgoing session:** client sends `CONNECT` → `OK` immediately → `PTT ON`/`OFF`
 as call frames go out → `CONNECTED <mycall> <target> <bw>`, or `DISCONNECTED` if
@@ -994,6 +1030,10 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   it was displaced can opt its successor in, or key the transmitter after
   the takeover. They
   are released when the client that took them over goes, as below.
+  Nothing tells the new client what it has taken over. No line says that a
+  session is up, and there is no query for it, so a client that finds itself
+  given session data without having read `CONNECTED` has inherited one.
+  `DISCONNECT` ends it, and is harmless when there is none.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
   one at once, since a receive-only client may never write a byte. Anything
