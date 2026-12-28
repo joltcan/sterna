@@ -14,6 +14,7 @@
 package bench
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -128,9 +129,12 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 			frames := rx.Process(padded)
 			demodDur := time.Since(t1)
 
+			// The frame that was sent, byte for byte. This compared lengths
+			// only, so a receiver that returned the right number of wrong
+			// bytes was timed and called decoded.
 			decoded := false
 			for _, f := range frames {
-				if len(f) == len(payload) {
+				if bytes.Equal(f, payload) {
 					decoded = true
 					break
 				}
@@ -162,15 +166,23 @@ func Summarise(results []Result) Capability {
 		CPUs:       runtime.NumCPU(),
 		Waveforms:  map[string]float64{},
 	}
+	// A waveform any of whose frames failed to decode. Its real-time factor
+	// is the time a failure took, which is usually very little: judged on
+	// the figure alone, as it was, the waveform this machine cannot receive
+	// at all was the one listed as sustainable with the most headroom.
+	failed := map[string]bool{}
 	for _, r := range results {
 		// The worst case governs: a waveform is only sustainable if its largest
 		// frames decode in time, not just its smallest.
 		if cur, seen := c.Waveforms[r.Waveform]; !seen || r.RealTimeFactor < cur {
 			c.Waveforms[r.Waveform] = r.RealTimeFactor
 		}
+		if !r.Decoded {
+			failed[r.Waveform] = true
+		}
 	}
 	for name, rtf := range c.Waveforms {
-		if rtf >= MinRealTimeFactor {
+		if rtf >= MinRealTimeFactor && !failed[name] {
 			c.Sustainable = append(c.Sustainable, name)
 		}
 	}
