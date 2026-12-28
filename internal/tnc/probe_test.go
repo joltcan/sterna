@@ -322,6 +322,31 @@ func TestProbeAnsweringRevertsWhenTheClientGoes(t *testing.T) {
 	}
 }
 
+// The budget alone is a client's change too. The test above always sends
+// PROBERESPOND first, which marks the settings as the client's by itself, so
+// a client that only lowered the budget on a station whose operator had
+// answering on left its 10 s floor in force after it had gone.
+func TestAProbeBudgetAloneRevertsWhenTheClientGoes(t *testing.T) {
+	sess := newFakeSession()
+	port := startServer(t, sess, func(cfg *Config) {
+		cfg.AnswerProbes, cfg.ProbeBudget = true, 5*time.Minute
+	}, nil)
+	c, r := dialCmd(t, port)
+	send(t, c, "PROBEBUDGET 10")
+	expect(t, r, "OK")
+	c.Close()
+
+	waitFor(t, func() bool {
+		_, _, budgets := sess.probeSnapshot()
+		return len(budgets) == 2
+	}, "the probe budget to be restored")
+	if _, answering, budgets := sess.probeSnapshot(); budgets[1] != 5*time.Minute ||
+		len(answering) != 1 || !answering[0] {
+		t.Errorf("operator chose answering=true budget=5m; after the client left: answering=%v budgets=%v",
+			answering, budgets)
+	}
+}
+
 // A client that never touched probe answering leaves it alone when it goes:
 // there is nothing of its to give back.
 func TestProbeAnsweringIsLeftAloneByAClientThatNeverChangedIt(t *testing.T) {
