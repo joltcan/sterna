@@ -509,11 +509,21 @@ func TestTheKISSPortIsBoundOnlyWhenAskedFor(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "KISS port "+strconv.Itoa(port+2)) || !strings.Contains(err.Error(), "already in use") {
 		t.Errorf("the error %q does not name the KISS port and the cause", err)
 	}
-	// And it gave back the two it had bound.
+	// And it gave back the two it had bound: a start that failed must not
+	// leave the station's own ports held against the next one. Another
+	// process could take the port in this instant and fail the check; none
+	// has reason to ask for this number.
+	for i, which := range []string{"command", "data"} {
+		ln, err := net.Listen("tcp", hostPort("127.0.0.1", port+i))
+		if err != nil {
+			t.Fatalf("Listen failed on the KISS port and kept the %s port: %v", which, err)
+		}
+		ln.Close()
+	}
 	held.Close()
 	l, err := Listen(Config{Bind: "127.0.0.1", CommandPort: port, KISS: true})
 	if err != nil {
-		t.Skipf("lost the ports to another process, or Listen kept them after failing: %v", err)
+		t.Skipf("lost the ports to another process: %v", err)
 	}
 	sess := newFakeSession()
 	srv := New(Config{CommandPort: port, KISS: true}, sess, slog.New(slog.NewTextHandler(io.Discard, nil)))
