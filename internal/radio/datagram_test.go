@@ -14,6 +14,11 @@ import (
 	"github.com/joltcan/sterna/wire"
 )
 
+// The radio is what the program hands the link layer (cmd/sterna), so it is
+// the radio that has to say how long a transmission keys for: without this
+// the datagram's keyed-time bound would silently not apply.
+var _ arq.KeyedTimer = (*Radio)(nil)
+
 // linkOver runs the real link layer over r until the test ends.
 func linkOver(t *testing.T, r *Radio, call string, adapt bool) *arq.Session {
 	t.Helper()

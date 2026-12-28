@@ -925,8 +925,9 @@ func (s *Session) SendCQ(bandwidth string) error { return s.do("cq", bandwidth, 
 //
 // The host interface reads it for the general call, whose minimum interval
 // exists to bound airtime and so must not be started by a call that used
-// none. Only the general call and the requests the run loop never ran carry
-// it today.
+// none, and the datagram's gate reads it for the same reason (datagram.go).
+// The general call, the datagram and the requests the run loop never ran
+// carry it today.
 var ErrNotKeyed = errors.New("arq: nothing was transmitted")
 
 // notKeyedError is err, marked ErrNotKeyed. It reads as err reads and unwraps

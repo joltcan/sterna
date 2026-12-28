@@ -520,7 +520,7 @@ Host to modem:
 
 | Line | Answer |
 |---|---|
-| `DATAGRAM OFF` | `OK`. No more `DATAGRAM RX` lines, and no sending. |
+| `DATAGRAM OFF` | `OK`. No more `DATAGRAM RX` lines, and no sending. The outcome of a datagram already answered `OK` still arrives. |
 | `DATAGRAM ON` | `OK`. From now on this client is sent a `DATAGRAM RX` line for each datagram decoded, and may send. Accepted under `-monitor`. |
 | `DATAGRAM <kind> <base64> <ref>` | `OK`, and then exactly one `DATAGRAM SENT <ref>` or `DATAGRAM FAILED <ref> <reason>`. `WRONG`, with nothing following and nothing transmitted, when the client has not sent `DATAGRAM ON`, a field is missing or malformed, or the kind is not one this station sends. |
 

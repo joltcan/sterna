@@ -82,6 +82,10 @@ func TestADatagramIsAnsweredOKAndThenWithOneOutcome(t *testing.T) {
 	// OK at once, before the transmission: the send is still parked.
 	want(t, r, "OK")
 	quiet(t, c, r)
+	// Switched off with the datagram still in flight: its outcome is owed
+	// all the same, since the send was answered OK.
+	send(t, c, "DATAGRAM OFF")
+	want(t, r, "OK")
 	close(sess.datagramHold)
 	want(t, r, "DATAGRAM SENT m1")
 	quiet(t, c, r)
@@ -89,8 +93,6 @@ func TestADatagramIsAnsweredOKAndThenWithOneOutcome(t *testing.T) {
 		t.Fatalf("the link layer was asked to send %v; want kind 2 and the content hi", sent)
 	}
 
-	send(t, c, "DATAGRAM OFF")
-	want(t, r, "OK")
 	send(t, c, "DATAGRAM 2 aGk= m2")
 	want(t, r, "WRONG")
 	if _, _, sw := sess.datagramCounts(); sw[len(sw)-1] {
