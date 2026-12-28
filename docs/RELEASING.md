@@ -242,11 +242,10 @@ Everything above works while the repository is private. These are the things
 that have to be done before, or as, it stops being. Several are decisions;
 none is done by a session.
 
-- **Decide the name.** The README calls it a working title. The name appears in
-  the repository, the module path in `go.mod` (which every import of `wire` and
-  `phy` carries), the binary, and the macOS bundle identifier in
-  `packaging/darwin/Info.plist`. Change them together, before anyone imports
-  the packages.
+- **The name is decided: sterna, kept.** It is in the repository, the module
+  path in `go.mod` (which every import of `wire` and `phy` carries), the
+  binary, and the macOS bundle identifier in `packaging/darwin/Info.plist`,
+  and none of them needs changing.
 - **Run the similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
   before a public release. It has not been run yet, and nothing should say it
   has until it has.

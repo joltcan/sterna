@@ -10,7 +10,6 @@ An open, permissively licensed soundcard modem for amateur radio data over FM.
 > not, and the Go API is not stable. It has carried Winlink messages between
 > two stations over the air, Pat to Pat, and nothing here has been on the air
 > at scale yet.
-> The name is a working title.
 
 ## Why
 

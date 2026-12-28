@@ -948,4 +948,3 @@ and any of this over radios.
   specification's licence section name none, so neither the Apache licence's
   licensor nor the CC BY attribution has anyone to name. That is the
   maintainer's to decide.
-- The name is a working title.

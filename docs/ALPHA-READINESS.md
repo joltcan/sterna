@@ -475,9 +475,9 @@ Every item is the maintainer's. None is done by an automated session.
    job still has to meet a real Dependabot pull request.
 5. **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
    before the first public release. It has not been run.
-6. **The name.** The README calls it a working title. The repository, the
-   module path, the binary and the macOS bundle identifier change together,
-   before anyone imports `wire` and `phy`.
+6. **The name.** Decided since this snapshot was taken: it is sterna, and it
+   is kept. The repository, the module path, the binary and the macOS bundle
+   identifier already carry it, so nothing changes.
 7. **The copyright holder.** None is named in the README, `LICENSE` or a
    `NOTICE`, and `SPEC.md` §2 names no licensor, so neither the Apache-2.0
    licensor nor the CC BY creator is identified.
