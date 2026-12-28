@@ -361,6 +361,11 @@ type Radio struct {
 	band   *noiseBand
 	frames chan []byte
 	rng    *rand.Rand
+	// giveUp is how long carrier sense holds a transmission before giving it
+	// up; zero is carrierSenseLimit. A field only so a test can watch a busy
+	// channel refuse a transmission without waiting half a minute for it:
+	// nothing outside the tests sets it.
+	giveUp time.Duration
 	onPTT  func(bool)
 	// keyups counts transmissions that reached the key. See Keyups.
 	keyups atomic.Uint64
@@ -2235,6 +2240,20 @@ func (r *Radio) BatchFitsAt(sizes []int, modes []string) bool {
 	return r.cfg.MaxTransmit <= 0 || d <= r.cfg.MaxTransmit
 }
 
+// carrierSenseLimit is how long a transmission waits for a channel that stays
+// busy, or that keeps losing the persistence draw, before it is given up.
+const carrierSenseLimit = 30 * time.Second
+
+// senseLimit is the limit this radio's carrier sense runs with:
+// carrierSenseLimit, unless a test has set giveUp. A method so that the
+// choice between the two can be asked for without waiting the limit out.
+func (r *Radio) senseLimit() time.Duration {
+	if r.giveUp > 0 {
+		return r.giveUp
+	}
+	return carrierSenseLimit
+}
+
 // waitForClearChannel implements p-persistent carrier sense. Transmitting on
 // top of someone else is the fastest way to make a new mode unwelcome on a
 // shared channel, so this is deliberately not optional.
@@ -2254,7 +2273,8 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	limit := r.senseLimit()
+	deadline := time.Now().Add(limit)
 	started := time.Now()
 	defer func() {
 		// A held transmission is invisible in the log and looks like anything
@@ -2278,7 +2298,7 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 		}
 		if time.Now().After(deadline) {
 			return time.Since(started),
-				fmt.Errorf("radio: channel busy for 30s, giving up on this transmission")
+				fmt.Errorf("radio: channel busy for %s, giving up on this transmission", limit)
 		}
 		select {
 		case <-ctx.Done():

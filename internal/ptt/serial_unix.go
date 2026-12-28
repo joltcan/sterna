@@ -62,10 +62,6 @@ type serialKeyer struct {
 	recovered int
 }
 
-// errClosed is what Key and Unkey report after Close. Nothing is opened to
-// find out whether the device is still there.
-var errClosed = errors.New("ptt: the keyer is closed")
-
 // errNoPort is what keying or releasing reports once the port has been closed
 // after a failed release and could not be reopened.
 var errNoPort = errors.New("the serial port is not open: it stopped answering and could not be reopened")

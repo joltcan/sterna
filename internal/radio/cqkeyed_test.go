@@ -63,6 +63,10 @@ func TestAGeneralCallTheChannelNeverClearedForKeyedNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits out the 30 s carrier sense gives a busy channel")
 	}
+	// The wait is the real one on purpose, and is not to be shortened with
+	// Radio.giveUp: this is the only test in which a station waits out the
+	// shipped limit, so it alone holds that the loop runs to the 30 s
+	// docs/TNC.md states and not to some other figure.
 	key := &recordingKeyer{}
 	heardAt := make(chan time.Time, 1)
 	r, s := cqStation(t, key, func(ev arq.Event) {

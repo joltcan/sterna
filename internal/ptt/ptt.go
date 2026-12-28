@@ -89,6 +89,11 @@ func Open(spec string) (Keyer, error) {
 	}
 }
 
+// errClosed is what a keyer reports when asked to key after Close, and what
+// the serial and CM108 keyers report for a release after it as well: nothing
+// is opened to find out whether the device is still there.
+var errClosed = errors.New("ptt: the keyer is closed")
+
 // noneKeyer is used for VOX or receive-only operation.
 type noneKeyer struct{}
 
@@ -129,6 +134,12 @@ type Guarded struct {
 	// released is set when, after the latch, a later release did go through:
 	// there is then nothing left for Unkey to try.
 	released bool
+	// closed is set by Close, and a closed guard does not key: Close leaves
+	// no timer and nobody who will call Unkey, so a key let through after it
+	// is a transmitter nothing will bring down. Not every keyer refuses it
+	// for itself (rigctld's reconnected and keyed, the none keyer has
+	// nothing to refuse with), so the guard does.
+	closed bool
 }
 
 // ErrTransmitterLost reports that PTT was asserted and could not be released,
@@ -181,6 +192,9 @@ func NewGuarded(k Keyer, timeout time.Duration, onTrip func()) *Guarded {
 func (g *Guarded) Key() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closed {
+		return errClosed
+	}
 	if g.lost {
 		return fmt.Errorf("%w (the release failed with: %v)", ErrTransmitterLost, g.lostErr)
 	}
@@ -314,7 +328,13 @@ func (g *Guarded) releaseLocked() error {
 	return fmt.Errorf("%w: %v", ErrTransmitterLost, err)
 }
 
+// Close releases the transmitter and closes the keyer. The guard is marked
+// closed before the release and under the same lock Key takes, so a key
+// racing it either got in first, and is released here, or is refused.
 func (g *Guarded) Close() error {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
 	_ = g.Unkey()
 	return g.inner.Close()
 }

@@ -27,6 +27,10 @@ type fakeRigctld struct {
 	// muteNext makes the next command be obeyed and never answered: the
 	// reply that is lost on the way back.
 	muteNext bool
+	// dropNext makes that many commands be read and then lost with their
+	// connection: not obeyed, not answered, the connection closed. A rigctld
+	// restarted under the modem, or a connection a firewall forgot.
+	dropNext int
 	// conns counts connections accepted, and from[i] is which of them
 	// commands[i] arrived on, counted from 1.
 	conns int
@@ -73,7 +77,14 @@ func (f *fakeRigctld) serve() {
 				f.failNext = false
 				mute := f.muteNext
 				f.muteNext = false
+				drop := f.dropNext > 0
+				if drop {
+					f.dropNext--
+				}
 				f.mu.Unlock()
+				if drop {
+					return
+				}
 				if mute {
 					_ = f.reply(cmd)
 					continue
