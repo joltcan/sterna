@@ -60,7 +60,9 @@ func datagramKeyed(t *testing.T, w *ofdm.Waveform, n, content int, lead time.Dur
 // computed here so that they cannot drift from the waveform: a change to a
 // frame's length, to the radio's defaults, to the interval or to either cap
 // that makes one of them untrue fails this test. The table is looked for in
-// both documents as it is computed.
+// both documents as it is computed, and so is each sentence that gives a
+// figure: docs/TNC.md says this test holds every figure there, and nine of
+// them could once be changed in the text with no test failing.
 //
 // `go test ./internal/tnc -run TestWhatTheDatagramIntervalCosts -v` prints
 // every figure.
@@ -87,6 +89,28 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 			if !strings.Contains(doc, text) {
 				t.Errorf("%s: docs/%s does not say %q", what, name, text)
 			}
+		}
+	}
+
+	// The figures the documents give in their sentences, each looked for in
+	// the sentence it stands in and not as a bare number, which a table row
+	// or another sentence would answer for: 3.21 and 1.66 are in the table,
+	// and 71 is a percentage as well as a count of octets. The documents
+	// are wrapped, so the sentences are looked for with every run of white
+	// space read as one space, and without the mark that begins each line
+	// of a quoted note.
+	flat := map[string]string{}
+	for name, doc := range docs {
+		var lines []string
+		for _, line := range strings.Split(doc, "\n") {
+			lines = append(lines, strings.TrimPrefix(strings.TrimPrefix(line, ">"), " "))
+		}
+		flat[name] = strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	}
+	says := func(name, text string) {
+		t.Helper()
+		if !strings.Contains(flat[name], text) {
+			t.Errorf("docs/%s does not say %q", name, text)
 		}
 	}
 
@@ -190,12 +214,17 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 			t.Errorf("%s keys for %s, past the %s limit; the documents give it as a datagram that goes", c.what, c.d, arq.DatagramMaxKeyed)
 		}
 	}
-	// docs/TNC.md gives the same cases in its own words.
-	for _, text := range []string{"4.03 s, 11.8%", "4.71 s, 13.6%", "3.69 s, 10.9%"} {
-		if !strings.Contains(docs["TNC.md"], text) {
-			t.Errorf("docs/TNC.md does not say %q", text)
-		}
+	and := func(i int) string {
+		return fmt.Sprintf("%.2f s and %.1f%%", under[i].d.Seconds(), share(under[i].d))
 	}
+	says("SPEC.md", fmt.Sprintf("one content octet, %s; a 24-character callsign, %s (%s at QPSK-1/2); "+
+		"a 2 s lead-in, the longest the reference grants, %s; as two transmissions at the default lead-in, %s.",
+		and(0), and(1), and(2), and(3), and(4)))
+	says("SPEC.md", fmt.Sprintf("it admits the slowest ordinary case at the longest lead-in (%s s)", plain(under[3].d)))
+	// docs/TNC.md gives the same cases in its own words.
+	says("TNC.md", fmt.Sprintf("a callsign of 24 characters keys for %s; a 2 s lead (`-txdelay 2s`, the longest) for %s; "+
+		"and a station that has to send the identification and the datagram as two transmissions for %s.",
+		cell(under[1].d), cell(under[3].d), cell(under[4].d)))
 	// The three the documents name as past the limit, refused for a full
 	// datagram, and not past it at the calling rung.
 	over := []struct {
@@ -220,6 +249,8 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 	if got := strings.Join(atCalling, " "); got != "3.90 5.49 3.21" {
 		t.Errorf("at the calling rung those three key for %s s; docs/TNC.md says 3.90, 5.49 and 3.21", got)
 	}
+	says("TNC.md", fmt.Sprintf("At the calling rung the first keys for %s s and the third for %s s, "+
+		"and only the second still passes it, at %s s.", atCalling[0], atCalling[2], atCalling[1]))
 
 	// The ceiling the two bounds make, whatever the callsign, lead and rung.
 	if got := math.Round(share(arq.DatagramMaxKeyed)*10) / 10; got != 14.3 ||
@@ -228,6 +259,8 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 			arq.DatagramMaxKeyed, arq.DatagramMinInterval, got)
 	}
 	inBoth("the ceiling", "14.3%")
+	says("SPEC.md", "for at most 5 s in every 35 s, **14.3%**")
+	says("TNC.md", "at most 5 seconds in every 35, 14.3%")
 
 	// Five stations all at the limit, on dataport at the calling rung, and
 	// what 10 s and 60 s would have made of it (SPEC 30.15.2 and the
@@ -239,6 +272,8 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 	if a, b, c := crowd(arq.DatagramMinInterval), crowd(10*time.Second), crowd(60*time.Second); a != 26 || b != 71 || c != 13 {
 		t.Errorf("five stations at the limit key %d%% of the channel, %d%% at 10 s and %d%% at 60 s; the documents say 26%%, 71%% and 13%%", a, b, c)
 	}
+	says("SPEC.md", fmt.Sprintf("key 5 × %s s in every %s s, %d%% of the channel; at 10 s they would take %d%%, and at 60 s %d%%",
+		plain(one), plain(one+arq.DatagramMinInterval), crowd(arq.DatagramMinInterval), crowd(10*time.Second), crowd(60*time.Second)))
 
 	// What a station can transmit at all: the frame is fixed by the mode
 	// the waveform is built at.
@@ -275,6 +310,14 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 	if a, b, c := fits(frames["QPSK-1/2"][0]), fits(frames["BPSK-1/2"][0]), fits(frames["BPSK-1/2"][1]); a != 103 || b != 39 || c != 71 {
 		t.Errorf("a ten-character callsign sends %d, %d and %d content octets where the documents say 103, 39 and 71", a, b, c)
 	}
+	says("SPEC.md", fmt.Sprintf("%d octets on `anyradio` as shipped, and %d or %d octets when built at QPSK-1/2 or BPSK-1/2 "+
+		"(%d octets for `dataport` built at BPSK-1/2), which is %d, %d and %d content octets from a ten-character callsign.",
+		frames["QAM16-3/4"][0], frames["QPSK-1/2"][0], frames["BPSK-1/2"][0], frames["BPSK-1/2"][1],
+		fits(frames["QPSK-1/2"][0]), fits(frames["BPSK-1/2"][0]), fits(frames["BPSK-1/2"][1])))
+	says("TNC.md", fmt.Sprintf("sends the full %d octets on every profile; anyradio started at QPSK-1/2 sends at most %d "+
+		"and at BPSK-1/2 at most %d, and dataport started at BPSK-1/2 at most %d.",
+		full, fits(frames["QPSK-1/2"][0]), fits(frames["BPSK-1/2"][0]), fits(frames["BPSK-1/2"][1])))
+	says("TNC.md", fmt.Sprintf("*receives* a datagram of any length up to %d octets", arq.DatagramMaxReceive))
 	// The receive limit is what the smallest shipped frame carries.
 	if got := frames["QAM16-3/4"][0] - 15 - 10; got != arq.DatagramMaxReceive {
 		t.Errorf("anyradio's shipped frame carries %d content octets from a ten-character callsign; the receive limit is %d", got, arq.DatagramMaxReceive)
