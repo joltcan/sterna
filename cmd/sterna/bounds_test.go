@@ -180,3 +180,22 @@ func TestOpenArmsThePTTGuardAboveTheLongestTransmission(t *testing.T) {
 		}
 	}
 }
+
+// -txdelay reaches the radio. The default is held equal to the radio
+// package's own, so a flag that was parsed and dropped changed nothing any
+// test saw: the operator of a slow-keying handheld set a longer delay, the
+// radio kept the default, and the front of every burst was still clipped.
+func TestTXDelayFlagReachesTheRadio(t *testing.T) {
+	for _, d := range []time.Duration{0, 1200 * time.Millisecond} {
+		rf := defaultRadioFlags(t)
+		rf.backend, rf.txDelay = "null", d
+		r, err := rf.open(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.LeadTime(); got != d {
+			t.Errorf("-txdelay %s: the radio holds %s of carrier ahead of its audio", d, got)
+		}
+		r.Close()
+	}
+}
