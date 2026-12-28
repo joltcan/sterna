@@ -112,7 +112,19 @@ type Sounding struct {
 	SNRdB    float64 // in-band, from the reference pair; see SNRValid
 	SNRValid bool
 
-	Blocks   BlockStatus // written before the all-blocks-verified gate
+	Blocks BlockStatus // written before the all-blocks-verified gate
+
+	// CFOHz is the carrier frequency offset the receiver measured on the
+	// frame, in Hz: positive when the spectrum arrived higher than it was
+	// sent. ClockPPM is the sample-clock offset it tracked, in parts per
+	// million: positive when this receiver's clock runs fast against the
+	// transmitter's. The signs are written down because the reading is how
+	// somebody finds which of two radios is off frequency, or which of two
+	// sound cards is the fast one, and a receiver that reports them the
+	// other way round sends that person to the wrong station. They are the
+	// signs of channel.Config's FreqOffsetHz and ClockPPM, and phy/ofdm's
+	// TestReportedClockAndCarrierOffsetsFollowTheChannel holds the
+	// reference receiver to them.
 	CFOHz    float64
 	ClockPPM float64
 

@@ -20,16 +20,23 @@ import (
 // package passing and the recordings present (audit of 2026-12-27; again at
 // 14845bc).
 //
-// The convention is the one channel.Config states, which is the only place
-// one is written down: ClockPPM positive is a receiver whose clock runs
-// fast, FreqOffsetHz positive is a spectrum moved up. Measured at 14845bc
-// over two modes and three profiles, clean paths: the carrier within 0.05 Hz
-// (0.4 with 200 ppm beside it) and the clock within 6 ppm, so the bars of
-// 1 Hz and 15 ppm are about the sign and the scale, not the estimators'
-// noise.
+// The convention is written on phy.Sounding's two fields, which had no
+// comment at all, so that somebody implementing phy could not know which
+// sign to report (review of 2026-12-28): ClockPPM positive is a receiver
+// whose clock runs fast, CFOHz positive is a spectrum that arrived moved
+// up. Those are channel.Config's signs, and the channel is what the
+// readings are held to here. Measured on the cases below, QAM16-3/4 on
+// three profiles: the carrier within 0.04 Hz on a clean path with one
+// offset or with 1000 ppm beside 20 Hz, 0.30 Hz at 200 ppm beside -20 Hz,
+// 0.34 Hz at 22 dB; the clock within 3.6 ppm. So the bars of 1 Hz and
+// 15 ppm are about the sign and the scale, not the estimators' noise.
 func TestReportedClockAndCarrierOffsetsFollowTheChannel(t *testing.T) {
-	// Both signs of both in the first two, which are what -race runs.
+	// Both signs of both in the first two, which are what -race runs, and
+	// at the specification's 1000 ppm (20.9.1(8)): at 200 ppm a clock
+	// reading scaled by 1.05 is 10 ppm out and inside the bar.
 	cases := []channel.Config{
+		{NoNoise: true, ClockPPM: -1000, FreqOffsetHz: 20},
+		{NoNoise: true, ClockPPM: 1000, FreqOffsetHz: -20},
 		{NoNoise: true, ClockPPM: -200, FreqOffsetHz: 20},
 		{NoNoise: true, ClockPPM: 200, FreqOffsetHz: -20},
 		{NoNoise: true, ClockPPM: 1000},
