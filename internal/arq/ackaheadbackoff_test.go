@@ -55,7 +55,7 @@ func (w *lineWatch) Handle(_ context.Context, r slog.Record) error {
 // (test audit 2026-12-28).
 //
 // Nothing here is timed. The station says when it starts the backoff, the
-// frame goes in then, and the station says when it has ignored it. The
+// frame goes in then, twice, and the station says when it has ignored it. The
 // channel reads busy from the first transmission until the test has looked,
 // which keeps the station listening well past the backoff (hearOutLimit, 6.4
 // s with the window of 8 here), so the frame cannot arrive after the
@@ -130,6 +130,20 @@ func TestAnAcknowledgementAheadDuringTheBackoffIsNotHeardAndConfirmsNothing(t *t
 				heard, unheard, _ := state()
 				t.Fatalf("the frame was not ignored. The far end counts as heard at a new time: %v; "+
 					"transmissions counted as unanswered: %d, want 1", !heard.Equal(heardBefore), unheard)
+			}
+			// The frame goes in a second time, and what the first one did is
+			// looked at only when the station has said it ignored the second.
+			// The line is logged before the frame is dropped, so at the first
+			// line the station has not yet done whatever it is going to do
+			// with the frame: a guard that said so and acted on the frame all
+			// the same passed here one run in four for the ACK, looked at
+			// straight away. One loop reads every frame, in order, so by the
+			// second line the first frame is behind it.
+			ea.inbox <- encoded(t, c.ahead(first))
+			select {
+			case <-watch.ignored:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the same frame, sent again, was not ignored again")
 			}
 			heard, unheard, rx := state()
 			if !heard.Equal(heardBefore) {
