@@ -1,5 +1,7 @@
 /sterna
 /sterna.exe
+/sterna-chat
+/sterna-chat.exe
 *.wav
 .DS_Store
 /dist/
