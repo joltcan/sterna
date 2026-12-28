@@ -2508,7 +2508,8 @@ one plus the number of relays, as in §30.5.7, because the CONNACK crosses
 each relay as the CONNECT did **[guidance]**. Each silent attempt SHOULD step the transmit
 mode down one rung when adaptation is enabled (§30.9.3). When the
 budget is exhausted the call has failed; nothing further is
-transmitted.
+transmitted but the identification §30.7 owes a call that ends after a
+CONNECT sent without one.
 
 The caller matches the CONNACK **by destination address only**. The
 reference requires an accepting CONNACK to cite the proposed session
@@ -3054,18 +3055,22 @@ Identification MUST be transmitted:
 - ahead of the first CONNECT of a call attempt (§30.4.1) — when
   adapting, at the calling rung, because identification sent in a mode
   the far end cannot demodulate identifies nobody;
-- at the end of a call attempt that opened no session, when a CONNECT
-  has gone out since the attempt last identified — when adapting, at
+- at the end of a call attempt that opened no session, when anything
+  has gone out since the station last identified — when adapting, at
   the calling rung. The last CONNECT of a call's retry budget
   (§30.4.2) shares its transmission with an identification as the first
   does, where the two fit one (below), so a call nobody answers ends on
   an identified transmission and none is added for it. A call that ends
-  any other way with a CONNECT sent bare since — refused (§30.4.3),
-  withdrawn by its host, cut short because the station is stopping or
-  could not make a transmission, or unanswered where the last CONNECT
-  could not share its transmission — identifies once, alone and
-  unrouted, attempted and not waited on as for a dropped session
-  below. A calling station is not in a
+  any other way after a CONNECT sent in a transmission without an
+  identification — refused (§30.4.3), withdrawn by its host, cut short
+  because the station is stopping or could not make a transmission, or
+  unanswered where the last CONNECT could not share its transmission —
+  identifies once, alone and unrouted, attempted and not waited on as
+  for a dropped session below. The first CONNECT is no exception: where
+  it could not share a transmission it went alone, after its
+  identification, and a call that ends after it identifies again — a
+  call refused or withdrawn then, and a call whose retry budget is that
+  one attempt. A calling station is not in a
   session and identifies on no interval, so without this its last
   transmission is a CONNECT, which names its sender in a header and
   identifies nobody;
@@ -3116,7 +3121,8 @@ a carrier drop away from the awaited frame: a call and a CQ identify
 first; an answer sends the CONNACK first and identifies after it. The
 last CONNECT of a retry budget goes alone, and the identification
 follows the wait for its answer: sent first it would leave the call
-ending on a bare CONNECT, behind a carrier drop. A data
+ending on a bare CONNECT, behind a carrier drop. A call of one attempt
+identifies first, as every call does, and again after the wait. A data
 group, an acknowledgement, a DISCACK and the shutdown DISC identify
 first: the far station keys as soon as it has what it waited for — its
 reply, or after a DISCACK its own closing identification — so an
@@ -3142,6 +3148,23 @@ identification travelled with.
 > and it then keyed over the group's last frame. With the ID first and
 > the awaited frame last, whatever the far station sends next follows
 > the end of the carrier, as every reply does.
+
+> **Why the last CONNECT carries the closing identification, and the
+> call does not end on one sent alone:** both forms were measured
+> (2026-12-27, the reference waveform and defaults). In the link
+> simulator, 20 calls nobody answered each way: sharing, the call is 6
+> transmissions, 2.60 s of modulated audio, and its result reaches
+> the host after a median 30.4 s; ending on an identification of
+> its own it is 7 transmissions, 2.55 s, and 30.9 s. Shared,
+> the identification is on the air whenever the last CONNECT is; alone,
+> it is one more wait for a clear channel, attempted and not waited on.
+> What sharing costs is that one CONNECT's chance of being decoded.
+> Offline, at the calling rung over fifteen marginal simulated paths, a
+> CONNECT behind an identification in the same transmission was decoded
+> 3466 times in 6000 and one sent alone 3599; the eight fading paths
+> carry the difference (1744 against 1865 of 3200) and the other seven
+> show none (1722 against 1734 of 2800). It is the sixth attempt of six
+> that pays it.
 
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
@@ -4050,7 +4073,8 @@ As the calling station:
 14. Identify ahead of the first CONNECT of a call, at the calling rung —
     in the same transmission where you can (§30.4.1, §30.7) — and again
     with the last CONNECT of the retry budget, or once on the way out
-    when a call ends after a CONNECT sent bare (§30.7); choose
+    when a call ends after a CONNECT sent without one, the first
+    included (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a

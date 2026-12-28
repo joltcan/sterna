@@ -200,6 +200,13 @@ what bears on transmitting safely:
   identifies, in the same transmission as its CONNACK where the two fit. The
   identification on the timer goes out at the rung a call uses, not at the
   session's current mode.
+- A call that opens no session ends on an identification. When nobody
+  answers, the last CONNECT of the six carries it in the same transmission,
+  as the first does; a call that is refused, withdrawn or cut short after a
+  CONNECT that went without one identifies once on its way out. The first
+  CONNECT counts too: where the identification and the CONNECT cannot share
+  a transmission (a `-max-transmit` with room for one frame), a call that
+  ended after its first attempt used to end on the CONNECT.
 - A broadcast name (CQ or ALL) is refused as the station's callsign, from
   `-mycall` and from a client's `MYCALL` alike, and as any of `MYCALL`'s
   aliases.

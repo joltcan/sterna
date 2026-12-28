@@ -1018,11 +1018,14 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	// wait spent the call's attempts on answers already on their way back.
 	// Not measured on the air: a routed path needs a third station.
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
-	// bare says a CONNECT of this call has gone out since the call last
+	// bare says a CONNECT of this call has gone out since the station last
 	// identified. A call that ends that way identifies once more (endCall):
 	// the station goes back to idle, where no timer identifies, so the
 	// CONNECT would otherwise be the last thing it sent, and a CONNECT names
-	// its sender in a header and identifies nobody (SPEC §30.7).
+	// its sender in a header and identifies nobody (SPEC §30.7). One rule for
+	// every way a call ends and every transceiver: a CONNECT that shared its
+	// transmission with an identification leaves nothing owed, and one that
+	// went alone does, the first attempt's as much as a later one's.
 	bare := false
 	// endCall is failCall for a call that has transmitted. The route is given
 	// up first, so the closing identification goes out as every one outside a
@@ -1085,6 +1088,21 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 				if err != nil {
 					return err
 				}
+				// The other form, every retry alone and the identification
+				// as a closing transmission of its own, was measured beside
+				// this one (2026-12-27; internal/link, TestCallRungAB's
+				// unanswered scenario and TestCallRungCalibration's share
+				// table). A call nobody answers is 6 transmissions, 2.60 s
+				// of modulated audio and back to its host in a median 30.4 s
+				// this way; 7, 2.55 s and 30.9 s the other (20 calls each,
+				// shipped defaults). And this way the identification is on
+				// the air whenever the last CONNECT is, where a transmission
+				// of its own is one more wait for a clear channel that may
+				// not come. The price is that one CONNECT's chance: offline
+				// over fifteen marginal paths a CONNECT behind an
+				// identification was decoded 3466 times in 6000 against 3599
+				// alone, the difference all on the eight fading paths (1744
+				// against 1865 of 3200).
 				if s.oneKeyupFits(id, raw) {
 					return s.sendWithID(ctx, id, raw, false)
 				}
@@ -1095,7 +1113,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			endCall()
 			return err
 		}
-		bare = sentBare
+		// The first attempt's CONNECT may have gone alone too: where it
+		// could not share a transmission it followed its identification in
+		// one of its own (sendIdentified). A call that ended after that
+		// attempt, refused, withdrawn, or one attempt being its whole
+		// budget, used to send nothing more and so ended on the CONNECT.
+		bare = sentBare || s.identificationOwed()
 		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
 		if over, why := s.callGaveWay(dst); over {
 			return why
@@ -3356,6 +3379,14 @@ func (s *Session) budgetRoom(frames [][]byte) int {
 		sizes[i] = len(f)
 	}
 	return max(1, min(bb.MaxBatch(sizes), len(frames)))
+}
+
+// identificationOwed reports whether anything has gone on the air since this
+// station last identified.
+func (s *Session) identificationOwed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txSinceID
 }
 
 func (s *Session) markIdentified() {

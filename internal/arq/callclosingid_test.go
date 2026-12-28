@@ -291,3 +291,95 @@ func TestACallEndedByAFailedSendIdentifiesOnTheWayOut(t *testing.T) {
 		t.Errorf("the station was left %s, not idle", st)
 	}
 }
+
+// A call that ends after a first attempt whose CONNECT could not share the
+// identification's transmission identifies on the way out, as a call that
+// ends on any other CONNECT sent alone does.
+//
+// Where the two cannot share (a transceiver that cannot batch, a
+// transmit-time limit with room for one frame) the first attempt is an
+// identification and then the CONNECT in a transmission of its own. A call
+// that ended there — nobody answered and one attempt was its whole budget, it
+// was refused, its host withdrew it — sent nothing more, so its last
+// transmission was a CONNECT that had followed its identification rather
+// than carried one, which SPEC 30.7 already said is followed by an
+// identification. A call whose only CONNECT did share adds nothing.
+func TestACallEndingAfterAFirstAttemptThatCouldNotShareIdentifies(t *testing.T) {
+	id, connect := wire.TypeID, wire.TypeConnect
+	refusal := func(t *testing.T, ea *endpoint, _ *Session) {
+		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Reason: wire.ReasonBusy})
+	}
+	abandon := func(_ *testing.T, _ *endpoint, s *Session) { s.AbandonCall() }
+	unanswered := func(*testing.T, *endpoint, *Session) {}
+
+	plain := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		p := &plainEndpoint{keyupRecorder: &keyupRecorder{endpoint: e}, t: t}
+		return p, p.keyupRecorder
+	}
+	oneFrame := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		b := &budgetKeyupEndpoint{newKeyupEndpoint(t, e)}
+		return b, b.keyupRecorder
+	}
+	batching := func(t *testing.T, e *endpoint) (Transceiver, *keyupRecorder) {
+		k := newKeyupEndpoint(t, e)
+		return k, k.keyupRecorder
+	}
+	apart := [][]wire.Type{{id}, {connect}, {id}}
+	for _, c := range []struct {
+		name    string
+		wrap    func(*testing.T, *endpoint) (Transceiver, *keyupRecorder)
+		retries int
+		after   int // transmissions made before the call is ended
+		end     func(*testing.T, *endpoint, *Session)
+		want    [][]wire.Type
+	}{
+		{"cannot batch, one attempt, nobody answers", plain, 0, 0, unanswered, apart},
+		{"cannot batch, refused after the first attempt", plain, 4, 2, refusal, apart},
+		{"cannot batch, withdrawn after the first attempt", plain, 4, 2, abandon, apart},
+		{"limit fits one frame, one attempt, nobody answers", oneFrame, 0, 0, unanswered, apart},
+		{"limit fits one frame, refused after the first attempt", oneFrame, 4, 2, refusal, apart},
+		{"batching, one attempt, nobody answers", batching, 0, 0, unanswered, [][]wire.Type{{id, connect}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ea, _, _ := newPair()
+			tx, rec := c.wrap(t, ea)
+			cfg := DefaultConfig()
+			cfg.MyCall = "SM0ABC"
+			cfg.AckTimeout = 400 * time.Millisecond
+			cfg.Retries = c.retries
+			s, err := New(cfg, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _ = s.Run(ctx) }()
+
+			done := make(chan error, 1)
+			go func() { done <- s.Connect("W1AW") }()
+			deadline := time.Now().Add(5 * time.Second)
+			for len(rec.transmissions()) < c.after {
+				if time.Now().After(deadline) {
+					t.Fatalf("only %v had gone out after 5 s, want %d transmissions", rec.transmissions(), c.after)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			c.end(t, ea, s)
+			if err := callReturns(t, done, 3*time.Second); err == nil {
+				t.Fatal("a call nobody took succeeded")
+			}
+			if got := rec.transmissions(); fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("the call went out as %v, want %v", got, c.want)
+			}
+			s.mu.Lock()
+			owed := s.txSinceID
+			s.mu.Unlock()
+			if owed {
+				t.Error("the station still owes an identification after its last transmission")
+			}
+			if st := s.State(); st != StateIdle {
+				t.Errorf("the station was left %s, not idle", st)
+			}
+		})
+	}
+}
