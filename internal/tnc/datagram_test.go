@@ -229,6 +229,22 @@ func TestDatagramKindIsReadOneWay(t *testing.T) {
 	}
 }
 
+// The content field, on its own: padded, canonical, the standard alphabet,
+// and not empty. An empty token cannot arrive as a field of a line, so
+// that refusal is shown here.
+func TestDatagramContentIsReadOneWay(t *testing.T) {
+	for tok, v := range map[string]string{"aGk=": "hi", "AA==": "\x00", "aGVsbG8=": "hello", "////": "\xff\xff\xff"} {
+		if got, ok := datagramContent(tok); !ok || string(got) != v {
+			t.Errorf("datagramContent(%q) = %q, %v", tok, got, ok)
+		}
+	}
+	for _, tok := range []string{"", "=", "====", "aGk", "aGl=", "aGk==", "a-_=", "aGk=\n", "aG k="} {
+		if got, ok := datagramContent(tok); ok {
+			t.Errorf("datagramContent(%q) = %q; want it refused", tok, got)
+		}
+	}
+}
+
 // A send without the opt-in is WRONG, so a client that never sends
 // DATAGRAM ON is never written a DATAGRAM line of any kind: not an outcome,
 // and not what another station sent.

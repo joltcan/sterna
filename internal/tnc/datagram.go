@@ -113,13 +113,16 @@ func datagramKind(tok string) (uint8, bool) {
 }
 
 // datagramContent decodes the base64 field: the standard alphabet of RFC
-// 4648 section 4, padded, and canonical. Strict, for the reason the kind is:
-// the default decoder takes non-zero trailing bits, so aGl= and aGk= both
-// read as "hi" and two implementations would disagree about which lines are
-// well formed. Empty content is not a datagram.
+// 4648 section 4, padded, and canonical, which is to say exactly the token
+// that encoding the content again gives. One spelling per content, for the
+// reason the kind has one: this decoder takes non-zero trailing bits even
+// when told to be strict about padding only, so aGl= and aGk= both read as
+// "hi", and it skips a line end inside a token; two implementations would
+// disagree about which lines are well formed. Empty content is not a
+// datagram.
 func datagramContent(tok string) ([]byte, bool) {
-	b, err := base64.StdEncoding.Strict().DecodeString(tok)
-	if err != nil || len(b) == 0 {
+	b, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil || len(b) == 0 || base64.StdEncoding.EncodeToString(b) != tok {
 		return nil, false
 	}
 	return b, true
