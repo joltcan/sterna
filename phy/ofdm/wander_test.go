@@ -214,8 +214,11 @@ func TestStaticClockOffsetBeyondTheAlias(t *testing.T) {
 	}
 }
 
-// The MacBook-era capture: ~+1000 ppm static pacing plus smooth wander, no
-// excisions, audio otherwise pristine. Stock open-loop timing decoded 1 data
+// The MacBook-era capture: a capture chain pacing about 1000 ppm fast, plus
+// smooth wander, no excisions, audio otherwise pristine. Fast is more samples
+// than were sent, so the receiver's reading is negative: Rx.ClockPPM over the
+// 25 frames it decodes here ran from -1633 to -249, median -1066 (read on
+// 2026-12-28; this said "+1000 ppm"). Stock open-loop timing decoded 1 data
 // frame of 24; the closed pass-1 loop recovers most of the rest. Runs where
 // debug/ holds the recording.
 func TestMacBookCaptureDecodes(t *testing.T) {

@@ -150,11 +150,8 @@ func ReadWAV(path string) ([]int16, error) {
 	var rate uint32
 	for pos+8 <= len(raw) {
 		id := string(raw[pos : pos+4])
-		size := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
 		body := pos + 8
-		if body+size > len(raw) {
-			size = len(raw) - body
-		}
+		size := chunkExtent(binary.LittleEndian.Uint32(raw[pos+4:pos+8]), len(raw)-body)
 		switch id {
 		case "fmt ":
 			if size >= 16 {
@@ -178,4 +175,18 @@ func ReadWAV(path string) ([]int16, error) {
 		}
 	}
 	return nil, fmt.Errorf("audio: %s has no data chunk", path)
+}
+
+// chunkExtent is how many octets of a chunk are there to be read: what its
+// header declares, or what is left of the file when that is less.
+//
+// The comparison is made in 64 bits. The declared size is 32 unsigned bits,
+// and an int is 32 signed ones on the armv7 builds: converted first, a size
+// of 2^31 or more is negative there and never "more than is left", and one
+// just under it overflows when the chunk's offset is added.
+func chunkExtent(declared uint32, left int) int {
+	if uint64(declared) < uint64(left) { //nolint:gosec // left is never negative: the caller's loop keeps the chunk header inside the file
+		return int(declared) //nolint:gosec // less than left, which is an int
+	}
+	return left
 }

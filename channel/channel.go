@@ -67,11 +67,19 @@ type Config struct {
 	// non-zero value such as 0.1 (see docs/TESTING.md, The simulated cable).
 	NoNoise bool
 
-	// ClockPPM is the receiver's sample-clock error relative to the
-	// transmitter, in parts per million. Positive means the receiver's clock
-	// runs fast, so it consumes the signal quicker than it arrived. Two
-	// independent USB sound cards were measured up to 200 ppm apart, so a
-	// waveform must tolerate at least that.
+	// ClockPPM is the difference between the receiver's sample clock and the
+	// transmitter's, in parts per million. The sign is stated in samples,
+	// because that is what the code does and what can be measured: positive
+	// means fewer samples come out than went in, n in and n/(1+ppm/1e6) out,
+	// so +1000 turns 48000 samples into 47952 and -1000 into 48048, and
+	// everything in the signal reaches the receiver sooner, by its own
+	// count, than it was sent. That is a receiver whose converter runs
+	// slow against the transmitter's (or a transmitter's that runs fast):
+	// a converter that runs fast makes more samples of a second, not fewer.
+	// This comment said the opposite until 2026-12-28. It is the sign
+	// phy.Sounding.ClockPPM reports. Two USB sound cards' clocks have been
+	// measured up to about 1800 ppm apart (docs/SPEC.md §20.1); this said
+	// 200 until 2026-12-28. The presets below use 120 to 200.
 	ClockPPM float64
 
 	// EVMFloorDB is the distortion floor in decibels, modelling the part of a
@@ -902,7 +910,8 @@ func (c *Channel) applyBursts(x []float64) {
 
 // resampler models a receiver whose sample clock differs from the
 // transmitter's, by reading the incoming stream at a rate other than one
-// sample per sample.
+// sample per sample: step input samples for each one put out, so a step
+// above 1 puts out fewer samples than came in.
 //
 // Linear interpolation is deliberate: it is not the most accurate resampler,
 // but the error it introduces is small next to the impairments being modelled,

@@ -4,7 +4,9 @@ package audio
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // A CoreAudio device that has been closed plays nothing. The player behind
@@ -54,5 +56,143 @@ func TestAnOSStatusIsShownAsItsFourCharacters(t *testing.T) {
 		if got := fourCC(tc.status); got != tc.want {
 			t.Errorf("status %#x is shown as %q, want %q", tc.status, got, tc.want)
 		}
+	}
+}
+
+// fakeCAPlayer is a playback unit with no sound card behind it. A
+// transmission stays inside it until the test lets it go, and it records
+// the two things the real one cannot survive: being freed with a
+// transmission inside, and being played after it was freed.
+type fakeCAPlayer struct {
+	entered chan struct{} // a transmission has gone in
+	release chan struct{} // closed by the test to let transmissions out
+
+	mu                sync.Mutex
+	inside, plays     int
+	frees             int
+	freedWhilePlaying bool
+	playedAfterFree   bool
+}
+
+func newFakeCAPlayer() *fakeCAPlayer {
+	return &fakeCAPlayer{entered: make(chan struct{}, 8), release: make(chan struct{})}
+}
+
+func (f *fakeCAPlayer) play([]int16) error {
+	f.mu.Lock()
+	f.plays++
+	f.inside++
+	if f.frees > 0 {
+		f.playedAfterFree = true
+	}
+	f.mu.Unlock()
+	f.entered <- struct{}{}
+	<-f.release
+	f.mu.Lock()
+	f.inside--
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeCAPlayer) free() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.frees++
+	if f.inside > 0 {
+		f.freedWhilePlaying = true
+	}
+}
+
+// Close during a transmission does not free the player under it, and does
+// not wait for it either. ca_player_close destroys the mutex and the
+// condition a transmission is waiting on and frees what the render callback
+// reads; Close called it with a Play inside the player, and a second Play,
+// waiting its turn with the pointer already in hand, went into the freed
+// player afterwards (found by reading, test audit 2026-12-28).
+//
+// This runs Play and Close against a player that is not CoreAudio's: the
+// order they do things in is Go and is what is held here. That the C side
+// is then safe was read and not run. No device is opened.
+func TestCloseDuringATransmissionLeavesThePlayerToIt(t *testing.T) {
+	f := newFakeCAPlayer()
+	d := &coreAudioDevice{player: f}
+
+	first := make(chan error, 1)
+	go func() { first <- d.Play([]int16{1, 2, 3}) }()
+	<-f.entered
+	// A second transmission, to wait its turn behind the first. Whether it
+	// has asked by the time Close runs is the scheduler's business; it must
+	// come to nothing either way.
+	second := make(chan error, 1)
+	go func() { second <- d.Play([]int16{4, 5, 6}) }()
+
+	closed := make(chan error, 1)
+	go func() { closed <- d.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the transmission: it has to return while audio is playing")
+	}
+	f.mu.Lock()
+	if f.freedWhilePlaying || f.frees != 0 {
+		t.Errorf("Close freed the player with a transmission inside it (%d frees)", f.frees)
+	}
+	f.mu.Unlock()
+	// Closed twice in one transmission is still one player to free.
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A transmission asked for now is refused now. It is not made to wait
+	// its turn behind the one still playing to be told so: into a device
+	// that has gone, that one may never come out.
+	late := make(chan error, 1)
+	go func() { late <- d.Play([]int16{7, 8, 9}) }()
+	select {
+	case err := <-late:
+		if err == nil || !strings.Contains(err.Error(), "device closed") {
+			t.Errorf("a transmission asked for after Close returned %v; want it refused as closed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a transmission asked for after Close waited behind the one still playing")
+	}
+
+	close(f.release)
+	if err := <-first; err != nil {
+		t.Errorf("the transmission that was playing when Close came returned %v", err)
+	}
+	if err := <-second; err == nil || !strings.Contains(err.Error(), "device closed") {
+		t.Errorf("the transmission waiting its turn when Close came returned %v; want it refused as closed", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.plays != 1 || f.playedAfterFree {
+		t.Errorf("%d transmissions went into the player, one of them after it was freed: %v; want the first alone",
+			f.plays, f.playedAfterFree)
+	}
+	if f.frees != 1 {
+		t.Errorf("the player was freed %d times once the transmission was out, want once", f.frees)
+	}
+}
+
+// With nothing playing, Close frees the player itself, once.
+func TestCloseWithNothingPlayingFreesThePlayer(t *testing.T) {
+	f := newFakeCAPlayer()
+	close(f.release)
+	d := &coreAudioDevice{player: f}
+	if err := d.Play([]int16{1}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.frees != 1 || f.freedWhilePlaying {
+		t.Errorf("the player was freed %d times by two Closes with nothing playing, want once", f.frees)
 	}
 }

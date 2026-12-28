@@ -2385,8 +2385,10 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// +-fftN/(2*pilotStride) = +-73 samples, and it degrades well before
 	// that: as the carrier-to-carrier pilot phase steps approach +-pi, the
 	// unwrap across carriers starts folding and the fitted slope is biased
-	// toward zero. Measured at +1000 ppm — the new bench host's real capture
-	// pacing — an open-loop measurement read -37 samples where the true
+	// toward zero. Measured on a capture that runs 1000 ppm fast — the new
+	// bench host's real pacing, which this receiver reports as a ClockPPM
+	// near -1000, more samples than were sent — an open-loop measurement
+	// read -37 samples where the true
 	// offset was -55, then wrapped outright, and no after-the-fact
 	// unwrapping can repair measurements that were wrong before they
 	// wrapped. Nudging the measurement window onto the prediction keeps

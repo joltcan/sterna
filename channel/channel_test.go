@@ -95,17 +95,31 @@ func TestDistortionFloorDoesNotImproveWithSignalStrength(t *testing.T) {
 	}
 }
 
-// Clock offset must change the number of samples, in the right direction and by
-// roughly the right amount. A receiver clock running fast consumes the signal
-// sooner, so fewer samples come out.
+// Clock offset must change the number of samples, in the direction
+// Config.ClockPPM states and by the amount: a positive offset brings fewer
+// samples out than went in, n/(1+ppm/1e6) of them.
+//
+// The bar was a thousandth of the input, 48 samples, around a change of 10
+// at the 200 ppm it was tried at, so this passed with the sign turned and
+// with no resampling at all; and the comment it held said a positive
+// offset was a receiver clock running fast, which makes more samples, not
+// fewer (test audit 2026-12-28). The counts below are the ones measured.
 func TestClockOffsetResamples(t *testing.T) {
 	const n = 48000
-	for _, ppm := range []float64{200, -200} {
+	for _, c := range []struct {
+		ppm  float64
+		want int
+	}{
+		{1000, 47952},
+		{-1000, 48048},
+		{200, 47990},
+		{-200, 48009},
+	} {
 		in := tone(n, 1500, 0.5)
-		out := New(Config{ClockPPM: ppm, NoNoise: true}, rate).Apply(in)
-		wantLen := float64(n) / (1 + ppm/1e6)
-		if math.Abs(float64(len(out))-wantLen) > float64(n)*0.001 {
-			t.Errorf("%+.0f ppm: got %d samples, want about %.0f", ppm, len(out), wantLen)
+		out := New(Config{ClockPPM: c.ppm, NoNoise: true}, rate).Apply(in)
+		// One sample of slack for where the last read position lands.
+		if d := len(out) - c.want; d < -1 || d > 1 {
+			t.Errorf("%+.0f ppm: %d samples in, %d out, want %d", c.ppm, n, len(out), c.want)
 		}
 	}
 }

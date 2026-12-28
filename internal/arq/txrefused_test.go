@@ -406,11 +406,13 @@ func TestARefusedRepeatIsDroppedAndTheRelayCarriesOn(t *testing.T) {
 // make this station try to key, and a stranger who could have it tried again
 // at once, for as long as the channel stayed busy, would not be bounded.
 //
-// That rule is the reference's own and is written down in one place, the
-// comment on probe.Responder.Admit ("The budget is spent at admission rather
-// than on a successful transmission, and deliberately"). docs/SPEC.md §30.13
-// and docs/TNC.md do not state it, so this holds a decision of this
-// implementation, not a requirement on another one.
+// That rule is the reference's own and is decided in one place, the comment
+// on probe.Responder.Admit ("The budget is spent at admission rather than on
+// a successful transmission, and deliberately"). docs/SPEC.md §30.13 states
+// it since 2026-12-28, as what the reference does: the exchange is outside
+// the interoperability contract, so this holds a decision of this
+// implementation, not a requirement on another one. docs/TNC.md does not
+// state it.
 func TestARefusedProbeAnswerIdentifiesNobodyAndStillCostsTheBudget(t *testing.T) {
 	tx := &refusable{refuse: map[string]bool{"SendBatchAfterWait": true}}
 	cfg := DefaultConfig()
