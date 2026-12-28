@@ -417,3 +417,54 @@ func TestARefusedProbeAnswerIdentifiesNobodyAndStillCostsTheBudget(t *testing.T)
 			"a refused answer must cost what a sent one costs", tx.tried, tx.keyups)
 	}
 }
+
+// oneFrameWait is refusableWait under a transmit-time limit with room for one
+// frame, so an identification and an answer cannot share a transmission.
+type oneFrameWait struct{ refusableWait }
+
+func (oneFrameWait) MaxBatch([]int) int { return 1 }
+
+// Where the identification cannot share the answer's transmission it goes
+// first, alone, and an answer follows only an identification that went out:
+// a station that has never identified does not key a PONG, which names its
+// sender in a header and identifies nobody, behind one the transceiver
+// refused.
+func TestAProbeIsNotAnsweredBehindARefusedIdentification(t *testing.T) {
+	tx := &refusable{refuse: map[string]bool{"Send": true}}
+	cfg := DefaultConfig()
+	cfg.MyCall, cfg.AnswerProbes, cfg.ProbeBudget = "W1AW", true, probe.MinBudget
+	s, err := New(cfg, oneFrameWait{refusableWait{refusableBatch{tx}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetListen(true)
+	payload, err := probe.EncodePing(probe.Ping{FullArray: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.handlePing(context.Background(), &wire.Frame{Type: wire.TypePing, Src: "SM0ABC", Dst: "W1AW",
+		Extensions: []wire.TLV{{Type: wire.ExtCapability, Value: payload}}}, time.Now())
+	if len(tx.tried) != 1 || tx.tried[0] != "Send" || len(tx.keyups) != 0 {
+		t.Fatalf("tried %v, on the air %v; want the identification alone, refused, and no answer behind it",
+			tx.tried, tx.keyups)
+	}
+	notIdentified(t, s)
+
+	// With the channel clear the same station does both, in that order, as
+	// two transmissions: the limit is why the first attempt went that way.
+	tx.refuse, tx.tried = nil, nil
+	s2, err := New(cfg, oneFrameWait{refusableWait{refusableBatch{tx}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.SetListen(true)
+	s2.handlePing(context.Background(), &wire.Frame{Type: wire.TypePing, Src: "SM0ABC", Dst: "W1AW",
+		Extensions: []wire.TLV{{Type: wire.ExtCapability, Value: payload}}}, time.Now())
+	if len(tx.keyups) != 2 || len(tx.keyups[0]) != 1 || tx.keyups[0][0] != wire.TypeID ||
+		len(tx.keyups[1]) != 1 || tx.keyups[1][0] != wire.TypePong {
+		t.Fatalf("on a clear channel the answer went as %v; want the identification, then the PONG", tx.keyups)
+	}
+	if s2.idLapsed() {
+		t.Error("the station identified ahead of its answer and does not count it")
+	}
+}
