@@ -124,8 +124,10 @@ func TestForMeRefusesOurOwnRelayedSessionFrame(t *testing.T) {
 	s.state, s.peer, s.sessID = StateConnected, "SM1XYZ", 0x99
 	s.mu.Unlock()
 
+	// Every frame bears the answering end's mark, and this station is the
+	// calling end, so the mark is never what refuses one here: the origin is.
 	mk := func(origin string, delivered bool) *wire.Frame {
-		f := &wire.Frame{Type: wire.TypeData, Session: 0x99, Seq: 5}
+		f := &wire.Frame{Type: wire.TypeData, Session: 0x99, Seq: 5, Flags: wire.FlagAnswerer}
 		next := 0
 		if delivered {
 			next = 1

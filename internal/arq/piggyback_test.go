@@ -336,8 +336,9 @@ func TestARetransmissionCarriesTheCurrentAcknowledgement(t *testing.T) {
 	}
 	// The far end's own data arrives while the caller waits for its
 	// acknowledgement, which never comes.
+	// Marked as the answering end's, which the far end is here.
 	theirs, err := (&wire.Frame{Type: wire.TypeData, Session: session, Seq: 1,
-		Flags: wire.FlagPoll, Payload: []byte("theirs")}).Encode()
+		Flags: wire.FlagPoll | wire.FlagAnswerer, Payload: []byte("theirs")}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}

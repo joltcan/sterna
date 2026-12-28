@@ -54,7 +54,10 @@ that it exists is not news.
   ([docs/SPEC.md](docs/SPEC.md) §30.4.4). A call in flight is the same: an
   answer has to cite the call's identifier, so a station must have heard
   the call to answer or refuse it, and one that has can do either in the
-  called station's place. Authentication is reserved in the
+  called station's place. A station does not take its own data frames or
+  acknowledgements for its peer's when they are played back to it: each
+  carries a mark of which end sent it. The mark is one bit in clear, so it
+  stops a replay and not a forger who has heard the session. Authentication is reserved in the
   frame format (`FlagAuth` and the `ExtAuthSuites` extension,
   [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not yet built.
 - **Callsigns are not authenticated either.** A station that answers calls

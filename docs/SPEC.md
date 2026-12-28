@@ -509,11 +509,11 @@ in the first draft of this protocol became unusable.
 | 0x10 | FlagReserved| critical | Reserved. MUST be zero in v1; a v1 receiver MUST reject a frame with this bit set. |
 | 0x08 | FlagHasData | advisory | The sender has more to send and wants the channel. |
 | 0x04 | FlagPoll    | advisory | A reply is expected promptly. |
-| 0x02 | —           | advisory | Unassigned. Sent as zero; ignored on receipt. |
+| 0x02 | FlagAnswerer| advisory | On a session frame (§10.8.2): set when the frame is sent by the station that answered the session's CONNECT, clear when sent by the station that sent it. On every other type: sent as zero; ignored on receipt. |
 | 0x01 | —           | advisory | Unassigned. Sent as zero; ignored on receipt. |
 
 An encoder MUST refuse to emit a frame whose flags include any bit it does
-not know (in v1, the unassigned advisory bits 0x02 and 0x01). FlagReserved
+not know (in v1, the unassigned advisory bit 0x01). FlagReserved
 is known-but-forbidden: a sender MUST NOT set it, and a receiver enforces
 the prohibition by rejecting (the reference encoder refuses it and the
 reference decoder rejects it).
@@ -661,6 +661,21 @@ octets 11..12   Ack  (uint16)
 
 Semantics are given in §10.9. An encoder MUST NOT emit callsigns on a
 session frame; the reference encoder silently drops any that are supplied.
+
+**A session frame says which end of the session sent it**, in FlagAnswerer
+(0x02, §10.5): clear from the station whose CONNECT gave the session its
+identifier, set from the station that answered that CONNECT. With no
+callsigns, the session identifier is all a session frame is addressed by,
+and it is the same in both directions; the flag is what tells the two
+apart. It costs no octet. The frame layer carries the bit and does nothing
+else with it: which value a station sends, and that it drops a session frame
+bearing its own, are the session layer's rules (§30.3). A relay re-encodes
+the frame with the bit as it arrived (§10.10.4).
+
+The bit is in the advisory nibble because a frame can be parsed without
+knowing it, not because acting on it is optional: every version-1 station
+sets it and checks it. There is no "unmarked" session frame. One with the
+bit clear *is* marked, as the calling station's.
 
 *Why.* The session identifier names the link, so a long station identifier
 costs airtime only when a session is set up and when the station identifies,
@@ -924,7 +939,9 @@ CONNECT with `ReasonUnsupportedCritical`.
 
 **Relaying.** A station relays a frame only when the callsign at `Next` names
 it. It increments `Next`, re-encodes, and transmits; it MUST NOT otherwise
-alter the frame, and in particular MUST NOT rewrite `Origin`. A station MUST
+alter the frame, and in particular MUST NOT rewrite `Origin` or change a
+flag it implements: FlagAnswerer on a session frame is the sending end's
+mark (§30.3) and is repeated as it arrived, as FlagAuth is (§10.5.2). A station MUST
 NOT relay a frame it originated, and MUST NOT relay a frame whose route it
 cannot parse.
 
@@ -1268,7 +1285,9 @@ offset  octets                    field
 ### 10.15.2 DATA with piggybacked acknowledgement
 
 DATA on session 0x5EBA0001, Seq 7, cumulative Ack 3, FlagHasData, payload
-`HELLO`. 18 octets; CRC-16 = 0x55F7. Note: no callsigns — 4 octets of body
+`HELLO`, from the station that sent the session's CONNECT (FlagAnswerer
+clear; from the answering station the flags octet would be 0x0A).
+18 octets; CRC-16 = 0x55F7. Note: no callsigns — 4 octets of body
 overhead before the payload.
 
 ```
@@ -2476,6 +2495,11 @@ reinterpreted by any conforming implementation:
   FlagPoll and MUST NOT answer a DATA frame that does not (§30.5.3).
 - **Sequence numbers are 16-bit and wrap.** Ordering is decided in a
   half-space window, never by plain integer comparison (§30.5.1).
+- **A session frame is marked with the end that sent it.** FlagAnswerer
+  is set on every session frame from the station that answered the
+  session's CONNECT and clear on every one from the station that sent
+  it, and a station never acts on a session frame bearing its own mark
+  (§30.3).
 - **A refusal is final.** A CONNACK with a non-zero reason code that
   cites the call's session identifier ends the call attempt; the caller
   MUST NOT retry it (§30.4.2).
@@ -2515,6 +2539,50 @@ Requirements:
   callsigns) only if the frame cites the receiver's current session
   and the receiver is in a session (or opening one). Session frames
   citing any other identifier — including 0 — MUST be ignored.
+
+- **Every session frame carries the mark of the end that sent it**, in
+  FlagAnswerer (§10.5, §10.8.2). The station that sent the session's
+  CONNECT (the *calling* station: the one whose CONNECT's identifier the
+  session has) MUST send every DATA, ACK, NAK, SREJ and MODE frame of the
+  session with the flag clear. The station that answered it MUST send
+  every one with the flag set. After a crossed call (§30.4.3) the station
+  that abandoned its own call and answered is the answering station. A
+  receiver MUST ignore a session frame that cites its session and bears
+  its own mark — flag clear, at the calling station; flag set, at the
+  answering station — silently and whole: nothing delivered or held, no
+  poll answered, no acknowledgement taken from it, and the peer not
+  counted as heard (§30.8).
+
+  > **Why:** the two directions of a session were indistinguishable. A
+  > station that heard one of its own session frames again took it for
+  > its peer's: its own DATA was delivered to its own host as received
+  > from the peer, and its own ACK, heard while it waited for one,
+  > confirmed to it data the peer had never received (both shown on the
+  > reference). That takes no forger: a repeater that plays back what it
+  > has heard does it, and so does any echo later than the few seconds
+  > for which the reference's radio layer discards an exact copy of its
+  > own last transmission. On a routed session the path's `Origin` already
+  > told a station its own frames (§10.10.4); a direct session had
+  > nothing.
+  >
+  > **What a frame without the mark means:** there is none. The flag
+  > clear says "from the calling station". An implementation that never
+  > sets the bit can therefore call a conforming station and exchange
+  > data with it, and cannot answer one: its session frames would be
+  > dropped by the caller as the caller's own. That is the intended
+  > price of making the mark mandatory while there is no deployed
+  > station to stay compatible with.
+  >
+  > **What it is not:** authentication. A station that has heard the
+  > session can set the bit either way in a frame of its own making
+  > (§30.13). The mark stops a frame from being taken for the other
+  > direction's by accident or by plain replay; a replay of the *peer's*
+  > own frame is still the peer's, and is handled as any duplicate is
+  > (§30.5.6).
+
+  Addressed frames (ID, CONNECT, CONNACK, DISC, DISCACK, BEACON, CQ, PING,
+  PONG) name their sender in Src and do not use the flag: it MUST be sent
+  clear on them, and a receiver MUST NOT read it there.
 
 - Addressed frames (types that carry callsigns) are matched by
   destination callsign against every identifier the station answers
@@ -3002,8 +3070,11 @@ acknowledgement precisely because the previous one was lost.
 A sender MAY set FlagPoll on every frame; that is stop-and-wait, it
 draws an acknowledgement per frame, and it interoperates.
 
+Every frame of a group, like every session frame, also carries its
+sender's mark in FlagAnswerer (§30.3).
+
 FlagPoll is acted on only when it rides a DATA frame. On every other
-type the advisory bits are information, not obligation: the vector ACK
+type FlagPoll and FlagHasData are information, not obligation: the vector ACK
 of §40.1.4 carries POLL and HAS-DATA, and it draws no reply — a
 receiver MUST NOT answer a poll on a non-DATA frame (the reference
 reads FlagPoll only in its DATA handler).
@@ -4532,7 +4603,10 @@ identifier names the link — so octets 9..12 are `Seq` and `Ack` instead
 of the callsign length pair. `Seq` numbers this frame; `Ack` cumulatively
 acknowledges everything up to and including it (§10.9), which lets an
 acknowledgement ride along on data flowing the other way. Here `Seq` = 7,
-`Ack` = 3, and the payload is the ASCII text `"Hello via sterna"`.
+`Ack` = 3, and the payload is the ASCII text `"Hello via sterna"`. No flag
+is set, ANSWERER (0x02) included: this frame is from the station that sent
+the session's CONNECT (§30.3). The same frame from the station that
+answered would have flags `0x02`; §40.1.7 is a session frame from that end.
 
 Encoded frame, 29 octets:
 
@@ -4560,9 +4634,10 @@ The flags octet is split by nibble: the high nibble is critical (an
 unrecognised set bit there MUST cause rejection), the low nibble is
 advisory (unrecognised bits MUST be ignored, and a v1 decoder drops
 advisory bits it does not know rather than carrying them). This ACK sets
-both advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic
+two of the advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic
 queued and wants the channel) and POLL (0x04, a prompt reply is
-expected), giving flags `0x0C`. On an ACK these bits are advisory
+expected), giving flags `0x0C`. The third, ANSWERER (0x02), is clear:
+this ACK is from the station that sent the session's CONNECT (§30.3). On an ACK HAS-DATA and POLL are advisory
 information only: version 1 acts on POLL solely when it rides a DATA
 frame (§30.5.3), so this ACK draws no reply.
 
@@ -4646,7 +4721,10 @@ CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PD
 
 ### 40.1.7 SREJ with its bitmap padded
 
-A selective reject (§10.9.2, §30.5.5): the receiver has everything up to
+A selective reject (§10.9.2, §30.5.5), from the station that answered the
+session's CONNECT: a session frame from that end has ANSWERER (0x02) set,
+and one from the calling end has it clear, as the DATA frame of §40.1.3
+does (§30.3). The receiver has everything up to
 and including 5, is missing 6, and holds 7 and 8 above the hole. `Ack` = 5
 and the payload is the bitmap, which starts at sequence number 6, least
 significant bit first: bit 0 set (6 is missing), bits 1 and 2 clear (7 and
@@ -4657,7 +4735,7 @@ five bits left in its octet are padding, sent as **ones**: the octet is
 Encoded frame, 14 octets:
 
 ```
-0000  0b 01 00 0e 00 01 02 03  04 00 00 00 05 f9
+0000  0b 01 00 0e 02 01 02 03  04 00 00 00 05 f9
 ```
 
 | Offset | Octets | Field | Value |
@@ -4665,13 +4743,13 @@ Encoded frame, 14 octets:
 | 0 | `0B` | Type | 0x0b SREJ (frozen position) |
 | 1 | `01` | Version | 1 (frozen position) |
 | 2 | `00 0E` | Length | 14 octets, whole PDU incl. header (frozen position, big endian) |
-| 4 | `00` | Flags | 0x00 (none set) |
+| 4 | `02` | Flags | 0x02 (ANSWERER) |
 | 5 | `01 02 03 04` | Session | 0x01020304 |
 | 9 | `00 00` | Seq | 0 |
 | 11 | `00 05` | Ack | 5 (cumulative: everything up to and including 5 is acknowledged) |
 | 13 | `F9` | Payload | 1 octets |
 
-CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0xE2DE`.
+CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x3C54`.
 
 ## 40.2 CRC-16 worked examples
 
@@ -4898,7 +4976,10 @@ As the called station:
     stranger's call may carry a session identifier you hold (§30.4.2).
 12. Adopt the caller's session identifier and cite it in the accepting
     CONNACK; accept session frames only for the current session
-    identifier; treat session identifier 0 as "no session"; accept a
+    identifier, and only with the other end's mark: send every session
+    frame with FlagAnswerer set if you answered the session's CONNECT
+    and clear if you sent it, and ignore one that bears your own
+    (§30.3); treat session identifier 0 as "no session"; accept a
     frame addressed to nobody or to a broadcast destination only on ID,
     BEACON and CQ — never answer a CONNECT to `CQ` or `ALL` (§30.3,
     §30.4.2).

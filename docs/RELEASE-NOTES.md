@@ -258,6 +258,14 @@ both ends of a link, as before.
   particular frames to be lost, and has not been seen on the air; it was
   reproduced between two stations in a test, where the far client held 5
   frames of 12.
+- A data frame or an acknowledgement says which end of the session sent it
+  (one flag bit, no extra octet), and a station drops one marked as its own.
+  A station that heard its own frame again, off a repeater that plays back
+  what it hears or later than the three seconds for which the radio layer
+  discards its own echo, used to take it for the other station's: its own
+  data was handed to its own client as received, and its own acknowledgement
+  confirmed data the far end never got. Shown in tests of the link layer;
+  the radio layer's echo filter was not part of them.
 - A call is ended only by a refusal that cites it. Any refusal addressed to
   the calling station used to end its call, reported as refused by the
   station called: a late "busy" from a station called just before did that

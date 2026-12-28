@@ -15,6 +15,10 @@ import (
 func putIn(s *Session, st State, peer string, sess uint32, via ...string) {
 	s.mu.Lock()
 	s.state, s.peer, s.sessID = st, peer, sess
+	// As the end that answered, unless it is making the call: a session
+	// frame a test then writes by hand, with no mark on it, is the peer's
+	// (wire.FlagAnswerer), and one marked would be this station's own.
+	s.answered = st != StateConnecting
 	s.path = wire.Path{}
 	if len(via) > 0 {
 		s.path = wire.Path{Hops: via}

@@ -3204,7 +3204,9 @@ func (s *Session) heard(f *wire.Frame) {
 	// air identifies every IDInterval, hears itself, and never times out.
 	// noteHeard already refuses our own Src for the same reason, and puts it
 	// well: a list that reports the operator's own station as traffic is
-	// reporting an audio-routing fault as a contact.
+	// reporting an audio-routing fault as a contact. A session frame of our
+	// own has no Src to tell it by; forMe has dropped it by the mark of the
+	// end that sent it before it gets here.
 	//
 	// Read from cfg rather than through callsigns(), which takes s.mu — held
 	// here, and Go mutexes do not nest.
@@ -3257,7 +3259,7 @@ func (s *Session) heard(f *wire.Frame) {
 // here without knowing the callsign it was calling.
 func (s *Session) forMe(f *wire.Frame) bool {
 	s.mu.Lock()
-	sess := s.sessID
+	sess, answered := s.sessID, s.answered
 	live := s.state == StateConnected || s.state == StateConnecting
 	s.mu.Unlock()
 
@@ -3283,7 +3285,24 @@ func (s *Session) forMe(f *wire.Frame) bool {
 				return false
 			}
 		}
-		return live && sess != 0 && f.Session == sess
+		if !live || sess == 0 || f.Session != sess {
+			return false
+		}
+		// It cites our session; whose is it? A session frame carries the
+		// mark of the end that sent it (markedFrom), and the two ends of a
+		// session always differ in it, so one bearing ours is our own,
+		// heard again: off a repeater that plays back what it hears, or
+		// from anybody who recorded it (M-3 of the 2026-12-28 security
+		// review). The radio drops an exact copy of what it has just sent
+		// only for a few seconds, and the path check above knows a frame
+		// by its origin only on a route. Acted on, our own DATA went to
+		// our own host as the peer's, and our own ACK confirmed to us what
+		// the peer never received. Dropped here, it stays out of heard()
+		// too, where it would say a peer that has gone is still there.
+		if (f.Flags&wire.FlagAnswerer != 0) == answered {
+			return false
+		}
+		return true
 	}
 	if f.Dst == "" || wire.IsBroadcast(f.Dst) {
 		switch f.Type {
@@ -4126,11 +4145,24 @@ func (s *Session) frameBytesOn(sess uint32, path wire.Path, t wire.Type, dst str
 	return f.Encode()
 }
 
+// markedFrom is a session frame's flags with the mark of the end that sends
+// it: wire.FlagAnswerer from the station that answered the session's CONNECT,
+// and not from the one that sent it. forMe drops a frame that bears this
+// station's own.
+func markedFrom(flags uint8, answered bool) uint8 {
+	if answered {
+		return flags | wire.FlagAnswerer
+	}
+	return flags &^ wire.FlagAnswerer
+}
+
 // encodeSession fills in the fields every session frame carries — the session
-// id, and the piggybacked cumulative acknowledgement — and encodes it.
+// id, the piggybacked cumulative acknowledgement and the mark of the end
+// sending it — and encodes it.
 func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 	s.mu.Lock()
 	f.Session, f.Ack = s.sessID, s.rxSeq
+	f.Flags = markedFrom(f.Flags, s.answered)
 	path := s.path
 	mycall := s.cfg.MyCall
 	s.mu.Unlock()
@@ -4258,6 +4290,7 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	sess, rx := s.sessID, s.rxSeq
 	path := s.path
 	mycall := s.cfg.MyCall
+	flags := markedFrom(0, s.answered)
 	var highest uint16
 	var holes bool
 	for seq := range s.pending {
@@ -4291,7 +4324,7 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	if len(bitmap) > 0 {
 		t = wire.TypeSREJ
 	}
-	f := &wire.Frame{Type: t, Session: sess, Ack: rx, Payload: bitmap}
+	f := &wire.Frame{Type: t, Session: sess, Flags: flags, Ack: rx, Payload: bitmap}
 	// The reply half of a routed session travels the route too. Attached here
 	// rather than through encodeSession on purpose: encodeSession re-reads
 	// rxSeq under a fresh lock and would stamp an Ack newer than the rx this

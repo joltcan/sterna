@@ -70,13 +70,13 @@ func flagNames(f uint8) string {
 		name string
 	}{
 		{0x80, "AUTH"}, {0x40, "EXT"}, {0x20, "MORE"}, {0x10, "RESERVED"},
-		{0x08, "HAS-DATA"}, {0x04, "POLL"},
+		{0x08, "HAS-DATA"}, {0x04, "POLL"}, {0x02, "ANSWERER"},
 	} {
 		if f&e.bit != 0 {
 			names = append(names, e.name)
 		}
 	}
-	if rest := f &^ 0xFC; rest&0x03 != 0 {
+	if rest := f &^ 0xFE; rest&0x01 != 0 {
 		names = append(names, fmt.Sprintf("undefined(0x%02x)", rest))
 	}
 	return strings.Join(names, "|")
@@ -377,9 +377,10 @@ MUST NOT act on the frame but MUST be able to skip it using Length alone.
 			"unrecognised set bit there MUST cause rejection), the low nibble is\n"+
 			"advisory (unrecognised bits MUST be ignored, and a v1 decoder drops\n"+
 			"advisory bits it does not know rather than carrying them). This ACK sets\n"+
-			"both advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic\n"+
+			"two of the advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic\n"+
 			"queued and wants the channel) and POLL (0x04, a prompt reply is\n"+
-			"expected), giving flags `0x0C`.",
+			"expected), giving flags `0x0C`. The third, ANSWERER (0x02), is clear:\n"+
+			"this ACK is from the station that sent the session's CONNECT.",
 		&wire.Frame{
 			Type:    wire.TypeAck,
 			Session: 0x01020304,
@@ -418,7 +419,10 @@ MUST NOT act on the frame but MUST be able to skip it using Length alone.
 
 	// -- 7: SREJ with a padded bitmap --
 	vector(7, "SREJ with its bitmap padded",
-		"A selective reject (§10.9.2, §30.5.5): the receiver has everything up to\n"+
+		"A selective reject (§10.9.2, §30.5.5), from the station that answered the\n"+
+			"session's CONNECT: a session frame from that end has ANSWERER (0x02) set,\n"+
+			"and one from the calling end has it clear, as the DATA frame of §40.1.3\n"+
+			"does (§30.3). The receiver has everything up to\n"+
 			"and including 5, is missing 6, and holds 7 and 8 above the hole. `Ack` = 5\n"+
 			"and the payload is the bitmap, which starts at sequence number 6, least\n"+
 			"significant bit first: bit 0 set (6 is missing), bits 1 and 2 clear (7 and\n"+
@@ -428,6 +432,7 @@ MUST NOT act on the frame but MUST be able to skip it using Length alone.
 		&wire.Frame{
 			Type:    wire.TypeSREJ,
 			Session: 0x01020304,
+			Flags:   wire.FlagAnswerer,
 			Ack:     5,
 			Payload: []byte{0xF9},
 		})

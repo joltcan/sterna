@@ -704,8 +704,11 @@ Details:
   the suite: a direction octet, both nonces, and the encoded frame from its
   first octet to the end of its payload, with two normalisations. The octet of
   `ExtPath` that records the position along the route is taken as zero, because
-  each relay advances it. The two unassigned advisory flag bits are taken as
-  zero, because a decoder clears them. A relay changes nothing else.
+  each relay advances it. The unassigned advisory flag bit (0x01) is taken as
+  zero, because a decoder clears it; when this was written 0x02 was
+  unassigned too, and since 2026-12-28 it is `FlagAnswerer`, the mark of the
+  end that sent a session frame (SPEC §30.3), which a relay repeats as it
+  arrived and the tag therefore covers. A relay changes nothing else.
 - **Tagged per transmission.** A retransmitted data frame carries a new
   acknowledgement number and different flags, so its tag is computed each time
   it is sent. That is safe for a message authentication code. It is the reason

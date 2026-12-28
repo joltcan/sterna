@@ -40,6 +40,9 @@ type scriptedPeer struct {
 	onAir   map[uint16]bool // every DATA sequence number heard, lost or not
 	lose    map[uint16]int  // hear this sequence number, and do not take it in, this many times
 	polls   int
+	// answered says which end of the session the far station is: true once
+	// it has answered a CONNECT, false when it made the call.
+	answered bool
 	// onPoll may answer the n-th poll (from 1) itself; nil means answer
 	// honestly, and a non-nil empty slice means say nothing.
 	onPoll func(n int, poll *wire.Frame, honest *wire.Frame) []*wire.Frame
@@ -61,6 +64,9 @@ func (p *scriptedPeer) run() {
 		switch f.Type {
 		case wire.TypeConnect:
 			p.begin(f.Session)
+			p.mu.Lock()
+			p.answered = true
+			p.mu.Unlock()
 			p.send(&wire.Frame{Type: wire.TypeConnAck, Version: 1,
 				Src: f.Dst, Dst: f.Src, Session: f.Session, Reason: wire.ReasonNormal})
 		case wire.TypeDisc:
@@ -109,6 +115,9 @@ func (p *scriptedPeer) begin(session uint32) {
 // call has the scripted end make the call, to a station that is listening.
 func (p *scriptedPeer) call(from, to string, session uint32) {
 	p.begin(session)
+	p.mu.Lock()
+	p.answered = false
+	p.mu.Unlock()
 	p.send(&wire.Frame{Type: wire.TypeConnect, Version: 1, Src: from, Dst: to, Session: session})
 }
 
@@ -143,10 +152,31 @@ func (p *scriptedPeer) honest() *wire.Frame {
 	return &wire.Frame{Type: wire.TypeSREJ, Version: 1, Session: p.session, Ack: point, Payload: bitmap}
 }
 
+// send transmits a frame as the far end's own. A session frame goes out
+// with the mark of the end the far station is (wire.FlagAnswerer), whatever
+// the frame was built with: a test that writes a reply by hand means "from
+// the far end", and the station under test drops one marked as its own.
 func (p *scriptedPeer) send(f *wire.Frame) {
+	if !f.Type.CarriesCallsigns() {
+		p.mu.Lock()
+		answered := p.answered
+		p.mu.Unlock()
+		out := *f
+		out.Flags &^= wire.FlagAnswerer
+		if answered {
+			out.Flags |= wire.FlagAnswerer
+		}
+		f = &out
+	}
 	if raw, err := f.Encode(); err == nil {
 		_ = p.ep.Send(context.Background(), raw)
 	}
+}
+
+// play puts octets on the air as they are, for a frame that is not the far
+// end's own: a recording of somebody's transmission.
+func (p *scriptedPeer) play(raw []byte) {
+	_ = p.ep.Send(context.Background(), raw)
 }
 
 // aired is how many of the message's n sequence numbers were ever heard.
