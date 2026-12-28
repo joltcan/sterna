@@ -10,10 +10,11 @@ import (
 // A header that passes its CRC and names a mode the ladder does not have, or
 // a length of nothing, is dropped without a word.
 //
-// SPEC 20.8.4 reserves mode indices 8 to 15 and 20.9.1(2) makes discarding
-// them, and a zero length, a MUST. Neither had ever run under a test (audit
-// of 2026-12-27): Modulate emits modes 0 to 7 and refuses an empty payload,
-// so no round trip gets there. The air does. A header is 16 bits under a
+// SPEC 20.2 and 20.7.2 reserve mode indices 8 to 15, 20.8.4 forbids a
+// length of 0, and 20.9.1(2) makes discarding both a MUST. Neither had ever
+// run under a test (audit of 2026-12-27): Modulate emits modes 0 to 7 and
+// refuses an empty payload, so no round trip gets there. The air does. A
+// header is 16 bits under a
 // 16-bit check, and of the seventeen that passed by chance in 900,000 sets
 // of random cells, ten named a reserved mode or length 0 (the audit's
 // refuter). Without the mode test the receiver indexes Modes past its end
