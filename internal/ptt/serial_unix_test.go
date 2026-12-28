@@ -41,6 +41,14 @@ type fakePort struct {
 	lostAck bool
 	closed  bool
 	calls   int
+	// did is every line change asked of the port, in order.
+	did []lineChange
+}
+
+// lineChange is one TIOCMBIS or TIOCMBIC and the lines it named.
+type lineChange struct {
+	req  uintptr
+	bits int32
 }
 
 func (y *fakeTTY) open(string) (serialPort, error) {
@@ -66,6 +74,7 @@ func (p *fakePort) lines(req uintptr, bits int32) error {
 		return syscall.EBADF
 	}
 	p.calls++
+	p.did = append(p.did, lineChange{req, bits})
 	if p.dead {
 		return syscall.EIO
 	}
