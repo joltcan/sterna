@@ -303,8 +303,11 @@ type Session struct {
 	abandon    context.Context
 	abandonNow context.CancelFunc
 
-	events   chan Event
-	requests chan request
+	events chan Event
+	// eventsOwed is a session's end or beginning, or both, that found no room
+	// in events, oldest first: see emit. The run loop's alone.
+	eventsOwed []Event
+	requests   chan request
 	// stopped is closed as Run returns: nothing takes a request after that,
 	// so one still waiting to be handed over is answered instead of left to
 	// its timeout (see notTakenUp).
@@ -816,9 +819,13 @@ func (s *Session) Run(ctx context.Context) error {
 			s.handleIncoming(ctx, raw)
 			continue
 		}
+		owedTo, owed := s.nextOwed()
 		select {
 		case <-ctx.Done():
 			// The top of the loop ends it.
+
+		case owedTo <- owed:
+			s.eventsOwed = s.eventsOwed[1:]
 
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
@@ -4866,14 +4873,50 @@ func (s *Session) maybeIdentify(ctx context.Context) {
 	}
 }
 
-// emit reports an advisory event to the host. It may be dropped if the host is
-// slow: a stale status is worse than none. Received payload does not come
-// here; see deliver.
+// emit reports an event to the host without waiting for it. An advisory one is
+// dropped if the host is slow: a stale status is worse than none. Received
+// payload does not come here; see deliver.
+//
+// A session's beginning and its end are not advisory. The host interface goes
+// by them to know which session the client's data is for, so with an end lost
+// it took what the client went on writing to the first station for the second,
+// and with both lost the client was never told there was a second. Those wait
+// for room (eventsOwed), and until they have gone everything else advisory is
+// dropped behind them, so the order holds. No more than two ever wait: a
+// session that begins and ends while its beginning still does was one the
+// host never heard of, and needs to hear nothing of.
 func (s *Session) emit(e Event) {
-	select {
-	case s.events <- e:
-	default:
+	for len(s.eventsOwed) > 0 {
+		select {
+		case s.events <- s.eventsOwed[0]:
+			s.eventsOwed = s.eventsOwed[1:]
+			continue
+		default:
+		}
+		break
 	}
+	if len(s.eventsOwed) == 0 {
+		select {
+		case s.events <- e:
+			return
+		default:
+		}
+	}
+	switch n := len(s.eventsOwed); {
+	case e.Kind == EventDisconnected && n > 0 && s.eventsOwed[n-1].Kind == EventConnected:
+		s.eventsOwed = s.eventsOwed[:n-1]
+	case e.Kind == EventConnected || e.Kind == EventDisconnected:
+		s.eventsOwed = append(s.eventsOwed, e)
+	}
+}
+
+// nextOwed is the oldest event emit has waiting and the channel it goes to,
+// for a select; the channel is nil, which no select takes, with none waiting.
+func (s *Session) nextOwed() (chan<- Event, Event) {
+	if len(s.eventsOwed) == 0 {
+		return nil, Event{}
+	}
+	return s.events, s.eventsOwed[0]
 }
 
 // deliver hands received payload to the host, waiting for room however long
@@ -4892,6 +4935,17 @@ func (s *Session) deliver(ctx context.Context, p []byte) bool {
 	s.mu.Lock()
 	no := s.sessNo
 	s.mu.Unlock()
+	// The host hears of a session before it is given anything from it.
+	for len(s.eventsOwed) > 0 {
+		to, owed := s.nextOwed()
+		select {
+		case to <- owed:
+			s.eventsOwed = s.eventsOwed[1:]
+		case <-ctx.Done():
+			s.log.Info("stopping with received data the host never took", "bytes", len(p))
+			return false
+		}
+	}
 	select {
 	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p, Session: no}:
 		return true

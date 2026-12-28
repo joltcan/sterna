@@ -1318,7 +1318,12 @@ func (s *Server) handleCommand(conn net.Conn, line string) {
 		}
 		s.sess.SetListen(on)
 		s.mu.Lock()
-		s.chat = on
+		// The line per block is this connection's. A takeover while
+		// SetListen above was busy has ended it already, and it is not to
+		// begin again for a client that has not asked.
+		if s.cmdConn == conn {
+			s.chat = on
+		}
 		s.mu.Unlock()
 		s.replyTo(conn, "OK")
 
@@ -2508,6 +2513,15 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				// Before the client is told, so that what it writes on
 				// reading the line is the new session's and nothing written
 				// earlier is.
+				//
+				// The end of the session before this one comes first, always
+				// (arq's emit). Told all the same if it did not, because a
+				// client that is told of the second station and not of the
+				// first one's end has no reason to stop writing.
+				if s.currentSession() != 0 {
+					s.reply("DISCONNECTED")
+					s.closeHostSession()
+				}
 				s.openHostSession(ev.Session)
 				// A call that has become a session is no longer in flight,
 				// so a CONNECT sent on reading this line is answered as the
@@ -2551,8 +2565,10 @@ func (s *Server) pumpEvents(ctx context.Context) {
 				s.closeHostSession()
 			case arq.EventData:
 				if ev.Session != s.currentSession() {
-					// CONNECTED itself was the event dropped.
-					s.openHostSession(ev.Session)
+					// Of a session the client was not told of, which arq's
+					// emit does not let happen. Whatever the client writes,
+					// it is not for that station.
+					s.closeHostSession()
 				}
 				s.writeData(ev.Data)
 				s.reportBlockSN()
@@ -2581,7 +2597,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 					// whitespace reads the bandwidth as the calling station.
 					// The wire layer permits an empty callsign, so this is
 					// reachable from the air by anyone.
-					s.log.Info("heard a CQ with no callsign; not reporting it")
+					s.info("heard a CQ with no callsign; not reporting it")
 					continue
 				}
 				bw, ok := parseBandwidth(ev.Bandwidth)
@@ -2590,7 +2606,7 @@ func (s *Server) pumpEvents(ctx context.Context) {
 					// for the token. DataPort is the safe answer to be wrong
 					// about, but it is still a guess standing in for a
 					// known-unknown, so it is logged rather than silent.
-					s.log.Info("heard a CQ with an unusable bandwidth token; reporting narrow",
+					s.info("heard a CQ with an unusable bandwidth token; reporting narrow",
 						"from", ev.Peer, "token", ev.Bandwidth)
 					bw = bwNarrow
 				}

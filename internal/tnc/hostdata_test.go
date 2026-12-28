@@ -298,41 +298,117 @@ func TestAClientThatWritesUntilItIsToldIsNotCarriedOver(t *testing.T) {
 
 // A client that never stops writing cannot be told apart from one with
 // something to say to the new station, so its data connection is closed, and
-// the new session is announced all the same.
+// the new session is announced all the same. With a short pause between any
+// two writes and with a longer one: 20 ms used to be taken for the end. Not
+// with none at all: ten such writers at once on a loaded Mac had their
+// streams stand still for more than half a second in about a third of the runs
+// (why was not established), and that is the pause this cannot see through.
 func TestAClientThatNeverStopsWritingLosesItsDataConnection(t *testing.T) {
-	sess := newFakeSession()
-	port, logs := startLogged(t, sess)
-	c, r := dialCmd(t, port)
-	defer c.Close()
-	quiet(t, c, r) // the client has the port before anything is emitted
-	data := dialData(t, port)
-	defer data.Close()
-	sess.emit(arq.Event{Kind: arq.EventConnected, Peer: "K1AAA", CalledAs: "W1AW", Inbound: true, Session: 1})
-	awaitLine(t, c, r, "CONNECTED K1AAA W1AW NARROW")
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		for {
-			if _, err := io.WriteString(data, "old"); err != nil {
+	for _, pause := range []time.Duration{time.Millisecond, 60 * time.Millisecond} {
+		t.Run(pause.String(), func(t *testing.T) {
+			sess := newFakeSession()
+			port, logs := startLogged(t, sess)
+			c, r := dialCmd(t, port)
+			defer c.Close()
+			quiet(t, c, r) // the client has the port before anything is emitted
+			data := dialData(t, port)
+			defer data.Close()
+			sess.emit(arq.Event{Kind: arq.EventConnected, Peer: "K1AAA", CalledAs: "W1AW", Inbound: true, Session: 1})
+			awaitLine(t, c, r, "CONNECTED K1AAA W1AW NARROW")
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				for {
+					if _, err := io.WriteString(data, "old"); err != nil {
+						return
+					}
+					time.Sleep(pause)
+				}
+			}()
+			waitFor(t, func() bool { b, _ := sess.offered(1); return len(b) > 0 }, "the stream to be under way")
+			sess.emit(arq.Event{Kind: arq.EventDisconnected})
+			sess.emit(arq.Event{Kind: arq.EventConnected, Peer: "K1BBB", CalledAs: "W1AW", Inbound: true, Session: 2})
+			awaitWithin(t, c, r, "CONNECTED K1BBB W1AW NARROW", 3*handoverLimit)
+			select {
+			case <-ended:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the data connection of a client that never stopped writing is still open")
+			}
+			if _, sessions := sess.offered(2); sessions[2] {
+				t.Error("data of the old session was offered in the new one")
+			}
+			if !strings.Contains(logs.String(), "went on writing after its session ended") {
+				t.Errorf("nothing logged:\n%s", logs)
+			}
+		})
+	}
+}
+
+// What the client writes is for the station it was last told of, or for none.
+// The link layer holds a session's end and beginning until they are taken
+// (arq's emit); were one missing all the same, the client is told of the end
+// before the next station, and data from a station it was not told of leaves
+// what it writes going nowhere.
+func TestAClientNeverWritesToAStationItWasNotToldOf(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		next arq.Event
+		told string // the line the event brings, "" for none
+	}{
+		{"the next session's CONNECTED", arq.Event{Kind: arq.EventConnected, Peer: "K1BBB", CalledAs: "W1AW", Inbound: true, Session: 2}, "DISCONNECTED"},
+		{"the next session's data", arq.Event{Kind: arq.EventData, Peer: "K1BBB", Data: []byte("hello from B"), Session: 2}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sess := newFakeSession()
+			port := start(t, sess, false)
+			cc, r := dialCmd(t, port)
+			defer cc.Close()
+			quiet(t, cc, r)
+			data := dialData(t, port)
+			defer data.Close()
+			sess.emit(arq.Event{Kind: arq.EventConnected, Peer: "K1AAA", CalledAs: "W1AW", Inbound: true, Session: 1})
+			awaitLine(t, cc, r, "CONNECTED K1AAA W1AW NARROW")
+			if _, err := io.WriteString(data, "for A "); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { o, _ := sess.offered(1); return len(o) > 0 }, "the first write")
+			sess.emit(c.next)
+			if c.told != "" {
+				awaitLine(t, cc, r, c.told)
+				awaitLine(t, cc, r, "CONNECTED K1BBB W1AW NARROW")
 				return
 			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	waitFor(t, func() bool { b, _ := sess.offered(1); return len(b) > 0 }, "the stream to be under way")
-	sess.emit(arq.Event{Kind: arq.EventDisconnected})
-	sess.emit(arq.Event{Kind: arq.EventConnected, Peer: "K1BBB", CalledAs: "W1AW", Inbound: true, Session: 2})
-	awaitWithin(t, c, r, "CONNECTED K1BBB W1AW NARROW", 3*handoverLimit)
-	select {
-	case <-ended:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the data connection of a client that never stopped writing is still open")
+			got := make([]byte, len(c.next.Data))
+			_ = data.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if _, err := io.ReadFull(data, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(data, "still for A"); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { b, _ := sess.offered(0); return string(b) == "still for A" }, "the second write to be offered for no session")
+		})
 	}
-	if _, sessions := sess.offered(2); sessions[2] {
-		t.Error("data of the old session was offered in the new one")
-	}
-	if !strings.Contains(logs.String(), "went on writing after its session ended") {
-		t.Errorf("nothing logged:\n%s", logs)
+}
+
+// Data is for the session the client had been told of as it was read, not for
+// the one that is up when its turn comes: here the reader is held with a chunk
+// in hand while the session it was written in is replaced.
+func TestAChunkInHandBelongsToTheSessionItWasReadIn(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	conn := &dataClient{Conn: server}
+	defer conn.Close()
+	srv := &Server{hostSess: 1}
+	go func() { _, _ = io.WriteString(client, "for A") }()
+	buf := make([]byte, 16)
+	n, sess, err := conn.next(buf, 0, srv.currentSession)
+	srv.closeHostSession()
+	srv.mu.Lock()
+	srv.hostSess = 2
+	srv.mu.Unlock()
+	if err != nil || string(buf[:n]) != "for A" || sess != 1 {
+		t.Errorf("read %q for session %d (%v), want session 1", buf[:n], sess, err)
 	}
 }
 

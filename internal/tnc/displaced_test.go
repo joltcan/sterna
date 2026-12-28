@@ -134,3 +134,31 @@ func TestAStalledClientDoesNotDelayTheNext(t *testing.T) {
 		t.Fatalf("the client that took over was written %q", got)
 	}
 }
+
+// CHAT ON asks for an SN line after every block, for the connection that sent
+// it. One still in the link layer when its client is displaced does not turn
+// that on for the client that took over.
+func TestADisplacedClientsChatDoesNotOutliveIt(t *testing.T) {
+	sess := newFakeSession()
+	sess.listenHold = make(chan struct{})
+	var srv *Server
+	port := startServer(t, sess, nil, func(s *Server) { srv = s })
+	old, or := dialCmd(t, port)
+	defer old.Close()
+	quiet(t, old, or)
+	send(t, old, "CHAT ON")
+	waitFor(t, func() bool { return sess.listenWaiting() == 1 }, "CHAT ON to reach the link layer")
+	next, nr := dialCmd(t, port)
+	defer next.Close()
+	send(t, next, "VERSION")
+	closedByTheServer(t, old, "the displaced client's connection")
+	close(sess.listenHold)
+	if got := nextLine(t, nr); !strings.HasPrefix(got, "VERSION ") {
+		t.Fatalf("got %q", got)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.chat {
+		t.Error("the client that took over is sent an SN line for every block; it never sent CHAT ON")
+	}
+}

@@ -37,7 +37,7 @@ import (
 const (
 	// drainLook is how long the socket must stay empty to be taken as empty:
 	// after a chunk has gone, before serveData stops counting it as in hand,
-	// and after the last octet discarded between two sessions. Long enough
+	// and between two sessions where nothing has been discarded. Long enough
 	// for the far side of a loopback connection to move what its client has
 	// already written; short beside the seconds a chunk takes on the air.
 	drainLook = 20 * time.Millisecond
@@ -46,6 +46,13 @@ const (
 	// client has to read the one line and stop writing in that time.
 	// drainLook alone would catch it between two writes. It costs nothing
 	// unless a session opens within half a second of the last one's end.
+	//
+	// It is also how long the socket has to stay empty after an octet that
+	// was discarded. A client found writing is one that may be between two
+	// writes, and for how long is its machine's business as much as its own:
+	// one writing every millisecond, on a machine with other work to do, was
+	// once quiet for the 20 ms this used to be, and 6765 octets it went on
+	// to write were taken for the next session's.
 	handoverSettle = 500 * time.Millisecond
 	// handoverLimit bounds the discard, and with it how long CONNECTED can
 	// be held back, for a client that never stops writing.
@@ -117,13 +124,18 @@ func (c *dataClient) next(buf []byte, wait time.Duration, session func() uint64)
 }
 
 // discard reads and drops everything the client has written, until the socket
-// has been empty for drainLook and it is no earlier than until. It reports how
+// is empty and it is no earlier than until. Empty is drainLook with nothing to
+// read, or handoverSettle since the last octet if there were any. It reports how
 // much there was, and false when the client was still writing at the limit. A
 // connection that has ended is empty; its reader sees the end for itself.
 func (c *dataClient) discard(until, limit time.Time) (octets int, empty bool) {
 	buf := make([]byte, 64<<10)
 	for {
-		look := time.Now().Add(drainLook)
+		quiet := drainLook
+		if octets > 0 {
+			quiet = handoverSettle
+		}
+		look := time.Now().Add(quiet)
 		if look.Before(until) {
 			look = until
 		}
@@ -161,11 +173,6 @@ func (s *Server) closeHostSession() {
 // pumpEvents only, before the client is told of the session.
 func (s *Server) openHostSession(no uint64) {
 	s.mu.Lock()
-	if s.hostSess != 0 {
-		// The end of the last session was never reported: the link layer
-		// drops an event the host is too slow to take.
-		s.hostSess, s.hostSessEnded = 0, time.Now()
-	}
 	until := s.hostSessEnded.Add(handoverSettle)
 	s.mu.Unlock()
 	limit := time.Now().Add(handoverLimit)

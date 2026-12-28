@@ -51,7 +51,9 @@ upstream is not yet known: see
   HTTP/1.1, or a Host header), and anything that is not text, which is what a
   TLS client and most other protocols send. Text is UTF-8 with no control
   character but the tab and the line ends; one NUL ahead of a line is let
-  pass, because telnet may end a line with CR NUL. A line of text that is not
+  pass, because telnet may end a line with CR NUL. So a telnet program that
+  negotiates options, or a terminal that sends backspace, Ctrl-C or an arrow
+  key as it is typed, loses the connection; use one that sends whole lines. A line of text that is not
   a command is answered `WRONG`, whoever sent it. The data port carries binary
   and cannot be screened the same way — see [Robustness](#robustness).
 
@@ -907,20 +909,22 @@ socket: only octets written after `CONNECTED` was sent belong to the session it
 announces. When a session ends, whatever of a write has not been transmitted is
 discarded, wherever it is: in the modem, in the socket, or still leaving the
 client. Another station's call may already have been answered by then, and its
-`CONNECTED` is held back until the data socket has been read empty, and at the
-earliest half a second after the `DISCONNECTED` before it. The call itself is
+`CONNECTED` is held back until the data socket has been read empty, at the
+earliest half a second after the `DISCONNECTED` before it, and half a second
+after the last octet that had to be discarded. The call itself is
 not held up: the caller has its answer. So a client
 
 - MUST NOT write for a session before it has read its `CONNECTED`;
 - MUST stop writing when it reads `DISCONNECTED`, and MUST do so within half a
   second of being sent it. Data it writes for the old session later than that,
-  after a pause of 20 ms or more, cannot be told from data for the next;
+  after a pause of half a second or more, cannot be told from data for the
+  next;
 - may keep one data connection open for as long as it likes or open a new one
   for each session. Both are safe. One that opens a new one, closing the old at
   `DISCONNECTED` and opening the next at `CONNECTED`, leaves nothing to
   timing on its own side.
 
-A client that is still writing without a pause five seconds later has its data
+A client that is still writing, with no pause of half a second, five seconds later has its data
 connection closed, with a warning in the log, and the new session goes on
 without one until the client opens another.
 
@@ -1053,8 +1057,11 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   has arrived, and whatever precedes the end of the stream without one MUST
   be discarded, a `DATAGRAM` line in particular. Received
   datagrams that such a client is not reading are dropped meanwhile, and
-  they wait on a queue of their own, so they do not push `CONNECTED` or
-  `DISCONNECTED` out of the queue those travel in.
+  they wait on a queue of their own. `CONNECTED` and `DISCONNECTED` are
+  never dropped for a client that reads slowly: they wait for it, in order,
+  and other notifications behind them are lost first. The one exception is a
+  session that began and ended while its `CONNECTED` was still waiting: the
+  client is told of neither.
 
 ## Monitor mode
 

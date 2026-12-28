@@ -338,6 +338,10 @@ both ends of a link, as before.
   five seconds is now tried again every thirty until it goes out, where it
   used to be dropped, and a station being stopped identifies first if it owes
   one.
+- A client that reads slowly is still told of every session's end before the
+  next one's beginning. The link layer dropped those notifications like any
+  other when its queue was full, and what the client then went on writing for
+  one station was sent to the next.
 - Data waiting to be sent again when a session closes is not sent in the next
   one, also when that one has the same identifier, which the calling station
   chooses. The count of a peer's repeats, which steps the mode down after two
