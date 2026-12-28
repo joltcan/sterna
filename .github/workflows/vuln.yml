@@ -2,9 +2,8 @@ name: Vulnerabilities
 
 # On a pull request, on a push to main, weekly, and by hand. It was
 # manual-only until the project was made ready to go public, to conserve a
-# private repository's Actions minutes (see ci.yml). The weekly run is there
-# because a new advisory arrives between commits; a schedule runs only from
-# the default branch.
+# private repository's Actions minutes (see ci.yml). The weekly run is there because a new advisory arrives between
+# commits; a schedule runs only from the default branch.
 on:
   push:
     branches: [main]
@@ -25,10 +24,10 @@ jobs:
       - uses: actions/checkout@v5
 
       # With no external dependencies this is a standard-library CVE watch:
-      # the weekly run is what catches a stdlib advisory landing between
-      # commits, and the push runs catch a Go version bump that reintroduces
-      # one. It scans with the newest Go, which is also what release.yml
-      # builds with, so it looks at the toolchain that ships.
+      # the weekly run is what catches a stdlib advisory
+      # landing between commits, and the push runs catch a Go version bump that
+      # reintroduces one. It scans with the newest Go, which is also what
+      # release.yml builds with, so it looks at the toolchain that ships.
       - uses: actions/setup-go@v7
         with:
           # govulncheck itself needs a current toolchain; this is not the

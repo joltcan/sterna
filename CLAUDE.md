@@ -106,8 +106,8 @@ needs your sign-off. Merging is you accepting responsibility for the change
 All of that holds for a merge made with a merge commit, which leaves the
 branch's commits as they are. A squash or a rebase merge makes new commits on
 GitHub, and nothing checks those: the `dco` job does not run on a push to
-`main`, and the hook has no part in a merge made there. Which merge methods
-the repository allows is not yet set.
+`main`, and the hook has no part in a merge made there. No document here
+names the merge method yet.
 
 **A branch that is already pushed and needs a newer `main`.** For a branch
 that exists on the remote the hook checks every commit between the remote's

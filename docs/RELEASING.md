@@ -54,6 +54,11 @@ the race suite, but a failure there lands on the tag, so find it first.
    merge commit, the commit to be tagged is the tip of `main` after the
    merge, the merge commit itself: the release notes' date from step 1 goes
    in with the pull request, and the steps below are run on the merge commit.
+   Of the hosted checks in step 4, the runs to read are those of the push to
+   `main`, which ran on the commit that landed; the pull request's ran before
+   that commit existed. `ci.yml` and `lint.yml` cancel a run still in
+   progress when a newer one starts on the same ref, so a second merge soon
+   after the first leaves the first one's commit without a finished run.
 
    A branch that is already on the remote cannot be brought up to a newer
    `main` and pushed again once `main` holds a commit that is neither the
@@ -79,11 +84,7 @@ the race suite, but a failure there lands on the tag, so find it first.
 4. **The hosted checks.** `CI`, `Lint`, `Vulnerabilities` and `Licenses` run
    on the pull request, and again on the push to `main` that merging it makes.
    See that all four passed on the commit to be tagged, or dispatch them on it
-   from the Actions tab. The runs to read are those of the push to `main`,
-   which ran on the commit that landed; the pull request's ran before that
-   commit existed. `ci.yml` and `lint.yml` cancel a run still in progress when a
-   newer one starts on the same ref, so a second merge soon after the first
-   leaves the first one's commit without a finished run. The `-timeout 30m` on the race suite was set from a
+   from the Actions tab. The `-timeout 30m` on the race suite was set from a
    workstation's measurements, not a hosted runner's, so on the first run note
    how long `phy/ofdm` and `internal/link` take under `-race`, and raise the
    timeout in `ci.yml` and `release.yml` if either is anywhere near it.
@@ -306,17 +307,19 @@ and none is done by a session.
   maintainer's. On the pull request's branch:
 
   ```sh
-  git rebase origin/main --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
+  BASE=$(git merge-base origin/main HEAD)
+  git rebase "$BASE" --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
   git push --force-with-lease
   ```
 
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
-  to, so merge it promptly. That push is to a branch already on the remote,
-  so the hook's limit in step 2 of [Before tagging](#before-tagging) applies
-  to it: once `main` holds an unsigned merge commit the hook refuses the
-  rebased branch, and re-signing the commits where they are, from the
-  branch's merge base with `origin/main`, is what still passes. The pre-push
+  to, so merge it promptly. The commits are re-signed where they are, from
+  the branch's merge base with `origin/main`, and not rebased onto
+  `origin/main`: the push is to a branch already on the remote, so the hook's
+  limit in step 2 of [Before tagging](#before-tagging) applies, and once
+  `main` holds an unsigned merge commit the hook refuses a branch rebased
+  onto it. The pre-push
   hook makes the same check on every
   push from a clone that has it installed, merge commits included, and the
   `dco` job on a pull request. The DCO GitHub App is the
