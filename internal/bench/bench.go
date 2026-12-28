@@ -74,6 +74,11 @@ type Capability struct {
 // honest figure for a capability bound: it is the machine's actual capacity,
 // with scheduler noise and competing work excluded. The operator's headroom
 // margin, not an averaged-in accident, is what covers real-world contention.
+//
+// Whether the size decoded is not taken from the fastest run but from all of
+// them: the same audio goes in each time, so repeats that disagree are a
+// receiver that is not deterministic, and one that came back once and fast
+// has not shown it can be received.
 func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 	if repeats < 1 {
 		repeats = 3
@@ -92,11 +97,13 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 		}
 
 		best := Result{Waveform: m.Name(), PayloadBytes: n, Airtime: m.FrameDuration(n)}
+		everyDecoded := true
 		for attempt := 0; attempt < repeats; attempt++ {
 			t0 := time.Now()
 			samples, err := m.Modulate(payload)
 			modDur := time.Since(t0)
 			if err != nil {
+				everyDecoded = false
 				break
 			}
 
@@ -142,11 +149,13 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 			// True audio duration from the sample count, not the waveform's own
 			// estimate: the estimate is what we would be checking against.
 			airtime := time.Duration(float64(len(samples)) / float64(m.SampleRate()) * float64(time.Second))
+			everyDecoded = everyDecoded && decoded
 			if best.Demodulate == 0 || demodDur < best.Demodulate {
 				best.Modulate, best.Demodulate = modDur, demodDur
-				best.Airtime, best.Decoded = airtime, decoded
+				best.Airtime = airtime
 			}
 		}
+		best.Decoded = everyDecoded
 		if best.Demodulate > 0 {
 			best.RealTimeFactor = float64(best.Airtime) / float64(best.Demodulate)
 		}

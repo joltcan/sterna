@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -19,6 +20,9 @@ type stubModem struct {
 	slow []time.Duration
 	sent []byte
 	runs int
+	// refuseAt is the Modulate call, counted from one, that fails; zero for
+	// none.
+	refuseAt, mods int
 }
 
 func (m *stubModem) Name() string                      { return "stub" }
@@ -32,6 +36,9 @@ func (m *stubModem) Reset()                            {}
 // One second of audio whatever the payload, so a real-time factor is a
 // second over the time Process took.
 func (m *stubModem) Modulate(payload []byte) ([]int16, error) {
+	if m.mods++; m.mods == m.refuseAt {
+		return nil, errors.New("stub: refused")
+	}
 	m.sent = append([]byte(nil), payload...)
 	return make([]int16, m.SampleRate()), nil
 }
@@ -68,6 +75,61 @@ func TestMeasureReportsADecodeThatFailed(t *testing.T) {
 		results := Measure(&stubModem{answer: c.answer}, []int{64}, 2)
 		if len(results) != 1 || results[0].Decoded != c.decoded {
 			t.Errorf("the receiver returned %s: Measure reports %+v, want decoded=%v", c.name, results, c.decoded)
+		}
+	}
+}
+
+// A size counts as decoded only when every repeat of it decoded. The flag
+// was the fastest repeat's alone, and a decode that fails usually fails
+// fast: but the case that got through was the other one, a frame that came
+// back on the quickest run and on no other, reported as decoded. The same
+// audio goes in every time, so repeats that disagree are a fault in the
+// receiver, not noise to take the best of. The slow runs are slow by a wide
+// margin, so which repeat was the fastest does not depend on this machine.
+func TestMeasureCallsASizeDecodedOnlyWhenEveryRepeatDecoded(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		good []bool // whether each repeat in turn returns the frame
+		slow []time.Duration
+	}{
+		{"decoded on the fastest repeat only",
+			[]bool{false, true, false}, []time.Duration{time.Second, 20 * time.Millisecond, time.Second}},
+		{"failed on the fastest repeat only",
+			[]bool{true, false, true}, []time.Duration{time.Second, 20 * time.Millisecond, time.Second}},
+		{"failed on the last repeat, a slow one",
+			[]bool{true, true, false}, []time.Duration{20 * time.Millisecond, time.Second, time.Second}},
+	} {
+		m := &stubModem{slow: c.slow}
+		m.answer = func(sent []byte) [][]byte {
+			// Process has counted this run already.
+			if c.good[m.runs-1] {
+				return [][]byte{sent}
+			}
+			return nil
+		}
+		results := Measure(m, []int{64}, 3)
+		if len(results) != 1 || m.runs != 3 {
+			t.Fatalf("%s: %d results from %d runs, want 1 from 3", c.name, len(results), m.runs)
+		}
+		if results[0].Decoded {
+			t.Errorf("%s: Measure reports the size as decoded", c.name)
+		}
+		// The time is still the fastest repeat's, whichever that was.
+		if got := results[0].Demodulate; got < 20*time.Millisecond || got >= time.Second {
+			t.Errorf("%s: Measure kept a repeat that took %s; the fastest took 20 ms", c.name, got)
+		}
+	}
+}
+
+// Nor is a size decoded when the waveform refused to modulate it, on the
+// first repeat or on a later one that follows a good decode: the repeats
+// stop there, and what was not sent was not received.
+func TestMeasureDoesNotCallARefusedFrameDecoded(t *testing.T) {
+	for _, at := range []int{1, 2} {
+		m := &stubModem{answer: func(sent []byte) [][]byte { return [][]byte{sent} }, refuseAt: at}
+		results := Measure(m, []int{64}, 3)
+		if len(results) != 1 || results[0].Decoded {
+			t.Errorf("the waveform refused the frame on repeat %d: Measure reports %+v", at, results)
 		}
 	}
 }
