@@ -344,8 +344,13 @@ func TestLevelFollowsTheSignal(t *testing.T) {
 // off with audio from after it. Emptied, Reset passed every test in the tree.
 //
 // Half a frame, then Reset, then the other half: with no Reset the two
-// halves are one frame and it is delivered, which the first run here shows,
-// so the second run is the reset's doing and nothing else's.
+// halves are one frame and it is delivered, which the first run here shows.
+//
+// That case alone holds Reset only as a whole. With the forty decoders left
+// as they were and only the window count cleared, the old frame resumes one
+// symbol out of step and dies on its CRC, so the case passed with the half of
+// Reset that matters most removed. The two halves therefore have a case each
+// below.
 func TestResetDiscardsAPartialFrame(t *testing.T) {
 	m := New()
 	a, err := m.Modulate([]byte("begun before the reset"))
@@ -371,6 +376,67 @@ func TestResetDiscardsAPartialFrame(t *testing.T) {
 	got = append(got, rx.Process(rest)...)
 	if len(got) != 1 || string(got[0]) != "sent after it" {
 		t.Errorf("after a reset in mid-frame the receiver delivered %q; want only the frame sent after it", got)
+	}
+
+	// The decoders themselves. The station keys in the middle of a long frame
+	// and the reply to its own transmission is the next thing on the channel.
+	// A decoder still in the long frame takes the reply's preamble, sync word
+	// and payload as that frame's payload, and the reply is gone. The long
+	// frame is cut on a symbol boundary so that the reply arrives at the
+	// phase those same decoders read; at any other phase it could be decoded
+	// by decoders the long frame never held, and would show nothing.
+	long, err := m.Modulate(bytes.Repeat([]byte{0xA5}, maxPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := len(long) / 2 / SamplesPerSymbol * SamplesPerSymbol
+	reply := append(append([]int16(nil), b...), make([]int16, 2000)...)
+
+	rx = m.NewReceiver()
+	if got := append(rx.Process(long[:cut]), rx.Process(reply)...); len(got) != 0 {
+		t.Fatalf("with no reset the decoders in the long frame should swallow the reply, "+
+			"or this case shows nothing; delivered %q", got)
+	}
+	rx = m.NewReceiver()
+	got = rx.Process(long[:cut])
+	rx.Reset()
+	got = append(got, rx.Process(reply)...)
+	if len(got) != 1 || string(got[0]) != "sent after it" {
+		t.Errorf("after a reset inside a long frame the receiver delivered %q; want the frame sent after it", got)
+	}
+
+	// The window. It holds the last symbol's worth of audio from before the
+	// reset, and until a whole symbol has arrived since, every decision would
+	// be made on a mixture of the two. No such decision may reach a decoder:
+	// thirty-nine samples after a reset, none of them has been given a bit.
+	//
+	// This is checked on the decoders and not on what is delivered because,
+	// with the sync word wanted behind 0x55, it cannot be seen in a delivered
+	// frame: the one stray bit would have to be the 0 that leads the preamble
+	// octet, which is what an empty decoder holds there already. Only the
+	// 0xAA the decoder also takes before a sync word (see the false-sync test)
+	// lets a stray 1 from before the reset complete a frame start.
+	mark := make([]int16, 10*SamplesPerSymbol)
+	for i := range mark {
+		mark[i] = int16(amplitude * math.Sin(2*math.Pi*ToneOne*float64(i)/SampleRate))
+	}
+	r := newReceiver()
+	r.Process(mark)
+	for i := range r.phases {
+		if r.phases[i].shift == 0 {
+			t.Fatalf("phase %d read no 1 from ten symbols of mark tone, so this case shows nothing", i)
+		}
+	}
+	r.Reset()
+	r.Process(mark[:SamplesPerSymbol-1])
+	for i := range r.phases {
+		if d := r.phases[i]; d.shift != 0 || d.inFrame {
+			t.Errorf("%d samples after a reset, phase %d has been given a bit decided on audio from before it (shift %#x)",
+				SamplesPerSymbol-1, i, d.shift)
+		}
+	}
+	if r.Process(mark[:1]); r.phases[r.count%SamplesPerSymbol].shift != 1 {
+		t.Errorf("a whole symbol after a reset, the phase it falls on has still not been given its bit")
 	}
 }
 
@@ -403,7 +469,15 @@ func TestAFalseSyncDoesNotHoldADecoder(t *testing.T) {
 	}
 
 	// The sync word with no preamble in front of it is not a frame start,
-	// whatever follows; with either alignment of the preamble it is.
+	// whatever follows; behind the preamble octet it is.
+	//
+	// The decoder also takes 0xAA, the preamble one bit out of step, in that
+	// place. That is not asserted here. No burst can put it there: the
+	// preamble is 0x55 repeated and the sync word follows it on an octet
+	// boundary, so the eight bits before a real sync word are always 0x55.
+	// It is a leniency of the code as it stands, not something a receiver
+	// has to do, and a test that required it would only be in the way of
+	// taking it out.
 	for _, before := range []byte{0x00, 0xFF, 0x2D, 0x54} {
 		d = phaseDecoder{}
 		got := feedOctets(&d, append([]byte{before, 0x2D, 0xD4}, body(payload)...)...)
@@ -411,10 +485,8 @@ func TestAFalseSyncDoesNotHoldADecoder(t *testing.T) {
 			t.Errorf("a sync word preceded by %#02x, not preamble, started a frame and delivered %q", before, got)
 		}
 	}
-	for _, before := range []byte{0x55, 0xAA} {
-		d = phaseDecoder{}
-		if feedOctets(&d, before, 0x2D, 0xD4); !d.inFrame {
-			t.Errorf("a sync word preceded by the preamble octet %#02x did not start a frame", before)
-		}
+	d = phaseDecoder{}
+	if feedOctets(&d, 0x55, 0x2D, 0xD4); !d.inFrame {
+		t.Error("a sync word preceded by the preamble octet 0x55 did not start a frame")
 	}
 }
