@@ -291,10 +291,15 @@ func (r *Rx) MER() []float64 { return r.mer }
 // this reading is not the way to find.
 func (r *Rx) SNR() float64 { return r.snrDB }
 
-// ClockPPM returns the tracked sample-clock offset of the last frame.
+// ClockPPM returns the tracked sample-clock offset of the last frame, in
+// parts per million: positive when the frame took fewer of this receiver's
+// samples than the transmitter made for it, as phy.Sounding.ClockPPM
+// states it.
 func (r *Rx) ClockPPM() float64 { return r.ppm }
 
-// CFOHz returns the carrier frequency offset measured on the last frame.
+// CFOHz returns the carrier frequency offset measured on the last frame, in
+// Hz, the coarse and the fine stage together: positive when the spectrum
+// arrived higher than it was sent, as phy.Sounding.CFOHz states it.
 func (r *Rx) CFOHz() float64 { return r.cfoHz }
 
 // Blocks returns per-block CRC status of the last frame attempt.
@@ -467,7 +472,12 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			pk = a
 		}
 	}
-	r.level = pk / 32768
+	// The peak is taken behind the highpass, which overshoots a hard edge:
+	// a full-scale square wave reads 2.1 on anyradio and a frame clipped at
+	// the converter 1.6 to 1.75 (FuzzProcess). phy.Receiver promises 0..1,
+	// and full scale is all a reading past it can mean to carrier sense or
+	// to a level line.
+	r.level = min(pk/32768, 1)
 
 	var out [][]byte
 	for {

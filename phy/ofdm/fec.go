@@ -110,7 +110,11 @@ func init() {
 // information bits. Zero-terminated: starts and ends in state 0.
 func viterbi(llr []float64) []uint8 {
 	n := len(llr) / 2
-	if n == 0 {
+	// Fewer steps than the tail hold no information bit, and the slice at
+	// the end would be cut at a negative length. No caller sends so few
+	// (a block and a header are each of one fixed length), so this is for
+	// the caller that one day does: FuzzDecodeBlock found the panic.
+	if n <= tail {
 		return nil
 	}
 	const inf = -1e30
