@@ -6,6 +6,9 @@ Documents that ship with the code and describe what it does:
 
 - [TNC.md](TNC.md) — the host interface: every command, every notification, and
   an honest account of what is accepted but not yet acted on.
+- [CHAT.md](CHAT.md) — `sterna-chat`, the keyboard-to-keyboard chat client:
+  its commands, what its screen shows, what "delivered" means, how long
+  things took on the simulated cable, and the text format it puts on the air.
 - [SPEC.md](SPEC.md) — the on-air protocol: the frame layer, the OFDM
   waveform, the ARQ layer, worked examples, byte-exact test vectors and a
   conformance checklist. While it is a draft, the reference implementation is

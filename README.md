@@ -233,6 +233,45 @@ and will quietly mangle data tones), untick AGC on the recording device's
 **Custom** tab where the interface has one ([docs/HARDWARE.md](docs/HARDWARE.md)),
 and set levels around 20–50% rather than maximum.
 
+## Chatting
+
+`sterna-chat` is a keyboard-to-keyboard chat: call a station or be called,
+type lines to each other, and say a short line to every station in range. It
+is a separate program that talks to a running `sterna run` over the host
+interface, as any other client does, and uses nothing but what
+[docs/TNC.md](docs/TNC.md) documents. It is built from source for now:
+
+```bash
+go build ./cmd/sterna-chat
+```
+
+Start the modem, then the chat beside it:
+
+```bash
+./sterna-chat
+```
+
+It has no callsign setting: the station's callsign is the modem's `-mycall`,
+and the modem identifies every transmission by itself. A line starting with
+`/` is a command, and anything else goes to the station you are connected to:
+
+| Command | What it does |
+|---|---|
+| `/all TEXT` | Says TEXT to every station in range. Nobody acknowledges it. |
+| `/bye` | Hangs up, or gives up a call. |
+| `/call CALLSIGN` | Calls a station. |
+| `/cq` | Makes a general call. |
+| `/heard` | Lists the stations the modem has heard. |
+| `/quit` | Hangs up if needed, then leaves. |
+
+A line you typed is marked `delivered` when the far station's modem has
+acknowledged all of it, which is not the same as somebody having read it. It
+writes nothing to disk; `./sterna-chat | tee chat.txt` keeps a copy if you
+want one. It has been run between two stations on the simulated cable and
+not yet over radios. [docs/CHAT.md](docs/CHAT.md) has the rest: what the
+screen shows, how long things take, the text format on the air, and its
+known limits.
+
 ## What a default station runs
 
 `sterna run` needs a callsign and a PTT setting. Everything else defaults to

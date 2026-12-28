@@ -238,6 +238,41 @@ what bears on transmitting safely:
 
 #### Host interface
 
+- `sterna-chat`, a keyboard-to-keyboard chat, as a separate program
+  (`cmd/sterna-chat`, built with `go build ./cmd/sterna-chat`; no release
+  archive carries it yet). It talks to a running `sterna run` over the host
+  interface and uses only what `docs/TNC.md` documents: `CHAT ON`,
+  `CQFRAME`, `CONNECT`, `DISCONNECT`, `ABORT`, `HEARD` and the `DATAGRAM`
+  lines. Six commands: call a station, make a general call, list the
+  stations heard, say a line to everyone in range, hang up, leave. It has no
+  callsign setting and never sends `MYCALL`: the station's callsign is the
+  modem's, and the modem identifies every transmission. A typed line is
+  marked delivered only when the modem's `BUFFER` count shows the far modem
+  acknowledged it, and is otherwise marked as not confirmed; a message to
+  everyone is marked sent and never confirmed, since nothing acknowledges
+  one. It writes nothing to disk. Its non-test code imports only Go's
+  standard library, and its test records every line two instances send
+  the modem and checks each against the command table of `docs/TNC.md`.
+  Shown between two stations on the simulated cable, each program on real
+  loopback sockets to a whole station: a general call heard, a call, lines
+  both ways and both at once, a message to everyone, a hang-up, with each
+  station's identification checked on the cable (10 runs of 10, and 3 of 3
+  under the race detector). On that
+  cable at the shipped defaults a line reached the far program in 0.8 to
+  1.7 s with the other side idle, and both typing one line at the same
+  moment cost up to 16.8 s for the second of the two, with no session lost
+  in 20 rounds. `docs/CHAT.md` has the commands, the figures, the text
+  format on the air and the limits. Not yet run on the cabled rig or on
+  the air.
+- `docs/TNC.md` says what a client needs that it did not say, found by
+  writing that program from the document: which commands are answered
+  `OK` or `WRONG` and that the answers come in order, that a host need not
+  send `MYCALL`, what `BUFFER 0` does and does not show ("Knowing that data
+  arrived"), that `PENDING` does not say whose call it reports, that a
+  general call is not refused during a session, that the datagram and
+  general-call intervals are separate, the grammar of an age in `HEARD`,
+  and that a displaced client's connection is closed. No behaviour changed
+  for any of these.
 - Unconnected datagrams: `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64>
   <ref>`, and `DATAGRAM SENT`, `FAILED` and `RX` lines, for a short message
   to every station in range outside any session, which is what a group chat
@@ -799,6 +834,23 @@ and any of this over radios.
   over two radios, delivered byte-exact. That run is not among this release's
   measurements above. Winlink Express, BPQ32 and VarAC speak the same dialect
   and have not been tried against sterna; reports are welcome.
+- `sterna-chat` has not been on the air or on the cabled rig: everything
+  about it was shown on the simulated cable.
+- A quiet session can end by itself, and a session whose far station has
+  vanished may never be ended. Found while measuring idle sessions for
+  `sterna-chat`, in single runs on the simulated cable, and not fixed: the
+  link layer's clock for "no frame from the peer for three identification
+  intervals" starts only at the first frame heard after the handshake, so a
+  session in which nothing is heard after connecting has no limit (still
+  connected 40 minutes after the far station was cut off, where
+  `docs/SPEC.md` §30.8 says 27); the clock is not cleared between sessions,
+  so a session begun long after the last frame heard in an earlier one can
+  be ended at once (with a 30-second identification interval and 100 s
+  between the sessions, 7.7 and 7.8 s after connecting in two runs); and two stations whose identification timers run in step, on
+  radios deaf while they transmit, never hear each other's identification
+  (at a 30-second interval a healthy quiet session was dropped after three
+  intervals). How often the last happens between real stations was not
+  measured. The chat program does not work around these.
 - Datagrams have not been on the air: everything about them was shown in
   simulation. Their source is not authenticated, so a datagram can be sent
   under any callsign, and a station can do nothing about how many another

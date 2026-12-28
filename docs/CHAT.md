@@ -144,31 +144,32 @@ dropped.
 Measured on 2026-12-28 on the simulated cable (`internal/link`): two
 complete stations, `anyradio` profile, the default `QAM16-3/4` ceiling, the
 radio's and the link layer's defaults (500 ms transmit lead), each driven
-only through its two TCP sockets. No radio, no fading, no other station.
-Other test jobs were running on the machine; the cable counted no late tick
-in these runs.
+only through its two TCP sockets, by a measuring harness and not by this
+program. No radio, no fading, no other station. Other test jobs were running
+on the machine; the cable counted no late tick in these runs.
 
 | What | Measured |
 |---|---|
 | Calling a station that answers | Connected 2.9 s after the call was asked for (one call). |
-| One line, the other side not typing (40 lines of 6 to 320 bytes, 20 each way) | At the far station's program after 0.8 to 1.7 s. The sender's transmitter was keyed once, for 0.71 s (6 bytes) to 1.39 s (320 bytes); the receiver's once, for 0.71 to 0.72 s, to acknowledge. The modem's count was back at 0, which is when the line is marked delivered, 2.0 to 3.5 s after the write. |
+| One line, the other side not typing (40 lines of 6 to 320 bytes, 20 each way) | At the far station's program after 0.8 to 1.7 s. The sender's transmitter was keyed once, for 0.71 s (6 bytes) to 1.39 s (320 bytes); the receiver's once, for 0.71 to 0.72 s, to acknowledge. The modem's count was back at 0, which is when the line is marked delivered, 2.0 to 3.5 s after the write, for the 35 lines where the harness's own `BUFFER` query, sent straight behind the write, was not answered 0 before the modem had read the write; this program sends no such query. |
 | Both typing one line at the same moment (20 rounds in one session) | Both lines arrived in 20 rounds of 20 and no session was lost. The first of the two arrived after 1.2 to 13.9 s and the second after 7.7 to 16.8 s; the count was back at 0 after up to 18.5 s. Each station keyed 2 to 4 times a round. |
 | A line into a link that has gone (6 runs) | The modem gave up and reported the session ended 33 to 39 s after the write, having keyed 7 times. The far station's program was told nothing. |
 | Hanging up | The far program was told after 2.4 s, the near one after 3.4 s (one run). |
 | Calling a station that declines | Reported after 2.8 s, the caller having keyed once (one run). |
 | Calling a station nobody hears | Reported after 31.6 s, the caller having keyed 6 times (one run). |
 | A message to everyone | Reported sent 1.6 s after it was asked for, and at the other station's program after 1.8 s (one run). |
-| Leaving the program with a session up | The far program was told 2.5 s later, and the modem sent its teardown and identification (one run). |
+| Leaving the program with a session up | The far program was told 2.5 s later; the modem hung up by itself (one run). |
 
 **Both typing at once works, and costs time.** The two stations transmit
 over each other and the link layer draws them apart ([SPEC.md](SPEC.md)
-§30.5.7). In the 20 rounds above the time each station spent keyed in a round rose
-from 2.4 s in the first to 3.9 s from the sixth on (5.4 s in the two rounds
-that took a fourth transmission) and did not come back down within the run.
-That is what stations that have stepped down to a slower mode look like; the
-mode itself was not read. So a conversation in which both keep typing at
-once gets slower and stays so for a while. The program says "Still trying to get your last line through" when
-a line has been on its way for ten seconds.
+§30.5.7). In the 20 rounds above the time each station spent keyed in a
+round rose from 2.4 s in the first to 3.9 s from the sixth on (5.4 s in the
+two rounds that took a fourth transmission) and did not come back down
+within the run. That is what stations that have stepped down to a slower
+mode look like; the mode itself was not read. So a conversation in which
+both keep typing at once gets slower and stays so for a while. The program
+says "Still trying to get your last line through" when a line has been on
+its way for ten seconds.
 
 **A quiet session is not kept alive by the program.** It sends nothing you
 did not type: a keep-alive is airtime nobody asked for. During a session the
@@ -190,14 +191,17 @@ program and was not repeated here. See the first known limit below.
   nothing is heard after connecting has no time limit (one run: still
   connected 40 minutes after the far station was cut off). The clock is not
   cleared between sessions, so a session begun long after the last frame
-  heard in an earlier one can be ended at the link layer's next look (one
-  run, with a 30-second identification interval: ended 7.7 s after
-  connecting). And two stations whose identification timers run in step,
+  heard in an earlier one can be ended at the link layer's next look (two
+  runs, with a 30-second identification interval and 100 s between the
+  sessions: ended 7.7 and 7.8 s after connecting, neither station having
+  transmitted). And two stations whose identification timers run in step,
   on radios that cannot hear while they transmit, never hear each other's
   identification (one run at a 30-second interval: a healthy quiet session
-  dropped after three intervals). All three are single runs by the step
-  that designed the program, read against the code and not repeated here.
-  Until they are fixed, type something now and then.
+  dropped after three intervals). The first and the third are single runs
+  by the step that designed the program and were not repeated here; the
+  first two were read in the code. None was run at the default nine-minute
+  interval, where the same arithmetic gives 27 minutes. Until they are
+  fixed, a line typed now and then keeps the clock fed.
 - **The longest line is derived, not measured.** See the next section.
 - **While a general call of yours is with the modem, a call from another
   station that fails to connect can end the program's wait for it**, and
