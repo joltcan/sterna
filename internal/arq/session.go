@@ -2853,9 +2853,16 @@ func (s *Session) heard(f *wire.Frame) {
 	if (f.Session != 0 && f.Session == s.sessID) ||
 		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
 		s.lastHeard = time.Now()
-		// And the count of transmissions nothing came back from starts
-		// again: see backoffRound. Whatever this station asked for with
-		// a selective reject, it is not waiting blind for any more.
+	}
+	// A frame that cites the session starts the count of transmissions
+	// nothing came back from again (backoffRound), and whatever this station
+	// asked for with a selective reject, it is not waiting blind for any
+	// more. Only such a frame: the count has to move alike at both ends, and
+	// DATA, ACK and SREJ are what an exchange is made of. The peer's
+	// identification says it is there, which is what lastHeard is for, and
+	// nothing about the exchange; counted here, one heard between two
+	// collisions would set this end back and not the other.
+	if f.Session != 0 && f.Session == s.sessID {
 		s.unheard, s.askedAt = 0, time.Time{}
 	}
 }

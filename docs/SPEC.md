@@ -2945,7 +2945,8 @@ REQUIRED]**. The reference takes a span of half the acknowledgement timeout
 and draws uniformly from its first quarter or from its last, and the two ends
 of a session take opposite quarters **[guidance]**: let *n* be the number of
 times the station has transmitted DATA (a group counting once) since it last
-received a frame of the session, and take bit *n* mod 32 of the Session
+received a frame citing the session (an identification, which cites none,
+does not count), and take bit *n* mod 32 of the Session
 identifier, bit 0 being the least significant. The station that sent the
 session's CONNECT draws from the last quarter when the bit is 1 and from the
 first when it is 0; the station that answered it does the reverse. Two ends
@@ -2965,11 +2966,12 @@ ACK or SREJ for the group ends the wait as it would have a moment earlier. A
 retransmission that still goes out states in its Ack field what was received
 in the meantime (§30.5.4).
 
-A station that has transmitted a SREJ, and has received nothing since,
+A station that has transmitted a SREJ, and has received no frame citing the
+session since,
 SHOULD NOT begin a retransmission of its own data until a quarter of the
 acknowledgement timeout plus its own TX delay has passed since the SREJ
-ended (1.5 s at the reference defaults) **[guidance]**. A frame received
-in that time ends the wait.
+ended (1.5 s at the reference defaults) **[guidance]**. Such a frame
+received in that time ends the wait.
 
 > **Why:** two stations that transmit at the same instant collide,
 > both time out, and both retransmit a few tens of milliseconds apart,

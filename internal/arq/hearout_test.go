@@ -439,3 +439,40 @@ func TestARetransmissionWaitsForTheFramesItAskedFor(t *testing.T) {
 		})
 	}
 }
+
+// The far end's identification does not restart the count the backoff is
+// picked by: only a frame that cites the session does.
+//
+// The two ends of a session draw from opposite quarters for as long as they
+// count alike, and what moves the count is an exchange both take part in: a
+// frame received is answered, or was itself the answer. An identification is
+// neither. Heard between two collisions it would set this station's count
+// back and leave the far end's where it was. Same session and timings as
+// TestTheBackoffRoundIsCountedFromTheLastFrameHeard, with an identification
+// where that test has a data frame: the second retransmission is round 2 and
+// goes out early.
+func TestAnIdentificationDoesNotRestartTheBackoffRound(t *testing.T) {
+	const session = 0x5EBA0005
+	ea, eb, _ := newPair()
+	st := answeredIn(t, session, ea, ea.inbox, eb.inbox)
+
+	go func() { _ = st.sess.Send([]byte("one frame")) }()
+	if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+		t.Fatal("no data")
+	}
+	time.Sleep(900 * time.Millisecond)
+	ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeID, Src: "W1AW", Payload: []byte("W1AW")})
+	if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+		t.Fatal("no first retransmission")
+	}
+	sent := time.Now()
+	if nextOf(eb.inbox, 3*time.Second, wire.TypeData) == nil {
+		t.Fatal("no second retransmission")
+	}
+	// 800 ms of timeout and the early quarter: under 0.9 s. The late one
+	// would be 1.1 to 1.2 s.
+	if gap := time.Since(sent); gap >= time.Second {
+		t.Errorf("the second retransmission followed the first after %v: the far end's identification "+
+			"restarted the count, and this station drew as for a first round", gap.Round(time.Millisecond))
+	}
+}
