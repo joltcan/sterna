@@ -47,6 +47,23 @@ import (
 // The unanswered scenario compared a call's closing identification in its
 // last CONNECT's transmission, as it is, with one sent alone after it.
 //
+// That comparison never put the call as it then was beside the second arm on
+// a marginal path: its marginal batches were all the after scenario, a call
+// wholly at BPSK-1/2 against one wholly at QPSK-1/2, which the third arm
+// removes by itself. The comparison of 2026-12-28 did, fresh calls and 64
+// bytes, seeds 21 to 40, 20 an arm, both arms with the ladder given back: the
+// call as it was and is again (four CONNECTs at QPSK-1/2, then two at
+// BPSK-1/2) against all six at QPSK-1/2. Calls connected and transfers
+// delivered: noise at -10 dB towards the answering station and -5 dB back, 10
+// and 5 against 4 and 2; -9 dB both ways, 10 and 9 against 6 and 6; a 1 Hz
+// fade to 0.9, 20 and 20 against 19 and 19; mains hum at +2 dB, 7 and 5
+// against 6 and 3. The second arm's commit was reverted on that. A third arm,
+// a temporary patch that alternated the two rungs from the second attempt,
+// ran on the first path and the fade: 11 and 6, and 20 and 20, connecting in
+// a median 8.6 s on the first path where the call as it is took 17.7 s, and
+// in 10.6 s against 7.7 s on the fade. It was not adopted: it connected no
+// more calls, and the times are medians of the calls that connected.
+//
 //	STERNA_CALLRUNG_PATH  clean, noise (STERNA_CALLRUNG_SNR dB), hum
 //	                      (STERNA_CALLRUNG_HUM dB) or fade
 //	                      (STERNA_CALLRUNG_FADE "hz,depth"), the same in both

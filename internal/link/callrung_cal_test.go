@@ -34,6 +34,19 @@ import (
 // fundamental and phases, 50 CONNECTs each: at +1 dB BPSK-1/2 557 of 1000
 // and QPSK-1/2 565, at +2 dB 304 and 270.
 //
+// That table said no, and it was wrong, because its noise stops at -6 dB,
+// where both rungs still decode nearly everything. =cliff (2026-12-28) goes
+// on down to where noise ends a CONNECT, 200 a rung a point on both
+// profiles, and there the bottom rung holds 2 to 3 dB longer: anyradio
+// through the narrow-FM path 72 against 49 at -9 dB, 40 against 4 at -10 dB,
+// 9 against 0 at -11 dB; dataport 49 and 5, 21 and 0, 4 and 0; white noise
+// the same shape a decibel higher. The receiver's counters beside each cell
+// say which half failed: the header, which is the same at every rung, fails
+// as often at both, and of the frames whose header was read QPSK-1/2 lost
+// the payload of 31 and 40 at -10 and -9 dB where BPSK-1/2 lost 2 and none.
+// The commit that had put every CONNECT of a call at QPSK-1/2 on the first
+// table was reverted on this one and on whole calls (callrung_ab_test.go).
+//
 // Does sharing a transmission with an identification cost the CONNECT?
 // =share runs fifteen marginal paths, 400 CONNECTs a cell at QPSK-1/2: alone
 // 3599 of 6000, behind an identification 3466. The eight fading paths carry

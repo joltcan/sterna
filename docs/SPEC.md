@@ -2456,7 +2456,27 @@ out at that mode.
 >
 > **Why not climb to it:** a station already below the calling rung got
 > there on rate control's own evidence; a call or a teardown does not
-> override it.
+> override it. For a call that evidence is its own unanswered CONNECTs
+> (§30.4.2): from the reference's default ceiling the fifth and sixth of
+> six attempts go at the most robust mode. Sending all six at the calling
+> rung was built, measured and taken out (2026-12-28, the reference
+> waveform, in simulation only). The header of a frame is the same at
+> every rung; it is the payload that the most robust mode saves, and where
+> noise is what ends a CONNECT that is 2 to 3 dB: of 200 CONNECTs through
+> a simulated narrow-FM path, 72 were decoded at BPSK-1/2 and 49 at
+> QPSK-1/2 at one noise level, 40 and 4 a decibel further down, 9 and 0 a
+> decibel below that (`dataport`: 49 and 5, 21 and 0, 4 and 0). As whole
+> calls between two stations at the reference defaults, 20 a side, as the
+> reference calls against all six at the calling rung: at that second
+> noise level towards the called station and 5 dB less on the way back,
+> 10 and 4 calls connected; a decibel better, the same both ways, 10 and
+> 6; over a 1 Hz fade 20 and 19; over mains hum 7 and 6. On the two noise
+> paths 11 of the 60 CONNECTs sent at BPSK-1/2 opened a session, and 9 of
+> the 148 sent at QPSK-1/2 beside them. The most robust mode costs a
+> call nobody answers 0.59 s more modulated audio (3.19 s against 2.60 s),
+> and on a deep fade the shorter CONNECT is the one decoded more
+> often (34 against 7 of 200 at 3 Hz to a depth of 0.99), which is why a
+> call does not start there.
 
 ### 30.4.2 CONNECT / CONNACK
 
@@ -2483,7 +2503,10 @@ total **[guidance]**). A routed call (§10.10.4) waits for its CONNACK as
 for the reply to a one-frame group: the reference multiplies the timeout by
 one plus the number of relays, as in §30.5.7, because the CONNACK crosses
 each relay as the CONNECT did **[guidance]**. Each silent attempt SHOULD step the transmit
-mode down one rung when adaptation is enabled (§30.9.3). When the
+mode down one rung when adaptation is enabled (§30.9.3). The step is
+taken on the rung data would open at: a CONNECT goes at the calling rung
+until that rung is below it and then follows it down (§30.4.1), and a
+call that ends with no session undoes its steps (§30.9.3). When the
 budget is exhausted the call has failed; nothing further is
 transmitted but the identification §30.7 owes a call that ends after a
 CONNECT sent without one.

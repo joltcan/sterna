@@ -392,8 +392,10 @@ func (r *rater) hold() heldRung {
 //
 // Measured 2026-12-27 (internal/link, TestCallRungAB: two stations at the
 // shipped defaults in the link simulator, a call to a station that is there
-// made after one to a station that is not, 20 an arm, both arms calling at
-// the calling rung). A clean path, then 1024 bytes: left at the bottom, data
+// made after one to a station that is not, 20 an arm, both arms with every
+// CONNECT at the calling rung, which a call's fifth and sixth are not: that
+// change was reverted, 2026-12-28, and the second call's first attempt, the
+// one that connects on a clean path, goes at the calling rung either way). A clean path, then 1024 bytes: left at the bottom, data
 // opened at BPSK-1/2 and took a median 26.1 s (25.6 to 27.5); given back, it
 // opened at QAM16-3/4 and took 3.8 s (3.7 to 4.3), as from a station just
 // started. Mains hum at +1 dB, where a call takes one to six attempts, then

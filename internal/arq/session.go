@@ -1268,6 +1268,21 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // A ladder already below this rung stays where it is, for a teardown as for a
 // call: the session went there on rate control's own evidence.
 //
+// For a call that evidence is its own unanswered CONNECTs: four of them walk
+// the shipped QAM16-3/4 ceiling to the bottom (rater.silence), so the fifth
+// and sixth attempts go at BPSK-1/2, and those two are worth keeping. Sending
+// all six at QPSK-1/2 was built (7c015ec) and reverted on measurement,
+// 2026-12-28. Where noise is what ends a CONNECT, BPSK-1/2 holds 2 to 3 dB
+// longer: offline, of 200 through the simulated narrow-FM path, 72 against 49
+// at -9 dB, 40 against 4 at -10 dB, 9 against 0 at -11 dB (internal/link,
+// TestCallRungCalibration's cliff table). As whole fresh calls between two
+// stations at the shipped defaults (TestCallRungAB, 20 an arm, both arms with
+// the ladder given back after a failed call), this against all six at
+// QPSK-1/2: noise at -10 dB there and -5 dB back, 10 and 4 calls connected;
+// -9 dB both ways, 10 and 6; a 1 Hz fade 20 and 19; mains hum 7 and 6. It
+// costs a call nobody answers 0.59 s of modulated audio, 3.19 s against 2.60.
+// The simulator only; not tried on the air.
+//
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
 func (s *Session) atTheCallingRung(fn func() error) error {
