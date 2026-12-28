@@ -46,7 +46,12 @@ func TestADataFrameCitingAnotherSessionIsIgnored(t *testing.T) {
 	// Not run: handleIncoming returns when everything it would transmit has
 	// been, so "nothing went out" is read, not waited for.
 	ctx := context.Background()
-	for _, foreign := range []uint32{ours + 1, 0, ours << 8, ^uint32(ours)} {
+	// The last three agree with ours in the low octets and differ above
+	// them: the identifier is 32 bits and all of them are the address, so a
+	// comparison of part of it lets the other pair in once in 256, or once
+	// in 65536, of the evenings two pairs share a frequency.
+	for _, foreign := range []uint32{ours + 1, 0, ours << 8, ^uint32(ours),
+		ours | 0x100, ours | 1<<16, ours | 1<<31} {
 		s.handleIncoming(ctx, data(foreign))
 
 		if evs := drainEvents(s); len(evs) != 0 {
@@ -93,7 +98,7 @@ func TestADataFrameCitingAnotherSessionIsIgnored(t *testing.T) {
 // The far end here answers the first poll only as another session's receiver
 // would, and with the form citing no session at all, and holds its own reply
 // back. So the poll is unanswered, and the frame goes out again; a station
-// that believed either reply would have finished after one poll.
+// that believed any of these replies would have finished after one poll.
 func TestAnAcknowledgementCitingAnotherSessionConfirmsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -104,6 +109,11 @@ func TestAnAcknowledgementCitingAnotherSessionConfirmsNothing(t *testing.T) {
 		}},
 		{"an ACK citing no session", func(h *wire.Frame) *wire.Frame {
 			return &wire.Frame{Type: wire.TypeAck, Version: 1, Session: 0, Ack: h.Ack}
+		}},
+		// The same in every bit but the top one: the whole identifier is
+		// compared, not its low end.
+		{"an ACK of a session one high bit away", func(h *wire.Frame) *wire.Frame {
+			return &wire.Frame{Type: wire.TypeAck, Version: 1, Session: h.Session ^ 1<<31, Ack: h.Ack}
 		}},
 		{"a SREJ of another session", func(h *wire.Frame) *wire.Frame {
 			// Nothing missing below the frame it confirms: the delivery
