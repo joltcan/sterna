@@ -1004,10 +1004,12 @@ of a KISS frame. And a frame the station has taken is with the link layer
 until it is sent or given up, which on a busy channel is up to 30 seconds:
 a `CONNECT`, a `PROBE` or a `CQFRAME` asked for meanwhile waits behind it,
 and `ABORT` does not withdraw it, as it does not withdraw a datagram the
-client sent itself. The command client is told nothing of a KISS frame
-until `PTT ON`. A frame given up on a channel that never cleared starts no
-30 seconds, so a program that writes again at once has the next frame
-waiting in the same way.
+client sent itself. It waits behind that one frame and no other: from the
+moment the call is asked for, frames written to the KISS port are dropped
+`BUSY`. The command client is told nothing of a KISS frame until `PTT ON`.
+A frame given up on a channel that never cleared starts no 30 seconds, so
+while no call is asked for, a program that writes again at once has its
+next frame waiting in the same way.
 
 **`-bind` and `-monitor`.** The port binds where the other two do, and an ssh
 tunnel needs it forwarded as well:

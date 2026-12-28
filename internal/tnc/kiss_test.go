@@ -742,6 +742,42 @@ func TestTheKISSPortBindsWhereTheOthersDo(t *testing.T) {
 	}
 }
 
+// elsewhere is a listener that says it is bound on every address while it
+// is bound on loopback: what the exposure warning reads, with nothing
+// opened off this machine.
+type elsewhere struct{ net.Listener }
+
+func (e elsewhere) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4zero, Port: e.Listener.Addr().(*net.TCPAddr).Port}
+}
+
+// A KISS port bound beyond this machine is warned of as the command port
+// is, by name: it can key the transmitter too. And one on loopback is not.
+func TestAKISSPortBeyondThisMachineIsWarnedOf(t *testing.T) {
+	const warning = "KISS port is reachable beyond this machine"
+	for _, beyond := range []bool{false, true} {
+		cmdLn, dataLn := holdPortPair(t)
+		kissLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if beyond {
+			kissLn = elsewhere{kissLn}
+		}
+		logs := &logBuffer{}
+		srv := New(DefaultConfig(), newFakeSession(), slog.New(slog.NewTextHandler(logs, nil)))
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); _ = srv.servePorts(ctx, cmdLn, dataLn, kissLn) }()
+		waitFor(t, func() bool { return strings.Contains(logs.String(), "KISS port ready") }, "the port to be served")
+		cancel()
+		<-done
+		if got := len(infoLines(logs, warning)); beyond && got != 1 || !beyond && got != 0 {
+			t.Errorf("a KISS port bound beyond this machine=%v was warned of %d times:\n%s", beyond, got, logs.String())
+		}
+	}
+}
+
 // infoLines is the log's lines that hold msg.
 func infoLines(logs *logBuffer, msg string) []string {
 	var out []string
