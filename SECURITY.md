@@ -80,8 +80,10 @@ that it exists is not news.
   included), and the refusal is a transmission. Refusals, a repeated call
   answered again and a disconnect repeated for a closed session share ten
   seconds of transmitter time, which comes back at one second in twenty; a
-  station run with `-digipeat` gives what it repeats ten minutes, which come
-  back at one second in ten. Nothing configures either. Whoever uses them up
+  station in a session has a minute more, at the same rate, for telling its
+  peer that a call in its name was not its own; and a station run with
+  `-digipeat` gives what it repeats ten minutes, which come back at one second
+  in ten. Nothing configures any of them. Whoever uses them up
   makes the station look absent to honest callers, or the relay to its users,
   until the time is back. Two things are not bounded, because the operator
   asked for them: a listening station accepts every call it is free for and
