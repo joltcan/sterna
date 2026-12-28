@@ -320,8 +320,9 @@ A run in which one station deferred instead of colliding is left out.
 
 Before, a session rarely survived this: counting the earlier runs of those
 two days as well, 49 of 51 were lost, the link reported down at both ends 41
-to 59 s later, and in 45 of the 50 lost runs whose logs were kept both frames
-had been delivered by then.
+to 59 s later, and in 44 of those 49 both frames had been delivered by then
+(counted again from the kept logs on 2026-12-28; this said 45 of 50, which
+took in a run where one station deferred and the session was lost anyway).
 
 - A retransmitted data frame carries the acknowledgement as it stands when
   it is sent again. It repeated the one from its first attempt. When both
@@ -332,9 +333,9 @@ had been delivered by then.
   only way either end can say what it has received.
 - The two ends of a session wait different lengths before a retransmission:
   one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to
-  2 s. Which end waits longer follows from the session's identifier and the
-  count of the attempt, not from who called, and changes from one
-  retransmission to the next. A station does not hear the other key up until
+  2 s. Which end waits longer follows from the session's identifier and a
+  count of the station's transmissions (below), not from who called, and
+  changes from one retransmission to the next. A station does not hear the other key up until
   that station's TX delay and its own capture latency have passed, about
   0.7 s, and two draws from 0 to 2 s fall inside that more often than not.
   Before any one retransmission a station now waits 0.25 s or 1.75 s on
@@ -371,6 +372,29 @@ to 9.7): 12 of 12 sessions kept at each, in 15 s and 18 s (medians), and no
 first retransmissions collided again. With the longer wait left at 1.5 s,
 twelve earlier runs at 1500 ms lost one session and the first retransmissions
 collided again in 10.
+
+That is with both stations at the same delay. A station cannot know the
+other's delay and uses its own, and when they differ the first
+retransmissions can still collide: the station with the longer delay has its
+timeout run out later by the difference, and is inaudible for longer by the
+difference again. With one station at 900 ms and the other at the shipped
+500 ms (`LINK_COLLISION_TXDELAY_B=900ms`), twenty runs of each in turn on
+2026-12-28, 08:27 to 10:17 UTC, load average 1.8 to 7.1:
+
+| | session kept | first retransmissions collided again | both transfers done, median (range) |
+|---|---|---|---|
+| before any of this (873d590) | 0 of 19 | 17 of 19 | none finished |
+| the first four changes | 20 of 20 | 5 of 20 | 13.6 s (13.2 to 33.0) |
+| all of it, as released | 19 of 19 | 6 of 19 | 14.1 s (13.2 to 22.6) |
+
+In every run of the last two lines that collided again, the station with the
+shorter delay had drawn the longer wait (11 of the 19 runs in which it did;
+none of the 20 in which it drew the shorter). In 2 more runs of the last
+line nothing collided again and a round was still lost: an acknowledgement
+arrived that equalled the one its receiver had just sent and was discarded
+as that station's own signal. A pair of stations whose TX delays differ
+should expect about one simultaneous send in four to cost a second
+collision, and the session to stay up.
 
 Every figure above is from two stations sending one frame each. With one
 station sending a group of three frames to the other's one
@@ -418,8 +442,26 @@ chance at each attempt at both ends, which is what such a pair gets from this
 release; 2 of 12 with the single draw from 0 to 2 s of before; and 8 of 12
 with both ends in the same quarter throughout, which is what a choice fixed
 for the session would have given half of all such pairs, and why the choice
-is not fixed. Not measured at all: a collision under noise, a link that is
-only losing frames to noise, and any of this over radios.
+is not fixed.
+
+A link that only loses frames to noise pays for none of this on average,
+and was measured for it on 2026-12-28: a 2048-octet transfer one way at
+-3 dB from the `QAM16-3/4` ceiling at the shipped defaults, twenty noise
+seeds, each run once before any of this (873d590) and once as released, one
+at a time, 10:38 to 11:13 UTC, load average 2.8 to 11.1. Before: 380 bit/s
+(median; 320 to 482). As released: 376 bit/s (282 to 588), faster in 10 of
+the 20 pairs and slower in 10, 5 bit/s slower on average. What does change
+is one session against another: with data going one way, the count that
+picks the wait is 1 before every first retransmission, so a session's
+sender draws the short wait every time or the long one every time, as its
+identifier has it. (`TestAdaptFallsBackAndStillDelivers` as it stands, on
+the one noise seed it has and its shortened timers, read slower for the
+release: 594 against 636 bit/s, medians of thirty runs each. Those thirty
+are one draw of the noise thirty times, which is why the seeds were
+varied.)
+
+Not measured at all: a collision under noise, two sessions on one channel,
+and any of this over radios.
 
 #### Audio and hardware
 

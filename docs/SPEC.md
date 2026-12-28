@@ -2673,9 +2673,11 @@ Releasing the old session ends everything that was outstanding in it. DATA
 the receiver had sent in the old session and not yet seen acknowledged MUST
 NOT be transmitted again, in the old session or in the new one (§30.5.7):
 the new session numbers from 1, so a frame carried across arrives as that
-session's own data. The reference refuses the rest of that data to its host
-as it refuses data with no session, and the new session is not closed for
-it.
+session's own data. The reference ends the send those frames belonged to
+with its data refused, as data handed over with no session is, and does not
+close the new session for it. What the host hands over next is sent in the
+session that exists by then: the reference's host interface is a stream of
+octets with no mark of which session they were meant for (`docs/TNC.md`).
 
 > **Why this rule is load-bearing:** without it the lockout is
 > permanent. The receiver sits connected to a station that has gone,
@@ -3013,7 +3015,10 @@ in that time ends the wait.
 > times and from opposite ones 9, and 2 sessions were lost; counting from
 > the last frame received, 0 times and 8, and none was lost
 > (`docs/RELEASE-NOTES.md`). With one frame each way the two counts are the
-> same number.
+> same number. On a link that carries data one way *n* is 1 before every
+> first retransmission, so the sender draws from the same quarter each time
+> for the life of the session, the first in one session and the last in
+> another; over sessions the mean delay is that of one uniform draw.
 >
 > **Why the TX delay is in it:** the second between the quarters exists to
 > exceed the time a station cannot hear the other's key-up, and most of that
@@ -3022,7 +3027,14 @@ in that time ends the wait.
 > know its peer's delay and uses its own. With the quarters left where the
 > default delay puts them and the delay at 1500 ms, the first retransmissions
 > collided again in 10 of 12 runs and one session was lost; following the
-> delay, in none of 12 (same source).
+> delay, in none of 12 (same source). That is with both stations at one
+> delay. Where they differ the guarantee above does not hold: the station
+> with the longer delay has its timeout run out later by the difference and
+> cannot be heard for longer by the difference again. With one station at
+> 900 ms and the other at 500 ms the first retransmissions collided again in
+> 6 of 19 exchanges, each time with the shorter-delay station drawing from
+> the last quarter, and no session was lost (measured 2026-12-28, same
+> source).
 >
 > **Why listen through the delay:** the station that draws late is, by
 > construction, waiting while the other's retransmission arrives. Asleep, it
