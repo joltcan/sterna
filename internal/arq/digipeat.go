@@ -79,8 +79,9 @@ func (s *Session) repeatOf(f *wire.Frame) (r *repeat, mine bool) {
 	// 30 s memo, ONE lost onward copy of a CONNECT killed the whole routed call
 	// -- the caller sent its CONNECT seven times and the memo swallowed every
 	// repeat ("did not answer after 7 attempts"). The same held for DATA, whose
-	// ARQ retransmit is byte-identical to the original and could never be keyed
-	// apart from a duplicate anyway. The endpoint already tolerates a genuine
+	// ARQ retransmit differs from the original in its Ack field at most
+	// (sendChunks' encode) and could never be keyed apart from a duplicate
+	// anyway. The endpoint already tolerates a genuine
 	// repeat: an in-session CONNECT is answered again without touching state,
 	// and a repeated DATA is dropped by ordinary sequence reassembly. So the
 	// only cost of repeating a true duplicate is airtime, and the cost of

@@ -894,9 +894,9 @@ frame heard again is a retransmission it must carry, not a copy it already
 delivered. This was measured: with a 30-second suppression window, a single
 lost onward copy of a CONNECT left every one of the caller's retransmissions
 swallowed and the routed call dead within its retry budget. An ARQ
-retransmission of DATA is byte-identical to the original and could not be
-told from a duplicate in any case. The destination already tolerates a genuine
-repeat: a CONNECT citing its current session is answered again without
+retransmission of DATA differs from the original in its Ack field at most
+(§30.5.7) and could not be told from a duplicate in any case. The destination
+already tolerates a genuine repeat: a CONNECT citing its current session is answered again without
 touching session state (§30.4), and a repeated DATA is dropped by ordinary
 sequence-number reassembly. The only cost of repeating a true duplicate is
 airtime; the cost of suppressing a retransmission is the session. Loop safety
@@ -2780,6 +2780,16 @@ under rules 4–5 of §30.4.3 — including the listening check, so a
 station whose operator has since disabled listening refuses with
 `not accepting`.
 
+Releasing the old session ends everything that was outstanding in it. DATA
+the receiver had sent in the old session and not yet seen acknowledged MUST
+NOT be transmitted again, in the old session or in the new one (§30.5.7):
+the new session numbers from 1, so a frame carried across arrives as that
+session's own data. The reference ends the send those frames belonged to
+with its data refused, as data handed over with no session is, and does not
+close the new session for it. What the host hands over next is sent in the
+session that exists by then: the reference's host interface is a stream of
+octets with no mark of which session they were meant for (`docs/TNC.md`).
+
 > **Why this rule is load-bearing:** without it the lockout is
 > permanent. The receiver sits connected to a station that has gone,
 > refusing the only frame that station can use to reach it, while the
@@ -2929,14 +2939,17 @@ ignore it whatever its value — the reference never examines it.
 
 Every DATA frame also carries the sender's own current contiguous
 receive point in its Ack field (the piggyback slot the frame format
-provides).
+provides). Current means at the time of each transmission: a retransmitted
+frame states what its sender has received by then, not what it had received
+when the frame was first sent (§30.5.7).
 
 The reference now consumes the piggybacked Ack: it records the highest peer
 Ack seen on a DATA frame and, when a group's own ACK is lost, confirms the
 group from it rather than retransmitting blind. Senders MUST populate it;
-receivers MAY use it; it remains an optimisation — nothing in v1 depends on
-it. A receiver that does use it is bound by the rule below, as it is for ACK
-and SREJ.
+receivers MAY use it. On a link whose acknowledgements arrive it is an optimisation;
+after two stations have sent data over each other it is what ends the
+exchange (§30.5.7). A receiver that does use it is bound by the rule below,
+as it is for ACK and SREJ.
 
 **An acknowledgement of a frame that was never transmitted is a protocol
 violation, and the frame carrying it MUST be ignored.** A station MUST keep
@@ -3073,7 +3086,30 @@ a SREJ with an empty bitmap.
 ### 30.5.7 Retransmission, timeout and backoff
 
 Sequence numbers are assigned exactly once. **A retransmission is
-never renumbered** — the far end may already hold the original.
+never renumbered** — the far end may already hold the original. Its Seq,
+flags and payload are the original's; its Ack field is filled in again at
+each attempt with the sender's receive point as it then stands (§30.5.4).
+Nothing else is: a frame MUST NOT be retransmitted under any Session but the
+one it was first sent in. A station whose session ended or was replaced
+while a group waited to be retransmitted (a DISC from the peer, or the
+restarted-peer rule of §30.4.4, either of which can be followed at once by a
+new session) stops retransmitting it.
+
+> **Why the Ack field is not repeated with the rest:** when both ends of a
+> session send at once, each needs the other's acknowledgement and the two
+> acknowledgements are transmitted together. One is lost under the other
+> station's carrier. The one that arrives is, octet for octet, the
+> acknowledgement its receiver has just transmitted (same Session, same Ack,
+> Seq unused), and a station that discards its own transmission heard back
+> through its own receiver, as the reference must on interfaces that leak
+> transmit audio into receive, discards it with it. The data frames are
+> then the only way either end can say what it holds. The reference used to
+> encode a group once and repeat those octets, so each end went on saying
+> "nothing received" from before the collision until its retry budget ran
+> out, in most runs with both payloads delivered: measured in the link
+> simulator at the reference defaults on 2026-12-27, the session was lost in
+> 17 of 19 simultaneous sends, and in 10 of 20 with this change and no other
+> (`docs/RELEASE-NOTES.md`).
 
 After transmitting a group, the sender waits for one ACK or SREJ. The
 reference waits the acknowledgement timeout multiplied by the number of frames
@@ -3094,19 +3130,130 @@ The call path, by contrast, is a fixed
 count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
 
-Before each retransmission the sender MUST delay a random interval;
-the reference draws uniformly from [0, half the acknowledgement
-timeout) using a cryptographically seeded source **[guidance as to
-span; the randomness itself is REQUIRED]**.
+Before each retransmission the sender MUST delay a random interval, drawn
+from a cryptographically seeded source **[the randomness itself is
+REQUIRED]**. The reference takes a span of half the acknowledgement timeout
+and draws uniformly from its first quarter or from its last, and the two ends
+of a session take opposite quarters **[guidance]**: let *n* be the number of
+times the station has transmitted DATA (a group counting once) since it last
+received a frame citing the session (an identification, which cites none,
+does not count), and take bit *n* mod 32 of the Session
+identifier, bit 0 being the least significant. The station that sent the
+session's CONNECT draws from the last quarter when the bit is 1 and from the
+first when it is 0; the station that answered it does the reverse. Two ends
+that go on transmitting over each other count alike, whatever each was
+sending when it began, and therefore never draw from the same quarter: when
+their timeouts run out together, at the reference timeout their delays are
+at least 1 s apart. That is the delays and not the transmissions: what a
+station's carrier sense adds before it keys (§30.6) comes after the delay,
+and in one of thirty exchanges measured on the final code the station with
+the short delay was held 0.7 s longer by it and the two collided again
+(`docs/RELEASE-NOTES.md`). The reference starts its last
+quarter later than that when its own TX delay (§30.12) is longer than the
+500 ms default: no sooner than a quarter of the acknowledgement timeout plus
+that delay. A station whose peer draws some other way is no worse off than
+two stations drawing alike.
+
+The sender SHOULD spend that delay listening, and SHOULD NOT retransmit while
+it can hear a transmission arriving **[guidance]**. What it receives in that
+time it acts on as at any other time: a polled DATA frame is answered, and an
+ACK or SREJ for the group ends the wait as it would have a moment earlier. A
+retransmission that still goes out states in its Ack field what was received
+in the meantime (§30.5.4).
+
+A station that has transmitted a SREJ, and has received no frame citing the
+session since,
+SHOULD NOT begin a retransmission of its own data until a quarter of the
+acknowledgement timeout plus its own TX delay has passed since the SREJ
+ended (1.5 s at the reference defaults) **[guidance]**. Such a frame
+received in that time ends the wait.
 
 > **Why:** two stations that transmit at the same instant collide,
 > both time out, and both retransmit a few tens of milliseconds apart,
 > every attempt, until both sessions die having delivered nothing.
 > Carrier sense cannot separate them — neither is transmitting when the
-> other checks. Uniform rather than exponential: a collision here is
-> two stations, not a contended Ethernet, and the second attempt should
-> already succeed. Not clock-seeded: two stations started together
+> other checks. Not clock-seeded: two stations started together
 > would seed alike and draw alike, which is lockstep with extra steps.
+>
+> **Why opposite quarters and not one uniform draw:** the reference drew
+> uniformly over the whole span at both ends, on the argument that a
+> collision here is two stations and the second attempt should already
+> succeed. That needs a station to hear the other key up almost at once, and
+> it cannot: the carrier a station holds before modulating (500 ms at the
+> reference default) reads as FM quieting to a receiver, which carrier sense
+> does not see, and the receiver's own capture latency follows it, about
+> 0.7 s in all. Two uniform draws over 2 s fall within 0.7 s of each other
+> more often than not, so the retransmissions collided again and again
+> (measured in the link simulator on 2026-12-27; the figures are in
+> `docs/RELEASE-NOTES.md`). The two ends of a session can do better than
+> chance because they are certain to differ in one thing, which of them
+> answered the call. The Session bit is there so that neither role is the one
+> that always retransmits late, and it is a different bit at each attempt for
+> the sake of the stations this rule cannot tell apart: two of *different*
+> sessions, which share no identifier. With one bit for a whole session such
+> a pair would draw from the same quarter, never more than a quarter of the
+> span apart and so inside each other's deaf time, for as long as both
+> sessions lasted; with the bit changing they do so, or not, by chance at
+> each attempt (measured by proxy, same source).
+>
+> **Why *n* counts from the last frame received and not the attempts of a
+> group:** the reference first took the attempt number of the group being
+> retransmitted, and the two ends agree on that only when each collided with
+> its first attempt of a group and has had no reply since. A reply to one end
+> alone puts them apart. A station whose group of three frames collided with
+> the other's single frame is answered with a SREJ for what was lost and
+> starts over at a first attempt with it; the other station, unanswered, is
+> at its second. When those two transmissions collide as well, the two ends
+> are one attempt apart from then on and take adjacent bits of the
+> identifier, opposite quarters or the same as the identifier has it.
+> Measured in the link simulator at the reference defaults on 2026-12-28,
+> twenty such exchanges a kind: with the attempt number, in the rounds where
+> both timeouts ran out together the two ends drew from the same quarter 12
+> times and from opposite ones 9, and 2 sessions were lost; counting from
+> the last frame received, 0 times and 8, and none was lost
+> (`docs/RELEASE-NOTES.md`). With one frame each way the two counts are the
+> same number. On a link that carries data one way *n* is 1 before every
+> first retransmission, so the sender draws from the same quarter each time
+> for the life of the session, the first in one session and the last in
+> another; over sessions the mean delay is that of one uniform draw.
+>
+> **Why the TX delay is in it:** the second between the quarters exists to
+> exceed the time a station cannot hear the other's key-up, and most of that
+> time is the other station's TX delay, which the reference lengthens by
+> itself, to as much as 2 s, for a peer that misses replies. A station cannot
+> know its peer's delay and uses its own. With the quarters left where the
+> default delay puts them and the delay at 1500 ms, the first retransmissions
+> collided again in 10 of 12 runs and one session was lost; following the
+> delay, in none of 12 (same source). That is with both stations at one
+> delay. Where they differ the guarantee above does not hold: the station
+> with the longer delay has its timeout run out later by the difference and
+> cannot be heard for longer by the difference again. With one station at
+> 900 ms and the other at 500 ms the first retransmissions collided again in
+> 6 of 19 exchanges, each time with the shorter-delay station drawing from
+> the last quarter, and no session was lost (measured 2026-12-28, same
+> source).
+>
+> **Why listen through the delay:** the station that draws late is, by
+> construction, waiting while the other's retransmission arrives. Asleep, it
+> then transmitted a frame built before that arrival, acknowledging nothing
+> of it; both ends next acknowledged each other at the same moment, one
+> acknowledgement was lost under the other's carrier, and the exchange took
+> a further round to finish. Listening, it answers the frame it has just
+> received and its own retransmission carries the acknowledgement as well.
+>
+> **Why wait after a SREJ:** a SREJ is answered at once, with no backoff,
+> because its receiver has been told what to send. The station that sent it
+> cannot hear the answer coming until the answering station's carrier sense
+> has found the channel clear and its TX delay has passed, and if its own
+> acknowledgement timeout runs out in that time and it draws from the first
+> quarter, it keys onto the frames it has just asked for. That is how two
+> stations that sent over each other with groups of different lengths
+> collide a second time. Measured in the link simulator at the reference
+> defaults on 2026-12-28, three frames against one, twenty exchanges a
+> kind: without the wait the answer was transmitted over in 7 and both
+> transfers were done in 13.9 s (median, 29.2 s at worst); with it in none,
+> in 12.6 s (15.1 s at worst) (`docs/RELEASE-NOTES.md`). The wait is the
+> clearance the last quarter keeps, for the same reason.
 
 ### 30.5.8 Link failure
 
@@ -3778,7 +3925,7 @@ Receiving — a CQ is information and nothing else:
 | Group await                    | timeout × group size × (1 + relays) | —                        |
 | Call await                     | timeout × (1 + relays) | —                                      |
 | Retry budget                   | call: 6 attempts total; data: 5 × the first attempt's duration, then one last attempt (§30.5.7) | finite; silence at the end, no error frame |
-| Retransmission backoff         | uniform [0, timeout/2) | randomness itself is REQUIRED (§30.5.7) |
+| Retransmission backoff         | uniform over the first or the last quarter of [0, timeout/2), the two ends of a session opposite, the last no sooner than timeout/4 + TX delay; spent listening; no sooner than timeout/4 + TX delay after the station's own SREJ | randomness itself is REQUIRED (§30.5.7) |
 | Window                         | 4 frames           | outstanding span ≪ 32768 (§30.5.1)       |
 | Payload maximum                | modem capacity at construction less the 13-octet DATA overhead (435 octets at the command's defaults); 128 octets in the library default | fixed for the session (§30.5.2)          |
 | Identification interval        | 9 min              | MUST NOT exceed 10 min; MUST NOT be disableable |
@@ -4305,7 +4452,11 @@ Data transfer, both roles:
     any DATA payload up to the frame service's limit, whatever chunk size
     you send yourself (§30.5.2).
 21. Delay a random interval before every retransmission; the randomness
-    is REQUIRED, its distribution is guidance (§30.5.7).
+    is REQUIRED, its distribution is guidance, and the reference's keeps the
+    two ends of a session apart and is spent listening (§30.5.7). Fill in
+    the Ack field of a retransmitted DATA frame again; never its Seq, and
+    never under another Session than it was first sent in (§30.5.7,
+    §30.4.4).
 22. Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).

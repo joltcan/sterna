@@ -329,6 +329,190 @@ what bears on transmitting safely:
   or under it. The line read "one last attempt at the most robust rung" in
   both cases, and the calling rung is one rung above the most robust mode.
 
+#### Two stations sending at once
+
+Measured in the link simulator on 2026-12-27 and 28, not on the air: two
+stations in a session at the shipped defaults (a 500 ms TX delay, the
+`QAM16-3/4` ceiling with rate control on, a 4 s acknowledgement timeout, 5
+retries), each handed one frame of data at the same instant on a clear
+channel, so that both key up and neither hears the other
+(`LINK_COLLISION_MEASURE=1 go test -count=1 -run TestCollisionAtShippedDefaults ./internal/link`).
+Each line is the line above with one more change, twenty runs of each taken
+in turn, one at a time, with the machine's load average between 2.5 and 8.1.
+A run in which one station deferred instead of colliding is left out.
+
+| | session kept | first retransmissions collided again | both transfers done, median |
+|---|---|---|---|
+| before | 2 of 19 | 6 of 19 | 36 s, the two that finished |
+| a retransmission states the current acknowledgement | 10 of 20 | 12 of 20 | 23 s |
+| and the two ends of a session back off apart | 19 of 19 | 0 of 19 | 23 s |
+| and the backoff is spent listening | 20 of 20 | 0 of 20 | 13 s |
+
+Before, a session rarely survived this: counting the earlier runs of those
+two days as well, 49 of 51 were lost, the link reported down at both ends 41
+to 59 s later, and in 44 of those 49 both frames had been delivered by then
+(counted again from the kept logs on 2026-12-28; this said 45 of 50, which
+took in a run where one station deferred and the session was lost anyway).
+
+- A retransmitted data frame carries the acknowledgement as it stands when
+  it is sent again. It repeated the one from its first attempt. When both
+  ends have sent at once each needs the other's acknowledgement, the two
+  acknowledgements go out together, one is lost under the other station's
+  carrier, and the one that arrives equals the one its receiver has just sent
+  and is discarded as that station's own signal; the data frames are then the
+  only way either end can say what it has received.
+- The two ends of a session wait different lengths before a retransmission:
+  one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to
+  2 s. Which end waits longer follows from the session's identifier and a
+  count of the station's transmissions (below), not from who called, and
+  changes from one retransmission to the next. A station does not hear the other key up until
+  that station's TX delay and its own capture latency have passed, about
+  0.7 s, and two draws from 0 to 2 s fall inside that more often than not.
+  Before any one retransmission a station now waits 0.25 s or 1.75 s on
+  average, on a link that is losing frames to noise as well; over attempts
+  and sessions that is the 1 s it was.
+- A station listens through that wait, and for as long as it can then hear a
+  transmission arriving, and acts on what it hears before it retransmits. It
+  slept through the wait, so a reply that was only late was retransmitted
+  over, and a frame from the far station that arrived in it was acknowledged
+  after the retransmission and not by it.
+- Data waiting to be retransmitted is not sent in another session. Between
+  2026-12-27 and 28 (never released, never on the air) a retransmission was
+  encoded again whole, so if the far station called again under a new
+  session while a frame waited, or disconnected and another station's call
+  was answered, the frame went out as the first data of that session and was
+  delivered there. It now stops, its data is refused to the host as data
+  with no session is, and the new session stays up. Before 2026-12-27 the
+  frame was repeated under the old session, which the far station ignores,
+  and when its retries ran out the new session was closed for it.
+
+The two lines that back off apart were taken with the choice of which end
+waits longer fixed for the session. As released it changes at each attempt,
+and the last line taken again that way kept 19 of 19 sessions in a median
+12.8 s, against 18 of 18 in 12.6 s for the fixed choice in the same twenty
+rounds (load average 3.3 to 7.8), and 16 of 16 in 12.6 s with the next
+paragraph's change as well.
+
+The TX delay is most of the time a station cannot hear the other key up,
+and the modem lengthens it by itself, to as much as 2 s, for a far station
+that misses replies. So the end that waits longer waits at least a second
+plus its own TX delay, which at 500 ms is the 1.5 s above. With the delay at
+900 ms and at 1500 ms at both stations, twelve runs of each (load average 3.9
+to 9.7): 12 of 12 sessions kept at each, in 15 s and 18 s (medians), and no
+first retransmissions collided again. With the longer wait left at 1.5 s,
+twelve earlier runs at 1500 ms lost one session and the first retransmissions
+collided again in 10.
+
+That is with both stations at the same delay. A station cannot know the
+other's delay and uses its own, and when they differ the first
+retransmissions can still collide: the station with the longer delay has its
+timeout run out later by the difference, and is inaudible for longer by the
+difference again. With one station at 900 ms and the other at the shipped
+500 ms (`LINK_COLLISION_TXDELAY_B=900ms`), twenty runs of each in turn on
+2026-12-28, 08:27 to 10:17 UTC, load average 1.8 to 7.1:
+
+| | session kept | first retransmissions collided again | both transfers done, median (range) |
+|---|---|---|---|
+| before any of this (873d590) | 0 of 19 | 17 of 19 | none finished |
+| the first four changes | 20 of 20 | 5 of 20 | 13.6 s (13.2 to 33.0) |
+| all of it, as released | 19 of 19 | 6 of 19 | 14.1 s (13.2 to 22.6) |
+
+In every run of the last two lines that collided again, the station with the
+shorter delay had drawn the longer wait (11 of the 19 runs in which it did;
+none of the 20 in which it drew the shorter). In 2 more runs of the last
+line nothing collided again and a round was still lost: an acknowledgement
+arrived that equalled the one its receiver had just sent and was discarded
+as that station's own signal. A pair of stations whose TX delays differ
+should expect about one simultaneous send in four to cost a second
+collision, and the session to stay up.
+
+Every figure above is from two stations sending one frame each. With one
+station sending a group of three frames to the other's one
+(`LINK_COLLISION_CHUNKS_A=3`), the station with the one frame hears the end
+of the group, asks for what it lost with a selective reject, and its own
+frame times out in the same second. Twenty runs of each, taken in turn on
+2026-12-28, 08:25 to 10:15 UTC, load average 2.5 to 9.6:
+
+| | session kept | first retransmissions collided again | both transfers done, median (range) |
+|---|---|---|---|
+| before any of this (873d590) | 19 of 20 | 6 of 20 | 17.8 s (12.9 to 43.1) |
+| the four changes above | 18 of 20 | 12 of 20 | 19.6 s (12.1 to 42.1) |
+| and the choice of end counted from the last frame heard | 20 of 20 | 7 of 20 | 13.9 s (12.2 to 29.2) |
+| and no retransmission onto the answer to a selective reject | 20 of 20 | 0 of 20 | 12.6 s (11.9 to 15.1) |
+
+So for unequal groups the four changes above were no better than what they
+replaced, and the reasons are in the last two lines:
+
+- Which end waits longer is chosen by how many data transmissions a station
+  has made since it last heard the other, not by how many times it has sent
+  the group in hand. The two are the same number after one frame each way.
+  They differ once one station has had a reply and the other has not, and
+  the two ends, one attempt apart, then waited alike or not as the session's
+  identifier had it: in the middle line's runs, alike in 12 of the 21 rounds
+  in which both timeouts ran out together, and both lost sessions ended that
+  way after five collisions. Counted from the last frame heard: in none of
+  8.
+- A station that has sent a selective reject and heard nothing since does
+  not retransmit data of its own for 1.5 s after it (a quarter of the
+  acknowledgement timeout plus its TX delay). The far station answers a
+  selective reject at once, and that answer cannot be heard until its
+  carrier sense has let it key and its TX delay has passed; a station whose
+  own timeout ran out in that time, and which drew the short wait,
+  transmitted over the frames it had asked for.
+
+With all of it, one frame each way as in the first table: 20 of 20 sessions
+kept, none of the first retransmissions collided again, 12.6 s (12.2 to
+13.6), in the same rounds.
+
+Two stations of different sessions have nothing in common for the rule to
+use, and no pair of sessions was run. By proxy, with the two ends of one
+session made to draw as such a pair would, twelve runs of each in turn (load
+average 3.2 to 10.2): 1 of 12 sessions was lost with the choice left to
+chance at each attempt at both ends, which is what such a pair gets from this
+release; 2 of 12 with the single draw from 0 to 2 s of before; and 8 of 12
+with both ends in the same quarter throughout, which is what a choice fixed
+for the session would have given half of all such pairs, and why the choice
+is not fixed.
+
+A link that only loses frames to noise was measured for what this costs it
+on 2026-12-28: a 2048-octet transfer one way at -3 dB from the `QAM16-3/4`
+ceiling (`TestAdaptFallsBackAndStillDelivers`), each run once before any of
+this (873d590) and once as released, one at a time.
+
+| | before | as released | pairs faster, slower |
+|---|---|---|---|
+| shipped timers, 20 noise seeds, 10:38 to 11:13 UTC, load average 2.8 to 11.1 | 380 bit/s (320 to 482) | 376 bit/s (282 to 588) | 10, 10 |
+| the test's shortened timers, 20 noise seeds, 11:24 to 12:05 UTC, load average 2.3 to 10.4 | 632 bit/s (354 to 782) | 563 bit/s (476 to 804) | 8, 12 |
+| the test's shortened timers, its one noise seed, 30 runs each, 08:30 to 10:30 UTC, load average 2.6 to 24.1 | 636 bit/s (470 to 928) | 594 bit/s (384 to 802) | not paired |
+
+(medians, with the range). At the shipped timers no difference is shown; a
+pair differed by 87 bit/s either way (standard deviation), so twenty pairs
+cannot rule out some tens of bit/s. At the test's own timers (a 2.4 s
+acknowledgement timeout and a 20 ms TX delay) the release read slower in
+both sets, by 15 bit/s on average over the paired seeds and 66 over the
+thirty. What differs in the logs is one thing: a frame's first attempt at
+`QPSK-3/4` went unanswered in 68 of 280 transmissions as released against 47
+of 288 before. Those are first attempts that follow the far station's
+acknowledgement by the same 0.3 s in both, with the same octets, to the same
+receiver code, so no cause for them is known in the change, and whether it
+is chance (about one in fifty, for a difference picked after looking) is
+open. A session's sender does differ from another's: with data going one
+way, the count that picks the wait is 1 before every first retransmission,
+so one session draws the short wait every time and another the long one.
+
+One frame each way was run again on the final code, with the two changes
+for unequal groups and an identification no longer counted as a frame heard:
+10 of 10 sessions kept, and in one the first retransmissions collided again
+(20.6 s; the others 12.2 to 13.0 s). In that run the station that drew the
+short wait, 0.44 s, was then held 0.7 s by its own carrier sense's slots,
+which the second between the two waits does not cover; the code as it was
+before the identification change had 20 of 20 without it earlier that day. Three frames against one on the final
+code: 10 of 10 kept, none collided again, 12.6 s (11:24 to 11:52 UTC, load
+average 2.2 to 12.2).
+
+Not measured at all: a collision under noise, two sessions on one channel,
+and any of this over radios.
+
 #### Audio and hardware
 
 - Linux: with no `-in` or `-out`, sterna takes the one card that looks like a
@@ -462,6 +646,15 @@ what bears on transmitting safely:
   has not been run live with a squelch closed or on a weak path.
 - An `-interval` of zero or less is refused by `sterna levels`, naming it. It
   used to end in a panic.
+- How long after its own transmission a station will discard a frame equal
+  to one it just sent, as its own signal heard back through its receiver,
+  now follows the sound backend: three seconds of captured audio as before,
+  or as much as the backend says its capture path can hold where that is
+  more. Only macOS with `-record` is: 3.8 s, by the count of its buffers.
+  With a stalled reader 3.4 to 3.5 s was measured there on 2026-12-27, past
+  the three seconds, so a frame of the station's own could have reached its
+  session as the far station's. `alsa-exec` and `sox` cannot say what they
+  hold and keep the three seconds.
 
 #### Profiles and modes
 

@@ -5,6 +5,9 @@ import (
 	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // ownEcho's three rules, pinned here because internal/link's end-to-end proof
@@ -75,8 +78,9 @@ func TestOwnEcho(t *testing.T) {
 		// really is delivered there. A budget that did not reach 2.9 s would
 		// admit a station's own frame on a Mac while covering it on a Pi.
 		//
-		// CoreAudio with -record (3.8 s) is not covered, by this test or by
-		// the constant: that is an open decision, see echoWindowSeconds.
+		// CoreAudio with -record (3.8 s) is deeper than the constant and is
+		// covered by the device's own figure: see
+		// TestTheEchoWindowReachesAsDeepAsTheDevice.
 		for spent := 0; spent < 29*4800; spent += 4800 {
 			r.drainEcho(4800)
 		}
@@ -95,4 +99,65 @@ func TestOwnEcho(t *testing.T) {
 				"then admit its own transmission, which is the bug this exists to stop")
 		}
 	})
+}
+
+// The window is at least the constant and as deep as the device says it is.
+//
+// The constant alone was three seconds for every station, and a CoreAudio
+// station run with -record can hold 3.8 s by internal/audio's own count; 3.4
+// to 3.5 s was measured there with a stalled reader (open-task pass
+// 2026-12-27, T116). A frame of its own delivered in that last stretch was
+// past the window and went to the session as a peer's. The depths are the
+// ceilings internal/audio reports at the default 100 ms chunk and are inputs
+// here, not measurements made by this test.
+func TestTheEchoWindowReachesAsDeepAsTheDevice(t *testing.T) {
+	floor := echoWindowSeconds * time.Second
+	for _, tc := range []struct {
+		name string
+		dev  audio.Device
+		want time.Duration
+	}{
+		{"a device that cannot say (arecord, sox, a file)", idleDevice{}, floor},
+		{"a device that does not know yet", depthDevice{depth: 3800 * time.Millisecond}, floor},
+		{"ALSA or winmm: shallower, and the floor holds", depthDevice{depth: 1700 * time.Millisecond, known: true}, floor},
+		{"CoreAudio: shallower, and the floor holds", depthDevice{depth: 2900 * time.Millisecond, known: true}, floor},
+		{"CoreAudio behind the recorder", depthDevice{depth: 3800 * time.Millisecond, known: true}, 3800 * time.Millisecond},
+		{"a report past belief", depthDevice{depth: time.Minute, known: true}, echoWindowCeiling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modem, err := ofdm.NewWaveform("QPSK-3/4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Radio{log: slog.New(slog.NewTextHandler(io.Discard, nil)), dev: tc.dev, modem: modem}
+			if got := r.echoWindow(); got != tc.want {
+				t.Fatalf("the window is %v, want %v", got, tc.want)
+			}
+
+			// And the budget the capture goroutine spends is that window, in
+			// samples: a frame of ours delivered one chunk short of it is
+			// still ours, and one delivered after it came off the air.
+			rate := modem.SampleRate()
+			chunk := rate / 10
+			total := int(tc.want * time.Duration(rate) / time.Second)
+			sent := []byte{1, 2, 3}
+			r.echo = [][]byte{sent}
+			r.armEcho()
+			for spent := 0; spent+chunk < total; spent += chunk {
+				r.drainEcho(chunk)
+			}
+			if !r.ownEcho(sent) {
+				t.Errorf("one chunk short of %v of captured audio after unkey, a frame "+
+					"this station transmitted was no longer recognised as its own", tc.want)
+			}
+			r.echo = [][]byte{sent}
+			r.armEcho()
+			for spent := 0; spent < total; spent += chunk {
+				r.drainEcho(chunk)
+			}
+			if r.ownEcho(sent) {
+				t.Errorf("after %v of captured audio the window was still open", tc.want)
+			}
+		})
+	}
 }
