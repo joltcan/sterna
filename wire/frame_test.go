@@ -108,6 +108,21 @@ func TestUnknownTypesAreClassifiedByRange(t *testing.T) {
 		{TypeCriticalBase + 1, ErrUnknownCritical},
 		{TypeOptionalBase + 1, ErrUnknownOptional},
 		{TypeExperimentalBase + 1, ErrUnknownOptional},
+		// The edges themselves, as SPEC 10.3 numbers them. A range test that
+		// probes one inside each boundary lets the boundary move: 0xC0 turned
+		// critical, 0x0F or 0x00 turned into a type this build claims to
+		// implement, each passed with only the four cases above.
+		{0x00, ErrUnknownCritical}, // invalid, never sent
+		{0x0F, ErrUnknownCritical}, // the first unassigned core type
+		{0x3F, ErrUnknownCritical},
+		{0x40, ErrUnknownCritical}, // reserved, 0x40-0x7F
+		{0x7F, ErrUnknownCritical},
+		{0x80, ErrUnknownCritical},
+		{0xBF, ErrUnknownCritical}, // the last that is rejected and reported
+		{0xC0, ErrUnknownOptional}, // the first that is ignored silently
+		{0xEF, ErrUnknownOptional},
+		{0xF0, ErrUnknownOptional},
+		{0xFF, ErrUnknownOptional},
 	}
 	for _, c := range cases {
 		raw := mustEncode(t, &Frame{Type: TypeID, Src: "N0CALL"})
@@ -335,6 +350,143 @@ func TestTruncationIsAlwaysRejected(t *testing.T) {
 	for n := 0; n < len(full); n++ {
 		if _, err := Decode(full[:n]); err == nil {
 			t.Fatalf("accepted a frame truncated to %d octets", n)
+		}
+	}
+}
+
+// SPEC 10.3.1: an encoder MUST refuse to emit any type it does not implement,
+// and version 1 assigns 0x01 to 0x0E and nothing else. All 256 values, so the
+// assigned run cannot grow or shrink by one at either end, and Handling's
+// boundary (ignore at 0xC0 and above, reject below) is read at every value
+// rather than at four.
+func TestEncodeEmitsOnlyTheAssignedTypes(t *testing.T) {
+	for v := 0; v <= 0xFF; v++ {
+		typ := Type(v)
+		_, err := (&Frame{Type: typ, Src: "A", Dst: "B"}).Encode()
+		if assigned := v >= 0x01 && v <= 0x0E; assigned && err != nil {
+			t.Errorf("type 0x%02X is assigned and did not encode: %v", v, err)
+		} else if !assigned && !errors.Is(err, ErrMalformed) {
+			t.Errorf("type 0x%02X is not assigned in version 1 and Encode gave %v, want ErrMalformed", v, err)
+		}
+		if got, want := typ.Handling() == HandlingIgnore, v >= 0xC0; got != want {
+			t.Errorf("type 0x%02X: Handling says ignore=%v; SPEC 10.3 says ignore=%v", v, got, want)
+		}
+	}
+}
+
+// The numbers that go on the air, against the tables in SPEC 10.2, 10.3.1,
+// 10.5, 10.10.3 and 10.11, and for each assigned type the body layout its row
+// of 10.3.1 states: callsigns or Seq/Ack, with or without a reason octet.
+//
+// The specification's vectors carry ID, CONNECT, DATA, ACK and CONNACK, and
+// every other test names these values by their Go identifiers and goes
+// through Encode and Decode together. So two constants could change places
+// (PING and PONG did, in a mutation run), or MODE could be laid out with
+// callsign lengths where its Seq and Ack belong, and this build would still
+// agree with itself while no other station read it. wire is public API so
+// that independent implementations can be written from the SPEC; these are
+// the octets they will send.
+func TestOnAirNumbersAreTheSpecs(t *testing.T) {
+	if HeaderLen != 9 || MaxPDU != 8192 || Version != 1 || MaxCallsign != 255 || MaxPathHops != 2 {
+		t.Errorf("HeaderLen=%d MaxPDU=%d Version=%d MaxCallsign=%d MaxPathHops=%d; the SPEC says 9, 8192, 1, 255, 2",
+			HeaderLen, MaxPDU, Version, MaxCallsign, MaxPathHops)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want uint8
+	}{
+		{"FlagAuth", FlagAuth, 0x80}, {"FlagExt", FlagExt, 0x40}, {"FlagReserved", FlagReserved, 0x10},
+		{"FlagHasData", FlagHasData, 0x08}, {"FlagPoll", FlagPoll, 0x04},
+
+		{"ExtVersions", ExtVersions, 0x01}, {"ExtAuthSuites", ExtAuthSuites, 0x02},
+		{"ExtNonce", ExtNonce, 0x04}, {"ExtKeyID", ExtKeyID, 0x05},
+		{"ExtMaxRecvPayload", ExtMaxRecvPayload, 0x08}, {"ExtARQWindow", ExtARQWindow, 0x09},
+		{"ExtCompression", ExtCompression, 0x0A}, {"ExtCapability", ExtCapability, 0x0B},
+		{"ExtDuration", ExtDuration, 0x0C}, {"ExtHopLimit", ExtHopLimit, 0x0D},
+		{"ExtAuthSuiteSelect", ExtAuthSuiteSelect, 0x83}, {"ExtPath", ExtPath, 0x8E},
+
+		{"ReasonNormal", uint8(ReasonNormal), 0x00}, {"ReasonBusy", uint8(ReasonBusy), 0x01},
+		{"ReasonUnsupportedVersion", uint8(ReasonUnsupportedVersion), 0x02},
+		{"ReasonUnsupportedCritical", uint8(ReasonUnsupportedCritical), 0x03},
+		{"ReasonNotAccepting", uint8(ReasonNotAccepting), 0x04},
+		{"ReasonAuthRequired", uint8(ReasonAuthRequired), 0x05},
+		{"ReasonAuthFailed", uint8(ReasonAuthFailed), 0x06},
+		{"ReasonRetryLater", uint8(ReasonRetryLater), 0x07},
+		{"ReasonProtocolError", uint8(ReasonProtocolError), 0x08},
+		{"ReasonIdleTimeout", uint8(ReasonIdleTimeout), 0x09},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is 0x%02X; the SPEC assigns it 0x%02X", c.name, c.got, c.want)
+		}
+	}
+
+	for _, c := range []struct {
+		typ       Type
+		value     uint8
+		name      string
+		callsigns bool // false: a session frame, Seq and Ack in their place
+		reason    bool
+	}{
+		{TypeID, 0x01, "ID", true, false},
+		{TypeConnect, 0x02, "CONNECT", true, false},
+		{TypeConnAck, 0x03, "CONNACK", true, true},
+		{TypeData, 0x04, "DATA", false, false},
+		{TypeAck, 0x05, "ACK", false, false},
+		{TypeNak, 0x06, "NAK", false, true},
+		{TypeDisc, 0x07, "DISC", true, true},
+		{TypeDiscAck, 0x08, "DISCACK", true, true},
+		{TypeBeacon, 0x09, "BEACON", true, false},
+		{TypeCQ, 0x0A, "CQ", true, false},
+		{TypeSREJ, 0x0B, "SREJ", false, false},
+		{TypeMode, 0x0C, "MODE", false, false},
+		{TypePing, 0x0D, "PING", true, false},
+		{TypePong, 0x0E, "PONG", true, false},
+	} {
+		if uint8(c.typ) != c.value || c.typ.String() != c.name {
+			t.Errorf("%s is type 0x%02X and prints as %q; SPEC 10.3.1 assigns it 0x%02X", c.name, uint8(c.typ), c.typ.String(), c.value)
+		}
+		// The frame as SPEC 10.8 orders it, built from the row and from
+		// nothing in the package: header, addressing, reason, payload.
+		want := []byte{c.value, 0x01, 0, 0, 0x04, 0xA1, 0xB2, 0xC3, 0xD4} // FlagPoll; session A1B2C3D4
+		if c.callsigns {
+			want = append(want, 2, 1, 'A', 'B', 'C')
+		} else {
+			want = append(want, 0x11, 0x22, 0x33, 0x44)
+		}
+		if c.reason {
+			want = append(want, 0x08)
+		}
+		want = append(want, 'p')
+		want[3] = byte(len(want))
+
+		in := &Frame{
+			Type: c.typ, Flags: FlagPoll, Session: 0xA1B2C3D4,
+			Src: "AB", Dst: "C", Seq: 0x1122, Ack: 0x3344,
+			Reason: ReasonProtocolError, Payload: []byte("p"),
+		}
+		if raw := mustEncode(t, in); !bytes.Equal(raw, want) {
+			t.Errorf("%s encodes as\n  % x\nSPEC 10.8 lays it out as\n  % x", c.name, raw, want)
+		}
+		got, err := Decode(want)
+		if err != nil {
+			t.Errorf("%s laid out by hand did not decode: %v", c.name, err)
+			continue
+		}
+		if got.Type != c.typ || got.Flags != FlagPoll || got.Session != 0xA1B2C3D4 || string(got.Payload) != "p" {
+			t.Errorf("%s: header or payload misread: %+v", c.name, got)
+		}
+		if c.callsigns && (got.Src != "AB" || got.Dst != "C" || got.Seq != 0 || got.Ack != 0) {
+			t.Errorf("%s carries callsigns AB and C; decoded %q, %q, seq=%d ack=%d", c.name, got.Src, got.Dst, got.Seq, got.Ack)
+		}
+		if !c.callsigns && (got.Seq != 0x1122 || got.Ack != 0x3344 || got.Src != "" || got.Dst != "") {
+			t.Errorf("%s carries Seq 0x1122 and Ack 0x3344; decoded seq=%#x ack=%#x and callsigns %q, %q", c.name, got.Seq, got.Ack, got.Src, got.Dst)
+		}
+		wantReason := ReasonNormal
+		if c.reason {
+			wantReason = ReasonProtocolError
+		}
+		if got.Reason != wantReason {
+			t.Errorf("%s: decoded reason %#x; its row of SPEC 10.3.1 makes that %#x", c.name, uint8(got.Reason), uint8(wantReason))
 		}
 	}
 }
