@@ -73,7 +73,7 @@ const (
 	TypeNak     Type = 0x06
 	TypeDisc    Type = 0x07
 	TypeDiscAck Type = 0x08
-	TypeBeacon  Type = 0x09 // connectionless, one-to-many
+	TypeBeacon  Type = 0x09 // an unconnected datagram, one-to-many: Dst ALL, payload a kind octet and content (SPEC §30.15)
 	TypeCQ      Type = 0x0A // calling, the discovery half of chat applications
 	TypeSREJ    Type = 0x0B // selective reject: a bitmap of what is missing
 	TypeMode    Type = 0x0C // rate and mode negotiation

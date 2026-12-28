@@ -34,6 +34,20 @@ func FuzzDecode(f *testing.F) {
 	huge := append([]byte(nil), valid[:HeaderLen]...)
 	huge[2], huge[3] = 0xFF, 0xFF
 	f.Add(huge)
+	// An unconnected datagram (SPEC §30.15, the vector of §40.1.6): the one
+	// frame whose payload a stranger chose and a host is handed, so its
+	// shape is worth starting the fuzzer from. Then the same with a length
+	// octet that points past the end, and with the kind octet alone.
+	datagram, err := (&Frame{Type: TypeBeacon, Src: "N0CALL", Dst: "ALL",
+		Payload: []byte{0x02, 'h', 'i'}}).Encode()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(datagram)
+	past := append([]byte(nil), datagram...)
+	past[HeaderLen+1] = 0xFF
+	f.Add(past)
+	f.Add(datagram[:len(datagram)-2])
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		frame, err := Decode(data)
