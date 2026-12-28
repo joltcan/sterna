@@ -21,6 +21,15 @@ import (
 // The run loop looks every thirty seconds, so the look is made frequent
 // (timerCheck) and the clocks it reads are set back by hand. The limits
 // themselves are not shortened: peerGoneAfter keeps its floor.
+//
+// The clocks are set back by figures written here, not by asking
+// peerGoneAfter: a test that back-dates by the function it is testing moves
+// with it, and "three intervals" could become two or four unseen.
+
+// goneAfter is three of the default nine-minute identification interval
+// (SPEC §30.8: 3 × max(interval, tick)), which is what every station here
+// runs with.
+const goneAfter = 27 * time.Minute
 
 // timedStation is a station in a session with N0CALL whose run loop looks at
 // its timers every few milliseconds, started after prepare has set its
@@ -34,6 +43,9 @@ func timedStation(t *testing.T, prepare func(s *Session)) (*station, *txLog) {
 	s, err := New(cfg, tx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.cfg.IDInterval != 9*time.Minute {
+		t.Fatalf("the default identification interval is %v; goneAfter is three of nine minutes", s.cfg.IDInterval)
 	}
 	s.timerCheck = 5 * time.Millisecond
 	putIn(s, StateConnected, "N0CALL", 0x11)
@@ -92,7 +104,7 @@ func TestTheRunLoopIdentifiesWhenTheIntervalIsUp(t *testing.T) {
 func TestTheRunLoopDropsAPeerItHasNotHeardForThreeIntervals(t *testing.T) {
 	st, tx := timedStation(t, func(s *Session) {
 		s.mu.Lock()
-		s.lastHeard = time.Now().Add(-s.peerGoneAfter())
+		s.lastHeard = time.Now().Add(-goneAfter)
 		s.mu.Unlock()
 	})
 	ev := st.await(t, EventDisconnected, 20*time.Second)
@@ -114,18 +126,109 @@ func TestTheRunLoopDropsAPeerItHasNotHeardForThreeIntervals(t *testing.T) {
 
 // The peer heard a moment short of the limit is still there: the look must
 // not drop a session for being looked at.
+//
+// That nothing happened proves nothing unless the loop is known to have
+// looked, and on a starved machine no look need land inside any wait chosen
+// here. So the identification is made due as well: a look checks the peer
+// first and identifies after (Run), and the identification is the mark that
+// the look which left the session alone took place.
 func TestTheRunLoopKeepsAPeerHeardInsideTheLimit(t *testing.T) {
 	st, tx := timedStation(t, func(s *Session) {
 		s.mu.Lock()
-		s.lastHeard = time.Now().Add(-s.peerGoneAfter() + time.Minute)
+		s.lastHeard = time.Now().Add(-goneAfter + time.Minute)
+		s.lastIDAt = time.Now().Add(-s.cfg.IDInterval)
 		s.mu.Unlock()
 	})
-	time.Sleep(100 * time.Millisecond)
-	if got := st.sess.State(); got != StateConnected {
-		t.Fatalf("state is %v with the peer heard a minute inside the limit", got)
+	deadline := time.Now().Add(20 * time.Second)
+	for identifications(t, tx) == 0 {
+		if got := st.sess.State(); got != StateConnected {
+			t.Fatalf("state is %v with the peer heard a minute inside the limit of %v", got, goneAfter)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run loop never looked: no identification, with one due")
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
-	if n := identifications(t, tx); n != 0 {
-		t.Fatalf("identified %d time(s) with the interval not up", n)
+	if got := st.sess.State(); got != StateConnected {
+		t.Fatalf("state is %v after a look with the peer heard a minute inside the limit of %v", got, goneAfter)
+	}
+}
+
+// The limit itself, where the loop's own timing is not in the way: the look
+// is called on a station that is not running, with its peer last heard at a
+// time written here. Three intervals and not two (a peer that missed one
+// beacon to a collision would be written off at the next) and not four; and a
+// station that has not yet heard its peer at all is not judged by a clock
+// that was never started.
+func TestALookDropsAPeerSilentForThreeIntervalsAndNoOther(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		silent time.Duration // 0: never heard
+		want   State
+	}{
+		{"a minute inside three intervals", goneAfter - time.Minute, StateConnected},
+		{"two intervals", 18 * time.Minute, StateConnected},
+		{"three intervals", goneAfter, StateIdle},
+		{"four intervals", 36 * time.Minute, StateIdle},
+		{"never heard", 0, StateConnected},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.MyCall = "W1AW"
+			tx := &recordingTx{}
+			s, err := New(cfg, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putIn(s, StateConnected, "N0CALL", 0x11)
+			s.markIdentified()
+			if c.silent != 0 {
+				s.mu.Lock()
+				s.lastHeard = time.Now().Add(-c.silent)
+				s.mu.Unlock()
+			} else if !lastHeardOf(s).IsZero() {
+				t.Fatal("a station placed in a session has already heard its peer; the row is about one that has not")
+			}
+			s.dropIfPeerHasGone(context.Background())
+			if got := s.State(); got != c.want {
+				t.Fatalf("state is %v after a look; want %v", got, c.want)
+			}
+			var told int
+			for _, ev := range drainEvents(s) {
+				if ev.Kind == EventDisconnected {
+					told++
+				}
+			}
+			if want := map[State]int{StateConnected: 0, StateIdle: 1}[c.want]; told != want {
+				t.Fatalf("the host was told %d time(s) that the session ended; want %d", told, want)
+			}
+		})
+	}
+}
+
+// And the figure the look compares with, for the two intervals that decide
+// it: the default, and one shorter than the loop's own tick, where the tick
+// is what beacons actually come at (the floor halfopen_test.go holds as "at
+// least two chances").
+func TestAPeerIsWrittenOffAfterThreeBeacons(t *testing.T) {
+	for _, c := range []struct{ interval, want time.Duration }{
+		{9 * time.Minute, 27 * time.Minute},
+		{10 * time.Minute, 30 * time.Minute},
+		{time.Second, 90 * time.Second},
+	} {
+		cfg := DefaultConfig()
+		cfg.MyCall, cfg.IDInterval = "W1AW", c.interval
+		s, err := New(cfg, &recordingTx{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.cfg.IDInterval != c.interval {
+			t.Fatalf("asked to identify every %v, the station settled on %v", c.interval, s.cfg.IDInterval)
+		}
+		if got := s.peerGoneAfter(); got != c.want {
+			t.Errorf("identifying every %v, a silent peer is written off after %v; want %v",
+				c.interval, got, c.want)
+		}
 	}
 }
 
@@ -158,7 +261,11 @@ func TestTheTimerIdentifiesOnlyAStationInASession(t *testing.T) {
 		} else {
 			putIn(s, c.state, "", 0)
 		}
-		// Never identified: lastIDAt is the zero time.
+		// Never identified: lastIDAt is the zero time. Looked at twice: the
+		// first look's identification restarts the interval, so the second
+		// finds nothing owed. (The run-loop test asserts the same by waiting,
+		// which cannot tell "not again" from "not looked again".)
+		s.maybeIdentify(context.Background())
 		s.maybeIdentify(context.Background())
 		if got := tx.countType(wire.TypeID); got != c.want {
 			t.Errorf("%v: the timer's look identified %d time(s); want %d", c.state, got, c.want)
