@@ -258,6 +258,12 @@ both ends of a link, as before.
   particular frames to be lost, and has not been seen on the air; it was
   reproduced between two stations in a test, where the far client held 5
   frames of 12.
+- A reply that confirms nothing no longer keeps a transfer going. A far end
+  that answered every group with "nothing received" had it sent again at
+  once, without end: the send never failed and the station went on
+  transmitting. Such a reply is now passed over, and the group gets the
+  retry budget and the backoff that silence gets, after which the session is
+  over. Shown in tests of the link layer.
 - A data frame or an acknowledgement says which end of the session sent it
   (one flag bit, no extra octet), and a station drops one marked as its own.
   A station that heard its own frame again, off a repeater that plays back

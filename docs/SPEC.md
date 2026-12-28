@@ -3364,8 +3364,9 @@ already have advanced it, so the first bit of every SREJ is set.
 > ACK says stays true however late it is read, because the delivery point
 > only moves forward. A SREJ's bits have to be the same: a clear bit says
 > "received", which stays true of a frame the receiver holds; a set bit
-> says "missing", and read late that costs one retransmission of a frame
-> since received. Padding as zeros broke this. Window 4: frames 1–4 are
+> says "missing", and read late that costs at most one retransmission of a
+> frame since received, for each such reply that also confirms something new
+> (one that does not is no answer, §30.5.7). Padding as zeros broke this. Window 4: frames 1–4 are
 > sent and 1 is lost, and the answer is SREJ Ack = 0 with the bitmap
 > 0x01, as it was then. The next group is 1, 5, 6, 7 and 6 is lost. A
 > second copy of that SREJ arrives as the reply. Its bits for 5, 6 and 7
@@ -3467,7 +3468,11 @@ new session) stops retransmitting it.
 > 17 of 19 simultaneous sends, and in 10 of 20 with this change and no other
 > (`docs/RELEASE-NOTES.md`).
 
-After transmitting a group, the sender waits for one ACK or SREJ. The
+After transmitting a group, the sender waits for one ACK or SREJ that
+confirms at least one frame of the group not confirmed before. **A reply
+that confirms none is not the group's answer:** the wait runs on to its
+deadline, as if the reply had not come, and if nothing better arrives the
+attempt counts as unanswered. The
 reference waits the acknowledgement timeout multiplied by the number of frames
 in the group — and for a routed session multiplied again by one plus the
 number of relays a reply must cross **[guidance]** — because the far end
@@ -3485,6 +3490,18 @@ all — so a group gets one guaranteed try before the link is declared lost.
 The call path, by contrast, is a fixed
 count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
+
+> **Why a reply must confirm something:** a receiver replies to a poll it
+> has taken in, so its reply confirms the polled frame at least. One that
+> confirms nothing of the group is a copy of an earlier reply, or comes from
+> a station that does not conform or is not the peer. (A conforming receiver
+> leaves the polled frame out in one case, when it lies beyond what it holds
+> above a hole, §30.5.6; the hole is then the first frame of every attempt,
+> inside the same budget.) The reference took any reply for the answer and sent the
+> group again at once, with a fresh retry budget and no backoff, so a far
+> end that answered every poll with "nothing received" kept the sender
+> transmitting without end. In a test on a channel without airtime one frame
+> went out thirteen million times in 20 s, and now goes out six at most.
 
 Before each retransmission the sender MUST delay a random interval, drawn
 from a cryptographically seeded source **[the randomness itself is
@@ -3623,7 +3640,7 @@ and only if the station has transmitted anything since it last
 identified. The two are:
 
 1. **Retry budget exhausted:** no acknowledgement after every
-   attempt.
+   attempt, or none that confirmed anything of the group (§30.5.7).
 2. **A transmit failure after sequence numbers were assigned** (the
    radio refused the transmission — carrier sense gave up, transmit
    budget exceeded, hardware fault). The numbers are burned: some may
@@ -5244,7 +5261,8 @@ Data transfer, both roles:
     the Ack field of a retransmitted DATA frame again; never its Seq, and
     never under another Session than it was first sent in (§30.5.7,
     §30.4.4).
-22. Tear the session down — no teardown frame, only the best-effort
+22. Take only a reply that confirms a frame of the group for its answer
+    (§30.5.7). Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).
 

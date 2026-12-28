@@ -2035,9 +2035,11 @@ func (s *Session) hearOutLimit() time.Duration {
 // every frame of it had been received: the far end's data was acknowledged by
 // a reply only, at the same moment the far end acknowledged ours, and after a
 // collision that is the exchange that fails (see sendChunks' encode).
-func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
+//
+// Only a reply that answers takes for the group's ends it: see awaitAnswer.
+func (s *Session) hearOut(ctx context.Context, wait time.Duration, answers func(*wire.Frame) bool) *wire.Frame {
 	began := time.Now()
-	f, err := s.awaitAny(ctx, wait, wire.TypeAck, wire.TypeSREJ)
+	f, err := s.awaitAnswer(ctx, wait, answers)
 	if f != nil {
 		return f
 	}
@@ -2063,7 +2065,7 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 	}
 	limit := time.Now().Add(s.hearOutLimit())
 	for ctx.Err() == nil && s.State() == StateConnected && cs.Busy() && time.Now().Before(limit) {
-		f, err := s.awaitAny(ctx, hearOutStep, wire.TypeAck, wire.TypeSREJ)
+		f, err := s.awaitAnswer(ctx, hearOutStep, answers)
 		if f != nil {
 			return f
 		}
@@ -2074,7 +2076,7 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 	// The radio publishes a transmission's frames before it reports the
 	// channel clear, so what ended the loop above is already queued: one more
 	// look takes it.
-	if f, _ := s.awaitAny(ctx, hearOutStep/10, wire.TypeAck, wire.TypeSREJ); f != nil {
+	if f, _ := s.awaitAnswer(ctx, hearOutStep/10, answers); f != nil {
 		return f
 	}
 	return nil
@@ -2432,6 +2434,14 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// sequence number.
 		s.noteSent(first + uint16(idx[len(idx)-1])) //nolint:gosec // bounded above
 
+		// answers takes a reply for what it confirms, and reports whether it
+		// is this group's: see awaitAnswer.
+		answers := func(f *wire.Frame) bool {
+			before := outstanding(idx, confirmed)
+			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+			return outstanding(idx, confirmed) < before
+		}
+
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {
@@ -2471,7 +2481,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch))*time.Duration(1+hops),
 					"backoff", wait.Round(time.Millisecond))
 				// The backoff is spent listening: see hearOut.
-				late := s.hearOut(ctx, wait)
+				late := s.hearOut(ctx, wait, answers)
 				if !s.inSession(sess) {
 					return ErrNotConnected
 				}
@@ -2480,7 +2490,6 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				}
 				if late != nil {
 					replied = true
-					s.applyAck(late, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
 					for _, i := range idx {
 						if !confirmed[i] {
 							missed[i] = true
@@ -2543,7 +2552,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// rung ladder down for nothing. hops is snapshotted under the lock
 			// with everything else this loop reads.
 			timeout := s.cfg.AckTimeout * time.Duration(len(batch)) * time.Duration(1+hops)
-			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
+			f, err := s.awaitAnswer(ctx, timeout, answers)
 			// The wait dispatches whatever else it hears, so the session can
 			// end inside it: a DISC from the peer is answered and the session
 			// closed there. Retrying after that kept retransmitting the group
@@ -2606,7 +2615,6 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				continue
 			}
 			replied = true
-			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
 			for _, i := range idx {
 				// Whatever this group sent that the reply did not confirm, the
 				// reply named missing: the bitmap is read as far as this
@@ -2653,6 +2661,48 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 	}
 	return nil
+}
+
+// awaitAnswer waits for the reply to a group: the first ACK or SREJ that
+// answers takes, which is one confirming a frame of the group that was not
+// confirmed before. Any other is heard, and the wait goes on to its deadline.
+//
+// A receiver replies to a poll it has taken in, so its reply confirms the
+// polled frame if it confirms nothing else. One that confirms nothing of the
+// group is therefore not its answer: it is a copy of an earlier reply, or it
+// comes from a station that does not conform or is not the peer. Taken for
+// the answer, it had the whole group sent again at once, as a new group with
+// a new retry budget and no backoff, and a far end that said the same at
+// every poll kept this station transmitting without end: Send never returned
+// and the session never closed. In a test on a channel with no airtime one
+// frame went out thirteen million times in 20 s. Waited past, it leaves the
+// budget, the backoff and the last attempt to do what they do for silence. A
+// wait it does not end costs nothing when the real reply is right behind it,
+// and the timeout when that was lost, which is what a lost reply costs.
+//
+// A receiver that conforms does leave the polled frame unconfirmed in one
+// case, when it is too far above a hole to be held (accept). The hole is then
+// what every attempt at the group begins with, inside the same budget.
+func (s *Session) awaitAnswer(ctx context.Context, wait time.Duration, answers func(*wire.Frame) bool) (*wire.Frame, error) {
+	for until := time.Now().Add(wait); ; {
+		f, err := s.awaitAny(ctx, time.Until(until), wire.TypeAck, wire.TypeSREJ)
+		if err != nil || answers(f) {
+			return f, err
+		}
+		s.log.Debug("a reply that confirms nothing of the group sent; still waiting for its answer",
+			"type", f.Type, "ack", f.Ack)
+	}
+}
+
+// outstanding is how many of a group's frames are not confirmed.
+func outstanding(idx []int, confirmed []bool) int {
+	n := 0
+	for _, i := range idx {
+		if !confirmed[i] {
+			n++
+		}
+	}
+	return n
 }
 
 // inSession reports whether the station is still connected in the session
