@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joltcan/sterna/internal/audio"
+	"github.com/joltcan/sterna/phy"
 	"github.com/joltcan/sterna/phy/fsk"
 )
 
@@ -68,12 +69,17 @@ type fedRadio struct {
 
 func newFedRadio(t *testing.T) *fedRadio {
 	t.Helper()
-	f := &fedRadio{t: t, dev: newFedDevice(), key: &recordingKeyer{}, clk: newTestClock(), log: &syncBuffer{}}
+	return newFedRadioWith(t, newFedDevice(), fsk.New())
+}
+
+func newFedRadioWith(t *testing.T, dev *fedDevice, modem phy.Modem) *fedRadio {
+	t.Helper()
+	f := &fedRadio{t: t, dev: dev, key: &recordingKeyer{}, clk: newTestClock(), log: &syncBuffer{}}
 	cfg := DefaultConfig()
 	cfg.SlotTime = 2 * time.Millisecond
 	cfg.Persistence = 1.0
 	cfg.TXDelay, cfg.TXTail = 0, 0
-	f.r = New(cfg, f.dev, f.key, fsk.New(), nil)
+	f.r = New(cfg, f.dev, f.key, modem, nil)
 	f.r.now = f.clk.now
 	f.r.giveUp = 40 * time.Millisecond
 	f.r.stallTick = time.Millisecond
@@ -124,6 +130,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 const (
 	quietAmp = 10
 	loudAmp  = 3000
+	// settleChunks is afterKeyupSettle in the chunks feed delivers.
+	settleChunks = int(afterKeyupSettle / (100 * time.Millisecond))
 )
 
 // A capture device that stops delivering without closing its stream left the
@@ -200,7 +208,7 @@ func TestASecondKeyupWaitsForAReadingTakenAfterTheFirst(t *testing.T) {
 	}
 
 	// The other station came up while we were keyed and is still there.
-	f.feed(1, loudAmp)
+	f.feed(settleChunks, loudAmp)
 	if busy, deaf := f.r.carrierSense(); !busy || deaf {
 		t.Fatalf("with another station on the channel: busy=%v deaf=%v, want busy on a reading", busy, deaf)
 	}
@@ -331,6 +339,8 @@ func TestARisingEdgeIsInTheLatchBeforeItsReadingIsDated(t *testing.T) {
 		seen = append(seen, sense{on, busy, deaf})
 		mu.Unlock()
 	})
+	// Quiet until the chunk whose reading is the first to count again.
+	f.feed(settleChunks-1, quietAmp)
 	f.feed(1, loudAmp)
 	mu.Lock()
 	defer mu.Unlock()

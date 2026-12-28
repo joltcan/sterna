@@ -74,8 +74,8 @@ that it exists is not news.
     at the two bench stations in replay. Shown on the squelch alone with a
     constant level 20 dB over the floor, clear at the 49th reading of
     100 ms, and on audio from the link simulator, where steady noise 50 dB
-    over a cable's floor was adopted after three seconds and read clear in
-    220 of the readings that would otherwise have been busy. It is how
+    over a cable's floor was adopted 5.7 s into the recording, once it had
+    held for three seconds, and read clear in 220 of the readings that would otherwise have been busy. It is how
     voice, another data mode or a steady carrier would be read through a
     closed squelch or a data port's hiss if it stood over the floor that
     long. None of the radio recordings replayed for this holds such a
@@ -101,14 +101,23 @@ that it exists is not news.
 
   What it does not do is transmit on a channel it has stopped hearing: a
   reading older than the 100 ms of audio it was taken from and 200 ms more
-  reads busy, as does a channel not heard since the station's own last
-  transmission, and a station whose sound card has stopped delivering audio,
-  or never began, does not transmit at all: it says so in its log after five
-  seconds, and after five minutes of nothing `run` and `tx` stop with exit
-  status 1, as they do when the sound card goes away outright. That age is counted from
-  when the audio was judged; a sound card's own buffering, up to a few
-  seconds, is not in it. Shown with a stand-in for the sound card, not on
-  one.
+  reads busy. So does the channel after the station's own transmission, until
+  a second has passed and a second of audio has been judged, or another
+  station's frame has been decoded. A station whose sound card has stopped
+  delivering audio, or never began, does not transmit at all: it says so in
+  its log after five seconds, and after five minutes of nothing `run` and
+  `tx` stop with exit status 1, as they do when the sound card goes away
+  outright. That includes the DISC and the closing identification: a station
+  that lost its audio leaves without them, because it cannot tell whether it
+  would send them over someone. Four limits: the age is counted from when the
+  audio was judged, and a sound card's own buffering, up to a few seconds
+  after a stall, is not in it; a radio that needs more than that second to
+  hear again after transmitting can be keyed over a station it has not heard;
+  a sound card that goes on delivering silence looks like a quiet channel;
+  and a station run from a recording (`-audio wav`) judges the channel by the
+  last thing the recording held, however long ago, and with a real `-ptt`
+  line it keys that line all the same. Shown with a stand-in for the sound
+  card, not on one.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not

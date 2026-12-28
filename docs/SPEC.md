@@ -3366,8 +3366,8 @@ measurement, and for every transmission that has to wait for a clear
 channel a station MUST treat the channel as busy whenever it holds no
 current one: before it has heard enough of the channel to
 know what its quiet sounds like; after a transmission of its own, until
-it has made a measurement after that transmission ended;
-and whenever its receiver has stopped producing measurements, because
+it has measured audio its receiver took in after that transmission ended
+and once it could hear again, which a radio cannot do at once; and whenever its receiver has stopped producing measurements, because
 its audio input has stalled or its decoder has fallen behind the audio.
 A transmission held for that reason is given up as any other held
 transmission is. How old a measurement may be is the implementation's
@@ -3377,14 +3377,17 @@ to set from its own audio period.
 > audio, after its receiver has processed the chunk, and believes a
 > reading for that chunk's length and 200 ms more (300 ms). It used to
 > read its last reading however old it was, and keyed on a channel it
-> had stopped listening to (found by review, 2026-12-28). Two limits
-> remain. The reading's age is the time since the audio was judged, not
-> since it was in the air, and a capture pipeline holds up to a few
-> seconds: the first reading after a station's own transmission is made
-> after it ended, of audio that can be from during it, which is why the
-> rule above asks for a measurement made afterwards and not for audio
-> taken in afterwards. And a replayed recording has no clock, so a
-> station run from a file reads the last thing the file held.
+> had stopped listening to (found by review, 2026-12-28). After its own
+> transmission it takes no reading as current until a second has passed
+> and a second of audio has been judged, or until it has decoded another
+> station's frame, which shows that its receiver is hearing: one measured
+> radio could not hear for 0.60–0.70 s after its own audio ended, and what
+> is captured meanwhile sounds quiet whoever is on the air. Three limits
+> remain. A radio deaf for longer than that second, or a capture path that
+> holds back more, is not covered. The reading's age is the time since the
+> audio was judged, not since it was in the air. And a replayed recording
+> has no clock, so a station run from a file reads the last thing the file
+> held.
 
 A monitor-only station MUST refuse every transmission at the transmit
 choke point, including identification, CQ and a datagram; the refusal
@@ -4822,8 +4825,8 @@ Housekeeping:
     to a poll, with any ID sharing its transmission) may skip carrier
     sense (§30.6). Read the channel as busy while you hold no
     current measurement of it: before the first, after your own
-    transmission until the next, and when your receiver has stopped
-    producing them (§30.6).
+    transmission until you have measured audio received since you could
+    hear again, and when your receiver has stopped producing them (§30.6).
 26. To disconnect: send DISC citing the session, wait for the DISCACK as
     for the reply to a one-frame group, identify (if the peer's DISC
     crossed yours, the identification that goes with your DISCACK is

@@ -273,14 +273,19 @@ what bears on transmitting safely:
   transmission asked for with no current reading waits for one as it waits
   for a busy channel, and after 30 s fails saying that the station has no
   reading, not that the channel was busy.
-- A transmission that follows the station's own waits for a reading taken
-  after that one ended. Audio captured while keyed is not judged, so a second
-  keyup asked for at once was judged on the reading from before the first,
-  and a station that had come up meanwhile was keyed over. It now waits for
-  the next chunk, at most about a tenth of a second. That chunk is the first
-  the sound card delivers after the unkey, and with a few seconds of audio
-  held in the capture pipeline it is audio from during the keyup: the rule
-  closes the gap in what the modem judged, not the pipeline's delay.
+- A transmission that follows the station's own, with nothing decoded in
+  between, waits until a second of audio has been heard after that one ended.
+  Audio captured while keyed is not judged, so a second keyup asked for at
+  once was judged on the reading from before the first, and a station that
+  had come up meanwhile was keyed over. The first audio after an unkey is no
+  better: it was captured while still keyed, or by a radio that has not come
+  back to receive (0.60 to 0.70 s on one bench radio, over 18 keyups), and
+  sounds quiet whoever is on the air. Decoding another station's frame ends
+  the wait at once, so an answer is not held by it; what pays it is the
+  station that acknowledges the last data and then sends some of its own, or
+  a DISC, which goes up to about 0.9 s later than before. A radio that takes longer
+  than a second to hear again is not covered. Shown with stand-ins, not on a
+  radio.
 - A station whose capture device has delivered nothing for five seconds says
   so in its log, once: that it cannot hear the channel and will not transmit
   until audio arrives again. It says once more when the audio is back.
