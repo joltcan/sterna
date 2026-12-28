@@ -26,13 +26,18 @@ func carrierSenseRadio(persistence float64, seed int64) (*Radio, *recordingKeyer
 	return r, key
 }
 
-// docs/SPEC.md 30.6 asks for carrier sense with p-persistent backoff: on a
-// clear slot a station transmits with probability p and otherwise waits a
-// slot and draws again, so two stations that were both holding for the same
-// transmission to end do not both key the moment it does. Every test ran at
-// p = 1 or on a channel that never cleared, so the draw could be skipped, a
-// station transmitting on the first clear slot whatever its persistence, and
-// nothing failed (audit 2026-12-27, radio-audio-11).
+// On a clear slot a station transmits with probability p and otherwise waits
+// a slot and draws again, so two stations that were both holding for the same
+// transmission to end do not both key the moment it does. That is the
+// reference implementation's mechanism, waitForClearChannel, and it is what
+// this test holds: docs/SPEC.md 30.6 asks only for carrier sense with
+// p-persistent backoff and leaves the mechanism and its parameters to the
+// implementation (Appendix B, Q21), so the one draw a clear slot and none a
+// busy one counted below are this code's and not a clause of the
+// specification. Every test ran at p = 1 or on a channel that never cleared,
+// so the draw could be skipped, a station transmitting on the first clear
+// slot whatever its persistence, and nothing failed (audit 2026-12-27,
+// radio-audio-11).
 //
 // No clock is read. The radio's generator is seeded, and a twin with the same
 // seed says how many draws it takes to win at this persistence; the radio
@@ -127,12 +132,48 @@ func TestABusyChannelGivesUpWithoutKeying(t *testing.T) {
 	}
 }
 
-// And the limit a station runs with is the documented half minute: the field
-// above is a test's, and New leaves it alone.
+// And the limit a station runs with is the half minute docs/TNC.md states:
+// the field above is a test's, New leaves it alone, and a radio whose field
+// is unset waits carrierSenseLimit. This used to compare the constant with
+// its own literal, and the fallback could be doubled with every test here
+// passing (review 2026-12-28).
+//
+// What this cannot show is that the loop waits what senseLimit says. The
+// one test that does is TestAGeneralCallTheChannelNeverClearedForKeyedNothing
+// (cqkeyed_test.go), which waits the real 30 s out and must go on doing so.
 func TestTheCarrierSenseLimitIsHalfAMinute(t *testing.T) {
 	r, _ := carrierSenseRadio(1, 1)
-	if r.giveUp != 0 || carrierSenseLimit != 30*time.Second {
-		t.Fatalf("a new radio gives up after %v (field) / %v (constant); the channel-busy message "+
-			"other packages' tests quote says 30s", r.giveUp, carrierSenseLimit)
+	if r.giveUp != 0 {
+		t.Fatalf("a new radio has its give-up set to %v; only a test sets it", r.giveUp)
+	}
+	if got := r.senseLimit(); got != 30*time.Second {
+		t.Errorf("a new radio gives a busy channel %v; docs/TNC.md and the channel-busy message say 30s", got)
+	}
+	r.giveUp = 30 * time.Millisecond
+	if got := r.senseLimit(); got != 30*time.Millisecond {
+		t.Errorf("a radio told to give up after 30ms gives up after %v", got)
+	}
+}
+
+// The transmit cap is checked before carrier sense as well as after it, so a
+// batch that can never be sent is refused at once and not after the wait for
+// a channel it will not use. TestOverlongFrameRefusedBeforeKeying runs on a
+// clear channel, where the cap after the wait refuses the frame just as
+// well; with the one before it removed, the only test to notice waited 30 s
+// and failed on the carrier-sense refusal (review 2026-12-28).
+//
+// The channel here stays busy, so the cap after the wait is never reached:
+// the refusal is the first cap's or it is carrier sense giving up.
+func TestAnOverlongBatchIsRefusedBeforeCarrierSense(t *testing.T) {
+	r, key := carrierSenseRadio(1, 1)
+	r.cfg.MaxTransmit = 1 // effectively zero
+	r.giveUp = 50 * time.Millisecond
+	r.busy.Store(true)
+	err := r.Send(context.Background(), []byte("too long for this limit"))
+	if err == nil || !strings.Contains(err.Error(), "over the") {
+		t.Fatalf("send on a busy channel returned %v; want the transmit-time limit, not carrier sense", err)
+	}
+	if key.keys.Load() != 0 || r.dev.(*recordingDevice).plays.Load() != 0 {
+		t.Error("the transmitter was reached despite the batch being refused")
 	}
 }

@@ -2236,6 +2236,16 @@ func (r *Radio) BatchFitsAt(sizes []int, modes []string) bool {
 // busy, or that keeps losing the persistence draw, before it is given up.
 const carrierSenseLimit = 30 * time.Second
 
+// senseLimit is the limit this radio's carrier sense runs with:
+// carrierSenseLimit, unless a test has set giveUp. A method so that the
+// choice between the two can be asked for without waiting the limit out.
+func (r *Radio) senseLimit() time.Duration {
+	if r.giveUp > 0 {
+		return r.giveUp
+	}
+	return carrierSenseLimit
+}
+
 // waitForClearChannel implements p-persistent carrier sense. Transmitting on
 // top of someone else is the fastest way to make a new mode unwelcome on a
 // shared channel, so this is deliberately not optional.
@@ -2255,10 +2265,7 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	limit := r.giveUp
-	if limit <= 0 {
-		limit = carrierSenseLimit
-	}
+	limit := r.senseLimit()
 	deadline := time.Now().Add(limit)
 	started := time.Now()
 	defer func() {
