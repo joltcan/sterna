@@ -78,8 +78,8 @@ that it exists is not news.
     220 of the readings that would otherwise have been busy. It is how
     voice, another data mode or a steady carrier would be read through a
     closed squelch or a data port's hiss if it stood over the floor that
-    long. No recording from a radio at hand holds such a signal, so this
-    has not been measured on one: replayed, the 22 different station
+    long. None of the radio recordings replayed for this holds such a
+    signal, so it has not been measured on one: replayed, the 22 different station
     recordings under `debug/` (13,074 readings, as either profile) and two
     recordings of VARA FM calls (712 readings) never triggered the
     rule, because in all of them the far station arrives under the hiss or
@@ -90,8 +90,9 @@ that it exists is not news.
     it replaces is not seen.* In the two VARA FM recordings, one station
     heard the other's call 7 to 13 dB under its hiss and its bare carrier 25
     to 26 dB under, and read all 28 of those readings busy; the other heard
-    the call within 1.5 dB of its hiss and read busy only for the 8 readings
-    of bare carrier around it, not for the call itself. On the `anyradio`
+    the call from 0.6 dB under to 2.9 dB over the floor its hiss had set, and
+    read busy only for the 8 readings of bare carrier around it, not for the
+    call itself. On the `anyradio`
     profile sterna's own frames are caught there by a second measurement,
     in a band sterna leaves empty; another mode need not leave it empty.
   - *A station that starts while a signal is on the channel learns that

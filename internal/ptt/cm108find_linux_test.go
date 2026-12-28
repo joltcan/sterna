@@ -98,9 +98,10 @@ func TestCM108AutoPicksTheOnlyCandidateAndRefusesToChoose(t *testing.T) {
 // Close writes the report that unkeys before it lets go of the node. A CM108
 // GPIO stays where it was last written, so a keyer closed while keyed and
 // not unkeyed leaves the transmitter up with the process gone (the comment
-// in cmd/sterna's ptt-test says as much). The guard unkeys before it closes
-// the keyer; ptt-test holds the keyer bare, and there this write is the only
-// release. It could be removed with every test passing.
+// in cmd/sterna's ptt-test says as much). The guard, which every command keys
+// through, unkeys before it closes the keyer; this write is what is left if a
+// keyer is ever closed without one. It could be removed with every test
+// passing.
 func TestClosingAKeyedCM108WritesTheReportThatUnkeys(t *testing.T) {
 	k, node := openFakeCM108(t)
 	if err := k.Key(); err != nil {

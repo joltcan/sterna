@@ -122,8 +122,11 @@ const (
 	//     floor again: 0 times in 13,074 readings per profile and 0 in 712.
 	//     The far station arrives under the hiss in the open-squelch ones,
 	//     and in the cabled ones no transmission holds three seconds
-	//     without a gap. So no recording from a radio shows the rule
-	//     adopting a signal, and none can show a narrower rule refusing one.
+	//     without a gap. So none of these shows the rule adopting a
+	//     signal, and none can show a narrower rule refusing one. (Captures a
+	//     transmitting station made of itself do set it off in replay: its
+	//     receive mute is adopted as silence and the hiss is a rise when it
+	//     returns. A live station does not judge audio from its own keyups.)
 	//     Simulated audio does show it: in the link simulator's dump of
 	//     TestCarrierSenseGiveUpTearsTheSessionDown (debug/link/, 2026-08-07)
 	//     steady noise 50 dB over the cable's floor is adopted at 5.7 s, and

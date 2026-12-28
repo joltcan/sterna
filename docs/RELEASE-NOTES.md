@@ -877,7 +877,7 @@ and any of this over radios.
   signal as its quiet. None of this is new in this release and none of it
   has been seen on the air; the first was shown on the squelch alone and on
   simulated noise, and could not be measured on a recording from a radio,
-  because no kept one holds a long signal louder than the floor (`SECURITY.md`, "Known limitations").
+  because none of those replayed holds a long signal louder than the floor (`SECURITY.md`, "Known limitations").
 - Of the clients, only Pat has been tried. It has driven sterna unmodified,
   end to end over the air: a Winlink message with an attachment, Pat to Pat
   over two radios, delivered byte-exact. That run is not among this release's
