@@ -131,15 +131,15 @@ const (
 	//     busy. That test itself runs on a fixed BusyThreshold, which adopts
 	//     nothing, so it does not show this.
 	//   - "Adopt only a steady level" does not separate the cases. With the
-	//     volume turned up 9 dB from 20 s into eight of those recordings,
-	//     the thirty readings that set the rule off spread 1.6 to 2.5 dB
-	//     where the recording was idle hiss at the time and 7.6 to 44 dB
-	//     where traffic fell among them; a steady foreign signal spreads
-	//     less than hiss does. In the first adoption of each replay the
-	//     noise band rose with the level (9.5 to 12.6 dB against a level up
-	//     9.5 to 10.1 dB) in seven of the eight, which is what a gain
-	//     change does to every band at once; whether a foreign signal's
-	//     band rises differently needs a recording of one.
+	//     volume turned up 9 dB from 20 s in (STERNA_FOREIGN_GAIN=20:9,
+	//     anyradio), nine of the 22 set the rule off. The thirty readings
+	//     before the first time spread 2.2 and 2.4 dB in the two that were
+	//     idle hiss just then and 7.6 to 44.3 dB in the seven with traffic
+	//     among them, and a steady foreign signal spreads less than hiss
+	//     does. In six of the nine the noise band rose with the level (9.5
+	//     to 11.3 dB against 9.5 to 10.3 dB), which is what a gain change
+	//     does to every band at once; whether a foreign signal's band rises
+	//     differently needs a recording of one.
 	//
 	// So the rule stands as measured and the limit is written where an
 	// operator reads it: SECURITY.md, README and docs/FIELD-TEST.md.
