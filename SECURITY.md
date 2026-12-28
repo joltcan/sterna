@@ -33,7 +33,11 @@ already allows. It closes a connection whose first octet is not the KISS
 frame delimiter, 0xC0, which no request a browser makes begins with; that
 has been shown with a test's own connections and not with a browser. Four
 connections that send nothing, from a local program or a page, shut the KISS
-port to a fifth until they close; they transmit nothing. See
+port to a fifth until they close; they transmit nothing. A frame written
+to the KISS port while the channel is busy holds the link layer for up to
+30 seconds, and a call the command client asks for meanwhile waits behind
+it; a program that keeps writing on a channel that stays busy can keep a
+frame waiting there. See
 [docs/TNC.md](docs/TNC.md). Exposing the ports to a network without
 authentication lets anyone who can reach them transmit under the operator's
 licence; that is a documented consequence of overriding the default, not a

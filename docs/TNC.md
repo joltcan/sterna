@@ -921,28 +921,37 @@ gateway hears it, and sterna hears none of theirs. The modem carries the
 octets as they are: it does not read the addresses, check that the frame is
 AX.25, digipeat, acknowledge or send again.
 
+A frame is judged in the order of this table, and the first row that fits
+it decides:
+
 | Frame from the client | What happens |
 |---|---|
 | A frame with a bad escape | Dropped whole. |
-| Any other command | Dropped. |
-| Data for KISS port 0, 1 to 128 octets | Sent once, if the station may send a datagram now; otherwise dropped. |
-| Data for KISS port 1 to 15 | Dropped: there is one radio. |
-| Data of more than 128 octets, or of none | Dropped whole, never cut. |
 | Return (0xFF) | Accepted and ignored. The connection stays open. |
 | TXDELAY, P, SlotTime, TXtail, FullDuplex, SetHardware, for any port and of any length | Accepted and ignored. |
+| Any other command but data | Dropped. |
+| Data for KISS port 1 to 15 | Dropped: there is one radio. |
+| Data of more than 128 octets, or of none | Dropped whole, never cut. |
+| Data for KISS port 0, 1 to 128 octets | Sent once, if the station may send a datagram now; otherwise dropped. |
 
 **Parameter frames change nothing.** The transmit lead is `-txdelay`; the
 slot, the persistence and carrier sense itself are fixed, and a client that
 could set FullDuplex could transmit over a busy channel. Identification and
-the datagram bounds cannot be reached from this port at all. A frame is
-judged by its type octet before its length: a parameter frame is ignored
-however long it is, and data for another port is dropped as that.
+the datagram bounds cannot be reached from this port at all. The type
+octet is read before the length, as the table's order says: a parameter
+frame is ignored however long it is, and data for another port is dropped
+as that.
 
 **A KISS program is never told that a frame was not sent**: KISS has no way
 to say it. A frame that cannot go when it is written is dropped, counted and
 logged, never held and sent later. The station log says so the first time for
-each reason, then at most once a minute with the counts, and gives each
-client's totals when it disconnects. The reasons are the `DATAGRAM FAILED`
+each reason, then at most once a minute with the counts by reason of the
+frames dropped since, and gives each client's totals when it disconnects. A
+frame that is still waiting for a clear channel when its program disconnects
+is in those totals as still going, and what it came to has a line of its own.
+A connection is in the log once its first octet has begun a frame; one that
+only listens is there when it leaves, if a frame was written to it. The
+reasons are the `DATAGRAM FAILED`
 words (`BUSY`, `MONITOR`, `NOTKEYED`, `RATE`, `TOOLONG`, `TXERROR`) and four
 of the port's own: `COMMAND`, `EMPTY`, `MALFORMED`, `PORT`.
 
@@ -991,7 +1000,14 @@ these frames too, as `DATAGRAM RX <source> 3 <snr> <base64>`; a KISS program
 is written kind 3 only, without the source. The transmission goes out under
 `MYCALL`, whatever addresses the frame carries. Because the 30 seconds are
 the station's, a `DATAGRAM` send may be answered `RATE` or `BUSY` on account
-of a KISS frame.
+of a KISS frame. And a frame the station has taken is with the link layer
+until it is sent or given up, which on a busy channel is up to 30 seconds:
+a `CONNECT`, a `PROBE` or a `CQFRAME` asked for meanwhile waits behind it,
+and `ABORT` does not withdraw it, as it does not withdraw a datagram the
+client sent itself. The command client is told nothing of a KISS frame
+until `PTT ON`. A frame given up on a channel that never cleared starts no
+30 seconds, so a program that writes again at once has the next frame
+waiting in the same way.
 
 **`-bind` and `-monitor`.** The port binds where the other two do, and an ssh
 tunnel needs it forwarded as well:

@@ -4090,9 +4090,11 @@ FEND, with the KISS escapes undone, 1 to 128 of them as sent. By that
 protocol's convention they are an AX.25 frame without its flags and
 frame check sequence, and neither the sender nor the receiver reads,
 checks or alters them. A receiver that hands one to a KISS host writes
-it as one data frame on KISS port 0, and hands a KISS host no other
-kind. **This is not AX.25 on the air**: it is a BEACON of this
-protocol in this protocol's waveform, which no AX.25 station decodes.
+it as one data frame on KISS port 0, and hands a KISS host no kind
+that this specification has not defined as the data of a KISS frame
+(§30.15.3); in this revision 0x03 is the only one. **This is not AX.25
+on the air**: it is a BEACON of this protocol in this protocol's
+waveform, which no AX.25 station decodes.
 
 > **Why not kind 0x00:** the link layer does not read the content, so
 > it cannot vouch that the octets are AX.25, and what the two AX.25
@@ -4252,11 +4254,24 @@ station having been started with its KISS port on.
 
 The rule to deliver every kind is for an interface that can state the
 number beside the content. Through one that cannot, as KISS cannot, a
-receiver MUST hand over only the kind that interface is for and MUST
-NOT hand over any other: its host could not tell the content of
-another kind from its own. The reference's KISS port hands over kind
-0x03 and no other, and a host that sent `DATAGRAM ON` is still told of
-every kind.
+receiver MUST hand over only kinds that this specification defines as
+the data of that interface's frames, and MUST NOT hand over a kind
+that is unassigned, reserved, private, or defined as something else:
+its host could not tell that content from its own. In this revision
+kind 0x03 is the only kind defined as the data of a KISS frame, so the
+reference's KISS port hands over 0x03 and no other, and a host that
+sent `DATAGRAM ON` is still told of every kind.
+
+> **Why "kinds defined as", and not "the one kind":** written for one
+> kind, the rule would forbid every station that follows it from ever
+> handing its KISS host a later kind, and a kind this specification
+> later defined as an AX.25 frame (0x00 and 0x01 are held for that,
+> Q27) could then not be read by the KISS ports already deployed: its
+> senders would have to go on sending 0x03 for ever. Written this way a
+> later revision may define another kind as the data of a KISS frame,
+> and a receiver of that revision hands it over. A receiver of this
+> revision does not, and need not: a sender that wants to be read by
+> KISS ports of this revision sends 0x03.
 
 Delivery MAY be dropped when the host is not keeping up: nothing was
 acknowledged, so nothing is owed, and a delivery that waits would let
@@ -4853,7 +4868,8 @@ Housekeeping:
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
     content octets — and then with its kind number, whatever that is.
     Through an interface with no field for the number, such as a KISS
-    port, hand over only the kind that interface is for (§30.15.3).
+    port, hand over only kinds defined as the data of that interface's
+    frames, which in this revision is kind 0x03 alone (§30.15.3).
 
 ## A.4 Explicitly not required
 
@@ -5072,7 +5088,15 @@ stage that added the reference's KISS port did not need them: that port
 carries what a KISS host wrote without knowing it to be AX.25, so it has
 a kind of its own, 0x03. Kinds 0x00 and 0x01 stay held until the two
 forms are established with the other project, and are then defined
-here or released.
+here or released. Two things follow, and are open with them. A KISS
+port of this revision hands its host kind 0x03 only, so a kind defined
+later as an AX.25 frame reaches the KISS hosts of stations of that
+later revision and of no earlier one (§30.15.3 is worded so that they
+may hand it over); until every station that matters has moved, a
+sender that wants its KISS frames read sends 0x03. And kind 0x03 is a
+number the other project's proposal does not have: if the registry is
+shared, it is this project's to propose there or to move before a
+release carries it.
 
 ## Test vectors
 

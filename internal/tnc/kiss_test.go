@@ -597,6 +597,25 @@ func TestTheKISSSectionOfTheDocumentIsTheCodes(t *testing.T) {
 			t.Errorf("the KISS section of docs/TNC.md does not say %q", want)
 		}
 	}
+	// The table says it is in the order a frame is judged in, so it is held
+	// to that order: the decoder's bad escape, then kissFrameKind's cases as
+	// they stand, then kissFrame's length checks, then the send.
+	at := -1
+	for _, row := range []string{
+		"| A frame with a bad escape |", "| Return (0xFF) |", "| TXDELAY, P, SlotTime, TXtail, FullDuplex, SetHardware,",
+		"| Any other command but data |", "| Data for KISS port 1 to 15 |", "| Data of more than", "| Data for KISS port 0,",
+	} {
+		i := strings.Index(section, row)
+		if i < 0 {
+			t.Errorf("the KISS section's table has no row beginning %q", row)
+		} else if i < at {
+			t.Errorf("the KISS section's table has the row %q out of the order frames are judged in", row)
+		}
+		at = max(at, i)
+	}
+	if !strings.Contains(section, "A frame is judged in the order of this table") {
+		t.Error("the KISS section does not say its table is in the order of judgement")
+	}
 	// Every reason a frame is dropped for, and no word that is not one.
 	reasons := append(append([]string(nil), datagramReasons...), kissEmpty, kissMalformed, kissNotPortZero, kissUnknown)
 	said := regexp.MustCompile("The reasons are the `DATAGRAM FAILED` words \\(([^)]*)\\) and four of the port's own: ([^.]*)\\.").FindStringSubmatch(section)
