@@ -347,12 +347,19 @@ func TestABeaconIsNotEvidenceOfASession(t *testing.T) {
 	if n := sentOn(ch) - sent; n != 0 {
 		t.Errorf("%d frames were transmitted on hearing BEACONs mid-session", n)
 	}
-	// The control: the peer's general call is still evidence.
+	// The control: the peer's identification citing the session is still
+	// evidence that it is there, and says nothing about the exchange, so the
+	// count of unanswered transmissions stays where it was.
 	time.Sleep(2 * time.Millisecond)
-	eb.inbox <- encode(t, &wire.Frame{Type: wire.TypeCQ, Src: "SM0ABC", Dst: "CQ", Payload: []byte("NARROW")})
+	eb.inbox <- encode(t, &wire.Frame{Type: wire.TypeID, Src: "SM0ABC", Session: sess, Payload: []byte("SM0ABC")})
 	settleB()
-	if now, _ := read(); !now.After(before) {
-		t.Error("the peer's own general call no longer refreshes the backstop; the test measures nothing")
+	now, unheard := read()
+	if !now.After(before) {
+		t.Error("the peer's identification citing the session no longer refreshes the backstop; the test measures nothing")
+	}
+	if unheard != 3 {
+		t.Errorf("an identification reset the count of unanswered transmissions to %d; "+
+			"heard by one end and not the other it would set the two ends' counts apart", unheard)
 	}
 }
 

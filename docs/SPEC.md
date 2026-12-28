@@ -3146,8 +3146,9 @@ REQUIRED]**. The reference takes a span of half the acknowledgement timeout
 and draws uniformly from its first quarter or from its last, and the two ends
 of a session take opposite quarters **[guidance]**: let *n* be the number of
 times the station has transmitted DATA (a group counting once) since it last
-received a frame citing the session (an identification, which cites none,
-does not count), and take bit *n* mod 32 of the Session
+received a session frame citing the session (DATA, ACK or SREJ; an
+identification does not count, although a connected station's cites the
+session), and take bit *n* mod 32 of the Session
 identifier, bit 0 being the least significant. The station that sent the
 session's CONNECT draws from the last quarter when the bit is 1 and from the
 first when it is 0; the station that answered it does the reverse. Two ends
@@ -3370,10 +3371,13 @@ aborts the operation that needed it.
 ## 30.7 Identification
 
 Stations MUST identify in cleartext: an ID frame whose payload is the
-station's own callsign, addressed to nobody (empty destination). ID
-frames MAY carry the current session identifier in the Session field
-(the reference stamps whatever is current, including 0); receivers
-MUST NOT require any particular value there.
+station's own callsign, addressed to nobody (empty destination).
+
+The Session field of an ID is 0 outside a session. A CONNECTED station's
+identification MUST cite the session — the one it sends on its interval,
+with a data group or an acknowledgement, or with a CQ (§30.11) — because
+that frame is what tells its peer it is still there (§30.8). A receiver MUST NOT require any particular value there in
+order to take an ID as an identification; only §30.8 reads the field.
 
 Identification MUST be transmitted:
 
@@ -3531,15 +3535,25 @@ state and need no reply. A received BEACON is a datagram or is dropped
 ## 30.8 Peer liveness
 
 A connected station tracks when it last heard **its peer**: a frame
-that cites the current session, or any frame whose source is the peer's
-callsign — including an unaddressed ID or CQ from the peer, the
-strongest liveness evidence there is. Nothing else refreshes the clock —
-not a stranger's CQ, not third-party traffic, however well it decodes; and
+that cites the current session, of any type but the three below. Nothing
+else refreshes the clock — not a frame bearing the peer's callsign that
+cites no session or another one, be it an ID, a CQ or anything else; not
+a stranger's CQ or third-party traffic, however well it decodes; and
 never a frame this station sourced itself, heard back through a relay or a
 loop. Three types never refresh it, whatever their source and whatever
 session they cite: PING and PONG (§30.13), and BEACON, because a station
 in a session sends none (§30.15.3 says why; a station from before §30.15
 does refresh it from a BEACON in its peer's callsign, §30.15.4).
+
+> **Why the callsign is not enough:** a callsign is public, and anybody
+> can send under it. While a frame bearing the peer's callsign refreshed
+> the clock, as it did in the reference, a station that had never heard
+> the session could hold a dead one open with one ID in the peer's name
+> every few intervals, and the station at the live end stayed CONNECTED
+> to nobody, refusing other callers `busy`. The session identifier is
+> what such a station does not have. A station that has heard the session
+> has it and can still do this; nothing short of authentication stops
+> that (§30.13).
 
 > **Why so strict:** a liveness timer that anybody on the frequency
 > can reset is not a liveness timer. Measured before the rule: one
@@ -3564,8 +3578,9 @@ first frame arrives.
 > one such CONNECT holds a listening station for the backstop's wait, 27
 > minutes at the reference's defaults, and no longer.
 
-A connected peer is obliged to transmit at least once per
-identification interval (§30.7). A station that has heard nothing
+A connected peer is obliged to transmit a frame citing the session at
+least once per identification interval: its identification does
+(§30.7). A station that has heard nothing
 from its peer for **three** of those obligations MUST conclude the
 peer is gone and drop the session — locally, with reason
 `protocol error` and no teardown frame, identifying once, best effort,
@@ -3927,7 +3942,9 @@ Transmitting:
   token.
 - Identification precedes the CQ, and SHOULD share its transmission
   (§30.7). If the identification cannot be transmitted, the CQ MUST
-  NOT follow it.
+  NOT follow it. Sent by a CONNECTED station, that identification cites
+  the session and takes the session's route, as its interval's does
+  (§30.7); the CQ itself still cites 0.
 
 Receiving — a CQ is information and nothing else:
 
@@ -3945,10 +3962,10 @@ Receiving — a CQ is information and nothing else:
   > the character rules a remote station could inject text into a
   > client's command stream.
 
-- A stranger's CQ MUST NOT refresh peer liveness (§30.8); nor does a
-  station's OWN CQ, heard back through a relay or a loop — a station is not a
-  contact of itself, and MUST neither report such a CQ to the host nor let it
-  refresh liveness.
+- No CQ refreshes peer liveness (§30.8): it cites no session, whoever
+  sent it. A station's OWN CQ, heard back through a relay or a loop, MUST
+  NOT be reported to the host either — a station is not a contact of
+  itself.
 
 ---
 
@@ -4810,8 +4827,9 @@ Housekeeping:
     disableable (§30.7).
 24. Keep a peer-liveness backstop floored at your real identification
     rate, its clock started when the session opens and never carried
-    over from an earlier one; a stranger's traffic never refreshes it
-    (§30.8).
+    over from an earlier one; only a frame citing the session refreshes
+    it, never one that only bears the peer's callsign, and a CONNECTED
+    station's identification cites the session (§30.7, §30.8).
 25. Wait for a clear channel before every transmission you originate;
     only genuine immediate answers (an accepting CONNACK, or an ACK/SREJ
     to a poll, with any ID sharing its transmission) may skip carrier

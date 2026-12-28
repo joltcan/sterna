@@ -844,11 +844,13 @@ func TestALongCallsignBuysNoAirtime(t *testing.T) {
 	}
 }
 
-// R3, the half that Session = 0 does not buy. heard() has a second branch that
-// matches on Src, so a PING forged with the peer's callsign would postpone the
-// backstop that writes a vanished peer off — a liveness timer anybody on the
+// R3, the half that Session = 0 does not buy. heard() once had a second branch
+// that matched on Src, so a PING forged with the peer's callsign would postpone
+// the backstop that writes a vanished peer off — a liveness timer anybody on the
 // frequency can reset is not a liveness timer, which is the same finding that
-// took CQ out of it.
+// took CQ out of it. That branch is gone, and the probe types stay excluded by
+// name: one citing a live session, against their own rule, counts for nothing
+// either.
 func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 	ea, _, _ := newPair()
 	cfg := DefaultConfig()
@@ -864,6 +866,7 @@ func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 
 	for _, typ := range []wire.Type{wire.TypePing, wire.TypePong} {
 		sess.heard(&wire.Frame{Type: typ, Src: "W1AW"})
+		sess.heard(&wire.Frame{Type: typ, Src: "W1AW", Session: 0x1234})
 		sess.mu.Lock()
 		moved := !sess.lastHeard.IsZero()
 		sess.mu.Unlock()
@@ -873,7 +876,7 @@ func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 	}
 	// The frames that do mean the peer is still there still say so, or this
 	// test would pass with heard() gutted.
-	sess.heard(&wire.Frame{Type: wire.TypeID, Src: "W1AW"})
+	sess.heard(&wire.Frame{Type: wire.TypeID, Src: "W1AW", Session: 0x1234})
 	sess.mu.Lock()
 	moved := !sess.lastHeard.IsZero()
 	sess.mu.Unlock()

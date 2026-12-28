@@ -250,6 +250,12 @@ both ends of a link, as before.
   those 27 minutes after the previous one's last frame was dropped within 30
   seconds if its peer had sent nothing yet. Shown in tests of the link layer,
   not on the air.
+- Only a frame that cites the session counts as hearing the peer. A frame
+  that bore the peer's callsign used to count whatever it cited, so a
+  station that had never heard a session could keep a dead one open with an
+  identification in the peer's name. A station in a session now identifies
+  citing the session when it makes a general call too, since that
+  identification stands in for the one its peer is waiting to hear.
 
 #### Host interface
 

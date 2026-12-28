@@ -1610,10 +1610,22 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	// station, or a channel that never clears, this is where the refusal
 	// happens and no CQ goes out either.
 	//
-	// The ID belongs to no session, like the CQ: stamped with the last
-	// session's route it would be repeated by that route's relay while the
-	// CQ beside it, which carries none, would not.
-	id, err := (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
+	// Outside a session the ID belongs to none, like the CQ, and is built
+	// here so that nothing a session left behind can be stamped on it.
+	//
+	// A station in a session calls too, and there the identification is the
+	// session's own, citing it and routed as it is. It takes the place of
+	// the one the interval would have brought, and that one is what tells
+	// the peer this station is still there (heard): citing no session, a
+	// general call every few minutes would have the peer give up a session
+	// with both stations in it.
+	var id []byte
+	var err error
+	if s.State() == StateConnected {
+		id, err = s.idFrame()
+	} else {
+		id, err = (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
+	}
 	if err != nil {
 		return notKeyed(err)
 	}
@@ -3139,24 +3151,26 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // every two seconds. A liveness timer that anybody on the frequency can
 // reset is not a liveness timer.
 //
-// The probe types are excluded outright, which is the other half of R3. Session
-// = 0 keeps them out of the first branch below, but the second matches on Src,
-// so a PING forged with the peer's callsign — cheap to send, and answered by
-// nobody, since a probe arriving mid-session is refused — would hold the
-// backstop open on a peer that has gone off the air. Every other
-// callsign-carrying type still resets it from a spoofed Src; that is older than
-// the probe exchange, and this is the pair it added.
+// Only a frame that cites the session counts (L-5 of the 2026-12-28 security
+// review). A frame bearing the peer's callsign used to count as well,
+// whatever session it cited, and a callsign is public: a station that had
+// never heard the session held a dead one open with one identification in
+// the peer's name every few intervals, and this station sat connected to
+// nobody, refusing every other caller busy. The identifier is what such a
+// station does not have. So the peer's general call and an identification
+// of its that cites no session say nothing here, and what keeps an idle
+// session up is the identification each end sends on its interval, which
+// cites the session (maybeIdentify; a general call made in a session
+// identifies the same way, see sendCQ).
+//
+// The probe types are excluded outright, whatever they cite: both carry
+// Session 0 by their own rule, and a probe arriving mid-session is answered
+// by nobody.
 //
 // BEACON is excluded as well, since it began to carry datagrams (SPEC
-// §30.15). A station in a session sends none, so one bearing the peer's
-// callsign comes from a peer whose side of the session has already gone, or
-// from somebody else: a peer that lost the session and went on chatting
-// every half minute would hold this end connected, refusing other callers
-// busy, for as long as it chatted. And the type's own rule is that it
-// changes no state, which it did not keep while one citing the live session
-// reset the count of unanswered transmissions below. A station built before
-// this still refreshes from a peer's BEACON; that cannot be changed from
-// here.
+// §30.15). A station in a session sends none, and the type's own rule is
+// that it changes no state, which it did not keep while one citing the live
+// session reset the count of unanswered transmissions below.
 func (s *Session) heard(f *wire.Frame) {
 	if f.Type == wire.TypePing || f.Type == wire.TypePong || f.Type == wire.TypeBeacon {
 		return
@@ -3168,7 +3182,7 @@ func (s *Session) heard(f *wire.Frame) {
 	}
 	// Our own transmission, heard back through the capture path, is not
 	// evidence that anybody is still there. It cites our session — every frame
-	// we send does — so without this it satisfies the first test below and
+	// we send in one does — so without this it satisfies the test below and
 	// holds the backstop open forever: a station whose peer has gone off the
 	// air identifies every IDInterval, hears itself, and never times out.
 	// noteHeard already refuses our own Src for the same reason, and puts it
@@ -3184,21 +3198,20 @@ func (s *Session) heard(f *wire.Frame) {
 			}
 		}
 	}
-	// Either it cites our session, or it comes from the station we believe
-	// we are connected to. A stranger's broadcast is neither.
-	if (f.Session != 0 && f.Session == s.sessID) ||
-		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
-		s.lastHeard = time.Now()
+	if f.Session == 0 || f.Session != s.sessID {
+		return
 	}
-	// A frame that cites the session starts the count of transmissions
-	// nothing came back from again (backoffRound), and whatever this station
-	// asked for with a selective reject, it is not waiting blind for any
-	// more. Only such a frame: the count has to move alike at both ends, and
-	// DATA, ACK and SREJ are what an exchange is made of. The peer's
-	// identification says it is there, which is what lastHeard is for, and
-	// nothing about the exchange; counted here, one heard between two
-	// collisions would set this end back and not the other.
-	if f.Session != 0 && f.Session == s.sessID {
+	s.lastHeard = time.Now()
+	// A session frame starts the count of transmissions nothing came back
+	// from again (backoffRound), and whatever this station asked for with a
+	// selective reject, it is not waiting blind for any more. Only a session
+	// frame: the count has to move alike at both ends, and DATA, ACK and SREJ
+	// are what an exchange is made of. The peer's identification says it is
+	// there, which is what lastHeard is for, and nothing about the exchange;
+	// counted here, one heard between two collisions would set this end back
+	// and not the other. It cites the session, so the type is what tells it
+	// apart.
+	if !f.Type.CarriesCallsigns() {
 		s.unheard, s.askedAt = 0, time.Time{}
 	}
 }
