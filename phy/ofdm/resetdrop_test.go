@@ -94,4 +94,51 @@ func TestAudioBeforeResetIsNeverDelivered(t *testing.T) {
 			}
 		}
 	}
+
+	// And Reset cancels an appointment. A header read for a frame still
+	// arriving makes the scan wait for the frame's stated end (pendingNeed),
+	// and under an open squelch nothing else ends that wait: the header of
+	// a 37 s frame whose carrier goes a second in leaves the receiver deaf
+	// for the rest of it (TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan,
+	// a known fault). Reset is the one way out the station has, and it takes
+	// it on every transmission of its own. None of the scenes above has an
+	// appointment standing when Reset comes, and a Reset that kept the two
+	// fields passed them and every other test in the package, the
+	// recordings included (review of 2026-12-28).
+	//
+	// That an appointment does stand is read off the receiver, not shown by
+	// a deaf run without the Reset: that run is the known fault, and the
+	// day it is mended it would start delivering.
+	long, err := NewWaveformProfile("BPSK-1/2", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long.SetPayloadBlocks(maxFrameBlocks)
+	stalled, err := long.Modulate(payload(maxFrameBytes, 73))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(3))
+	rx := w.NewRx()
+	feed(rx, make([]int16, 4*sampleRate), 4800)
+	// Hiss at -35 dBFS for good, the frames 10 dB over it, as in the
+	// stalled-header scene: the cut header 50 ms in, a second of it.
+	before := levelAt(rng, 2*sampleRate, -35)
+	for i, v := range stalled[:sampleRate] {
+		before[ms(50)+i] += v / 2
+	}
+	if got := feed(rx, before, 4800); len(got) != 0 {
+		t.Fatalf("a header for a %.0f s frame cut off after a second: %d frames delivered", long.FrameDuration(maxFrameBytes).Seconds(), len(got))
+	}
+	if rx.pendingNeed == 0 {
+		t.Fatal("no appointment stands after a header whose frame was cut off; the scene shows nothing about Reset")
+	}
+	rx.Reset()
+	next := levelAt(rng, 3*sampleRate, -35)
+	for i, v := range later {
+		next[sampleRate+i] += v / 2
+	}
+	if got := feed(rx, next, 4800); len(got) != 1 || !bytes.Equal(got[0], after) {
+		t.Errorf("open-squelch hiss, Reset while the scan waited for a frame that never came: the next frame came out as %d frames, want it alone", len(got))
+	}
 }
