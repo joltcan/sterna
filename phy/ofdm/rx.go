@@ -1470,6 +1470,29 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	r.regionAt = r.base + int64(lo)
 	r.regionQuieted = quietedOnly(pw[i:j], away, r.idleRef*burstThreshold)
 	if hi-lo < r.prof.minBurstRun {
+		// Released unscanned, and not joined to energy that follows it,
+		// though a frame's head can be such a run: a dip wider than closeGap
+		// inside the first five symbols leaves the sync symbol here and the
+		// rest of the frame in a region with no preamble in it. Measured
+		// offline, 400 lone CONNECTs at QPSK-1/2 on a path fading to a
+		// hundredth of its level: at 3 Hz 112 had their sync symbol in a
+		// run released here, and at 1 Hz 54. With the gate forced open over
+		// each whole frame, 34 more decoded at 3 Hz (217 for 183), 46 more
+		// were tried with the header not read and 32 more were never tried
+		// at their start; at 1 Hz 28 more decoded (265 for 237) and 31 more
+		// were tried with the header not read. Joining a short run to
+		// energy that follows within 6 blocks (32 ms) gave the 217 and left
+		// the 237; within 18 blocks (96 ms) it gave the 265.
+		//
+		// It was not built. Over the on-air recordings, both profiles in
+		// 256-, 1024- and 4800-sample chunks, 60 of the 878 runs released
+		// here had energy within 6 blocks after them and 216 within 18, so
+		// the pattern is on the air. Joining at 6 blocks delivered the same
+		// 417 frames with the same Undecoded and HeaderFails in every
+		// replay, and moved Bursts in three recordings; at 18 blocks it
+		// lost three frames of the 2026-09-25 f4 capture. The frames it
+		// finds are on the simulator's flat fade, and none in a recording;
+		// a recording with a frame lost this way is what would reopen it.
 		if hi <= r.done {
 			return 0, 0, false, false
 		}
