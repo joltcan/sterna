@@ -63,7 +63,7 @@ type cm108Keyer struct {
 func openCM108(rest string) (Keyer, error) {
 	dev := strings.TrimSpace(rest)
 	if dev == "" || dev == "auto" {
-		found, err := findCM108()
+		found, err := findCM108(hidrawClass)
 		if err != nil {
 			return nil, err
 		}
@@ -203,8 +203,14 @@ var cm108Vendors = map[string]string{
 	"1209": "pid.codes community devices, including the AIOC",
 }
 
-func findCM108() (string, error) {
-	matches, _ := filepath.Glob("/sys/class/hidraw/hidraw*")
+// hidrawClass is where the kernel lists the machine's hidraw nodes.
+const hidrawClass = "/sys/class/hidraw"
+
+// findCM108 searches class, which is hidrawClass for everything but a test:
+// the search decides which device a station keys, and a tree a test builds
+// is the only way to put two candidates in front of it without two fobs.
+func findCM108(class string) (string, error) {
+	matches, _ := filepath.Glob(filepath.Join(class, "hidraw*"))
 	var candidates []string
 	for _, sysPath := range matches {
 		// uevent carries HID_ID=<bus>:<vendor>:<product> in hex.
