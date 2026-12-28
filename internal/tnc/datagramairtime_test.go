@@ -114,6 +114,19 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 		}
 	}
 
+	// What the figures are of: the datagram counted, and the radio's lead,
+	// gap and tail, which the documents name beside the table.
+	rc := radio.DefaultConfig()
+	ms := func(d time.Duration) int64 { return d.Milliseconds() }
+	says("SPEC.md", fmt.Sprintf("identification and %d content octets in one transmission from a ten-character callsign, "+
+		"key to unkey at the reference's %d ms lead-in, %d ms gap and %d ms tail", full, ms(rc.TXDelay), ms(rc.InterFrameGap), ms(rc.TXTail)))
+	says("TNC.md", fmt.Sprintf("identification and %d content octets in one transmission from a callsign of ten characters, "+
+		"from key to unkey at the default %d ms PTT lead, %d ms gap and %d ms tail", full, ms(rc.TXDelay), ms(rc.InterFrameGap), ms(rc.TXTail)))
+	says("TNC.md", "a datagram needs 15 octets and the callsign beside its content")
+	secs := func(d time.Duration) int { return int(d.Seconds()) }
+	says("SPEC.md", fmt.Sprintf("until **%d s** after the end of the last one", secs(arq.DatagramMinInterval)))
+	says("SPEC.md", fmt.Sprintf("keyed for more than **%d s**", secs(arq.DatagramMaxKeyed)))
+
 	// The table: every rung of every profile as shipped, a ten-character
 	// callsign and a full datagram in one transmission at the default lead.
 	rows := map[string][]string{}
@@ -246,6 +259,13 @@ func TestWhatTheDatagramIntervalCosts(t *testing.T) {
 		}
 		inBoth(c.what, "("+c.say+" s)")
 	}
+	lead := secs(radio.MaxLeadTime)
+	says("SPEC.md", fmt.Sprintf("Past %d s, and refused there at %d content octets while a shorter datagram still goes: "+
+		"a 24-character callsign at a %d s lead-in (%s s), two transmissions at a %d s lead-in (%s s), a 64-character callsign (%s s).",
+		secs(arq.DatagramMaxKeyed), full, lead, over[0].say, lead, over[1].say, over[2].say))
+	says("TNC.md", fmt.Sprintf("Three cases that pass %d seconds there, and so answer `TOOLONG` for a full datagram while a shorter one still goes: "+
+		"24 characters at a %d s lead (%s s), two transmissions at a %d s lead (%s s), and a callsign of 64 characters (%s s).",
+		secs(arq.DatagramMaxKeyed), lead, over[0].say, lead, over[1].say, over[2].say))
 	if got := strings.Join(atCalling, " "); got != "3.90 5.49 3.21" {
 		t.Errorf("at the calling rung those three key for %s s; docs/TNC.md says 3.90, 5.49 and 3.21", got)
 	}
