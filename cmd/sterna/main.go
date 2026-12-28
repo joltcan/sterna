@@ -638,7 +638,10 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 			_ = key.Close()
 			return nil, rerr
 		}
-		defer ctl.Close()
+		// Hung up, not closed: Close is the keyer's and releases PTT, and
+		// this connection only reads. -rig may name a rigctld that another
+		// program keys through, which is the case -monitor exists for.
+		defer ctl.Hangup()
 		st := ctl.Check(rig.ModeFM)
 		if st.Frequency > 0 {
 			logger.Info("radio", "control", ctl.String(),
@@ -2037,7 +2040,9 @@ func cmdRig(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer ctl.Close()
+	// Hung up, not closed: Close releases PTT, and this command is run to
+	// look at a radio that a working station may be transmitting through.
+	defer ctl.Hangup()
 
 	if *setMode != "" {
 		if err := ctl.SetMode(rig.Mode(*setMode), 0); err != nil {

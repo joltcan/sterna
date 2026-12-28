@@ -260,6 +260,18 @@ func (c *Controller) Close() error {
 	return nil
 }
 
+// Hangup disconnects and sends the radio nothing: the way out for a
+// connection that only read. Close is the keyer's, and releases PTT first,
+// which is right for the connection that keys and wrong for any other:
+// rigctld is shared so that the modem and a client can use one radio, and a
+// release from a reader cuts short whatever another program is transmitting
+// through it.
+func (c *Controller) Hangup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reset()
+}
+
 // String describes the connection for logs and status output.
 func (c *Controller) String() string { return "rigctld " + c.addr }
 
