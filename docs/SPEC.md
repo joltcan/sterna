@@ -2430,9 +2430,12 @@ ladder, the pre-call ID, every CONNECT, every CONNACK answering a
 CONNECT, and the identification that accompanies an accepting or a
 refusing CONNACK MUST be transmitted at the **calling rung**: one rung
 above the most robust mode of the ladder, or the most robust mode when the
-ladder has only one rung — or at the station's current rung, where that
-is already below it. The previous mode is restored afterwards; where data
-opens is the station's own choice (§30.9.5). The frames of an orderly teardown go at the calling rung too
+ladder has only one rung. An answering station whose current rung is
+already below the calling rung answers at its current rung. A calling
+station does not: its pre-call ID, every CONNECT of the call and the
+identification a call that opened no session ends on (§30.7) go at the
+calling rung wherever its ladder stands. The previous mode is restored
+afterwards; where data opens is the station's own choice (§30.9.5). The frames of an orderly teardown go at the calling rung too
 (§30.10.1), and so does every identification a connected station
 makes, on its interval or as the session ends (§30.7). When adaptation
 is disabled the operator has pinned a mode, and calls and teardowns go
@@ -2454,9 +2457,29 @@ out at that mode.
 > control cannot repair it, and a DISC the far end cannot decode leaves
 > that end connected.
 >
-> **Why not climb to it:** a station already below the calling rung got
-> there on rate control's own evidence; a call or a teardown does not
-> override it.
+> **Why an answer or a teardown does not climb to it:** a station in a
+> session that is below the calling rung got there on rate control's own
+> evidence about the station it is talking to.
+>
+> **Why a call does:** a caller's ladder is below the calling rung because
+> of this call's own unanswered CONNECTs (§30.4.2: from the reference's
+> default ceiling the fifth and sixth of six attempts went at the most
+> robust mode, and so did the next call, whole) or because an earlier
+> session ended there, on what its data frames did. Neither says a CONNECT
+> needs the bottom rung, and measured it does not (2026-12-27, the
+> reference waveform, `anyradio`). Offline, a CONNECT through 82 simulated
+> path points, 200 at each rung a point: where either rung lost a frame and
+> anything was decoded (27 points), BPSK-1/2 was decoded 4058 times in 5400
+> and QPSK-1/2 4098; no point favoured BPSK-1/2 by more than 1.4 standard
+> errors, and slow deep fading favoured QPSK-1/2 (34 against 7 of 200). As
+> whole calls between two stations at the reference defaults, 20 a side,
+> each made after a call nobody answered had left the ladder at the bottom:
+> over mains hum 8 of 20 BPSK-1/2 calls connected and 9 of 20 at QPSK-1/2,
+> the answering station decoding 33 of 100 CONNECTs and 27 of 94; over a
+> 1 Hz fade 18 and 20 of 20, in a median 6.1 s and 3.3 s; on a clean path
+> all, in 3.4 s and 2.9 s. The CONNECT is 508 ms on the air at BPSK-1/2
+> and 312 ms at QPSK-1/2. The answering station decoded a CONNECT at
+> either rung and answered at its own calling rung.
 
 ### 30.4.2 CONNECT / CONNACK
 
@@ -3338,7 +3361,8 @@ climbed.
 The calling-rung rule of §30.4.1 is part of adaptation and MUST be
 followed when adapting: calls and their answers, every frame of a
 teardown (§30.10.1), and every identification a connected station makes
-(§30.7) go out no higher than the calling rung. The rung these frames
+(§30.7) go out no higher than the calling rung, and a call's own frames
+at it (§30.4.1). The rung these frames
 borrow is given back when they have been sent: the exchange itself does
 not choose where data goes.
 

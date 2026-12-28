@@ -1030,7 +1030,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	endCall := func() {
 		s.failCall()
 		if bare {
-			s.identifyIfOwed(ctx)
+			s.identifyIfOwedAt(ctx, s.callAtTheCallingRung)
 		}
 	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
@@ -1051,7 +1051,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// transmission (see sendIdentified), not only on a timer: the call
 		// may be the first thing an otherwise silent station puts on the air.
 		// Both go at the calling rung, because identification sent in a mode
-		// the far end cannot demodulate identifies nobody. A failure here
+		// the far end cannot demodulate identifies nobody, and so does every
+		// later attempt, wherever the unanswered ones before it have walked
+		// the ladder (callAtTheCallingRung). A failure here
 		// abandons the call — on a monitor-only station, or a channel that
 		// never clears, this is where the refusal happens.
 		//
@@ -1070,7 +1072,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// The attempts between go alone: the identification is owed at the
 		// start of the exchange and at its end, not with every CONNECT.
 		sentBare := false
-		if err := s.atTheCallingRung(func() error {
+		if err := s.callAtTheCallingRung(func() error {
 			if attempt == 0 {
 				return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false)
 			}
@@ -1235,19 +1237,60 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // session has already carried both ways, because the handshake went here.
 // disconnect has the measurement.
 //
-// A ladder already below this rung stays where it is, for a teardown as for a
-// call: the session went there on rate control's own evidence.
+// A ladder already below this rung stays where it is, for a teardown and for
+// the answer to a call: the session went there on rate control's own
+// evidence. A call's own frames do not; see callAtTheCallingRung.
 //
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
 func (s *Session) atTheCallingRung(fn func() error) error {
+	return s.borrowTheCallingRung(false, fn)
+}
+
+// callAtTheCallingRung is atTheCallingRung for the frames a call is made of,
+// its identifications and every CONNECT: they go at the calling rung from a
+// ladder below it too, and the ladder gets back the rung it held.
+//
+// At the shipped settings a caller's ladder is below the calling rung for one
+// of two reasons. Four CONNECTs nobody answered walk a QAM16-3/4 ceiling to
+// the bottom (rater.silence), so the fifth and sixth attempts of that very
+// call went at BPSK-1/2, and so did the identification with the sixth and the
+// whole of the next call. Or the last session ended there, on what its data
+// frames did. Neither says a 21-byte CONNECT needs the bottom rung, and
+// measured, 2026-12-27, it does not.
+//
+// Offline (internal/link, TestCallRungCalibration), a real CONNECT through
+// the anyradio modem and 82 simulated path points, noise, clipping, hum,
+// bursts, fading, frequency offset, a distortion floor, clock error and
+// rumble, 200 at each rung a point: over the 27 points where a rung lost a
+// frame and anything was decoded, BPSK-1/2 was decoded 4058 times in 5400 and
+// QPSK-1/2 4098. No point favoured BPSK-1/2 by more than 1.4 standard errors;
+// slow deep fading favoured QPSK-1/2, 34 against 7 of 200.
+//
+// As whole calls (TestCallRungAB: two stations at the shipped defaults in the
+// link simulator, 20 calls an arm, each made after a call nobody answered had
+// left the ladder at the bottom), calling at BPSK-1/2 against calling at
+// QPSK-1/2: over a clean path 20 and 20 of 20 connected, in a median 3.4 s
+// and 2.9 s; over mains hum 8 and 9 of 20 (18.8 s and 13.6 s for those that
+// did), the answering station decoding 33 of 100 CONNECTs and 27 of 94; over
+// a 1 Hz fade 18 and 20 of 20 (6.1 s and 3.3 s), 29 of 48 and 25 of 40. The
+// CONNECT is 508 ms on the air at BPSK-1/2 and 312 ms at QPSK-1/2. The
+// answering station decoded a CONNECT at either rung, and answered every one
+// it decoded at its own calling rung.
+func (s *Session) callAtTheCallingRung(fn func() error) error {
+	return s.borrowTheCallingRung(true, fn)
+}
+
+// borrowTheCallingRung runs fn on the calling rung and puts the ladder back.
+// up says whether a ladder standing below that rung is raised to it.
+func (s *Session) borrowTheCallingRung(up bool, fn func() error) error {
 	st, ok := s.tx.(ModeStepper)
 	if s.rate == nil || !ok || st.TxMode() == "" {
 		return fn()
 	}
-	steps := 0
+	down := 0
 	for st.StepDown() {
-		steps++
+		down++
 	}
 	// One rung back up, where the ladder allows it. The bottom rung is the
 	// most robust *modulation* and not the most robust *frame*: its symbols
@@ -1257,12 +1300,16 @@ func (s *Session) atTheCallingRung(fn func() error) error {
 	// delivers 0.50 at BPSK-1/2 where QPSK-1/2 delivers 1.00 at the same
 	// 12 dB, and a bring-up test decoded 6 of 6 at QPSK-1/2 over a real path
 	// where session calls at BPSK-1/2 decoded 1 of 18.
-	if steps > 0 && st.StepUp() {
-		steps--
+	at := 0 // rungs above the bottom fn runs at
+	if (down > 0 || up) && st.StepUp() {
+		at = 1
 	}
 	defer func() {
-		for i := 0; i < steps; i++ {
+		for ; at < down; at++ {
 			st.StepUp()
+		}
+		for ; at > down; at-- {
+			st.StepDown()
 		}
 	}()
 	return fn()
@@ -3640,6 +3687,13 @@ const farewellWait = 5 * time.Second
 // has gone out since the last identification, so a station that has said
 // nothing since identifying on its timer stays silent.
 func (s *Session) identifyIfOwed(ctx context.Context) {
+	s.identifyIfOwedAt(ctx, s.atTheCallingRung)
+}
+
+// identifyIfOwedAt is identifyIfOwed on the rung atRung borrows: a call that
+// ends with no session identifies where its CONNECTs went
+// (callAtTheCallingRung).
+func (s *Session) identifyIfOwedAt(ctx context.Context, atRung func(func() error) error) {
 	s.mu.Lock()
 	owed := s.txSinceID
 	s.mu.Unlock()
@@ -3648,7 +3702,7 @@ func (s *Session) identifyIfOwed(ctx context.Context) {
 	}
 	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
 	defer cancel()
-	if err := s.atTheCallingRung(func() error { return s.identify(bye) }); err != nil {
+	if err := atRung(func() error { return s.identify(bye) }); err != nil {
 		s.log.Info("could not identify as the session ended", "err", err)
 	}
 }
