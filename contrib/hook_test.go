@@ -273,3 +273,68 @@ func TestHookTakesEveryRemotesBranchesAsPublished(t *testing.T) {
 		t.Fatalf("the refusal names the wrong commits:\n%s", out)
 	}
 }
+
+// Two things the hook's comment and CONTRIBUTING.md promise that the tests
+// above pass with or without (shown by taking each out of the hook, 2026-12-28).
+// One fixture for both, because every fixture is seconds added to make check.
+//
+// A merge commit a person makes is that person's commit and is checked, which
+// the dco job does not do: a merge of main without a sign-off is refused by
+// name, and one made with git merge --signoff goes through.
+//
+// A clone with no remote-tracking refs, pushing by URL, has nothing to tell
+// it what the remote holds except the ref's own tip there, which git hands
+// the hook. Without that the whole history is checked, and the web merge on
+// main refuses a push that adds one signed commit.
+func TestHookChecksAPersonsMergeAndAPushByURL(t *testing.T) {
+	r := newHookRepos(t)
+	r.must(r.work, hookPerson, "checkout", "-q", "-b", "topic")
+	r.commit(r.work, hookPerson, "the branch's own work", "Signed-off-by: "+hookPerson)
+	if out, err := r.git(r.work, hookPerson, "push", "-u", "origin", "topic"); err != nil {
+		t.Fatalf("a new branch with a signed commit was refused: %v\n%s", err, out)
+	}
+	r.mergedOnTheWeb("merged on the web")
+
+	r.must(r.work, hookPerson, "merge", "-q", "--no-ff", "-m", "an unsigned merge of main", "origin/main")
+	out, err := r.git(r.work, hookPerson, "push", "origin", "topic")
+	if err == nil || r.pushed("topic") {
+		t.Fatalf("a person's unsigned merge commit was pushed\n%s", out)
+	}
+	if !strings.Contains(out, "an unsigned merge of main") || strings.Contains(out, "merged on the web") {
+		t.Fatalf("the refusal names the wrong commits:\n%s", out)
+	}
+	r.must(r.work, hookPerson, "reset", "-q", "--hard", "HEAD~1")
+	r.must(r.work, hookPerson, "merge", "-q", "--no-ff", "--signoff", "-m", "a signed merge of main", "origin/main")
+	if out, err = r.git(r.work, hookPerson, "push", "origin", "topic"); err != nil || !r.pushed("topic") {
+		t.Fatalf("a person's signed merge commit was refused: %v\n%s", err, out)
+	}
+
+	// The second clone: topic fetched by URL into FETCH_HEAD, so there is
+	// not one ref under refs/remotes, and topic now has the web merge in
+	// its history.
+	bare := filepath.Join(filepath.Dir(r.remote), "byurl")
+	r.must(filepath.Dir(r.remote), hookPerson, "init", "-q", "-b", "scratch", bare)
+	r.must(bare, hookPerson, "config", "core.hooksPath", r.must(r.work, hookPerson, "config", "core.hooksPath"))
+	r.must(bare, hookPerson, "fetch", "-q", r.remote, "topic")
+	r.must(bare, hookPerson, "checkout", "-q", "-b", "topic", "FETCH_HEAD")
+	if refs := r.must(bare, hookPerson, "for-each-ref", "refs/remotes"); refs != "" {
+		t.Fatalf("the clone was meant to have no remote-tracking refs:\n%s", refs)
+	}
+	r.commit(bare, hookPerson, "signed, pushed by URL", "Signed-off-by: "+hookPerson)
+	if out, err = r.git(bare, hookPerson, "push", r.remote, "topic"); err != nil {
+		t.Fatalf("a signed commit pushed by URL was refused over history the remote's topic already has: %v\n%s", err, out)
+	}
+	if r.must(r.remote, hookPerson, "rev-parse", "topic") != r.must(bare, hookPerson, "rev-parse", "HEAD") {
+		t.Fatalf("the push was let through but the remote's topic is not at HEAD\n%s", out)
+	}
+
+	// What that push adds is still checked, and only that.
+	r.commit(bare, hookPerson, "unsigned, pushed by URL", "")
+	out, err = r.git(bare, hookPerson, "push", r.remote, "topic")
+	if err == nil {
+		t.Fatalf("a person's unsigned commit was pushed by URL\n%s", out)
+	}
+	if !strings.Contains(out, "unsigned, pushed by URL") || strings.Contains(out, "merged on the web") {
+		t.Fatalf("the refusal names the wrong commits:\n%s", out)
+	}
+}
