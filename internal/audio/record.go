@@ -57,6 +57,9 @@ func (r *recorder) CaptureBacklog() (time.Duration, bool) {
 // change what paces it.
 func (r *recorder) Unclocked() bool { return IsUnclocked(r.Device) }
 
+// HearsNothing is the wrapped device's answer too.
+func (r *recorder) HearsNothing() bool { return IsDeafByDesign(r.Device) }
+
 func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 	in, err := r.Device.Capture(ctx)
 	if err != nil {

@@ -548,11 +548,12 @@ func (r *Radio) Start(ctx context.Context) error {
 	}()
 
 	// A recording has no clock for a reading to be old by: see readingStale.
-	// Nor does a stream of nothing at all mean anything there.
-	if clocked := !audio.IsUnclocked(r.dev); clocked {
-		r.mu.Lock()
-		r.listening = true
-		r.mu.Unlock()
+	r.mu.Lock()
+	r.listening = !audio.IsUnclocked(r.dev)
+	r.mu.Unlock()
+	// The null device delivers nothing by design, which is no stall. It is
+	// still under the age rule: with nothing heard it does not transmit.
+	if !audio.IsDeafByDesign(r.dev) {
 		go r.watchCapture(ctx)
 	}
 

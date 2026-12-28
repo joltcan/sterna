@@ -92,9 +92,8 @@ func (d *nullDevice) Play([]int16) error { return nil }
 func (d *nullDevice) Close() error       { return nil }
 func (d *nullDevice) String() string     { return "null" }
 
-// Unclocked implements Unclocked: a device that hears nothing by design has
-// not stalled, and a station run on it is not to be stopped as deaf.
-func (d *nullDevice) Unclocked() bool { return true }
+// HearsNothing implements HearsNothing: that no audio comes is not a fault.
+func (d *nullDevice) HearsNothing() bool { return true }
 
 // maxWAVSamples is the most audio a WAV file can describe in this format. The
 // RIFF size field is 32 bits and counts the 36 header bytes after it as well

@@ -289,8 +289,9 @@ what bears on transmitting safely:
   status 1, as they do when the sound card disappears outright: a station
   that can neither hear nor transmit is not left running for someone to
   find. That includes one whose device never delivered anything after it was
-  opened. A station replaying a recording (`-audio wav`) or run without
-  audio (`-audio null`) is outside all of this.
+  opened. A station replaying a recording (`-audio wav`) is outside all of
+  this; one run without audio (`-audio null`) is not stopped, and since it
+  hears nothing it does not transmit.
 
 #### Host interface
 

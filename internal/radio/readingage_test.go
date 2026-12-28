@@ -346,7 +346,8 @@ func TestARisingEdgeIsInTheLatchBeforeItsReadingIsDated(t *testing.T) {
 }
 
 // A capture that never delivered anything is given up as one that stopped is.
-// The device the null backend stands for is not: it hears nothing by design.
+// The null device is not, since it hears nothing by design, and for the same
+// reason does not transmit, even with a fixed threshold that needs no floor.
 func TestACaptureThatNeverStartedIsGivenUp(t *testing.T) {
 	f := newFedRadio(t)
 	waitFor(t, "the capture loop to be waiting for its first chunk", func() bool {
@@ -372,7 +373,28 @@ func TestACaptureThatNeverStartedIsGivenUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !audio.IsUnclocked(null) {
-		t.Error("the null device reads as a sound card, and a station on it would be stopped as deaf")
+	cfg := DefaultConfig()
+	cfg.BusyThreshold = 0.05
+	key := &recordingKeyer{}
+	r := New(cfg, null, key, fsk.New(), nil)
+	clk := newTestClock()
+	r.now, r.stallTick, r.giveUp = clk.now, time.Millisecond, 40*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the null device's capture loop to be waiting", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return !r.waitingSince.IsZero()
+	})
+	clk.advance(2 * captureGiveUp)
+	// The send waits out forty of the watcher's ticks, were there a watcher.
+	if err := r.Send(ctx, []byte("on a channel nobody hears")); err == nil || key.keys.Load() != 0 {
+		t.Errorf("a station on the null device sent: err=%v, keyed %d times", err, key.keys.Load())
+	}
+	if n := r.stallLooks.Load(); n != 0 {
+		t.Errorf("the null device's capture was looked at %d times for a stall", n)
 	}
 }

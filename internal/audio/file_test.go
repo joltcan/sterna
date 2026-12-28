@@ -61,14 +61,20 @@ func TestOnlyAFileIsUnclocked(t *testing.T) {
 		name string
 		dev  Device
 		want bool
+		deaf bool
 	}{
-		{"a WAV file", wav, true},
-		{"a WAV file being recorded", NewRecorder(wav, "out.wav"), true},
-		{"the null device", null, false},
-		{"the null device being recorded", NewRecorder(null, "out.wav"), false},
+		{"a WAV file", wav, true, false},
+		{"a WAV file being recorded", NewRecorder(wav, "out.wav"), true, false},
+		// Not unclocked: that would take the age rule off a station that
+		// hears nothing, and let it key.
+		{"the null device", null, false, true},
+		{"the null device being recorded", NewRecorder(null, "out.wav"), false, true},
 	} {
 		if got := IsUnclocked(tc.dev); got != tc.want {
 			t.Errorf("%s: unclocked=%v, want %v", tc.name, got, tc.want)
+		}
+		if got := IsDeafByDesign(tc.dev); got != tc.deaf {
+			t.Errorf("%s: deaf by design=%v, want %v", tc.name, got, tc.deaf)
 		}
 	}
 }
