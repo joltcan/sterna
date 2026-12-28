@@ -739,6 +739,85 @@ func checkProbeBudget(d time.Duration) error {
 	return nil
 }
 
+// runOptions is what run's own flags decide about the link layer and the host
+// interface, gathered so that the two configurations are built in one place
+// each, from the same values, where a test can read what they come to.
+type runOptions struct {
+	call         string // from stationCall: checked and upper-cased
+	window       int
+	adapt        bool
+	monitor      bool
+	answerProbes bool
+	digipeat     bool
+	probeBudget  time.Duration
+}
+
+// linkConfig is the link layer's configuration for a run: the defaults, the
+// station's callsign, what the flags chose, and the payload the waveform in
+// use can carry.
+func linkConfig(o runOptions, modem phy.Modem) (arq.Config, error) {
+	lcfg := arq.DefaultConfig()
+	lcfg.MyCall = o.call
+	// Ask the waveform how much it can carry rather than assuming.
+	//
+	// This used to be hardcoded to 128 bytes, which is a property of the
+	// bring-up FSK modem and not of the link layer: two USB sound cards differ
+	// by a couple of hundred ppm, and that waveform holds its symbol phase for
+	// a whole frame instead of tracking drift, so its budget runs out after
+	// about a second. OFDM tracks drift with pilots and carries far more, so a
+	// constant here would have thrown most of it away.
+	// Leave room for the frame the payload travels inside.
+	//
+	// Setting this to the modem's own maximum is off by exactly the header:
+	// the link layer wraps each payload in a wire frame, so a payload of
+	// MaxPayload() becomes a PDU the waveform cannot carry and every single
+	// send fails with "payload too large" — silently, from the operator's
+	// side, as a transfer that never progresses. Found on hardware; the FSK
+	// path hid it because its cap was a hardcoded 128 with headroom to spare.
+	lcfg.MaxPayload = modem.MaxPayload() - dataFrameOverhead()
+	if o.window > 0 {
+		lcfg.Window = o.window
+	}
+	lcfg.Adapt = o.adapt
+	lcfg.AnswerProbes = o.answerProbes
+	lcfg.Digipeat = o.digipeat
+	lcfg.ProbeBudget = o.probeBudget
+	if lcfg.MaxPayload < 1 {
+		return lcfg, fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
+			modem.Name(), modem.MaxPayload())
+	}
+	return lcfg, nil
+}
+
+// hostConfig completes the host interface's configuration for a run, given
+// the one its ports were bound from: what the station is, what a client may
+// change and has to get back when it goes, and what the waveform says of
+// itself.
+func hostConfig(tcfg tnc.Config, o runOptions, modem phy.Modem) tnc.Config {
+	// Clients parse this reply positionally: a mode token is expected before
+	// the version number. It still names this software honestly — nothing here
+	// claims to be another mode.
+	tcfg.MyCall = o.call
+	tcfg.AnswerProbes, tcfg.ProbeBudget = o.answerProbes, o.probeBudget
+	tcfg.Version = "sterna FM " + buildVersion()
+	tcfg.Monitor = o.monitor
+	// The NARROW/WIDE token has to describe what is going on the air, so it is
+	// read off the modem rather than off the flag that built it: a waveform
+	// with no wide profile does not implement this and correctly falls through
+	// to narrow. Asserting a capability interface on the modem follows the
+	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
+	// that only an FM waveform can answer.
+	if bw, ok := modem.(interface{ Bandwidth() string }); ok {
+		tcfg.Bandwidth = bw.Bandwidth()
+	}
+	// Read off the modem for the same reason, for the hint a failed call
+	// logs: -profile names a profile even when -waveform fsk1200 has none.
+	if w, ok := modem.(*ofdm.Waveform); ok {
+		tcfg.Profile = w.Profile().Name()
+	}
+	return tcfg
+}
+
 func cmdRun(args []string) error {
 	fs := newFlagSet("run")
 	var rf radioFlags
@@ -879,35 +958,13 @@ func cmdRun(args []string) error {
 		}
 	})
 
-	lcfg := arq.DefaultConfig()
-	lcfg.MyCall = call
-	// Ask the waveform how much it can carry rather than assuming.
-	//
-	// This used to be hardcoded to 128 bytes, which is a property of the
-	// bring-up FSK modem and not of the link layer: two USB sound cards differ
-	// by a couple of hundred ppm, and that waveform holds its symbol phase for
-	// a whole frame instead of tracking drift, so its budget runs out after
-	// about a second. OFDM tracks drift with pilots and carries far more, so a
-	// constant here would have thrown most of it away.
-	// Leave room for the frame the payload travels inside.
-	//
-	// Setting this to the modem's own maximum is off by exactly the header:
-	// the link layer wraps each payload in a wire frame, so a payload of
-	// MaxPayload() becomes a PDU the waveform cannot carry and every single
-	// send fails with "payload too large" — silently, from the operator's
-	// side, as a transfer that never progresses. Found on hardware; the FSK
-	// path hid it because its cap was a hardcoded 128 with headroom to spare.
-	lcfg.MaxPayload = r.Modem().MaxPayload() - dataFrameOverhead()
-	if *window > 0 {
-		lcfg.Window = *window
+	opts := runOptions{
+		call: call, window: *window, adapt: *adapt, monitor: rf.monitor,
+		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
 	}
-	lcfg.Adapt = *adapt
-	lcfg.AnswerProbes = *answerProbes
-	lcfg.Digipeat = *digipeat
-	lcfg.ProbeBudget = *probeBudget
-	if lcfg.MaxPayload < 1 {
-		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
-			r.Modem().Name(), r.Modem().MaxPayload())
+	lcfg, err := linkConfig(opts, r.Modem())
+	if err != nil {
+		return err
 	}
 	sess, err := arq.New(lcfg, r)
 	if err != nil {
@@ -922,27 +979,7 @@ func cmdRun(args []string) error {
 	answering := *listen && !rf.monitor
 	sess.SetListen(answering)
 
-	// Clients parse this reply positionally: a mode token is expected before
-	// the version number. It still names this software honestly — nothing here
-	// claims to be another mode.
-	tcfg.MyCall = call
-	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
-	tcfg.Version = "sterna FM " + buildVersion()
-	tcfg.Monitor = rf.monitor
-	// The NARROW/WIDE token has to describe what is going on the air, so it is
-	// read off the modem rather than off the flag that built it: a waveform
-	// with no wide profile does not implement this and correctly falls through
-	// to narrow. Asserting a capability interface on the modem follows the
-	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
-	// that only an FM waveform can answer.
-	if bw, ok := r.Modem().(interface{ Bandwidth() string }); ok {
-		tcfg.Bandwidth = bw.Bandwidth()
-	}
-	// Read off the modem for the same reason, for the hint a failed call
-	// logs: -profile names a profile even when -waveform fsk1200 has none.
-	if w, ok := r.Modem().(*ofdm.Waveform); ok {
-		tcfg.Profile = w.Profile().Name()
-	}
+	tcfg = hostConfig(tcfg, opts, r.Modem())
 	server = tnc.New(tcfg, sess, logger)
 	// SN, BITRATE and PATH read the radio's own measurements directly rather
 	// than taking a round trip through the session.
