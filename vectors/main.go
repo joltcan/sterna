@@ -401,6 +401,21 @@ MUST NOT act on the frame but MUST be able to skip it using Length alone.
 			Reason:  wire.ReasonBusy,
 		})
 
+	// -- 6: BEACON carrying a datagram --
+	vector(6, "BEACON carrying an unconnected datagram",
+		"An unconnected datagram (§30.15) from `\"N0CALL\"`: a BEACON addressed to\n"+
+			"the broadcast name `ALL`, Session 0, no flags and no extensions. The\n"+
+			"payload is one kind octet, `0x02` (application-defined octets), and then\n"+
+			"the content, here the two ASCII octets `\"hi\"`. The frame layer does not\n"+
+			"know the split: the table below shows the payload as the three octets\n"+
+			"it carries.",
+		&wire.Frame{
+			Type:    wire.TypeBeacon,
+			Src:     "N0CALL",
+			Dst:     "ALL",
+			Payload: []byte{0x02, 'h', 'i'},
+		})
+
 	// ---- CRC ----
 
 	fmt.Print(`## 40.2 CRC-16 worked examples
