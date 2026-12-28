@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"io"
 	"log/slog"
@@ -123,5 +124,59 @@ func TestRxNeverOpensThePTTDevice(t *testing.T) {
 	defer r.Close()
 	if !r.MonitorOnly() {
 		t.Error("rx's radio would transmit if asked")
+	}
+}
+
+// -monitor reaches the two places TNC.md's "structural guarantee" is made
+// of: the PTT device is never opened, and the radio refuses every
+// transmission at the one point all of them pass. The only test of a monitor
+// station read its startup log, which says the same with either undone. The
+// port that does not exist is the first half, as it is for rx above: a
+// station started beside the modem that owns the PTT line must not reach
+// for that line at all.
+func TestMonitorNeverOpensThePTTDeviceAndCannotTransmit(t *testing.T) {
+	rf := defaultRadioFlags(t)
+	rf.backend, rf.pttSpec, rf.monitor = "null", "serial:/dev/sterna-no-such-port:rts", true
+	r, err := rf.open(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	if err != nil {
+		t.Fatalf("a monitor station reached for the PTT device: %v", err)
+	}
+	defer r.Close()
+	if !r.MonitorOnly() {
+		t.Error("-monitor did not reach the radio's interlock: this station would transmit if asked")
+	}
+}
+
+// open arms the PTT guard, and at the deadline its comment gives: the longest
+// legal transmission, the lead ahead of it, and five seconds. validate is
+// tested for refusing the values that would disarm it; nothing looked at
+// what open then hands the guard, and a guard given zero never arms at all
+// (ptt.Guarded.Key), which leaves a wedged Play holding the transmitter with
+// nothing to release it. Read from the "radio ready" line, where the guard
+// that was really built describes itself.
+func TestOpenArmsThePTTGuardAboveTheLongestTransmission(t *testing.T) {
+	for _, c := range []struct {
+		maxTransmit, txDelay time.Duration
+		want                 string
+	}{
+		{0, 0, "[guard 1m5.5s]\""}, // the defaults: 60 s and 500 ms
+		{20 * time.Second, time.Second, "[guard 26s]\""},
+		{20 * time.Second, 0, "[guard 25s]\""},
+	} {
+		rf := defaultRadioFlags(t)
+		rf.backend = "null"
+		if c.maxTransmit != 0 {
+			rf.maxTransmit, rf.txDelay = c.maxTransmit, c.txDelay
+		}
+		var log bytes.Buffer
+		r, err := rf.open(slog.New(slog.NewTextHandler(&log, nil)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		if !strings.Contains(log.String(), c.want) {
+			t.Errorf("-max-transmit %s -txdelay %s: want %s in the radio's startup line:\n%s",
+				rf.maxTransmit, rf.txDelay, c.want, log.String())
+		}
 	}
 }
