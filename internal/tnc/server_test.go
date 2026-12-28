@@ -80,6 +80,12 @@ type fakeSession struct {
 	datagramHold   chan struct{}
 	datagramSent   [][]byte
 
+	// datagramOnHold parks SetDatagrams(true), and only that, before it is
+	// recorded: the moment between a DATAGRAM ON being decided and the
+	// link layer hearing of it. datagramOnBegun counts those calls begun.
+	datagramOnHold  chan struct{}
+	datagramOnBegun int
+
 	// listenHold parks SetListen, which a command's reader calls itself, so
 	// a test can hold a client's reader between two of its lines.
 	// listenWaits counts the calls begun.
@@ -270,6 +276,15 @@ func (f *fakeSession) emit(ev arq.Event) { f.events <- ev }
 // The datagram half of the link layer, as the host interface drives it:
 // what it switched, what it asked to send, and what each send comes to.
 func (f *fakeSession) SetDatagrams(on bool) {
+	f.mu.Lock()
+	hold := f.datagramOnHold
+	if on {
+		f.datagramOnBegun++
+	}
+	f.mu.Unlock()
+	if on && hold != nil {
+		<-hold
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.datagramSwitch = append(f.datagramSwitch, on)

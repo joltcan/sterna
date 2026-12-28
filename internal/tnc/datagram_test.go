@@ -549,6 +549,63 @@ func TestADisplacedClientsDatagramLinesAreDropped(t *testing.T) {
 	}
 }
 
+// A DATAGRAM ON and a takeover are each two steps, the opt-in and telling
+// the link layer, and the two pairs do not interleave. If they could, a
+// client's DATAGRAM ON that had been decided before it was displaced could
+// tell the link layer after the takeover had told it to stop, and leave it
+// queueing datagrams for a client that never asked: content held, and the
+// lane's eight places taken, for nobody.
+//
+// The old client's DATAGRAM ON is parked on its way into the link layer and
+// a second client takes over meanwhile. The takeover is given a moment in
+// which to tell the link layer first; done in one step with the opt-in, it
+// cannot, however long it is given.
+func TestADatagramSwitchAndATakeoverDoNotInterleave(t *testing.T) {
+	sess := newFakeSession()
+	sess.datagramOnHold = make(chan struct{})
+	port := start(t, sess, false)
+	old, _ := dialCmd(t, port)
+	defer old.Close()
+	send(t, old, "DATAGRAM ON")
+	waitFor(t, func() bool {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.datagramOnBegun == 1
+	}, "DATAGRAM ON to be on its way into the link layer")
+	_, _, before := sess.datagramCounts()
+
+	next, nr := dialCmd(t, port)
+	defer next.Close()
+	send(t, next, "VERSION")
+	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if _, _, sw := sess.datagramCounts(); len(sw) > len(before) {
+			break
+		}
+	}
+	close(sess.datagramOnHold)
+	if got := nextLine(t, nr); !strings.HasPrefix(got, "VERSION ") {
+		t.Fatalf("the client that took over was written %q", got)
+	}
+	// The takeover is complete once its client has an answer, and the old
+	// client's DATAGRAM ON once the link layer has recorded it.
+	waitFor(t, func() bool {
+		_, _, sw := sess.datagramCounts()
+		for _, on := range sw {
+			if on {
+				return true
+			}
+		}
+		return false
+	}, "the parked DATAGRAM ON to reach the link layer")
+	_, _, sw := sess.datagramCounts()
+	if len(sw) == 0 || sw[len(sw)-1] {
+		t.Fatalf("the link layer was last told %v; it is handing datagrams over for a client that never asked", sw)
+	}
+	sess.datagrams <- arq.Datagram{Source: "N0PEER", Kind: 2, Content: []byte("hi")}
+	waitFor(t, func() bool { return len(sess.datagrams) == 0 }, "the server to take the datagram off the lane")
+	quiet(t, next, nr)
+}
+
 // snrNow is the figure the stock test server's SN line gives.
 func snrNow() string {
 	rep := freshFakePath().rep
