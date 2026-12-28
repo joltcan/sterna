@@ -11,7 +11,8 @@ import (
 )
 
 // exitTransmitterLost is the status sterna exits with when it stopped because
-// a transmitter could not be released: every other failure is 1, bad usage 2.
+// a transmitter could not be released. Other failures are 1, and an unknown
+// command 2.
 //
 // It has a status of its own so that a service manager can be told what to
 // do about it, because this stop is not like the others. A station that

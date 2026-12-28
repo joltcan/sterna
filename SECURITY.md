@@ -71,9 +71,9 @@ that it exists is not news.
     seconds later the channel reads clear with the signal still there.* The
     rule exists because a receive volume turned up looks the same, and
     without it that read busy for a median of 53.0 and 51.5 s per recording
-    at the two bench stations in replay.
-    Shown on the squelch alone with a constant level 20 dB over the floor:
-    clear at the 49th reading of 100 ms. It is how voice, another data mode
+    at the two bench stations in replay. Shown on the squelch alone with a
+    constant level 20 dB over the floor: clear at the 49th reading of
+    100 ms. It is how voice, another data mode
     or a steady carrier would be read through a closed squelch or a data
     port's hiss if it stood over the floor that long. No kept recording
     holds such a signal, so this has not been measured on one: replayed,
@@ -89,9 +89,8 @@ that it exists is not news.
     to 26 dB under, and read all 28 of those readings busy; the other heard
     the call within 1.5 dB of its hiss and read busy only for the 8 readings
     of bare carrier around it, not for the call itself. On the `anyradio`
-    profile sterna's own
-    frames are caught there by a second measurement, in a band sterna leaves
-    empty; another mode need not leave it empty.
+    profile sterna's own frames are caught there by a second measurement,
+    in a band sterna leaves empty; another mode need not leave it empty.
   - *A station that starts while a signal is on the channel learns that
     signal as its quiet.* The first two seconds heard are the floor. This
     one is from reading the code, not from a measurement.
@@ -142,8 +141,8 @@ that it exists is not news.
   stayed keyed until the cable was unplugged.
 - **A station that cannot release its transmitter stops.** When the guard
   refuses to key again, `sterna run` and `sterna tx` log what happened, shut
-  down and exit with status 3; `ptt-test` exits with the same status. Every
-  other failure exits with 1. Until 2026-12-28 the process stayed up: it
+  down and exit with status 3; `ptt-test` exits with the same status. Other
+  failures exit with 1, and an unknown command with 2. Until 2026-12-28 the process stayed up: it
   refused every key, told its host `PTT ON` and `PTT OFF` around each
   refusal, and nothing but a line in its log per attempt showed that the
   station was dead. On the way down each release sterna still makes (after
@@ -163,17 +162,17 @@ that it exists is not news.
   error from keying does not say the line is down: rigctld can obey `T 1` and
   its reply be lost. So a failed key gets the same release at once, with the
   same four attempts, and a release that fails ends the same way, with the
-  station stopping. The cost is that a
-  key attempted while rigctld or the interface cannot be reached, or while
-  rigctld refuses the command (radio off, CAT cable out), and still cannot
-  be released by the fourth attempt, stops the station although nothing may
-  have been keyed; before, a rigctld that came back, or a radio switched on,
-  was picked up at the next transmission. Nothing received and nothing a
-  host sends can make a release fail, but a stranger can choose when a key
-  is attempted: every CONNECT addressed to the station is answered with a
-  transmission, with `-listen=false` too (only `-monitor` transmits
-  nothing), so during such an outage one call from any station is enough to
-  stop it. An interface that had dropped
+  station stopping. The cost is that a key attempted while rigctld or the
+  interface cannot be reached, or while rigctld refuses the command (radio
+  off, CAT cable out), and still cannot be released by the fourth attempt,
+  stops the station although nothing may have been keyed; before, a rigctld
+  that came back, or a radio switched on, was picked up at the next
+  transmission. Nothing received and nothing a host sends can make a release
+  fail, but a stranger can choose when a key is attempted: a CONNECT
+  addressed to the station is answered with a transmission, with
+  `-listen=false` too (only `-monitor` transmits nothing), so during such an
+  outage one call from any station is enough to stop it. An interface that
+  had dropped
   while idle and is back under its name is reopened by that release: the key
   still fails, and the station log says the interface had dropped before the
   transmission was keyed and that nothing was sent. With `-ptt rig` one case
