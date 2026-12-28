@@ -621,9 +621,10 @@ and any of this over radios.
   end, where 2104 came out at all and 1893 within a second. A frame that fades
   and comes back is delivered as before. Four frames of a recording under mains
   hum that were lost without a trace are now counted as undecodable. When two
-  stations send at once, one of the two frames is still delivered, but where
-  a short one is about 3 dB stronger than the long one it lands on, it is now
-  sometimes the short one (8 of 18 placements) where it was always the long.
+  stations send at once and a short QPSK-1/2 frame lands on a long BPSK-1/2
+  one, one of the two is delivered as before, but where the short one is 3 dB
+  stronger it is now sometimes the short one (8 of 18 placements) where it
+  was always the long.
   `TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan` in `phy/ofdm`; not
   tried on the air, and its cost not measured on a Raspberry Pi.
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on

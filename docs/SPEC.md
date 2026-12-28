@@ -2167,13 +2167,15 @@ The reference chain, in order, with the reason each stage exists:
    appointments stand at once, so that headers sent one after another cost
    four such looks and not one each; a fifth takes the place of the oldest
    whose body is not heard, and that frame is then not retried. And of two
-   frames that collide, one is delivered, as before, but not always the
-   same one: a frame decoded from inside the stated span of another ends
+   frames that collide it is not always the same one that is delivered: a
+   frame decoded from inside the stated span of another ends
    that other's appointment. With a 13-octet QPSK-1/2 frame 3 dB over the
    body of a 440-octet BPSK-1/2 frame, the long frame was delivered in 6 of
    6 placements before; now it is the long one in 3, 2 and 5 of 6 on the
    three profiles and the short one in the rest. Level with it or 6 dB
-   under, and from 6 dB over, the same frame is delivered as before.
+   under, and from 6 dB over, the same frame is delivered as before. With
+   QAM16-3/4 for the short frame, 6 and 10 dB over, mostly neither survives:
+   33 of those 36 placements before and 32 now.
 
    **Where this gate does not meet §20.9.1 item 5.** The floor is learned
    in the order audio arrives, and one call to the receiver is one look. A

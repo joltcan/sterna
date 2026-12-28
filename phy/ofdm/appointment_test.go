@@ -628,8 +628,9 @@ func rmsDBFS(x []int16) float64 {
 	return 10 * math.Log10(acc/float64(len(x))/(32768*32768))
 }
 
-// Of two frames that collide one is delivered, as before; which one has
-// changed where the later frame is only a little stronger.
+// Of a long BPSK-1/2 frame and a short QPSK-1/2 one that collide, one is
+// delivered, as before; which one has changed where the later frame is only a
+// little stronger.
 //
 // A frame delivered from inside the stated span of an appointed frame ends
 // that frame's appointment (passAppointments): the scan resumes at the
@@ -650,9 +651,11 @@ func rmsDBFS(x []int16) float64 {
 // and the same before and after 6 dB under it and 6 and 10 dB over it. With
 // a 13-octet QAM16-3/4 frame for the short one the long frame was delivered
 // as often before as after at every level, and the short one in one
-// placement more (dataport, 10 dB over: 3, then 4). So the test holds
-// what both have in common: one of the two in every placement, the frame
-// half a second after them always, and nothing that was not sent.
+// placement more (dataport, 10 dB over: 3, then 4); at 6 and 10 dB over
+// neither was delivered in 33 of the 36 placements, then 32. So the test
+// holds, for the QPSK-1/2 frame, what both have in common: one of the two in
+// every placement, the frame half a second after them always, and nothing
+// that was not sent.
 func TestOfTwoFramesThatCollideOneIsDelivered(t *testing.T) {
 	if raceEnabled {
 		t.Skip("a count over six placements on one goroutine; the plain suite runs it")
