@@ -440,6 +440,38 @@ func TestTheGeneralCall(t *testing.T) {
 	b.mustNotShow("General call sent")
 	b.mustNotShow("calling you")
 
+	// Keyed before the bracket opened, by something else the modem was
+	// doing, and not inside it: nothing is claimed.
+	b = started(t)
+	b.types("/cq")
+	b.modem("OK", "PTT ON", "PTT OFF", "PENDING", "CANCELPENDING")
+	b.mustNotShow("General call sent")
+
+	// Another station's call to us failed while ours waited its turn, and
+	// its bracket read as ours. The modem's own word on ours corrects it,
+	// and the next call is not held back by an interval that never began.
+	b = started(t)
+	b.types("/cq")
+	b.modem("OK", "PENDING", "PTT ON", "PTT OFF", "CANCELPENDING")
+	b.mustShow("General call sent.")
+	b.modem("CQ NOTSENT")
+	b.mustShow("Correction: the general call was not sent after all")
+	b.types("/cq")
+	if b.sent("CQFRAME ME") != 2 {
+		t.Errorf("after the correction a new general call was not asked for: %q", b.cmds)
+	}
+	// A CQ NOTSENT with no call of ours to speak of is somebody else's.
+	b = started(t)
+	b.modem("CQ NOTSENT")
+	b.mustNotShow("not sent")
+
+	// A station that connects while the call is with the modem ends the
+	// wait for it.
+	b = started(t)
+	b.types("/cq")
+	b.modem("OK", "PENDING", "PTT ON", "CONNECTED BIRCH ALDER NARROW", "CANCELPENDING")
+	b.mustNotShow("General call sent")
+
 	// Bracketed and never keyed: nothing is claimed.
 	b = started(t)
 	b.types("/cq")
@@ -606,6 +638,11 @@ func TestSafe(t *testing.T) {
 		"tab\there":      "tab here",
 		"del\x7f":        "del.",
 		"isolate\u2066x": "isolate.x",
+		"bom\ufeffx":     "bom.x",
+		// The joiners are spelling, not decoration: Persian, and an emoji
+		// made of two.
+		"می\u200cخواهم":              "می\u200cخواهم",
+		"\U0001F469\u200d\U0001F680": "\U0001F469\u200d\U0001F680",
 	} {
 		if got := safe(in); got != want {
 			t.Errorf("safe(%q) = %q, want %q", in, got, want)

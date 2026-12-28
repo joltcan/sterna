@@ -16,8 +16,14 @@ import (
 // what follows them, and bytes that are not UTF-8 each become a dot; a tab
 // becomes a space. Everything else is kept as sent.
 //
-// The same rule as terminalSafe in cmd/sterna/connect.go, written again
-// here because this program shares no code with the modem.
+// It is the rule of terminalSafe in cmd/sterna/connect.go, written again
+// here because this program shares no code with the modem, and made one
+// step stricter: that one stops at the bidirectional controls, this one
+// takes every other format character too (the zero-width space, the byte
+// order mark, the invisible tags), which can hide text or make two lines
+// that differ look the same. The two joiners are let through, U+200C and
+// U+200D: Persian and the Indic scripts are spelt with them, and so are
+// many emoji.
 func safe(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -26,6 +32,8 @@ func safe(s string) string {
 		switch {
 		case r == '\t':
 			b.WriteByte(' ')
+		case r == '\u200c' || r == '\u200d':
+			b.WriteRune(r)
 		case r == utf8.RuneError && size == 1,
 			unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), unicode.Is(unicode.Cf, r):
 			b.WriteByte('.')

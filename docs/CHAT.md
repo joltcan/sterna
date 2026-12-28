@@ -59,21 +59,23 @@ station you are connected to.
 
 Anything else after a `/` prints the list.
 
-- **Text typed while you are not connected is not sent.** It is not turned
-  into a message to everyone: that transmits to every station in range under
-  your callsign, and has to be asked for with `/all`.
-- **`/bye` waits for lines that are still on their way**, since the modem's
-  `DISCONNECT` does not. `/bye` a second time, or `/quit`, hangs up at once.
-- **`/quit` a second time leaves at once**, and so does Ctrl-C or closing
-  the terminal. The modem hangs up by itself when its client goes.
 - **`/all` is not available while you are connected or calling**: the modem
   sends no message to everyone then. It is not available at all on a modem
   that does not have them.
+- **`/bye` waits for lines that are still on their way**, since the modem's
+  `DISCONNECT` does not. `/bye` a second time, or `/quit`, hangs up at once.
 - **`/cq` is not available while you are connected or calling**, and the
   modem allows one general call every 30 seconds.
+- **`/quit` a second time leaves at once**, and so does Ctrl-C or closing
+  the terminal. The modem hangs up by itself when its client goes.
 - **An incoming call is announced when it has connected**, not before. The
   modem's `PENDING` line does not say whether a station is calling or the
   modem is working on your own general call.
+- **Text typed while you are not connected is not sent.** It is not turned
+  into a message to everyone: that transmits to every station in range under
+  your callsign, and has to be asked for with `/all`.
+- **What you type is filtered as what you receive is** (below) before it is
+  sent, so a line arrives as you see it.
 
 ## What the screen shows
 
@@ -92,16 +94,19 @@ file.
 19:09:58 > to everyone: thanks, will be there  (sent; nobody confirms a message to everyone)
 ```
 
-- `CALLSIGN: text` is a line from the station you are connected to.
-- `CALLSIGN to everyone: text` is a message to everyone. **Nothing proves
-  who sent it:** any station can send one under any callsign.
+- `* ...` is the program speaking.
 - `> text  (...)` is a line of your own, shown when its fate is known and
   not when you typed it; your terminal has already shown you the typing.
-- `* ...` is the program speaking.
+- `CALLSIGN to everyone: text` is a message to everyone. **Nothing proves
+  who sent it:** any station can send one under any callsign.
+- `CALLSIGN: text` is a line from the station you are connected to.
 
 Everything that came off the air is made safe to print: control characters,
 characters that reorder or hide text, and bytes that are not UTF-8 are each
-shown as a dot.
+shown as a dot, and a tab as a space. The two joining characters that
+Persian, the Indic scripts and many emoji are written with (U+200C and
+U+200D) are kept; other invisible format characters are not, so text that
+relies on one shows a dot in its place.
 
 ## What "delivered" means
 
@@ -130,8 +135,9 @@ the next write. The other marks:
 A message to everyone is marked `sent` when the modem says it left the
 transmitter (`DATAGRAM SENT`). Nobody acknowledges one, so nothing more is
 known. A general call has no line for success at all; the program says it
-was sent only when it saw the transmitter keyed (`PTT ON`) while the call was
-with the modem.
+was sent only when it saw the transmitter keyed (`PTT ON`) between the two
+lines that bracket the call (`PENDING` and `CANCELPENDING`). See the known
+limits for the one way that can mislead.
 
 The delivered mark needs the modem to write `DISCONNECTED` before the
 `BUFFER 0` that a session's end causes. The modem does that from the change
@@ -150,15 +156,15 @@ on the machine; the cable counted no late tick in these runs.
 
 | What | Measured |
 |---|---|
-| Calling a station that answers | Connected 2.9 s after the call was asked for (one call). |
-| One line, the other side not typing (40 lines of 6 to 320 bytes, 20 each way) | At the far station's program after 0.8 to 1.7 s. The sender's transmitter was keyed once, for 0.71 s (6 bytes) to 1.39 s (320 bytes); the receiver's once, for 0.71 to 0.72 s, to acknowledge. The modem's count was back at 0, which is when the line is marked delivered, 2.0 to 3.5 s after the write, for the 35 lines where the harness's own `BUFFER` query, sent straight behind the write, was not answered 0 before the modem had read the write; this program sends no such query. |
-| Both typing one line at the same moment (20 rounds in one session) | Both lines arrived in 20 rounds of 20 and no session was lost. The first of the two arrived after 1.2 to 13.9 s and the second after 7.7 to 16.8 s; the count was back at 0 after up to 18.5 s. Each station keyed 2 to 4 times a round. |
 | A line into a link that has gone (6 runs) | The modem gave up and reported the session ended 33 to 39 s after the write, having keyed 7 times. The far station's program was told nothing. |
-| Hanging up | The far program was told after 2.4 s, the near one after 3.4 s (one run). |
-| Calling a station that declines | Reported after 2.8 s, the caller having keyed once (one run). |
-| Calling a station nobody hears | Reported after 31.6 s, the caller having keyed 6 times (one run). |
 | A message to everyone | Reported sent 1.6 s after it was asked for, and at the other station's program after 1.8 s (one run). |
+| Both typing one line at the same moment (20 rounds in one session) | Both lines arrived in 20 rounds of 20 and no session was lost. The first of the two arrived after 1.2 to 13.9 s and the second after 7.7 to 16.8 s; the count was back at 0 after up to 18.5 s. Each station keyed 2 to 4 times a round. |
+| Calling a station nobody hears | Reported after 31.6 s, the caller having keyed 6 times (one run). |
+| Calling a station that answers | Connected 2.9 s after the call was asked for (one call). |
+| Calling a station that declines | Reported after 2.8 s, the caller having keyed once (one run). |
+| Hanging up | The far program was told after 2.4 s, the near one after 3.4 s (one run). |
 | Leaving the program with a session up | The far program was told 2.5 s later; the modem hung up by itself (one run). |
+| One line, the other side not typing (40 lines of 6 to 320 bytes, 20 each way) | At the far station's program after 0.8 to 1.7 s. The sender's transmitter was keyed once, for 0.71 s (6 bytes) to 1.39 s (320 bytes); the receiver's once, for 0.71 to 0.72 s, to acknowledge. The modem's count was back at 0, which is when the line is marked delivered, 2.0 to 3.5 s after the write, for the 35 lines where the harness's own `BUFFER` query, sent straight behind the write, was not answered 0 before the modem had read the write; this program sends no such query. |
 
 **Both typing at once works, and costs time.** The two stations transmit
 over each other and the link layer draws them apart ([SPEC.md](SPEC.md)
@@ -203,10 +209,13 @@ program and was not repeated here. See the first known limit below.
   interval, where the same arithmetic gives 27 minutes. Until they are
   fixed, a line typed now and then keeps the clock fed.
 - **The longest line is derived, not measured.** See the next section.
-- **While a general call of yours is with the modem, a call from another
-  station that fails to connect can end the program's wait for it**, and
-  the program then says nothing about whether the general call went out.
-  The modem's lines do not let the two be told apart.
+- **While a general call of yours waits its turn in the modem, a call
+  from another station that fails to connect can be read as yours having
+  gone out.** The modem brackets both with the same two lines, has no line
+  for a general call that went, and the program goes by the transmitter
+  having been keyed inside the bracket. The program can then say "General
+  call sent" before yours is, or when it never is; if the modem reports
+  yours unsent, the program prints a correction.
 
 ## When something does not go
 
@@ -294,17 +303,17 @@ the signal figure and the count without being asked.
 
 ## What it does not do
 
+- **It does not encrypt.**
 - **It does not identify the station**, and nothing it sends can change
   how the modem does.
+- **It sends nothing by itself**: no keep-alive, no automatic repeat of a
+  line or a message, no general call on a timer.
 - **It writes nothing to disk, and has no option to.** What other stations
   say is other people's communication, and whether it may be recorded
   differs from country to country, so the default has to be right
   everywhere. It also keeps text that nothing authenticates off the disk.
   An operator who wants a record makes one, which is then their own act:
   `./sterna-chat | tee chat.txt` keeps a copy of the screen.
-- **It sends nothing by itself**: no keep-alive, no automatic repeat of a
-  line or a message, no general call on a timer.
-- **It does not encrypt.**
 
 ## Not settled
 

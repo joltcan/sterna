@@ -112,6 +112,7 @@ type chat struct {
 
 	cqOpen  bool
 	cqKeyed bool
+	cqSaid  bool // "General call sent" was said of the last one asked for
 	cqAt    time.Time
 
 	ref       int
@@ -372,29 +373,22 @@ func (c *chat) modemLine(l string) {
 		c.connectedLine(f)
 	case "DISCONNECTED":
 		c.disconnected()
-	case "PTT":
-		// The only sign that a general call keyed the transmitter: there
-		// is no line for a call that went.
-		if c.cqOpen && len(f) == 2 && f[1] == "ON" {
-			c.cqKeyed = true
-		}
-	case "CANCELPENDING":
-		// PENDING and CANCELPENDING bracket this station's own general
-		// call and also a call from another station, and do not say which
-		// (docs/TNC.md, Notifications). So nothing is announced on them:
-		// an incoming call is announced on CONNECTED. The one use made of
-		// the pair is that it closes a general call of ours.
-		if c.cqOpen {
-			c.cqOpen = false
-			if c.cqKeyed {
-				c.cqAt = c.now()
-				c.say("* General call sent. A station that heard it may call you.")
-			}
-		}
+	case "PENDING", "PTT", "CANCELPENDING":
+		c.bracket(f)
 	case "CQ":
-		if len(f) == 2 && f[1] == "NOTSENT" && c.cqOpen {
+		if len(f) != 2 || f[1] != "NOTSENT" {
+			break
+		}
+		switch {
+		case c.cqOpen:
 			c.cqOpen = false
 			c.say("* The general call was not sent: the channel stayed busy, or the modem was. Try /cq again.")
+		case c.cqSaid:
+			// The bracket that was read as this call's was another
+			// station's call to us (see bracket). The modem's own word
+			// on the call has now come, and it stands.
+			c.cqSaid, c.cqAt = false, time.Time{}
+			c.say("* Correction: the general call was not sent after all: the channel stayed busy, or the modem was. Try /cq again.")
 		}
 	case "CQFRAME":
 		if len(f) >= 2 {
@@ -410,6 +404,35 @@ func (c *chat) modemLine(l string) {
 		c.heardLine(f)
 	case "DATAGRAM":
 		c.datagram(f)
+	}
+}
+
+// bracket reads PENDING, PTT ON and CANCELPENDING while a general call of
+// ours is with the modem. There is no line for a call that went, so the
+// only evidence is the transmitter keyed between the PENDING and the
+// CANCELPENDING that bracket it.
+//
+// The same pair brackets a call from another station, and nothing says
+// which is which (docs/TNC.md, Notifications). So nothing is announced on
+// them: an incoming call is announced on CONNECTED. And a call to us that
+// fails while our general call waits its turn reads here as our call having
+// gone; if the modem then reports ours unsent, CQ NOTSENT corrects it.
+func (c *chat) bracket(f []string) {
+	if !c.cqOpen {
+		return
+	}
+	switch {
+	case f[0] == "PENDING":
+		// What keyed before the bracket opened was not this call.
+		c.cqKeyed = false
+	case f[0] == "PTT" && len(f) == 2 && f[1] == "ON":
+		c.cqKeyed = true
+	case f[0] == "CANCELPENDING":
+		c.cqOpen = false
+		if c.cqKeyed {
+			c.cqAt, c.cqSaid = c.now(), true
+			c.say("* General call sent. A station that heard it may call you.")
+		}
 	}
 }
 
@@ -431,7 +454,7 @@ func (c *chat) answered(what string, ok bool) {
 		}
 		c.say("* The modem refused to call %s. Check the callsign; the modem's own log says why.", safe(c.target))
 	case what == askCQ && ok:
-		c.cqOpen, c.cqKeyed = true, false
+		c.cqOpen, c.cqKeyed, c.cqSaid = true, false, false
 	case what == askCQ && !ok:
 		c.say("* The modem refused the general call. One is allowed every 30 seconds; try again shortly.")
 	case strings.HasPrefix(what, askAll+" ") && !ok:
@@ -458,6 +481,9 @@ func (c *chat) connectedLine(f []string) {
 		via = " through " + safe(strings.Join(f[4:len(f)-1], " and "))
 	}
 	c.state, c.peer, c.hangup, c.withdrawn = connected, peer, false, false
+	// A general call still with the modem has done its work or is beside
+	// the point; nothing more is said of it.
+	c.cqOpen = false
 	c.queue, c.flight = nil, nil
 	c.say("* Connected to %s%s%s. Type to talk; /bye hangs up.", safe(c.peer), via, c.signal())
 	// What arrived on the data socket just before this line was read is
