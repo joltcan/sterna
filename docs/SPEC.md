@@ -3057,8 +3057,8 @@ Identification MUST be transmitted:
   the far end cannot demodulate identifies nobody;
 - at the end of a call attempt that opened no session, when a CONNECT
   of it has gone out since the station last identified — when adapting,
-  at the rung the call's last CONNECT went at (§30.4.1: the calling
-  rung, or the station's own where that is below it). The last CONNECT of a call's retry budget
+  at the calling rung, or at the station's own where the call's
+  unanswered CONNECTs have taken that below it (§30.4.1). The last CONNECT of a call's retry budget
   (§30.4.2) shares its transmission with an identification as the first
   does, where the two fit one (below), so a call nobody answers ends on
   an identified transmission and none is added for it. A call that ends
@@ -3172,10 +3172,10 @@ identification travelled with.
 > (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of
 > modulated audio and 31.0 s; an identification of its own, 7
 > transmissions, 3.14 s and 31.5 s. And at the most robust mode the
-> offline table of 82 path points (2026-12-27) shows no cost to the CONNECT:
-> over its 27 marginal points one behind an identification was decoded 2029 times in 2700 and
-> one sent alone 2029 (the six fading points among them: 298 and 289 of
-> 600).
+> offline table of 82 path points (2026-12-27) shows no cost to the
+> CONNECT: over its 27 marginal points one behind an identification was
+> decoded 2029 times in 2700 and one sent alone 2029 (the six fading
+> points among them: 298 and 289 of 600).
 
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
