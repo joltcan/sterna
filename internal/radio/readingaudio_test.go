@@ -131,21 +131,25 @@ func TestAReceiverBehindTheAudioHasNoCurrentReading(t *testing.T) {
 	waitFor(t, "the receiver to catch up", func() bool { return !f.r.Busy() })
 }
 
-// A station whose capture has ended does not send its farewell: the DISC and
-// the identification wait for a clear channel like everything else, and it
-// has no way to hear one.
-func TestNothingIsSentAfterTheCaptureHasEnded(t *testing.T) {
-	f := newFedRadio(t)
-	f.feed(40, quietAmp)
-	close(f.dev.chunks)
-	for range f.r.Frames() {
-	}
-	f.clk.advance(time.Second)
-	if err := f.r.Send(context.Background(), []byte("the farewell")); err == nil {
-		t.Error("a station that can no longer hear sent its farewell")
-	}
-	if k := f.key.keys.Load(); k != 0 {
-		t.Errorf("keyed %d times with the capture ended", k)
+// A station whose capture has ended sends its farewell only while the last
+// thing it heard is still current: the DISC and the identification wait for a
+// clear channel like everything else, and after that it cannot hear one.
+func TestAFarewellAfterTheCaptureEndedNeedsACurrentReading(t *testing.T) {
+	for _, tc := range []struct {
+		since time.Duration
+		keys  int32
+	}{{0, 1}, {time.Second, 0}} {
+		f := newFedRadio(t)
+		f.feed(40, quietAmp)
+		close(f.dev.chunks)
+		for range f.r.Frames() {
+		}
+		f.clk.advance(tc.since)
+		err := f.r.Send(context.Background(), []byte("the farewell"))
+		if (err == nil) != (tc.keys == 1) || int32(f.key.keys.Load()) != tc.keys {
+			t.Errorf("%s after the capture ended: err=%v, keyed %d times, want %d",
+				tc.since, err, f.key.keys.Load(), tc.keys)
+		}
 	}
 }
 

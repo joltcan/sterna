@@ -3462,7 +3462,9 @@ Identification MUST be transmitted:
   (§30.8), an abort (§30.10.2) — identifies once if it has transmitted
   anything since it last identified; like the shutdown DISC this is
   attempted, not waited on, since nothing will answer it (the reference
-  allows it 5 s **[guidance]**).
+  allows it 5 s **[guidance]**). Attempted means behind carrier sense: a
+  station that can no longer hear the channel reads it as busy (§30.6) and
+  does not send it.
 
 An identification owed with a frame — the first CONNECT of a call
 attempt and the last of its retry budget, the accepting or refusing

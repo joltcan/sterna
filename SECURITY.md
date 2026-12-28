@@ -108,17 +108,18 @@ that it exists is not news.
   decoded. A station whose sound card has stopped delivering audio, or never
   began, does not transmit at all: it says so in its log after five seconds,
   and after five minutes of nothing `run` and `tx` stop with exit status 1,
-  as they do when the sound card goes away outright. That includes the DISC
-  and the closing identification: a station that lost its audio leaves
-  without them, because it cannot tell whether it would send them over
-  someone. Four limits: the age is counted from when the audio was judged,
-  and what a sound card's driver holds back is not in it; a radio that needs
-  more than that second to hear again after transmitting can be keyed over a
-  station it has not heard; a sound card that goes on delivering silence
-  looks like a quiet channel; and a station run from a recording (`-audio
-  wav`) judges the channel by the last thing the recording held, however long
-  ago, and with a real `-ptt` line it keys that line all the same. Shown with
-  a stand-in for the sound card, not on one.
+  as they do when the sound card goes away outright. The DISC and the closing
+  identification are held by the same rule: a station that lost its audio
+  leaves without any it had not begun while its last reading still counted,
+  because it cannot tell whether it would send them over someone. Four
+  limits: the age is counted from when the audio was judged, and what a sound
+  card's driver holds back is not in it; a radio that needs more than that
+  second to hear again after transmitting can be keyed over a station it has
+  not heard; a sound card that goes on delivering silence looks like a quiet
+  channel; and a station run from a recording (`-audio wav`) judges the
+  channel by the last thing the recording held, however long ago, and with a
+  real `-ptt` line it keys that line all the same. Shown with a stand-in for
+  the sound card, not on one.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not

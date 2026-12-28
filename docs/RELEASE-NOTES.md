@@ -296,11 +296,15 @@ what bears on transmitting safely:
   Nothing in the host interface reports the state, and `BUSY` is not raised
   for it. After five minutes with no audio `run` and `tx` stop, with exit
   status 1, as they do when the sound card disappears outright: a station
-  that can neither hear nor transmit is not left running for someone to
-  find. That includes one whose device never delivered anything after it was
-  opened. A station replaying a recording (`-audio wav`) is outside all of
-  this; one run without audio (`-audio null`) is not stopped, and since it
-  hears nothing it does not transmit.
+  that can neither hear nor transmit is not left running for someone to find.
+  That includes one whose device never delivered anything after it was
+  opened. It leaves without the DISC and closing identification it would
+  otherwise send, because those wait for a clear channel too and it can no
+  longer tell. A station whose sound card disappears sends them only if they
+  begin within the 0.3 s its last reading still counts. A station replaying a
+  recording (`-audio wav`) is outside all of this; one run without audio
+  (`-audio null`) is not stopped, and since it hears nothing it does not
+  transmit.
 
 #### Host interface
 
