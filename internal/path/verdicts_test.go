@@ -148,9 +148,15 @@ func weak(mode string, bits int, mer, snr float64) func() phy.Sounding {
 // what the mode does on a clean wire, and the reference-pair SNR is low, so
 // there is no band to avoid and no profile to change to. No test here
 // produced it. Reported as "none" it reads "every carrier cleared the
-// threshold" to an operator whose link is failing; and the limit that
-// separates it from a path that is merely not saturating its mode is
-// weakMaxSNRdB.
+// threshold" to an operator whose link is failing.
+//
+// Two limits separate it from "none", and both are written here as the
+// figures they are and not as the constants that hold them, so that a changed
+// constant fails a row: an SNR of 12 dB or less (weakMaxSNRdB), and a median
+// 6 dB or more below the mode's clean floor (depressedBelowFloorDB; QPSK-1/2
+// clips at 26 dB, so 20 dB is the edge). An operator told WEAK at 15 dB is
+// sent to raise power on a path that has it to spare; one told "none" 7 dB
+// below the floor is told nothing is wrong.
 func TestAFlatWeakSignalIsCalledWeak(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -163,14 +169,17 @@ func TestAFlatWeakSignalIsCalledWeak(t *testing.T) {
 		{"BPSK far below its floor on a 6 dB path", "BPSK-1/2", 1, 8, 6, true, VerdictWeak},
 		{"QPSK far below its floor on a 9 dB path", "QPSK-1/2", 2, 10, 9, true, VerdictWeak},
 		{"QAM16 far below its floor on a 10 dB path", "QAM16-1/2", 4, 11, 10, true, VerdictWeak},
-		{"at the SNR limit", "QPSK-1/2", 2, 12, weakMaxSNRdB, true, VerdictWeak},
+		{"at the SNR limit", "QPSK-1/2", 2, 12, 12, true, VerdictWeak},
 		// The same depression where the path has signal to spare is not
 		// weakness, and at QPSK it is not reported as distortion either.
-		{"just over the SNR limit", "QPSK-1/2", 2, 12, weakMaxSNRdB + 0.5, true, VerdictNone},
+		{"just over the SNR limit", "QPSK-1/2", 2, 12, 12.5, true, VerdictNone},
 		{"a strong path", "QPSK-1/2", 2, 14, 18, true, VerdictNone},
 		// A frame near its mode's floor is not depressed, however low the
-		// SNR figure beside it.
-		{"near the clean floor", "QPSK-1/2", 2, 26 - depressedBelowFloorDB + 1, 9, true, VerdictNone},
+		// SNR figure beside it. The edge is 6 dB below the floor, and it is
+		// inside: at it WEAK, half a decibel short of it nothing.
+		{"at the depression limit", "QPSK-1/2", 2, 20, 9, true, VerdictWeak},
+		{"just short of the depression limit", "QPSK-1/2", 2, 20.5, 9, true, VerdictNone},
+		{"near the clean floor", "QPSK-1/2", 2, 21, 9, true, VerdictNone},
 		// No SNR, no absolute question answered: the verdict rests on it.
 		{"no valid SNR", "QPSK-1/2", 2, 10, 9, false, VerdictNone},
 	} {
