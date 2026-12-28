@@ -66,3 +66,39 @@ func TestFrameDurationIsTheModulatedLength(t *testing.T) {
 		}
 	}
 }
+
+// Every burst is scaled so its largest sample is 13000, about -8 dBFS. That
+// is the level every station's drive and -txgain setting have been set
+// against, on the air, by ear at the far end: a station cannot hear its own
+// overdeviation. Nothing held it. Raised to 20000, 3.7 dB hotter into every
+// transmitter's audio input at its existing gain, the tree passed.
+//
+// The number is written out here and not taken from the constant, so that
+// changing the constant is a decision somebody has to make twice.
+func TestABurstPeaksAtTheLevelStationsAreSetAgainst(t *testing.T) {
+	for _, p := range Profiles() {
+		for _, m := range Modes {
+			w, err := NewWaveformProfile(m.Name, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []int{1, w.MaxPayload()} {
+				pcm, err := w.Modulate(testPayload(n))
+				if err != nil {
+					t.Fatal(err)
+				}
+				peak := 0
+				for _, v := range pcm {
+					if a := int(v); a > peak {
+						peak = a
+					} else if -a > peak {
+						peak = -a
+					}
+				}
+				if peak != 13000 {
+					t.Errorf("%s, %d octets: the burst peaks at %d, want 13000", w.Name(), n, peak)
+				}
+			}
+		}
+	}
+}
