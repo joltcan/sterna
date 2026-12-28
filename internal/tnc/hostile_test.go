@@ -1,6 +1,8 @@
 package tnc
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -162,5 +164,24 @@ func TestAnOverlongCommandLineEndsTheConnection(t *testing.T) {
 	sess.mu.Unlock()
 	if n != 201 {
 		t.Errorf("the legitimate MYCALL registered %d callsigns, want 201", n)
+	}
+}
+
+// The limit is 64 KiB to the octet: a line of exactly that much is a
+// command, and one octet more is refused before it is stored. The test above
+// crosses the limit by a wide margin on both sides, so a limit that had
+// moved by one was not seen.
+func TestTheCommandLineLimitIsExact(t *testing.T) {
+	if maxCommandLine != 64<<10 {
+		t.Fatalf("the command line limit is %d octets; TNC.md says 64 KiB", maxCommandLine)
+	}
+	full := strings.Repeat("X", maxCommandLine)
+	line, err := readCommandLine(bufio.NewReader(strings.NewReader(full + "\r")))
+	if err != nil || line != full {
+		t.Errorf("a line of exactly the limit: %d octets read, %v; want all of it", len(line), err)
+	}
+	_, err = readCommandLine(bufio.NewReader(strings.NewReader(full + "X\r")))
+	if !errors.Is(err, errLineTooLong) {
+		t.Errorf("a line one octet past the limit: %v, want it refused as too long", err)
 	}
 }
