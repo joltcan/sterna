@@ -3,6 +3,7 @@ package radio
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,12 +29,16 @@ func (d *recordingDevice) Play(_ []int16) error { d.plays.Add(1); return nil }
 func (d *recordingDevice) Close() error         { return nil }
 func (d *recordingDevice) String() string       { return "recording" }
 
+// The keyer counts its releases as well as its keys. It used not to, so no
+// test built on it could notice a transmission that never unkeyed (audit
+// 2026-12-27, weak tests).
 type recordingKeyer struct {
-	keys atomic.Int32
+	keys   atomic.Int32
+	unkeys atomic.Int32
 }
 
 func (k *recordingKeyer) Key() error     { k.keys.Add(1); return nil }
-func (k *recordingKeyer) Unkey() error   { return nil }
+func (k *recordingKeyer) Unkey() error   { k.unkeys.Add(1); return nil }
 func (k *recordingKeyer) Close() error   { return nil }
 func (k *recordingKeyer) String() string { return "recording" }
 
@@ -87,6 +92,12 @@ func TestNormalStationDoesTransmit(t *testing.T) {
 		t.Fatalf("expected exactly one key and one play, got %d and %d",
 			key.keys.Load(), dev.plays.Load())
 	}
+	// And it ends: Send has returned, so the release has been made or it
+	// never will be. The order of key, audio and release is held by
+	// TestEveryPTTOnHasItsOff.
+	if n := key.unkeys.Load(); n != 1 {
+		t.Fatalf("one transmission released the transmitter %d times", n)
+	}
 }
 
 // Guard against the frame-size cap silently disappearing: a waveform that would
@@ -95,12 +106,20 @@ func TestOverlongFrameRefusedBeforeKeying(t *testing.T) {
 	dev, key := &recordingDevice{}, &recordingKeyer{}
 	cfg := DefaultConfig()
 	cfg.MaxTransmit = 1 // effectively zero
+	// A channel that reads clear and a draw that always wins. Without them
+	// the unmeasured squelch read busy, and this test accepted any error: with
+	// the cap gone, carrier sense gave up after its half minute and that
+	// refusal passed for the cap's (audit 2026-12-27, weak tests). Now the
+	// only thing between this frame and the transmitter is the cap.
+	cfg.BusyThreshold = 1.0
+	cfg.Persistence = 1.0
 	r := New(cfg, dev, key, fsk.New(), nil)
-	if err := r.Send(context.Background(), []byte("too long for this limit")); err == nil {
-		t.Fatal("expected the transmit-time limit to refuse this frame")
+	err := r.Send(context.Background(), []byte("too long for this limit"))
+	if err == nil || !strings.Contains(err.Error(), "over the") {
+		t.Fatalf("send returned %v; want the transmit-time limit to refuse this frame", err)
 	}
-	if key.keys.Load() != 0 {
-		t.Error("the transmitter was keyed despite the frame being refused")
+	if key.keys.Load() != 0 || dev.plays.Load() != 0 {
+		t.Error("the transmitter was reached despite the frame being refused")
 	}
 }
 
