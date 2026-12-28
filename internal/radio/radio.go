@@ -565,7 +565,7 @@ func (r *Radio) Start(ctx context.Context) error {
 						"the header goes out at a fixed robust rate and the payload at the "+
 						"selected mode, so the band is arriving and something is dispersing "+
 						"it rather than burying it. Through a handheld's speaker and "+
-						"microphone jacks that is the usual cause: try -profile mic",
+						"microphone jacks that is the usual cause: try -profile anyradio",
 						"in_a_row", deadRun, "waveform", r.modemName())
 				}
 			}
@@ -1755,10 +1755,18 @@ const payloadDeathsBeforeHint = 4
 
 // narrowBand reports whether the modem is running a profile that reaches below
 // a microphone path's corner, which is the only case where the advice applies.
-// A station already on the mic profile has taken it.
+// A station already on anyradio, the profile for a microphone path, has taken
+// it.
+//
+// The prefixes are ofdm.Waveform.Name's: bare for dataport, the profile's
+// name after a hyphen for the others. They went stale once, when the wide and
+// mic profiles were renamed dataport-wide and anyradio: a station on the wide
+// profile was never given the hint and one on dataport was sent to a profile
+// name the command refuses. TestRepeatedPayloadDeathsSuggestTheMicProfile now
+// takes its names from the modem for that reason.
 func (r *Radio) narrowBand() bool {
 	n := r.modemName()
-	return strings.HasPrefix(n, "sterna-ofdm/") || strings.HasPrefix(n, "sterna-ofdm-wide/")
+	return strings.HasPrefix(n, "sterna-ofdm/") || strings.HasPrefix(n, "sterna-ofdm-dataport-wide/")
 }
 
 // A profile mismatch is the one failure with no feedback at all.

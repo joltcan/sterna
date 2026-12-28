@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -34,6 +35,51 @@ func FuzzDecode(f *testing.F) {
 	huge := append([]byte(nil), valid[:HeaderLen]...)
 	huge[2], huge[3] = 0xFF, 0xFF
 	f.Add(huge)
+	// One of each body shape, so a run of the seeds alone (which is all an
+	// ordinary go test does) walks every field parser and not only DATA's:
+	// callsigns, a reason octet, an extension block with two TLVs, a path,
+	// and the two frames a conforming sender does not produce but a receiver
+	// must take, FlagExt with an empty block and FlagAuth with a trailer.
+	for _, fr := range []*Frame{
+		{Type: TypeID, Src: "N0CALL"},
+		{Type: TypeConnect, Session: 0xDEADBEEF, Src: "N0CALL-7", Dst: "W1AW", Extensions: []TLV{
+			{Type: ExtNonce, Value: []byte("12345678")}, {Type: ExtARQWindow, Value: []byte{8}}}},
+		{Type: TypeConnAck, Session: 9, Src: "W1AW", Dst: "N0CALL-7", Reason: ReasonBusy},
+		{Type: TypeData, Session: 9, Seq: 0x1234, Ack: 0x5678, Flags: FlagHasData | FlagPoll, Payload: []byte("traffic")},
+		{Type: TypeNak, Session: 9, Seq: 3, Ack: 2, Reason: ReasonProtocolError},
+		{Type: TypeSREJ, Session: 9, Ack: 7, Payload: []byte{0xA0}},
+	} {
+		raw, err := fr.Encode()
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(raw)
+	}
+	routed := &Frame{Type: TypeConnect, Src: "SM9ORG", Dst: "SM2DST"}
+	if err := SetPath(routed, Path{Origin: "SM9ORG", Hops: []string{"SM0ABC", "SM1XYZ"}}); err != nil {
+		f.Fatal(err)
+	}
+	if raw, err := routed.Encode(); err != nil {
+		f.Fatal(err)
+	} else {
+		f.Add(raw)
+	}
+	f.Add([]byte{0x04, 0x01, 0x00, 0x11, 0x40, 0, 0, 0, 7, 0, 1, 0, 2, 0x00, 0x00, 'h', 'i'})
+	f.Add([]byte{0x04, 0x01, 0x00, 0x12, 0x80, 0, 0, 0, 7, 0, 1, 0, 2, 'h', 'i', 0xDE, 0xAD, 0xBE})
+	// And one that Encode did not write. Every seed above that has a reason,
+	// a callsign or an extension came out of Encode, so an encoder that put
+	// the wrong thing on the air put it into the seed as well, and the
+	// property below then compared its mistake with itself. This is a CONNACK
+	// refusing as busy, written out octet by octet from SPEC 10.8: FlagExt
+	// and FlagPoll, lower-case callsigns, two extensions, a payload.
+	// It has to decode, or it would be one more refused input and prove
+	// nothing, without saying so.
+	literal := []byte{0x03, 0x01, 0x00, 0x17, 0x44, 0, 0, 0, 9, 1, 1, 'a', 'b', 0x01,
+		0x00, 0x06, 0x09, 0x01, 0x08, 0x04, 0x01, 'n', 'p'}
+	if _, err := Decode(literal); err != nil {
+		f.Fatalf("the hand-written seed no longer decodes: %v", err)
+	}
+	f.Add(literal)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		frame, err := Decode(data)
@@ -54,9 +100,45 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("re-encoded frame no longer decodes: %v", err)
 		}
-		if round.Type != frame.Type || round.Version != frame.Version ||
-			round.Session != frame.Session || !bytes.Equal(round.Payload, frame.Payload) {
+		// The octets come back. Comparing frames, below, cannot see a field
+		// the decoder drops: it is dropped from both decodes alike. Comparing
+		// what was received with what is sent again can. Two things may
+		// differ and nothing else. Advisory flag bits this version does not
+		// know are dropped on decode. And a received frame may set FlagExt
+		// over an empty block (SPEC 10.5), which the encoder does not
+		// reproduce: that frame goes back out without the flag and without
+		// the two octets of BlockSize, and is left to the comparison below.
+		if emptyBlock := frame.Flags&FlagExt != 0 && len(frame.Extensions) == 0; emptyBlock {
+			if len(again) != len(data)-2 {
+				t.Fatalf("FlagExt over an empty block should cost its two octets of BlockSize and no more:\n in  % x\n out % x", data, again)
+			}
+			frame.Flags &^= FlagExt
+		} else if len(again) != len(data) || !bytes.Equal(again[:4], data[:4]) ||
+			again[4] != data[4]&knownFlags || !bytes.Equal(again[5:], data[5:]) {
+			t.Fatalf("decode then encode did not give back what was received:\n in  % x\n out % x", data, again)
+		}
+		// Every field, not a sample of them: this comparison used to stop at
+		// Type, Version, Session and Payload, so an encoder and a decoder
+		// that disagreed about Seq, Ack, the reason, a callsign or an
+		// extension agreed here. That is deliberately more than SPEC 10.13
+		// rule 10 states, which names those four fields only; the reference
+		// is held to the whole frame, an independent implementation reading
+		// the rule is not.
+		//
+		// What this comparison can see is limited by where the input came
+		// from. On a seed Encode produced, or on the fuzzer's mutation of
+		// one, a field the encoder writes wrongly is wrong in the input too.
+		// The literal seed and the octet comparison above are what catch an
+		// encoder or a decoder that is wrong on its own.
+		if !reflect.DeepEqual(round, frame) {
 			t.Fatalf("decode/encode/decode changed the frame:\n first %+v\nsecond %+v", frame, round)
+		}
+		// And the encoding is settled: what was re-encoded once re-encodes to
+		// the same octets, so a frame has one form after its first pass
+		// through this build however it arrived.
+		third, err := round.Encode()
+		if err != nil || !bytes.Equal(third, again) {
+			t.Fatalf("a re-encoded frame does not re-encode to itself (%v):\n once  % x\n twice % x", err, again, third)
 		}
 	})
 }

@@ -1,7 +1,9 @@
 package wire
 
 import (
+	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,6 +108,97 @@ func TestPathDecodeRefusesMalformedValues(t *testing.T) {
 	}
 }
 
+// SPEC 10.10.4: Origin MUST be a valid callsign, and each hop is one too
+// (10.12). Both are air-sourced text: the origin is what a station compares
+// with its own callsign to recognise its own relayed frame, and SameCall trims
+// surrounding whitespace, so an origin of "SM9ORG\r" would pass for SM9ORG.
+// Every value here is well-formed in layout, lengths and counts, so the only
+// ground for refusing it is the callsign rule, and the error has to say so.
+// The encode side had these cases; the side that faces the air did not.
+func TestPathDecodeRefusesHostileCallsigns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    []byte
+	}{
+		{"a space in the origin", []byte{6, 'S', 'M', '9', ' ', 'O', 'R', 0, 1, 1, 'A'}},
+		{"a carriage return ending the origin", []byte{7, 'S', 'M', '9', 'O', 'R', 'G', '\r', 0, 1, 1, 'A'}},
+		{"an origin that is not UTF-8", []byte{4, 'S', 'M', '9', 0xFF, 0, 1, 1, 'A'}},
+		{"a right-to-left override in the origin", []byte{6, 'S', 'M', '9', 0xE2, 0x80, 0xAE, 0, 1, 1, 'A'}},
+		{"a space in a hop", []byte{3, 'O', 'R', 'G', 0, 1, 6, 'S', 'M', '0', ' ', 'A', 'B'}},
+		{"a line feed ending a hop", []byte{3, 'O', 'R', 'G', 0, 1, 7, 'S', 'M', '0', 'A', 'B', 'C', '\n'}},
+		{"a hop that is not UTF-8", []byte{3, 'O', 'R', 'G', 0, 1, 4, 'S', 'M', '0', 0xFF}},
+		{"a hostile second hop behind a good first", []byte{3, 'O', 'R', 'G', 0, 2, 1, 'A', 2, 'B', 0}},
+	} {
+		if p, err := DecodePath(TLV{Type: ExtPath, Value: tc.v}); !errors.Is(err, ErrCallsign) {
+			t.Errorf("%s: DecodePath gave %+v, %v; want ErrCallsign", tc.name, p, err)
+		}
+	}
+}
+
+// The octets of a path on the air, written out from SPEC 10.10.4 rather than
+// produced by EncodePath: OriginLength, Origin, Next, HopCount, then each hop
+// as a length and a callsign, in extension 0x8E. Every other path test is a
+// round trip through this package's own two functions, which a layout changed
+// at both ends passes while every deployed routing station, and any
+// independent implementation written from the SPEC, stops interoperating.
+// Next and HopCount differ here so that exchanging them shows.
+func TestPathLayoutIsTheSpecs(t *testing.T) {
+	want := []byte{
+		6, 'S', 'M', '9', 'O', 'R', 'G', // OriginLength, Origin
+		1,                               // Next: the first hop has relayed it
+		2,                               // HopCount
+		6, 'S', 'M', '0', 'A', 'B', 'C', // hop 0
+		6, 'S', 'M', '1', 'X', 'Y', 'Z', // hop 1
+	}
+	p := Path{Origin: "SM9ORG", Hops: []string{"SM0ABC", "SM1XYZ"}, Next: 1}
+
+	tlv, err := EncodePath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tlv.Type != 0x8E {
+		t.Errorf("a path travels in extension 0x%02X; SPEC 10.10.3 assigns it 0x8E", tlv.Type)
+	}
+	if !bytes.Equal(tlv.Value, want) {
+		t.Errorf("EncodePath laid the path out as\n  % x\nSPEC 10.10.4 lays it out as\n  % x", tlv.Value, want)
+	}
+
+	got, err := DecodePath(TLV{Type: 0x8E, Value: want})
+	if err != nil {
+		t.Fatalf("DecodePath refused the SPEC's own layout: %v", err)
+	}
+	if got.Origin != p.Origin || got.Next != p.Next || !slices.Equal(got.Hops, p.Hops) {
+		t.Errorf("DecodePath read the SPEC's layout as %+v; it says %+v", got, p)
+	}
+
+	// And where it sits in a frame: a routed CONNECT as its originator sends
+	// it, whole. The extension block follows the callsigns (SPEC 10.10.1).
+	f := &Frame{Type: TypeConnect, Session: 0x11223344, Src: "SM9ORG", Dst: "SM2DST"}
+	if err := SetPath(f, Path{Origin: "SM9ORG", Hops: []string{"SM0ABC", "SM1XYZ"}}); err != nil {
+		t.Fatal(err)
+	}
+	frame := []byte{
+		0x02, 0x01, 0x00, 0x32, 0x40, 0x11, 0x22, 0x33, 0x44, // CONNECT, v1, 50 octets, FlagExt, session
+		6, 6, 'S', 'M', '9', 'O', 'R', 'G', 'S', 'M', '2', 'D', 'S', 'T',
+		0x00, 0x19, // BlockSize: one TLV of 2+23 octets
+		0x8E, 0x17, // ExtPath, 23 octets
+		6, 'S', 'M', '9', 'O', 'R', 'G', 0, 2,
+		6, 'S', 'M', '0', 'A', 'B', 'C',
+		6, 'S', 'M', '1', 'X', 'Y', 'Z',
+	}
+	if raw := mustEncode(t, f); !bytes.Equal(raw, frame) {
+		t.Errorf("a routed CONNECT encodes as\n  % x\nwant\n  % x", raw, frame)
+	}
+	back, err := Decode(frame)
+	if err != nil {
+		t.Fatalf("the routed CONNECT written out by hand did not decode: %v", err)
+	}
+	if rp, ok, err := PathOf(back); err != nil || !ok || rp.Origin != "SM9ORG" || rp.Next != 0 ||
+		!slices.Equal(rp.Hops, []string{"SM0ABC", "SM1XYZ"}) {
+		t.Errorf("the path read back off the frame is %+v (ok=%v, err=%v)", rp, ok, err)
+	}
+}
+
 // Advance is what a relay does, and it must not disturb what it was handed:
 // duplicate suppression compares the frame received against the frame about
 // to be sent, and a path mutated in place makes those the same object.
@@ -188,5 +281,56 @@ func TestPathSurvivesAFrameRoundTrip(t *testing.T) {
 	plain := &Frame{Type: TypeConnect, Src: "A", Dst: "B"}
 	if _, ok, err := PathOf(plain); ok || err != nil {
 		t.Errorf("a frame with no path reported ok=%v err=%v", ok, err)
+	}
+}
+
+// SPEC 10.10.1: duplicate extension types are not rejected, and a receiver
+// looking one up by type uses the first occurrence. For a path that sentence
+// decides which of two routes a station relays along and whose frame it takes
+// a routed one to be, and PathOf has its own loop for it, separate from
+// Frame.Extension. A sender never emits two (SetPath replaces), so the frames
+// here are what somebody else's encoder, or somebody hostile, would send.
+func TestOfTwoPathsTheFirstIsFollowed(t *testing.T) {
+	first, err := EncodePath(Path{Origin: "SM9ORG", Hops: []string{"SM0ABC"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := EncodePath(Path{Origin: "SM8EVL", Hops: []string{"SM1XYZ", "SM2DIG"}, Next: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := TLV{Type: ExtNonce, Value: []byte("12345678")}
+
+	f, err := Decode(mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "SM9ORG", Dst: "SM3DST",
+		Extensions: []TLV{nonce, first, second},
+	}))
+	if err != nil {
+		t.Fatalf("a frame carrying two paths must decode; duplicates are not rejected: %v", err)
+	}
+	if len(f.Extensions) != 3 {
+		t.Fatalf("%d of 3 extensions survived decoding", len(f.Extensions))
+	}
+	p, ok, err := PathOf(f)
+	if err != nil || !ok {
+		t.Fatalf("PathOf: ok=%v err=%v", ok, err)
+	}
+	if p.Origin != "SM9ORG" || p.Next != 0 || !slices.Equal(p.Hops, []string{"SM0ABC"}) {
+		t.Errorf("PathOf followed %+v; the first path on the frame is SM9ORG via SM0ABC", p)
+	}
+
+	// First means first even when it cannot be read: a station that skipped
+	// a malformed path to act on a well-formed one behind it would be
+	// choosing a route the SPEC's rule did not choose.
+	broken := TLV{Type: ExtPath, Value: []byte{3, 'O', 'R', 'G', 0, 0}}
+	f, err = Decode(mustEncode(t, &Frame{
+		Type: TypeConnect, Src: "SM9ORG", Dst: "SM3DST",
+		Extensions: []TLV{broken, second},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok, err := PathOf(f); !ok || !errors.Is(err, ErrMalformed) {
+		t.Errorf("a malformed path ahead of a good one: PathOf gave %+v, ok=%v, err=%v; want the first one's refusal", p, ok, err)
 	}
 }
