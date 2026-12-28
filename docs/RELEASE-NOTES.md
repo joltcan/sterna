@@ -345,6 +345,15 @@ had been delivered by then.
   slept through the wait, so a reply that was only late was retransmitted
   over, and a frame from the far station that arrived in it was acknowledged
   after the retransmission and not by it.
+- Data waiting to be retransmitted is not sent in another session. Between
+  2026-12-27 and 28 (never released, never on the air) a retransmission was
+  encoded again whole, so if the far station called again under a new
+  session while a frame waited, or disconnected and another station's call
+  was answered, the frame went out as the first data of that session and was
+  delivered there. It now stops, its data is refused to the host as data
+  with no session is, and the new session stays up. Before 2026-12-27 the
+  frame was repeated under the old session, which the far station ignores,
+  and when its retries ran out the new session was closed for it.
 
 The two lines that back off apart were taken with the choice of which end
 waits longer fixed for the session. As released it changes at each attempt,

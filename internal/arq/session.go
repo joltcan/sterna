@@ -1788,6 +1788,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	s.mu.Lock()
 	first := s.txSeq + 1
 	s.txSeq += uint16(len(chunks)) //nolint:gosec // bounded by the caller's buffer
+	sess := s.sessID
 	s.mu.Unlock()
 
 	if err := s.sendChunks(ctx, chunks, first); err != nil {
@@ -1809,7 +1810,13 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		if s.State() == StateConnected {
+		// Only the session this data was handed over in. The station can be
+		// connected again by now, in another one: the far end called again
+		// under a new identifier while a group waited to be retransmitted
+		// (sendChunks, inSession), and that session has lost nothing. Closing
+		// it for the old one's failure hung up on a station that had just
+		// reconnected.
+		if s.inSession(sess) {
 			s.identifyIfOwed(ctx)
 			s.finishSession(peer)
 		}
@@ -1831,8 +1838,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 	// Route length is fixed for the life of the session, so read it once. It
 	// scales the acknowledgement wait: each relay a reply crosses adds two
 	// turnarounds to the round trip.
+	//
+	// And the session itself, which is NOT fixed for the life of this call,
+	// is read once for the opposite reason: see inSession.
 	s.mu.Lock()
 	hops := len(s.path.Hops)
+	sess := s.sessID
 	s.mu.Unlock()
 
 	for base < len(chunks) {
@@ -1861,7 +1872,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		if (budgeted && len(idx) > 1) || rungs {
 			sizes = make([]int, len(idx))
 			for n, i := range idx {
-				raw, err := s.encodeSession(&wire.Frame{Type: wire.TypeData,
+				raw, err := s.encodeIn(sess, &wire.Frame{Type: wire.TypeData,
 					Seq: first + uint16(i), Payload: chunks[i]}) //nolint:gosec // bounded by the caller's buffer
 				if err != nil {
 					return err
@@ -1898,7 +1909,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// change (a retransmission is never renumbered, §30.5.7); the
 		// cumulative acknowledgement does, and a retransmission that repeats
 		// the one its first attempt carried tells the far end less than this
-		// station knows.
+		// station knows. The acknowledgement is the only thing that moves:
+		// the session is the one the data was handed over in, or nothing is
+		// encoded (encodeIn).
 		//
 		// That is not thrift. When both ends send at once, each needs the
 		// other's acknowledgement, and the two acknowledgements go out
@@ -1925,7 +1938,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				}
 				f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
 					Flags: flags, Payload: chunks[i]}
-				raw, err := s.encodeSession(f)
+				raw, err := s.encodeIn(sess, f)
 				if err != nil {
 					return err
 				}
@@ -2011,7 +2024,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					"backoff", wait.Round(time.Millisecond))
 				// The backoff is spent listening: see hearOut.
 				late := s.hearOut(ctx, wait)
-				if s.State() != StateConnected {
+				if !s.inSession(sess) {
 					return ErrNotConnected
 				}
 				if ctx.Err() != nil {
@@ -2087,7 +2100,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// link-lost path below then finished the session a second time,
 			// identifying once more and reporting a second disconnection with no
 			// peer. sendData leaves a session that is no longer connected alone.
-			if s.State() != StateConnected {
+			//
+			// And it can begin again inside it: see inSession.
+			if !s.inSession(sess) {
 				return ErrNotConnected
 			}
 			// A stop is not silence to step the ladder down over, and the
@@ -2185,6 +2200,46 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 	}
 	return nil
+}
+
+// inSession reports whether the station is still connected in the session
+// with this identifier, which is what a send asks after every wait.
+//
+// Connected is not enough. A wait dispatches what it hears, and what it hears
+// can end the session and begin another before it returns: the far end
+// restarted, or tore its side down unheard, and calls again under a new
+// identifier (dispatch, "peer reconnected under a new session"); or it
+// disconnects and a third station's call is accepted. Either way the station
+// is connected when the wait returns, to a session whose sequence space
+// starts at 1 and that knows nothing of the data still waiting here. Sent on,
+// the old group arrives numbered as the new session's first frames, and
+// since a retransmission is encoded again at each attempt, under the new
+// session's identifier: the far host is handed, as the first data of this
+// session, data that was sent in another and possibly to another station.
+// A delivered frame has to be one that was sent, in the session it was sent
+// in. So the send ends there, with the data refused as any data is that has
+// no session, and the new session is left alone (sendData).
+//
+// Before the retransmission was encoded per attempt it went out under the old
+// identifier, which the far end ignores, until the retry budget ran out; the
+// send then closed the new session for the old one's failure.
+func (s *Session) inSession(sess uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == StateConnected && s.sessID == sess
+}
+
+// encodeIn is encodeSession for a frame that belongs to one session and must
+// not be sent in another: it encodes nothing once the station has left the
+// session the frame was built for. See inSession.
+func (s *Session) encodeIn(sess uint32, f *wire.Frame) ([]byte, error) {
+	s.mu.Lock()
+	same := s.sessID == sess
+	s.mu.Unlock()
+	if !same {
+		return nil, ErrNotConnected
+	}
+	return s.encodeSession(f)
 }
 
 // chunkLimit is how much host data goes in one frame, now.

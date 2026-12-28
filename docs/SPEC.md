@@ -2669,6 +2669,14 @@ under rules 4–5 of §30.4.3 — including the listening check, so a
 station whose operator has since disabled listening refuses with
 `not accepting`.
 
+Releasing the old session ends everything that was outstanding in it. DATA
+the receiver had sent in the old session and not yet seen acknowledged MUST
+NOT be transmitted again, in the old session or in the new one (§30.5.7):
+the new session numbers from 1, so a frame carried across arrives as that
+session's own data. The reference refuses the rest of that data to its host
+as it refuses data with no session, and the new session is not closed for
+it.
+
 > **Why this rule is load-bearing:** without it the lockout is
 > permanent. The receiver sits connected to a station that has gone,
 > refusing the only frame that station can use to reach it, while the
@@ -2888,6 +2896,11 @@ Sequence numbers are assigned exactly once. **A retransmission is
 never renumbered** — the far end may already hold the original. Its Seq,
 flags and payload are the original's; its Ack field is filled in again at
 each attempt with the sender's receive point as it then stands (§30.5.4).
+Nothing else is: a frame MUST NOT be retransmitted under any Session but the
+one it was first sent in. A station whose session ended or was replaced
+while a group waited to be retransmitted (a DISC from the peer, or the
+restarted-peer rule of §30.4.4, either of which can be followed at once by a
+new session) stops retransmitting it.
 
 > **Why the Ack field is not repeated with the rest:** when both ends of a
 > session send at once, each needs the other's acknowledgement and the two
@@ -4133,8 +4146,9 @@ Data transfer, both roles:
 21. Delay a random interval before every retransmission; the randomness
     is REQUIRED, its distribution is guidance, and the reference's keeps the
     two ends of a session apart and is spent listening (§30.5.7). Fill in
-    the Ack field of a retransmitted DATA frame again; never its Seq
-    (§30.5.7).
+    the Ack field of a retransmitted DATA frame again; never its Seq, and
+    never under another Session than it was first sent in (§30.5.7,
+    §30.4.4).
 22. Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).
