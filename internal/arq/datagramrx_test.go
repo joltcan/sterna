@@ -415,3 +415,75 @@ func TestADatagramCrossesBetweenTwoStations(t *testing.T) {
 	default:
 	}
 }
+
+// The one transmission a BEACON can occasion is a relay's repeat: a relay
+// carries every frame type it is named to (SPEC 10.10.4), and that rule is
+// not the datagram's to change. So a station run as a relay repeats a
+// routed BEACON that names it, with its identification, and hands its own
+// host nothing; and the repeat, like any BEACON with a route, is a datagram
+// to nobody. A conforming datagram carries no route, and one without is
+// never repeated.
+func TestARelayRepeatsARoutedBeaconAndDeliversItToNobody(t *testing.T) {
+	tx := &recordingTx{}
+	cfg := DefaultConfig()
+	cfg.MyCall = "SM2DIGI"
+	cfg.Digipeat = true
+	relay, err := New(cfg, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.SetDatagrams(true)
+	ctx := context.Background()
+
+	routed := kind2("SM0ABC", 'h', 'i')
+	if err := wire.SetPath(routed, wire.Path{Hops: []string{"SM2DIGI"}, Next: 0, Origin: "SM0ABC"}); err != nil {
+		t.Fatal(err)
+	}
+	relay.handleIncoming(ctx, encode(t, routed))
+	if n := tx.countType(wire.TypeBeacon); n != 1 {
+		t.Fatalf("the relay repeated a routed BEACON %d times, want once: a relay carries every frame type", n)
+	}
+	select {
+	case d := <-relay.Datagrams():
+		t.Fatalf("the relay handed its own host %+v", d)
+	case ev := <-relay.Events():
+		t.Fatalf("the relay raised event kind %d", ev.Kind)
+	default:
+	}
+
+	// What it put on the air, arriving at a station that takes datagrams.
+	var repeat []byte
+	tx.mu.Lock()
+	for _, raw := range tx.sent {
+		if f, err := wire.Decode(raw); err == nil && f.Type == wire.TypeBeacon {
+			repeat = raw
+		}
+	}
+	tx.mu.Unlock()
+	st, ea, ch := rxStation(t, true)
+	ea.inbox <- repeat
+	ea.inbox <- encode(t, kind2("SM0GOOD", 'o', 'k'))
+	if d := nextDatagram(t, st.sess); d.Source != "SM0GOOD" {
+		t.Fatalf("a relayed BEACON was handed to a host: %+v", d)
+	}
+	if n := sentOn(ch); n != 0 {
+		t.Fatalf("the receiving station transmitted %d frames", n)
+	}
+
+	// An ordinary datagram, with no route, is not repeated by the relay and
+	// is handed to its host.
+	before := tx.countType(wire.TypeBeacon)
+	relay.handleIncoming(ctx, encode(t, kind2("SM0ABC", 'h', 'i')))
+	if n := tx.countType(wire.TypeBeacon); n != before {
+		t.Fatalf("the relay repeated a datagram that carries no route")
+	}
+	if d := nextDatagram(t, relay); d.Source != "SM0ABC" || string(d.Content) != "hi" {
+		t.Fatalf("the relay's host was handed %+v", d)
+	}
+	tx.mu.Lock()
+	n := len(tx.sent)
+	tx.mu.Unlock()
+	if n != 2 || tx.countType(wire.TypeID) != 1 {
+		t.Errorf("the relay made %d frames in all; want its identification and the one repeat", n)
+	}
+}

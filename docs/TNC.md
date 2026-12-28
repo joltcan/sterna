@@ -510,8 +510,8 @@ decoded it is not known to either end.
 sterna extension, shaped so that they could be shared: the lines follow the
 `DATAGRAM` command-port lines proposed for vardeFM, another open modem (its
 issue #26), as that proposal stood when it was read on 2026-12-27. Nothing
-has been agreed with that project, the proposal is not in its released
-code, and the frames the two modems put on the air are different, so a
+has been agreed with that project, the proposal was not on its main
+branch then, and the frames the two modems put on the air are different, so a
 datagram from one is not decoded by the other. What is the same is what a
 chat program would write to either. On the air a datagram is sterna's own
 BEACON frame (`docs/SPEC.md` §30.15). It is not AX.25.

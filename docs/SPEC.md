@@ -4073,7 +4073,7 @@ Kind, one octet:
 | 0x00, 0x01 | Reserved: MUST NOT be sent. Held for AX.25 carriage (Appendix B, Q27). |
 | 0x02 | Application-defined octets. The link layer attaches no meaning to them. |
 | 0x03–0xEF | Unassigned: MUST NOT be sent. |
-| 0xF0–0xFF | Private and experimental. Never assigned by this specification; not sent by the reference. |
+| 0xF0–0xFF | Private and experimental. Never assigned by this specification, and MUST NOT be sent in this revision. |
 
 The content of kind 0x02 is the application's: to whom a line is
 addressed, which group it belongs to and how a long bulletin is cut
@@ -4233,11 +4233,14 @@ acknowledged, so nothing is owed, and a delivery that waits would let
 any station on the channel stall a session. Datagrams are received
 during a session as outside one.
 
-**A received BEACON changes no state and causes no transmission**,
-delivered or dropped: it opens no session, answers nothing, and MUST
-NOT refresh peer liveness (§30.8), whatever its source and whatever
-session it cites. It MAY enter its source in a heard list, as any
-decoded frame does.
+**A received BEACON changes no state and draws no transmission of the
+receiving station's own**, delivered or dropped: it opens no session,
+answers nothing, and MUST NOT refresh peer liveness (§30.8), whatever
+its source and whatever session it cites. It MAY enter its source in a
+heard list, as any decoded frame does. The one transmission a BEACON can
+occasion is a relay's repeat of one whose ExtPath names that relay
+(§10.10.4): that is the route's rule, which holds for every frame type,
+and the repeat is delivered to no host (§30.15.4).
 
 > **Why not liveness:** a station in a session sends no datagram
 > (§30.15.2), so a BEACON bearing the peer's callsign comes from a peer
@@ -4259,7 +4262,9 @@ here:
 - it refreshes peer liveness from a BEACON bearing its session peer's
   callsign, as §30.8 stood then;
 - one that relays repeats a BEACON whose ExtPath names it, because a
-  relay carries every frame type (§10.10.4). A conforming datagram
+  relay carries every frame type (§10.10.4). So does a relay of this
+  revision: the route's rule is not changed here, and the relay hands
+  the frame it repeats to no host of its own. A conforming datagram
   carries no path, and a conforming receiver drops a BEACON that has
   one, so a relayed BEACON is delivered nowhere.
 
@@ -4800,7 +4805,8 @@ Housekeeping:
     identifier and re-answer a repeated DISC for it, identifying ahead
     of the DISCACK as before (§30.10.1, §30.7).
 28. A received BEACON opens no session, changes no state, refreshes no
-    liveness clock and draws no transmission. Hand one to a host only
+    liveness clock and draws no transmission but a relay's repeat of a
+    routed one (§10.10.4). Hand one to a host only
     when the host has asked for datagrams and every rule of §30.15.3
     holds — destination `ALL`, a source that is a station and not your
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423

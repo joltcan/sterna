@@ -574,12 +574,18 @@ func TestADatagramDuringACallIsRefusedAtOnceAndNeverSentLater(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	began := time.Now()
 	if err := st.s.SendDatagram(DatagramKindOctets, hi); !errors.Is(err, ErrDatagramBusy) {
 		t.Fatalf("a datagram while CONNECTING: %v; want ErrDatagramBusy", err)
 	}
-	if took := time.Since(began); took > 200*time.Millisecond {
-		t.Errorf("the refusal took %s; it must not wait for the call", took)
+	// At once: the call it was refused for is still being made when the
+	// refusal is in hand.
+	select {
+	case err := <-called:
+		t.Fatalf("the refusal waited for the call, which ended with %v", err)
+	default:
+	}
+	if st.s.State() != StateConnecting {
+		t.Fatalf("the station is %s as the refusal returns; it must not have waited for the call", st.s.State())
 	}
 	if err := <-called; err == nil {
 		t.Fatal("a call to a station that is not there succeeded")
