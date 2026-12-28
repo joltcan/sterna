@@ -114,8 +114,12 @@ func TestABurstIsAsLongAndAsLoudAsConfigured(t *testing.T) {
 			peak = math.Max(peak, math.Abs(float64(v)))
 		}
 	}
-	// Between bursts a start has odds of prob a sample, so the share of
-	// samples inside one settles at prob*length / (1 + prob*length).
+	// How often they start. Between bursts a start has odds of prob a
+	// sample, so the share of samples inside one settles at
+	// prob*length / (1 + prob*length). This is loose, as a rate drawn from a
+	// few hundred starts has to be, and says nothing exact about how long
+	// one burst is: a burst a quarter too long sits inside it. The runs
+	// below are what hold the length.
 	want := prob * length / (1 + prob*length)
 	if share := float64(loud) / float64(len(out)); math.Abs(share-want) > 0.3*want {
 		t.Errorf("%.1f%% of the samples are inside a burst; %d-sample bursts starting once in %.0f samples make it %.1f%%",
@@ -127,18 +131,39 @@ func TestABurstIsAsLongAndAsLoudAsConfigured(t *testing.T) {
 	if peak > 6*amp*32767 {
 		t.Errorf("a burst sample of %.0f, more than six times the configured level", peak)
 	}
-	// And a burst ends: silence at least as long as a burst separates some
-	// two of them.
-	quiet, longest := 0, 0
-	for _, v := range out {
-		if v == 0 {
-			quiet++
-			longest = max(longest, quiet)
-		} else {
-			quiet = 0
+	// How long each is, counted: BurstLen samples and not one more or less.
+	// A noise sample can come out as zero in the middle of a burst (ten of
+	// the 153 bursts of this seed have one), so a single zero between loud
+	// samples is counted as part of the run it sits in. The sample a burst
+	// starts on is silent, so two bursts back to back then read as one run
+	// of twice the length and that sample, which is allowed for by name. The
+	// input can end inside the last burst; that run is left out.
+	runs := map[int]int{}
+	total, run := 0, 0
+	for i, v := range out {
+		loud := v != 0 || (run > 0 && i+1 < len(out) && out[i+1] != 0)
+		if loud {
+			run++
+			continue
+		}
+		if run > 0 {
+			runs[run]++
+			total++
+		}
+		run = 0
+	}
+	if total < 100 {
+		t.Fatalf("only %d bursts in %d samples; too few to say what a burst's length is", total, len(out))
+	}
+	for n, count := range runs {
+		if n > length && n != 2*length+1 {
+			t.Errorf("%d burst(s) ran %d samples; BurstLen is %d", count, n, length)
 		}
 	}
-	if longest < length {
-		t.Errorf("the longest silence between bursts is %d samples", longest)
+	// Not every one: a zero that falls on a burst's first or last sample
+	// shortens the run by it, and no rule here can tell that from silence.
+	if exact := runs[length]; 20*exact < 19*total {
+		t.Errorf("%d of %d bursts are %d samples long, as BurstLen asks; the lengths seen, by count: %v",
+			exact, total, length, runs)
 	}
 }
