@@ -89,11 +89,25 @@ func stationContext(stop context.Context, r stoppable, logger *slog.Logger) (con
 	return ctx, cancel
 }
 
-// stopReason is why the station stopped when stationContext stopped it for a
-// reason of its own, a lost transmitter or a capture given up, and err
-// otherwise: that reason outranks whatever the station's last operation
-// happened to return on the way down.
-func stopReason(ctx context.Context, err error) error {
+// stopReason is what the station reports as it exits: a lost transmitter if it
+// has one, a capture given up if that is what stopped it, and err otherwise.
+// Those outrank whatever its last operation happened to return on the way
+// down.
+//
+// The radio is asked about the transmitter, and not only the context for its
+// cause, because the latch can come after the stop or beside it. The cut a
+// Ctrl-C makes can be the release that fails, and so can the one after the
+// farewell. And an interface that carries both the audio and the PTT line
+// takes the capture with it when it drops: the station then stops because its
+// capture ended, with the release failing at the same moment. Each of those
+// used to exit as an ordinary stop, 0 or 1, on which a service manager told
+// to leave status 3 alone starts the station again.
+func stopReason(ctx context.Context, r stoppable, err error) error {
+	select {
+	case <-r.TransmitterLost():
+		return errTransmitterLost
+	default:
+	}
 	if cause := context.Cause(ctx); errors.Is(cause, ptt.ErrTransmitterLost) || errors.Is(cause, errCaptureStalled) {
 		return cause
 	}

@@ -1121,7 +1121,7 @@ func cmdRun(args []string) error {
 		}
 	default:
 	}
-	return stopReason(ctx, err)
+	return stopReason(ctx, r, err)
 }
 
 // runProbe asks one station to measure this station's transmit path, and
@@ -1788,7 +1788,7 @@ func cmdTX(args []string) error {
 		id: id, call: call, idEvery: txIDEvery, now: time.Now, log: logger,
 	}
 	loop.run(ctx, *text, *count, *interval)
-	return stopReason(ctx, nil)
+	return stopReason(ctx, r, nil)
 }
 
 func cmdRX(args []string) error {
