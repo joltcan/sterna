@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -470,5 +471,90 @@ func TestIsBroadcastNormalisesBeforeDeciding(t *testing.T) {
 	// check fails here rather than on the air.
 	if err := ValidCallsign("CQ"); err != nil {
 		t.Fatalf("ValidCallsign rejects %q (%v); the IsBroadcast checks beside it would be dead code", "CQ", err)
+	}
+}
+
+// laid builds a frame by hand: the nine header octets, with a Length field
+// that agrees with the buffer, and then exactly the body given. A frame cut
+// short without its Length corrected is refused at the header (ErrShort or
+// ErrLength) and never reaches a field parser, so a test of the parsers has
+// to arrive with the one field every station can read telling the truth.
+func laid(typ Type, flags uint8, body ...byte) []byte {
+	raw := append([]byte{uint8(typ), 1, 0, 0, flags, 0, 0, 0, 7}, body...)
+	raw[2], raw[3] = byte(len(raw)>>8), byte(len(raw))
+	return raw
+}
+
+// decodeHostile is Decode for input built to break it. The decoder runs on
+// whatever a radio hands it, before any authentication, and a bounds check
+// that has gone missing shows in Go as a slice out of range: reported here as
+// the failure it is rather than as a test binary that died.
+func decodeHostile(t *testing.T, raw []byte) (f *Frame, err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("Decode panicked on % x: %v", raw, r)
+			f, err = nil, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return Decode(raw)
+}
+
+// SPEC 10.8 and decoder rule 6 of 10.13: a body that ends inside the callsign
+// lengths, the callsigns, Seq/Ack, the reason octet, the extension block's
+// size or any TLV MUST be rejected, and 10.10.1 adds the block whose BlockSize
+// overruns the frame. These are the frames a hostile or damaged transmitter
+// sends with an honest Length, which is why TestTruncationIsAlwaysRejected
+// above cannot see them: it cuts the buffer and leaves Length stale, so every
+// case it makes dies at the header.
+func TestTruncationInsideTheBodyIsRejected(t *testing.T) {
+	const nonce = 0x04
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"CONNECT with no body at all", laid(TypeConnect, 0)},
+		{"CONNECT ending inside the callsign lengths", laid(TypeConnect, 0, 6)},
+		{"CONNECT whose callsigns run past the end", laid(TypeConnect, 0, 6, 4, 'N', '0', 'C', 'A', 'L', 'L', 'W', '1', 'A')},
+		{"CONNECT whose source alone runs past the end", laid(TypeConnect, 0, 200, 0, 'N', '0')},
+		{"DATA with three octets of Seq and Ack", laid(TypeData, 0, 0, 1, 0)},
+		{"CONNACK with callsigns and no reason octet", laid(TypeConnAck, 0, 1, 1, 'A', 'B')},
+		{"NAK with Seq and Ack and no reason octet", laid(TypeNak, 0, 0, 1, 0, 2)},
+		{"FlagExt and nothing after the callsigns", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B')},
+		{"FlagExt and one octet of BlockSize", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0)},
+		{"FlagExt on DATA and one octet of BlockSize", laid(TypeData, FlagExt, 0, 1, 0, 2, 0)},
+		{"a BlockSize that overruns the frame", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 9, nonce, 2, 'x', 'y')},
+		{"a block of one octet", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 1, nonce)},
+		{"a block ending inside the second TLV's header", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 4, nonce, 1, 'x', nonce)},
+		{"a TLV longer than its block", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 4, nonce, 5, 'x', 'y')},
+		// The payload after the block is the frame's, not the TLV's: a decoder
+		// that reads the value out of whatever follows has let the sender put
+		// payload octets into a negotiated parameter.
+		{"a TLV longer than its block, with a payload behind it", laid(TypeConnect, FlagExt, 1, 1, 'A', 'B', 0, 3, nonce, 3, 'x', 'p', 'q', 'r')},
+	} {
+		if f, err := decodeHostile(t, tc.raw); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: Decode gave %+v, %v; want ErrMalformed", tc.name, f, err)
+		}
+	}
+
+	// And the sweep: every frame shape cut at every octet of its body, with
+	// Length made to agree. None of these carries a payload, deliberately: a
+	// cut inside a payload is a well-formed shorter frame.
+	ext := []TLV{{Type: ExtNonce, Value: []byte("12345678")}}
+	for _, whole := range []*Frame{
+		{Type: TypeConnect, Src: "N0CALL", Dst: "W1AW", Extensions: ext},
+		{Type: TypeConnAck, Src: "N0CALL", Dst: "W1AW", Reason: ReasonBusy, Extensions: ext},
+		{Type: TypeData, Session: 7, Seq: 1, Ack: 2, Extensions: ext},
+		{Type: TypeNak, Session: 7, Seq: 1, Ack: 2, Reason: ReasonProtocolError, Extensions: ext},
+	} {
+		full := mustEncode(t, whole)
+		for n := HeaderLen; n < len(full); n++ {
+			cut := append([]byte(nil), full[:n]...)
+			cut[2], cut[3] = byte(n>>8), byte(n)
+			if f, err := decodeHostile(t, cut); !errors.Is(err, ErrMalformed) {
+				t.Errorf("%s cut to %d of %d octets, Length agreeing: Decode gave %+v, %v; want ErrMalformed",
+					whole.Type, n, len(full), f, err)
+			}
+		}
 	}
 }
