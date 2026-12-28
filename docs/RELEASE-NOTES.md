@@ -266,7 +266,8 @@ what bears on transmitting safely:
   the air.
 - `docs/TNC.md` says what a client needs that it did not say, found by
   writing that program from the document: which commands are answered
-  `OK` or `WRONG` and that the answers come in order, that a host need not
+  `OK` or `WRONG` and that the answers come in order (and which queries can
+  answer a bare `WRONG`), that a host need not
   send `MYCALL`, what `BUFFER 0` does and does not show ("Knowing that data
   arrived"), that `PENDING` does not say whose call it reports, that a
   general call is not refused during a session, that the datagram and

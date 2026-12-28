@@ -156,7 +156,7 @@ on the machine; the cable counted no late tick in these runs.
 
 | What | Measured |
 |---|---|
-| A line into a link that has gone (6 runs) | The modem gave up and reported the session ended 33 to 39 s after the write, having keyed 7 times. The far station's program was told nothing. |
+| A line into a link that has gone (6 runs) | The modem gave up and reported the session ended 33 to 39 s after the write, having keyed 7 times. The far station's program was not told that the session had ended. |
 | A message to everyone | Reported sent 1.6 s after it was asked for, and at the other station's program after 1.8 s (one run). |
 | Both typing one line at the same moment (20 rounds in one session) | Both lines arrived in 20 rounds of 20 and no session was lost. The first of the two arrived after 1.2 to 13.9 s and the second after 7.7 to 16.8 s; the count was back at 0 after up to 18.5 s. Each station keyed 2 to 4 times a round. |
 | Calling a station nobody hears | Reported after 31.6 s, the caller having keyed 6 times (one run). |

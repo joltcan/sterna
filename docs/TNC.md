@@ -35,9 +35,10 @@ upstream is not yet known: see
   `WRONG`, and the answers come in the order the commands were read, so a
   host that has sent several can tell which answer is whose by counting. A
   query (`BITRATE`, `BUFFER`, `HEARD`, `PATH`, `SN`, `VERSION`) is answered
-  by its own line or lines and by no `OK`; `BITRATE`, `PATH` and `SN` answer
-  a bare `WRONG` when they have nothing to report, which a host that counts
-  answers has to allow for. The answer to a `BUFFER` or an `SN` query cannot
+  by its own line or lines and by no `OK`. Three of them can answer a bare
+  `WRONG` instead, which a host that counts answers has to allow for:
+  `BITRATE` and `SN` when they have no figure, and `PATH` on a station
+  with no path analyser. The answer to a `BUFFER` or an `SN` query cannot
   be told from the unsolicited line of the same name. A command this station
   does not know, or a bandwidth it refuses, is logged at the default level
   once per client, naming the verb, so the operator can see what a client
