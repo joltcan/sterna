@@ -1,12 +1,15 @@
 name: CI
 
-# Manual-only while the project is private: the free Actions minutes are
-# few and this matrix is expensive (macOS bills 10x, Windows 2x). Run
-# `make check` and golangci-lint locally instead; dispatch this by hand
-# before a release or when a platform-specific change needs proving.
-# Restore the push/pull_request triggers when the project goes public;
-# docs/RELEASING.md has the exact block and the rest of that checklist.
+# On a pull request, on a push to main (which is a merged pull request), and
+# by hand. It was manual-only until the project was made ready to go public:
+# a private repository's free Actions minutes are few and this matrix is
+# expensive there (macOS bills 10x, Windows 2x). The triggers are in a commit
+# of their own, so that reverting it makes the four check workflows
+# manual-only again.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:

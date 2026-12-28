@@ -165,14 +165,15 @@ and the same `-timeout 30m`.
 
 ### CI
 
-`.github/workflows/ci.yml` is **manual-only** (`workflow_dispatch`) while the
-project is private, because the matrix bills macOS at ten times and Windows at
-twice the Linux rate and the free minutes are few. **Nothing runs on a push or
-a pull request**: until the triggers come back, `make check` and the pre-push
-hook are the only checks a change meets automatically, and they are the
-contributor's own. Dispatch CI before a release, or when a change touches
-platform-specific code; restoring the triggers is an item on the go-public
-checklist in [RELEASING.md](RELEASING.md).
+`.github/workflows/ci.yml` runs on every pull request, on every push to
+`main`, and when dispatched by hand (`workflow_dispatch`). A push to any other
+branch runs nothing: until its pull request is opened, `make check` and the
+pre-push hook are the only checks a change meets, and they are the
+contributor's own. The workflow was manual-only until the project was made
+ready to go public, because on a private repository the matrix bills macOS at
+ten times and Windows at twice the Linux rate and the free minutes are few.
+`lint.yml`, `licenses.yml` and
+`vuln.yml` have the same triggers, and `vuln.yml` also runs weekly.
 
 It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
 Windows against both Go 1.23 (the floor in `go.mod`) and current, runs
@@ -191,15 +192,13 @@ whose author and committer are both Sterna Bot, which needs none. That is the
 same DCO check the pre-push hook makes locally, except that the job skips merge
 commits and the hook does not. On a pull request it checks the commits between
 the pull request's base and its head; dispatched by hand on a branch, what that
-branch has that `main` does not. The job runs when CI is dispatched
-and, once the triggers are restored, on every pull request, but never on a
-push. The race run goes through
+branch has that `main` does not. The job runs on every pull request and when
+CI is dispatched, but never on a push. The race run goes through
 `.github/scripts/go-test.sh`, so the log ends with a list of the skipped tests
 and why (next section). The release workflow gates a tag on a race run of its
 own, through the same script with the same timeout, but narrower: Linux only,
 on the newest Go only, not on the 1.23 floor and not on macOS or Windows. See
-[RELEASING.md](RELEASING.md) for the procedure, and for the block that
-restores the push and pull_request triggers when the repository goes public.
+[RELEASING.md](RELEASING.md) for the procedure.
 
 **A green CI run proves less than a local run does.** It has none of the
 recordings, so the tests that pin on-air regressions skip, and it runs under

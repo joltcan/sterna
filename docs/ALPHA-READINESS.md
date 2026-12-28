@@ -110,9 +110,9 @@ provisional `D_step` of 6 dB.
 
 - **Licence:** Apache-2.0 for the code, CC BY 4.0 for `SPEC.md`.
 - **Workflows:** five. `ci.yml`, `lint.yml`, `vuln.yml` and `licenses.yml`
-  run only when dispatched by hand while the repository is private (their
-  only trigger is `workflow_dispatch`); restoring the push and pull-request
-  triggers is on the going-public list in [RELEASING.md](RELEASING.md).
+  run on a pull request, on a push to `main` and when dispatched by hand, and
+  `vuln.yml` weekly as well. When this snapshot was taken their only trigger
+  was `workflow_dispatch`, to save a private repository's Actions minutes.
   `release.yml` runs when a `v` tag is pushed, or when it is dispatched by
   hand on a tag, and has never run.
 - **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
@@ -468,8 +468,8 @@ Every item is the maintainer's. None is done by an automated session.
    is still private. The workflow has never run, so its publish path — the
    artifact download, the archives, the checksums and the release action — is
    untested ([RELEASING.md](RELEASING.md#the-dry-run)).
-4. **The first hosted CI run, Windows included.** Dispatch `CI`, `Lint`,
-   `Vulnerabilities` and `Licenses` (step 4). That run is the first time
+4. **The first hosted CI run, Windows included.** The first pull request
+   runs `CI`, `Lint`, `Vulnerabilities` and `Licenses` (step 4). That run is the first time
    Windows tests run at all, and the first check of the Windows legs' shell
    (Git Bash's gawk, the summary file's path, scripts checked out with LF
    endings through the root `.gitattributes`) and of the skipped-tests list on
@@ -491,8 +491,8 @@ Every item is the maintainer's. None is done by an automated session.
    ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
 9. **The rest of the going-public list** in
    [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
-   reporting, restore the automatic triggers, and make `CI`, `Lint` and the
-   DCO check required for `main`.
+   reporting, require a pull request for `main`, and make `CI`, `Lint` and
+   the DCO check required for it.
 10. **Three open decisions**, and one taken since this snapshot.
     - Whether a station with no client should refuse calls
       ([TNC.md](TNC.md#the-data-socket)).

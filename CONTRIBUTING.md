@@ -78,12 +78,11 @@ Bot's, does not count, in the hook or in CI, and a commit that keeps one beside
 a person's is refused as well.
 
 Skip it for one push with `git push --no-verify` if you genuinely need to, but
-know what that skips. While the repository is private, the CI workflows run
-only when someone dispatches them by hand, so the hook is the only check that
-runs on its own: a push that skips it is checked by nothing until somebody
-runs CI. When they do run, between them they repeat the hook's checks,
-sign-off included, and add the race detector, golangci-lint and the
-cross-builds.
+know what that skips. The CI workflows run on a pull request and on a push to
+`main`, not on a push to any other branch, so a branch pushed past the hook is
+checked by nothing until its pull request is opened. Between them the
+workflows repeat the hook's checks, sign-off included, and add the race
+detector, golangci-lint and the cross-builds.
 
 ## Before you send a change
 

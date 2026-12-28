@@ -43,7 +43,7 @@ the race suite, but a failure there lands on the tag, so find it first.
    not rebase or amend them on the way. A person's commit needs that person's
    `Signed-off-by` (`git commit -s`). The pre-push hook refuses any other
    unsigned commit, and a tag over one, and the `dco` job in `ci.yml` makes
-   the same check when CI runs (step 4).
+   the same check on the pull request (step 4).
    [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act,
    and what merging a pull request of the bot's does and does not promise.
 
@@ -60,12 +60,13 @@ the race suite, but a failure there lands on the tag, so find it first.
    exists: without it those tests skip, silently, and the gate passes on less
    than it looks like.
 
-4. **The checks that are manual-only while the repository is private.** From
-   the Actions tab, dispatch `CI`, `Lint`, `Vulnerabilities` and `Licenses` on
-   the commit. The `-timeout 30m` on the race suite was set from a workstation's
-   measurements, not a hosted runner's, so on this first run note how long
-   `phy/ofdm` and `internal/link` take under `-race`, and raise the timeout in
-   `ci.yml` and `release.yml` if either is anywhere near it.
+4. **The hosted checks.** `CI`, `Lint`, `Vulnerabilities` and `Licenses` run
+   on the pull request, and again on the push to `main` that merging it makes.
+   See that all four passed on the commit to be tagged, or dispatch them on it
+   from the Actions tab. The `-timeout 30m` on the race suite was set from a
+   workstation's measurements, not a hosted runner's, so on the first run note
+   how long `phy/ofdm` and `internal/link` take under `-race`, and raise the
+   timeout in `ci.yml` and `release.yml` if either is anywhere near it.
 
 5. **The slow contracts, by hand.** A few tests in `internal/link` wait out
    timers built for a real channel, or a physical period, and skip unless
@@ -254,41 +255,17 @@ none is done by a session.
   vulnerability reporting. `SECURITY.md` names it as the way to report ("Report a
   vulnerability" on the Security tab), and the button does not exist until this
   is on.
-- **Restore the automatic triggers.** The commit "ci: manual-only workflows
-  while the project is private" made the four check workflows manual-only to
-  save Actions minutes; a public repository's standard runners are free, so the
-  reason goes away. Without this, a pull request gets no CI at all, the race
-  detector runs nowhere automatically, and nothing watches for a
-  standard-library advisory. In each file, replace the `on:` block and delete
-  the "Manual-only" comment above it.
-
-  `ci.yml`, `lint.yml` and `licenses.yml`:
-
-  ```yaml
-  on:
-    push:
-      branches: [main]
-    pull_request:
-    workflow_dispatch:
-  ```
-
-  `vuln.yml`, which also needs the weekly run (a new advisory arrives between
-  commits):
-
-  ```yaml
-  on:
-    push:
-      branches: [main]
-    pull_request:
-    schedule:
-      # Mondays 05:17 UTC. Off the hour so we are not in the crowd.
-      - cron: '17 5 * * 1'
-    workflow_dispatch:
-  ```
-
-  Then update the CI section of `docs/TESTING.md` and the "private" note at the
-  top of `release.yml`, which both describe the manual-only state, and
-  `CONTRIBUTING.md`'s account of what CI checks.
+- **The automatic triggers are back**, in a commit of their own. The commit
+  "ci: manual-only workflows while the project is private" had made the four
+  check workflows manual-only to save Actions minutes. `ci.yml`, `lint.yml`,
+  `licenses.yml` and `vuln.yml` run again on a pull request, on a push to
+  `main` and by hand, and `vuln.yml` weekly as well (Mondays 05:17 UTC, from
+  the default branch), because a new advisory arrives between commits. A
+  public repository's standard runners are free. A private one's are not, and
+  there the `CI` matrix bills its macOS legs at ten times and its Windows legs
+  at twice the Linux rate: if these triggers reach `main` while the repository
+  is still private, every pull request and every merge spends those minutes
+  until it is public, or until that one commit is reverted.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
   commit between the pull request's base and its head, and passes without a
