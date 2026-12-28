@@ -328,7 +328,12 @@ type Session struct {
 	// it made the call. The two ends of a session always differ in it, which
 	// is the one thing retryBackoff needs to keep them apart.
 	answered bool
-	lastID   uint32 // retained so a late teardown for the previous session can be answered
+	// unheard counts the data transmissions this station has made since it
+	// last received a frame of the session: the round of an exchange in
+	// which neither end is hearing the other, which is what retryBackoff
+	// has to keep the two ends apart in.
+	unheard int
+	lastID  uint32 // retained so a late teardown for the previous session can be answered
 	// lastPath is the route that session ran over, retained with lastID so
 	// the answer to a late teardown can go home by it: the path itself is
 	// cleared when the session ends.
@@ -994,6 +999,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.mu.Lock()
 	s.sessID, s.answered = newSessionID(), false
 	s.txSeq, s.rxSeq = 0, 0
+	s.unheard = 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
 	s.calledAs = ""
@@ -1557,21 +1563,23 @@ func (s *Session) abort(ctx context.Context) error {
 // cable at the shipped defaults (internal/link TestCollisionAtShippedDefaults,
 // 2026-12-27; docs/RELEASE-NOTES.md has the figures).
 //
-// Which end draws late before a given attempt is the bit of the session
-// identifier that the attempt number selects, turned over for the station
-// that answered the call. The two ends share the identifier and, after a
-// collision, the attempt number, and differ in who answered, so they always
-// disagree; and neither role is the slow one, because the bit changes from
-// attempt to attempt and from session to session.
+// Which end draws late is the bit of the session identifier that the round
+// selects, turned over for the station that answered the call. The round is
+// how many data transmissions a station has made since it last heard the
+// other (backoffRound, which also says why it is not the attempt number of
+// the group in hand). The two ends share the identifier and, for as long as
+// they go on transmitting over each other, the round, and differ in who
+// answered, so they always disagree; and neither role is the slow one,
+// because the bit changes from round to round and from session to session.
 //
-// The attempt number is in it for the stations this cannot tell apart: two of
+// The round is in it for the stations this cannot tell apart: two of
 // different sessions, which share no identifier. With one bit for the whole
 // session they would sit in the same quarter, or in opposite ones, for as long
 // as both sessions lasted, and two stations in the same quarter are never more
 // than half a second apart, inside the 0.7 s. Measured by proxy, both ends of
 // one session pinned to the early quarter: the first retransmissions collided
 // again in 10 of 12 runs and the session was lost in 8. With the bit moving,
-// such a pair is in the same quarter or not by chance at each attempt, which
+// such a pair is in the same quarter or not by chance at each round, which
 // is what an independent coin at each end gives: 1 of 12 lost, against 2 of 12
 // with the one uniform draw this replaced (internal/link
 // TestCollisionAtShippedDefaults, 2026-12-28; docs/RELEASE-NOTES.md).
@@ -1697,13 +1705,47 @@ func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
 const hearOutStep = 50 * time.Millisecond
 
 // backsOffLate reports which end of the backoff span this station draws from
-// before the given attempt, counted from 1 for the first retransmission of a
-// group: see retryBackoff.
-func (s *Session) backsOffLate(attempt int) bool {
+// in the given round (backoffRound): see retryBackoff.
+func (s *Session) backsOffLate(round int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	bit := s.sessID>>(uint(attempt)%32)&1 == 1 //nolint:gosec // an attempt is never negative
+	bit := s.sessID>>(uint(round)%32)&1 == 1 //nolint:gosec // a round is never negative
 	return bit != s.answered
+}
+
+// backoffRound is the number retryBackoff picks its bit of the session
+// identifier by: how many data transmissions this station has made since it
+// last received a frame of the session.
+//
+// It was the attempt number of the group being retransmitted, and the two
+// ends of a session are in opposite quarters only while they count alike.
+// After sending over each other with one frame each they do: each is before
+// its first retransmission. They stop the moment one of them gets a reply
+// and the other does not, and that is what unequal groups do. A station that
+// sent three frames over the other's one is answered with a selective reject
+// for the first and starts again at attempt 0 with that frame; the other,
+// unanswered, is at attempt 1. If those two transmissions collide, and they
+// did in 12 runs of 20, the two ends are one attempt apart for the rest of
+// the exchange and read adjacent bits of the identifier, so whether they
+// draw apart is the identifier's business: with 0 and 1 alternating there,
+// never. Measured at the shipped defaults, internal/link
+// TestCollisionAtShippedDefaults with LINK_COLLISION_CHUNKS_A=3 on
+// 2026-12-28: 2 sessions of 20 lost, one of them after five collisions with
+// its two ends drawing 1.52 and 1.84 s, then 0.24 and 0.39 s, then 1.56 and
+// 1.76 s; counting by round, none of 20 (docs/RELEASE-NOTES.md).
+//
+// What two stations that cannot hear each other do have in common is how
+// long that has been so. Each transmission that collides is one more for
+// both, and a frame that gets through sets the count back at the station
+// that received it, which then answers, and that sets it back at the other.
+// So the count is the same at both ends of a run of collisions however the
+// run began, and it is the attempt number whenever the attempt number was
+// right: one frame each way gives 1 before the first retransmission, 2
+// before the second.
+func (s *Session) backoffRound() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unheard
 }
 
 func (s *Session) finishSession(peer string) {
@@ -2031,10 +2073,11 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					}
 					s.log.Info(where, "from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
 				}
-				wait := s.retryBackoff(attempt)
+				round := s.backoffRound()
+				wait := s.retryBackoff(round)
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
-					"attempt", attempt+1,
+					"attempt", attempt+1, "round", round,
 					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch))*time.Duration(1+hops),
 					"backoff", wait.Round(time.Millisecond))
 				// The backoff is spent listening: see hearOut.
@@ -2089,6 +2132,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			if err := s.sendGroupIdentifying(ctx, batch, modes); err != nil {
 				return err
 			}
+			s.mu.Lock()
+			s.unheard++
+			s.mu.Unlock()
 			for n, i := range idx {
 				sentAt[i], missed[i] = cur, false
 				if n < len(modes) && modes[n] != "" {
@@ -2801,6 +2847,9 @@ func (s *Session) heard(f *wire.Frame) {
 	if (f.Session != 0 && f.Session == s.sessID) ||
 		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
 		s.lastHeard = time.Now()
+		// And the count of transmissions nothing came back from starts
+		// again: see backoffRound.
+		s.unheard = 0
 	}
 }
 
@@ -3250,6 +3299,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		wasID, wasCalledAs, wasPath, wasAnswered := s.sessID, s.calledAs, s.path, s.answered
 		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
 		s.answered = true
+		s.unheard = 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called

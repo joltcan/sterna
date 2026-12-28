@@ -2941,14 +2941,16 @@ Before each retransmission the sender MUST delay a random interval, drawn
 from a cryptographically seeded source **[the randomness itself is
 REQUIRED]**. The reference takes a span of half the acknowledgement timeout
 and draws uniformly from its first quarter or from its last, and the two ends
-of a session take opposite quarters **[guidance]**: before retransmission
-*n* of a group (1 for the first), take bit *n* mod 32 of the Session
+of a session take opposite quarters **[guidance]**: let *n* be the number of
+times the station has transmitted DATA (a group counting once) since it last
+received a frame of the session, and take bit *n* mod 32 of the Session
 identifier, bit 0 being the least significant. The station that sent the
 session's CONNECT draws from the last quarter when the bit is 1 and from the
 first when it is 0; the station that answered it does the reverse. Two ends
-that are at the same attempt, as they are after transmitting over each other,
-therefore never draw from the same quarter, and at the reference timeout
-their retransmissions are at least 1 s apart. The reference starts its last
+that go on transmitting over each other count alike, whatever each was
+sending when it began, and therefore never draw from the same quarter: when
+their timeouts run out together, at the reference timeout their
+retransmissions are at least 1 s apart. The reference starts its last
 quarter later than that when its own TX delay (§30.12) is longer than the
 500 ms default: no sooner than a quarter of the acknowledgement timeout plus
 that delay. A station whose peer draws some other way is no worse off than
@@ -2988,6 +2990,24 @@ in the meantime (§30.5.4).
 > span apart and so inside each other's deaf time, for as long as both
 > sessions lasted; with the bit changing they do so, or not, by chance at
 > each attempt (measured by proxy, same source).
+>
+> **Why *n* counts from the last frame received and not the attempts of a
+> group:** the reference first took the attempt number of the group being
+> retransmitted, and the two ends agree on that only when each collided with
+> its first attempt of a group and has had no reply since. A reply to one end
+> alone puts them apart. A station whose group of three frames collided with
+> the other's single frame is answered with a SREJ for what was lost and
+> starts over at a first attempt with it; the other station, unanswered, is
+> at its second. When those two transmissions collide as well, the two ends
+> are one attempt apart from then on and take adjacent bits of the
+> identifier, opposite quarters or the same as the identifier has it.
+> Measured in the link simulator at the reference defaults on 2026-12-28,
+> twenty such exchanges a kind: with the attempt number, in the rounds where
+> both timeouts ran out together the two ends drew from the same quarter 12
+> times and from opposite ones 9, and 2 sessions were lost; counting from
+> the last frame received, 0 times and 8, and none was lost
+> (`docs/RELEASE-NOTES.md`). With one frame each way the two counts are the
+> same number.
 >
 > **Why the TX delay is in it:** the second between the quarters exists to
 > exceed the time a station cannot hear the other's key-up, and most of that

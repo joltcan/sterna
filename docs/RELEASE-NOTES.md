@@ -372,6 +372,32 @@ first retransmissions collided again. With the longer wait left at 1.5 s,
 twelve earlier runs at 1500 ms lost one session and the first retransmissions
 collided again in 10.
 
+Every figure above is from two stations sending one frame each. With one
+station sending a group of three frames to the other's one
+(`LINK_COLLISION_CHUNKS_A=3`), the station with the one frame hears the end
+of the group, asks for what it lost with a selective reject, and its own
+frame times out in the same second. Twenty runs of each, taken in turn on
+2026-12-28, 08:25 to 10:15 UTC, load average 2.5 to 9.6:
+
+| | session kept | first retransmissions collided again | both transfers done, median (range) |
+|---|---|---|---|
+| before any of this (873d590) | 19 of 20 | 6 of 20 | 17.8 s (12.9 to 43.1) |
+| the four changes above | 18 of 20 | 12 of 20 | 19.6 s (12.1 to 42.1) |
+| and the choice of end counted from the last frame heard | 20 of 20 | 7 of 20 | 13.9 s (12.2 to 29.2) |
+
+So for unequal groups the four changes above were no better than what they
+replaced, and the reason is in the last line:
+
+- Which end waits longer is chosen by how many data transmissions a station
+  has made since it last heard the other, not by how many times it has sent
+  the group in hand. The two are the same number after one frame each way.
+  They differ once one station has had a reply and the other has not, and
+  the two ends, one attempt apart, then waited alike or not as the session's
+  identifier had it: in the middle line's runs, alike in 12 of the 21 rounds
+  in which both timeouts ran out together, and both lost sessions ended that
+  way after five collisions. Counted from the last frame heard: in none of
+  8.
+
 Two stations of different sessions have nothing in common for the rule to
 use, and no pair of sessions was run. By proxy, with the two ends of one
 session made to draw as such a pair would, twelve runs of each in turn (load

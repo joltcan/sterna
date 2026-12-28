@@ -27,6 +27,17 @@ func (e *sensingEndpoint) Busy() bool { return e.busy.Load() }
 func answeredBy(t *testing.T, tx Transceiver, near, far chan []byte) (*station, uint32) {
 	t.Helper()
 	const session = 0x5EBA0001
+	st := answeredIn(t, session, tx, near, far)
+	if !st.sess.backsOffLate(1) {
+		t.Fatal("the station that answered this session should draw late before its first retransmission")
+	}
+	return st, session
+}
+
+// answeredIn is answeredBy in a session of the caller's choosing, and with
+// nothing assumed about which end of the backoff span the station draws from.
+func answeredIn(t *testing.T, session uint32, tx Transceiver, near, far chan []byte) *station {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.MyCall = "N0CALL"
 	cfg.AckTimeout = 800 * time.Millisecond
@@ -43,9 +54,6 @@ func answeredBy(t *testing.T, tx Transceiver, near, far chan []byte) (*station, 
 	}
 	near <- call
 	st.await(t, EventConnected, 2*time.Second)
-	if !sess.backsOffLate(1) {
-		t.Fatal("the station that answered this session should draw late before its first retransmission")
-	}
 	// The identification and the CONNACK: not what these tests read.
 	for drained := false; !drained; {
 		select {
@@ -54,7 +62,7 @@ func answeredBy(t *testing.T, tx Transceiver, near, far chan []byte) (*station, 
 			drained = true
 		}
 	}
-	return st, session
+	return st
 }
 
 // nextOf reads what the station transmits until a frame of one of the wanted
@@ -321,5 +329,51 @@ func TestWithNoReceiverTheBackoffIsStillWaitedOut(t *testing.T) {
 					"it has no receiver to hear clear", gap.Round(time.Millisecond))
 			}
 		})
+	}
+}
+
+// Which end of the backoff span a station draws from follows how many data
+// transmissions it has made since it last heard the far end, not how many
+// times it has sent the group in hand.
+//
+// The two counts part when a frame of the far end's arrives between two
+// retransmissions, and the far end's count parts from this station's attempt
+// number at the same moment: it has been answered and starts again. From then
+// on the two ends read different bits of the session identifier and are in
+// opposite quarters only if those bits happen to differ. Here the station
+// answered session 0x5EBA0005, bits 1 and 2 of which are 0 and 1, so it draws
+// late (300 to 400 ms at this timeout) in round 1 and early (under 100 ms) in
+// round 2. Its second retransmission is attempt 2 of the group and, with the
+// far end heard after the first, round 1.
+func TestTheBackoffRoundIsCountedFromTheLastFrameHeard(t *testing.T) {
+	const session = 0x5EBA0005
+	ea, eb, _ := newPair()
+	st := answeredIn(t, session, ea, ea.inbox, eb.inbox)
+	if !st.sess.backsOffLate(1) || st.sess.backsOffLate(2) {
+		t.Fatal("this session should have its answerer draw late in round 1 and early in round 2")
+	}
+
+	go func() { _ = st.sess.Send([]byte("one frame")) }()
+	if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+		t.Fatal("no data")
+	}
+	// Into the first backoff (the timeout is 800 ms, the wait after it 300 to
+	// 400 ms) comes a frame of the far end's own, acknowledging nothing.
+	time.Sleep(900 * time.Millisecond)
+	ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeData, Session: session, Seq: 1,
+		Flags: wire.FlagPoll, Payload: []byte("theirs")})
+	if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+		t.Fatal("no first retransmission")
+	}
+	sent := time.Now()
+	if nextOf(eb.inbox, 3*time.Second, wire.TypeData) == nil {
+		t.Fatal("no second retransmission")
+	}
+	// 800 ms of timeout, then the late quarter: 1.1 to 1.2 s. The early one
+	// would be 0.8 to 0.9 s.
+	if gap := time.Since(sent); gap < time.Second {
+		t.Errorf("the second retransmission followed the first after %v: the station drew from the "+
+			"early quarter, as for a second round with nothing heard, with the far end heard one "+
+			"transmission ago", gap.Round(time.Millisecond))
 	}
 }
