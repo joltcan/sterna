@@ -165,3 +165,161 @@ func TestARetransmissionHearsOutABusyChannel(t *testing.T) {
 			"the frame that arrived while it waited", again.Seq, again.Ack, first.Seq)
 	}
 }
+
+// The far end's own data, arriving during the backoff with an acknowledgement
+// of the group on it, ends the group: the frame is answered and nothing is
+// retransmitted.
+//
+// This is the exchange after a collision as the station that draws late sees
+// it. The other end's retransmission arrives while it waits, and since that
+// retransmission states what its sender holds by then, it acknowledges this
+// station's frame. Retransmitting it anyway is a transmission the far end has
+// said it does not need, at the moment it is listening for its own reply.
+func TestTheFarEndsDataDuringTheBackoffEndsTheGroup(t *testing.T) {
+	ea, eb, _ := newPair()
+	st, session := answeredBy(t, ea, ea.inbox, eb.inbox)
+
+	sent := make(chan error, 1)
+	go func() { sent <- st.sess.Send([]byte("one frame")) }()
+	first := nextOf(eb.inbox, 2*time.Second, wire.TypeData)
+	if first == nil {
+		t.Fatal("no data")
+	}
+	// Inside the backoff, as in TestAReplyDuringTheBackoffEndsTheGroup.
+	time.Sleep(900 * time.Millisecond)
+	theirs, err := (&wire.Frame{Type: wire.TypeData, Session: session, Seq: 1, Ack: first.Seq,
+		Flags: wire.FlagPoll, Payload: []byte("theirs")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ea.inbox <- theirs
+
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the send never finished")
+	}
+	var acked bool
+	for {
+		f := nextOf(eb.inbox, 300*time.Millisecond, wire.TypeAck, wire.TypeData)
+		if f == nil {
+			break
+		}
+		if f.Type == wire.TypeData {
+			t.Errorf("frame %d was transmitted again after the far end's own data had acknowledged it", f.Seq)
+			continue
+		}
+		acked = acked || f.Ack == 1
+	}
+	if !acked {
+		t.Error("the far end's polled frame was never acknowledged")
+	}
+}
+
+// clearingEndpoint is a busy channel that clears as the radio's does: the
+// frames of the transmission that ends are in the receive queue before the
+// channel is reported clear. Once a frame has been left in last, the next
+// question delivers it and is answered "clear".
+type clearingEndpoint struct {
+	*endpoint
+	busy atomic.Bool
+	last atomic.Pointer[[]byte]
+}
+
+func (e *clearingEndpoint) Busy() bool {
+	if raw := e.last.Swap(nil); raw != nil {
+		e.inbox <- *raw
+		e.busy.Store(false)
+	}
+	return e.busy.Load()
+}
+
+// An acknowledgement that arrives as the channel clears is taken before the
+// retransmission is sent. The radio publishes a transmission's frames and
+// then reports the channel clear, so the reply that ended the busy channel is
+// queued at the moment the station stops waiting for the channel; without one
+// more look it went out over the reply it had in hand.
+func TestAnAcknowledgementThatArrivesAsTheChannelClearsIsTaken(t *testing.T) {
+	ea, eb, _ := newPair()
+	tx := &clearingEndpoint{endpoint: ea}
+	st, session := answeredBy(t, tx, ea.inbox, eb.inbox)
+
+	sent := make(chan error, 1)
+	go func() { sent <- st.sess.Send([]byte("one frame")) }()
+	first := nextOf(eb.inbox, 2*time.Second, wire.TypeData)
+	if first == nil {
+		t.Fatal("no data")
+	}
+	ack, err := (&wire.Frame{Type: wire.TypeAck, Session: session, Ack: first.Seq}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The channel is busy from before the timeout until well into the wait
+	// for it (the retransmission is due 1.1 to 1.2 s after the first
+	// attempt), and then clears with the acknowledgement already delivered.
+	tx.busy.Store(true)
+	time.Sleep(1500 * time.Millisecond)
+	tx.last.Store(&ack)
+
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the send never finished")
+	}
+	if again := nextOf(eb.inbox, 100*time.Millisecond, wire.TypeData); again != nil {
+		t.Errorf("frame %d was transmitted again with its acknowledgement delivered as the channel cleared",
+			again.Seq)
+	}
+}
+
+// With the receiver gone the backoff is still waited out, and the channel is
+// not waited for.
+//
+// The wait for a reply returns at once when the transceiver's frame channel
+// has closed (the capture stream ended, a sound card unplugged) and the
+// listening backoff is built on that wait: it was skipped altogether, and
+// with carrier sense left saying "busy" the station then asked it in a tight
+// loop for as long as it would wait for a full window's reply.
+func TestWithNoReceiverTheBackoffIsStillWaitedOut(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		busy bool
+	}{
+		{"channel reads clear", false},
+		{"channel reads busy for good", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ea, eb, _ := newPair()
+			tx := &sensingEndpoint{endpoint: ea}
+			st, _ := answeredBy(t, tx, ea.inbox, eb.inbox)
+
+			go func() { _ = st.sess.Send([]byte("one frame")) }()
+			if nextOf(eb.inbox, 2*time.Second, wire.TypeData) == nil {
+				t.Fatal("no data")
+			}
+			tx.busy.Store(c.busy)
+			close(ea.inbox)
+			began := time.Now()
+			if nextOf(eb.inbox, 5*time.Second, wire.TypeData) == nil {
+				t.Fatal("no retransmission")
+			}
+			// The wait for the reply is over at once, so what is left is
+			// the backoff: 300 to 400 ms for this station (answeredBy).
+			gap := time.Since(began)
+			if gap < 250*time.Millisecond {
+				t.Errorf("the retransmission followed after %v: the backoff was skipped",
+					gap.Round(time.Millisecond))
+			}
+			if gap > 1500*time.Millisecond {
+				t.Errorf("the retransmission followed after %v: the station waited on a channel "+
+					"it has no receiver to hear clear", gap.Round(time.Millisecond))
+			}
+		})
+	}
+}

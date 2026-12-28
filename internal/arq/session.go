@@ -1656,8 +1656,23 @@ func (s *Session) hearOutLimit() time.Duration {
 // a reply only, at the same moment the far end acknowledged ours, and after a
 // collision that is the exchange that fails (see sendChunks' encode).
 func (s *Session) hearOut(ctx context.Context, wait time.Duration) *wire.Frame {
-	if f, _ := s.awaitAny(ctx, wait, wire.TypeAck, wire.TypeSREJ); f != nil {
+	began := time.Now()
+	f, err := s.awaitAny(ctx, wait, wire.TypeAck, wire.TypeSREJ)
+	if f != nil {
 		return f
+	}
+	if errors.Is(err, errReceiverStopped) {
+		// Nothing can be heard, and the wait above returned at once for
+		// it: the capture stream has ended (a sound card unplugged) with
+		// the session still up. The backoff is still owed, so the rest of
+		// it is slept as it always was, and the channel is not asked
+		// about: with no receiver the answer means nothing, and a busy
+		// that never clears would spin here until the limit.
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait - time.Since(began)):
+		}
+		return nil
 	}
 	cs, ok := s.tx.(ChannelSenser)
 	if !ok {
@@ -2667,7 +2682,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			return nil, fmt.Errorf("arq: timed out waiting for %s", want)
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return nil, fmt.Errorf("arq: receiver stopped")
+				return nil, errReceiverStopped
 			}
 			// Ready in the same moment as the cancellation, and picked: not
 			// acted on, for the reason Run gives. A DISC dispatched from here
