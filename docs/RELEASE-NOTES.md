@@ -594,6 +594,15 @@ and any of this over radios.
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- Windows: the header and the samples of a transmission being played are
+  pinned in memory for as long as the sound driver holds them. The header
+  was a variable on the stack of the part of the modem that transmits, and
+  Go may move a stack while it is in use; the driver would then have written
+  its "finished" flag into memory that was no longer the header, and the
+  send would have failed as "playback stalled" two seconds after its audio
+  ended, with the transmitter keyed for those two seconds. Found by reading;
+  no log shows it happening, and neither the fault nor the fix has been run
+  on Windows.
 - macOS: playing a transmission through CoreAudio gives up when the output
   has not taken the audio within its own length and two seconds, and the
   send fails with "playback stalled", as it already did on Windows. The wait
