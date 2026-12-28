@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,13 @@ const shippedMode = "QAM16-3/4"
 // receives each run's stations.log, LINK_COLLISION_TXDELAY (a duration)
 // replaces the shipped TXDelay at both stations, and LINK_COLLISION_STAGGER
 // (a duration) releases B's send that much after A's.
+//
+// Two more make the stations unlike each other, which is what the rule that
+// keeps their retransmissions apart (arq's retryBackoff) cannot see:
+// LINK_COLLISION_TXDELAY_B (a duration) is B's TXDelay alone, and
+// LINK_COLLISION_CHUNKS_A (a count) makes A's send that many frames to B's
+// one, so that B hears the end of A's group, asks for the rest with a SREJ,
+// and the two stations' timeouts no longer run out together.
 func TestCollisionAtShippedDefaults(t *testing.T) {
 	if os.Getenv("LINK_COLLISION_MEASURE") == "" {
 		t.Skip("a measurement, not a gate: set LINK_COLLISION_MEASURE=1")
@@ -78,8 +86,19 @@ func TestCollisionAtShippedDefaults(t *testing.T) {
 			r.TXDelay = lead
 		}
 	}
+	tuneB := tune
+	if v := os.Getenv("LINK_COLLISION_TXDELAY_B"); v != "" {
+		lead, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatalf("LINK_COLLISION_TXDELAY_B: %v", err)
+		}
+		tuneB = func(r *radio.Config, a *arq.Config, w *ofdm.Waveform) {
+			shippedStation(r, a, w)
+			r.TXDelay = lead
+		}
+	}
 	a := newStation(t, "TESTA", shippedMode, c.A(), tune, false)
-	b := newStation(t, "TESTB", shippedMode, c.B(), tune, false)
+	b := newStation(t, "TESTB", shippedMode, c.B(), tuneB, false)
 	c.Start(ctx)
 	a.waitClear(t, 10*time.Second)
 	b.waitClear(t, 10*time.Second)
@@ -98,6 +117,13 @@ func TestCollisionAtShippedDefaults(t *testing.T) {
 	chunk, _ := a.radio.PayloadHint()
 	chunk -= dataFrameOverhead(t)
 	toB, toA := payloadOf(chunk, 'X'), payloadOf(chunk, 'Y')
+	if v := os.Getenv("LINK_COLLISION_CHUNKS_A"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			t.Fatalf("LINK_COLLISION_CHUNKS_A: %q is not a count of frames", v)
+		}
+		toB = payloadOf(chunk*n, 'X')
+	}
 
 	type outcome struct {
 		who string
