@@ -30,13 +30,11 @@ Work on a branch, push that branch, and open a pull request. The maintainer
 reviews it and merges it. Nobody pushes `main` directly, the maintainer
 included.
 
-One limit of the pre-push hook (below) to know before you bring a pushed
-branch up to a newer `main`, by rebase or by merge: for a branch that is
-already on the remote the hook checks everything between the remote's tip and
-yours, `main`'s new commits included, and refuses the push over any of them
-that has no person's sign-off and is not Sterna Bot's own, a merge commit
-among them. That is not a fault in your commits. A new branch cut from the
-newer `main` is checked for its own commits only.
+A pushed branch can be brought up to a newer `main`, by rebase or by merge,
+and pushed again: the pre-push hook (below) checks only the commits that no
+branch of the remote has, as of your last fetch, so `main`'s own commits are
+not checked a second time. A merge commit you make on the way is yours, and
+needs your sign-off like any other (`git merge --signoff`).
 
 ## Developer Certificate of Origin
 

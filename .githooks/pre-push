@@ -55,8 +55,23 @@ go test ./...
 # It still may not carry a bot's sign-off. Author AND committer: a commit the
 # maintainer rebased or amended has the maintainer as committer and is checked
 # as a person's.
+#
+# What this does and does not protect against. It catches the honest mistake
+# on a machine that has it installed: a person's commit without -s, a tool's
+# sign-off. It is no barrier to anyone who means to get past it. The two
+# e-mail fields are whatever the committing machine says they are, so anybody
+# can make a commit that reads as Sterna Bot's; the hook runs on the pusher's
+# own machine and cannot know whose that is, or whether the push is headed for
+# a fork. --no-verify skips it, and a clone that never set core.hooksPath
+# never runs it. Whose pull request a commit arrived in is the dco job's to
+# know: it gives the bot's exemption to a branch of this repository only, and
+# asks a fork for a person's sign-off on every commit.
 bots='\[bot\]|sterna-bot@|sterna bot'
 botident='f+sterna-bot@mekk.com'
+
+# git gives the remote's name as the first argument, or its URL when the push
+# names no configured remote.
+remote="$1"
 
 # git supplies "<local-ref> <local-sha> <remote-ref> <remote-sha>" on stdin.
 echo "pre-push: sign-offs"
@@ -66,14 +81,39 @@ while read -r _ local_sha _ remote_sha; do
     # A deletion has an all-zero local sha; nothing to check.
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
 
+    # Only the commits this push would newly put on the remote: those that no
+    # branch of it has, as far as the last fetch knows. For a new branch and
+    # for one already there alike. Until 2026-12-28 an existing branch was
+    # checked from its old tip to its new one, which took in whatever of main
+    # had been merged or rebased in since, and main holds commits this check
+    # refuses: the commit GitHub makes when a pull request is merged is
+    # neither the bot's nor signed off. So a pushed branch brought up to main
+    # was refused over commits that were on the remote already.
+    #
+    # Branches of the remote being pushed to, not of every remote: a fetched
+    # fork's commits are on a remote too, and are not on this one.
+    #
+    # This reads the remote-tracking refs, which are as old as the last fetch.
+    # A stale one errs towards checking a commit the remote has by now. And a
+    # commit that got onto some branch of the remote unchecked is not checked
+    # again when it is merged from there.
+    set -- "$local_sha" --not "--remotes=$remote"
+    # The branch's own tip on the remote as well, which git has just read
+    # from the remote, where it is here: it covers a push by URL, which has
+    # no remote-tracking refs at all.
     case "$remote_sha" in
-        *[!0]*) range="$remote_sha..$local_sha" ;;
-        # New branch: check against whatever the remote already has, so an
-        # unrelated old commit is not blamed on this push.
-        *)      range="$local_sha --not --remotes" ;;
+        *[!0]*)
+            if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+                set -- "$@" "$remote_sha"
+            fi
+            ;;
     esac
 
-    for c in $(git rev-list $range 2>/dev/null); do
+    # In an assignment, so that set -e ends the hook if the list cannot be
+    # made: in the for's word list a failure would be an empty list, and an
+    # empty list is a push with nothing wrong in it.
+    commits=$(git rev-list "$@")
+    for c in $commits; do
         # unfold: a trailer folded over two lines would otherwise leave its
         # second line looking like a signer of its own.
         trailers=$(git show -s --format='%(trailers:key=Signed-off-by,unfold)' "$c")
@@ -105,8 +145,14 @@ if [ -n "$unsigned$botsigned" ]; then
     cat >&2 <<'EOF'
     git rebase BASE --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
 EOF
-    echo "  where BASE is the last commit that is already signed off. Not --root:" >&2
-    echo "  it rewrites every commit and re-stamps every author date." >&2
+    echo "  where BASE is the commit before the first of your own that lacks it. Not" >&2
+    echo "  --root: it rewrites every commit and re-stamps every author date. And not" >&2
+    echo "  across Sterna Bot's own commits, which need no sign-off as they are: the" >&2
+    echo "  rebase would make you their committer, and they would then need yours." >&2
+    if [ -z "$(git for-each-ref "refs/remotes/$remote" 2>/dev/null)" ]; then
+        echo "  Nothing is known here of what '$remote' already has, so commits it" >&2
+        echo "  has may be listed above: push to a remote by its name, after a fetch." >&2
+    fi
     exit 1
 fi
 

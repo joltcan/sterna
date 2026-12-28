@@ -60,13 +60,13 @@ the race suite, but a failure there lands on the tag, so find it first.
    progress when a newer one starts on the same ref, so a second merge soon
    after the first leaves the first one's commit without a finished run.
 
-   A branch that is already on the remote cannot be brought up to a newer
-   `main` and pushed again once `main` holds a commit that is neither the
+   A branch that is already on the remote can be brought up to a newer `main`
+   and pushed again, also when `main` holds a commit that is neither the
    bot's own nor signed off by a person, which a merge commit made on GitHub
-   is likely to be: for an existing branch the hook checks everything between
-   the remote's tip and the new one, `main`'s commits and merge commits
-   included ([`TESTING.md`](TESTING.md)). Until the hook is changed, cut a new
-   branch from the new `main` instead.
+   is likely to be: the hook checks only the commits that no branch of the
+   remote has ([`TESTING.md`](TESTING.md)). Until 2026-12-28 it checked
+   everything between the remote's tip of the branch and the new one, and
+   refused such a push.
 
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
@@ -315,13 +315,10 @@ and none is done by a session.
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
   to, so merge it promptly. The commits are re-signed where they are, from
-  the branch's merge base with `origin/main`, and not rebased onto
-  `origin/main`: the push is to a branch already on the remote, so the hook's
-  limit in step 2 of [Before tagging](#before-tagging) applies, and once
-  `main` holds an unsigned merge commit the hook refuses a branch rebased
-  onto it. The pre-push
-  hook makes the same check on every
-  push from a clone that has it installed, merge commits included, and the
+  the branch's merge base with `origin/main`; they need not be rebased onto
+  `origin/main` for it. The pre-push
+  hook makes the same check on the commits a
+  push newly puts on the remote, from a clone that has it installed, merge commits included, and the
   `dco` job on a pull request. The DCO GitHub App is the
   alternative if the sign-off should also be matched to the commit author,
   though it too would have to be told not to accept a bot, and to pass Sterna
