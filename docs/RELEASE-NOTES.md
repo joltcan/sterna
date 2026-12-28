@@ -199,6 +199,27 @@ what bears on transmitting safely:
   interface that had dropped while idle is reopened by the release a failed
   key gets, and the station log says it had dropped before the transmission
   was keyed and that nothing was sent. Shown with stand-ins, not on a radio.
+- A stop releases the transmitter at once. Ctrl-C, SIGTERM, a hangup or a
+  lost terminal used to reach a transmission in progress only when it ended,
+  so the radio stayed keyed, sending, for up to `-max-transmit` (60 s by
+  default) after the station had been told to stop. `run` and `tx` now unkey
+  there and then and fail the send that was on the air; a send carrier sense
+  had already let through does not key. The audio the sound card was handed
+  still plays out, into an unkeyed radio, and the DISC and identification
+  that end the run go out after it, so the process can still take that long
+  to exit. Shown with stand-ins, not on a radio.
+- A station that cannot release its transmitter stops, with exit status 3.
+  The guard has always refused to key again after a release that failed four
+  times; the process then stayed up, refusing, with `PTT ON` and `PTT OFF`
+  sent to its host around every refusal and no other sign that it was dead.
+  `run` and `tx` now log what happened, shut down and exit with status 3,
+  kept for this, so a service manager can be told not to restart on it
+  (`SECURITY.md`, "Known limitations"). A refused key no longer sends the
+  host `PTT` lines.
+- `ptt-test` keys through the same guard as `run` and `tx`: a release that
+  fails is tried four times half a second apart, where it was tried once,
+  and a timer five seconds past `-hold` releases a line the command itself
+  failed to. It was the one command that keyed a bare keyer.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the
@@ -870,11 +891,12 @@ and any of this over radios.
   four attempts, half a second apart, that a failed PTT release gets. One
   that comes back under another name (`ttyACM1`, a new `hidraw` node) is not
   looked for, and `cm108:auto` does not search again: the release fails and
-  the station refuses to key until it is restarted. Each later send attempt,
-  and shutdown, tries the release once more, so a device that returns under
-  its name after the four attempts is still released, but the station stays
-  stopped. Unplug the interface and confirm the radio has stopped
-  transmitting. A serial name that follows the device,
+  the station stops, exiting with status 3. On its way down each release it
+  still makes is tried once more, so a device that returns under its name
+  just after the four attempts can still be released. Unplug the interface
+  and confirm the radio has stopped transmitting before starting the station
+  again; a service manager that restarts it does so without anyone having
+  looked. A serial name that follows the device,
   `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
   on the reopened device, the station log carries a warning that the
   interface dropped while keyed, and `ptt-test` says so for the cycle. No
@@ -882,10 +904,12 @@ and any of this over radios.
   any system (`SECURITY.md`, "Known limitations").
 - A key attempted while rigctld or the PTT interface cannot be reached, or
   while rigctld refuses the command (radio off, CAT cable out), stops the
-  station until it is restarted, if the release that follows a failed key
-  still cannot get through in its four attempts: a key that fails is
-  treated as a transmitter that may be keyed. Nothing may have been keyed.
-  Before, switching the radio on or bringing rigctld back was enough.
+  station, if the release that follows a failed key still cannot get through
+  in its four attempts: a key that fails is treated as a transmitter that
+  may be keyed. Nothing may have been keyed. Before, switching the radio on
+  or bringing rigctld back was enough. A call from any station is a key
+  attempt, since every call is answered with a transmission, so during such
+  an outage a stranger's call stops the station.
   With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
   the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
   "Known limitations").

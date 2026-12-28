@@ -134,6 +134,10 @@ type Guarded struct {
 	// released is set when, after the latch, a later release did go through:
 	// there is then nothing left for Unkey to try.
 	released bool
+	// lostCh is closed when the guard latches, for whoever has to act on a
+	// station that will not key again; see LostNotify. Made on first use,
+	// under mu, so a Guarded built without NewGuarded has one too.
+	lostCh chan struct{}
 	// closed is set by Close, and a closed guard does not key: Close leaves
 	// no timer and nobody who will call Unkey, so a key let through after it
 	// is a transmitter nothing will bring down. Not every keyer refuses it
@@ -154,6 +158,47 @@ func (g *Guarded) Lost() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.lost
+}
+
+// LostNotify returns a channel that is closed when a release has failed for
+// good and the guard has latched, and that stays closed.
+//
+// Lost answers the same question for someone who asks. This is for someone
+// who must be told: after the latch every key is refused, and a station that
+// only refuses looks alive from outside. It answers nothing it hears and
+// sends nothing it is given, with a line in its log per attempt and no other
+// sign. Whoever runs the station watches this and stops it.
+func (g *Guarded) LostNotify() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lostChLocked()
+}
+
+func (g *Guarded) lostChLocked() chan struct{} {
+	if g.lostCh == nil {
+		g.lostCh = make(chan struct{})
+		if g.lost {
+			close(g.lostCh)
+		}
+	}
+	return g.lostCh
+}
+
+// Lost reports whether k has latched: a guard that could not release its
+// transmitter and will not key again. False for a keyer with no such state,
+// which is every keyer but Guarded.
+func Lost(k Keyer) bool {
+	l, ok := k.(interface{ Lost() bool })
+	return ok && l.Lost()
+}
+
+// LostNotify is Guarded.LostNotify for any keyer: nil, which is never ready,
+// for one that cannot latch.
+func LostNotify(k Keyer) <-chan struct{} {
+	if l, ok := k.(interface{ LostNotify() <-chan struct{} }); ok {
+		return l.LostNotify()
+	}
+	return nil
 }
 
 // Recovered reports how many times k released the transmitter only after
@@ -312,6 +357,11 @@ func (g *Guarded) Unkey() error {
 // to stop it, and the operator has to go and look at the hardware — resuming
 // automatically would be resuming on the assumption that the thing which just
 // failed silently fixed itself.
+//
+// The guard only refuses. Stopping the station is for whoever runs it, who
+// learns of the latch from LostNotify: cmd/sterna shuts down and exits with a
+// status of its own, so that a station which cannot transmit is not left
+// running as though it could.
 func (g *Guarded) releaseLocked() error {
 	var err error
 	for attempt := 0; attempt < 4; attempt++ {
@@ -324,7 +374,13 @@ func (g *Guarded) releaseLocked() error {
 		}
 	}
 	g.keyed = false
-	g.lost, g.lostErr = true, err
+	if !g.lost {
+		// The channel first: made after the flag is set it comes closed.
+		ch := g.lostChLocked()
+		g.lost = true
+		close(ch)
+	}
+	g.lostErr = err
 	return fmt.Errorf("%w: %v", ErrTransmitterLost, err)
 }
 

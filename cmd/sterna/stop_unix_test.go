@@ -222,6 +222,9 @@ type fakeRigctld struct {
 	// command sends as it closes the line: rig.Controller.Close releases
 	// whatever state it believes the line is in.
 	unkeys int
+	// stuck makes it refuse every release and stay keyed: a rig that will
+	// not take "T 0". Set before anything connects.
+	stuck bool
 }
 
 func startFakeRigctld(t *testing.T) *fakeRigctld {
@@ -255,8 +258,15 @@ func (f *fakeRigctld) serve(c net.Conn) {
 			f.keyed = true
 			f.keys++
 		case "T 0":
-			f.keyed = false
 			f.unkeys++
+			if f.stuck {
+				f.mu.Unlock()
+				if _, err := c.Write([]byte("RPRT -1\n")); err != nil {
+					return
+				}
+				continue
+			}
+			f.keyed = false
 		}
 		f.mu.Unlock()
 		if _, err := c.Write([]byte("RPRT 0\n")); err != nil {

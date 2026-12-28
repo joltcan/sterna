@@ -140,6 +140,9 @@ func main() {
 	err := c.run(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sterna: %v\n", err)
+		if errors.Is(err, ptt.ErrTransmitterLost) {
+			os.Exit(exitTransmitterLost)
+		}
 		os.Exit(1)
 	}
 }
@@ -977,12 +980,6 @@ func cmdRun(args []string) error {
 	}
 	sigCtx, stopSignals := signalContext()
 	defer stopSignals()
-	// The host interface failing stops the station too. It cancels this
-	// context and not the signal one, whose stop would also hand the signals
-	// back to Go's default: the shutdown that follows, DISC and all, could
-	// then be cut short by a Ctrl-C with nothing unkeyed.
-	ctx, cancel := context.WithCancel(sigCtx)
-	defer cancel()
 
 	// Written once, below, before the radio starts the goroutines whose
 	// callbacks read it; see the r.Start call for why that order matters.
@@ -996,6 +993,17 @@ func cmdRun(args []string) error {
 		return err
 	}
 	defer closeRadio(r, logger)
+	// The station runs on a context of its own: a stop signal reaches it
+	// only after the transmission in progress has been cut, and a
+	// transmitter that cannot be released ends it too. See stationContext.
+	//
+	// The host interface failing stops the station as well. It cancels this
+	// context and not the signal one, whose stop would also hand the signals
+	// back to Go's default: the shutdown that follows, DISC and all, could
+	// then be cut short by a Ctrl-C with nothing unkeyed.
+	ctx, cancelCause := stationContext(sigCtx, r, logger)
+	cancel := func() { cancelCause(nil) }
+	defer cancel()
 	// Channel-occupancy transitions are forwarded to the client, which uses
 	// them to decide when it may ask us to transmit.
 	r.SetBusyHandler(func(busy bool) {
@@ -1113,7 +1121,7 @@ func cmdRun(args []string) error {
 		}
 	default:
 	}
-	return err
+	return lostTransmitter(ctx, err)
 }
 
 // runProbe asks one station to measure this station's transmit path, and
@@ -1736,8 +1744,8 @@ func cmdTX(args []string) error {
 	if doubt := callsignDoubt(call); doubt != "" {
 		logger.Warn(doubt, "mycall", call)
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
+	sigCtx, stopSignals := signalContext()
+	defer stopSignals()
 
 	// Counted so a send can say whether it keyed the transmitter at all,
 	// which decides whether the run owes an identification on its way out.
@@ -1751,6 +1759,10 @@ func cmdTX(args []string) error {
 		return err
 	}
 	defer closeRadio(r, logger)
+	// As run does: a stop cuts the frame on the air before the loop hears
+	// of it, and a transmitter that cannot be released ends the run.
+	ctx, cancel := stationContext(sigCtx, r, logger)
+	defer cancel(nil)
 	// The identification shares a keyup with a test frame, so the pair has to
 	// fit the transmit cap; refused here rather than as every send failing.
 	longest := len(fmt.Sprintf("%s #%d", *text, max(*count, 1)))
@@ -1776,7 +1788,7 @@ func cmdTX(args []string) error {
 		id: id, call: call, idEvery: txIDEvery, now: time.Now, log: logger,
 	}
 	loop.run(ctx, *text, *count, *interval)
-	return nil
+	return lostTransmitter(ctx, nil)
 }
 
 func cmdRX(args []string) error {
@@ -1905,15 +1917,37 @@ func cmdPTTTest(args []string) error {
 	// was last written, and once the process is gone nothing releases it.
 	ctx, stop := signalContext()
 	defer stop()
-	key, err := ptt.Open(*spec)
+	bare, err := ptt.Open(*spec)
 	if err != nil {
 		return err
 	}
+	key := pttTestKeyer(bare, *hold, operatorStdout)
 	defer key.Close()
 	// Through the watched stdout, so that losing whoever reads it stops the
 	// test as a hangup does, rather than leaving a long -cycles run keying a
 	// carrier with nobody watching.
 	return pttCycles(ctx, operatorStdout, key, *hold, *gap, *cycles)
+}
+
+// pttTestKeyer is the keyer ptt-test keys through: the one it opened, inside
+// the same guard run and tx put around theirs.
+//
+// It used to key the bare keyer. The interface dropping off USB while keyed
+// is the fault -cycles is there to reproduce, and on exactly that fault a
+// bare keyer makes the one reopen it has in it, at the instant the device is
+// least likely to be back, where the guard tries four times half a second
+// apart. There was no timer either: the only thing bounding a keyup was this
+// command's own wait. SECURITY.md described the four attempts in the same
+// breath as ptt-test, which was not true of it (security review 2026-12-28,
+// L-12).
+//
+// The guard's timer stands pttTestGuardMargin over the hold. It should never
+// fire, since the hold is a timer too; if it does, the line says so.
+func pttTestKeyer(key ptt.Keyer, hold time.Duration, out io.Writer) ptt.Keyer {
+	return ptt.NewGuarded(key, hold+pttTestGuardMargin, func() {
+		fmt.Fprintf(out, "PTT guard tripped: the transmitter was still keyed %s after a %s hold "+
+			"should have ended, and has been released.\n", pttTestGuardMargin, hold)
+	})
 }
 
 // pttCycles is ptt-test once the keyer is open: it keys and releases cycles
@@ -1977,9 +2011,13 @@ func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
 			// A key that failed may have keyed (rigctld obeying "T 1" with
-			// its reply lost), and this keyer has no guard around it to
-			// release it. The caller's deferred Close would, but without
-			// saying which way it went.
+			// its reply lost). ptt-test's keyer is guarded, and the guard
+			// has released it by now with its four attempts; this release
+			// is then one more if those all failed, and nothing if they did
+			// not. A bare keyer, as the tests hand over, is released here
+			// for the first time. Either way the answer is what tells the
+			// operator which way it went, where the caller's deferred Close
+			// would release without saying.
 			if uerr := key.Unkey(); uerr != nil {
 				return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w; and the release "+
 					"that followed failed (CHECK YOUR RADIO — it may be transmitting): %w",

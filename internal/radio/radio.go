@@ -272,6 +272,13 @@ type Radio struct {
 
 	mu           sync.Mutex
 	transmitting bool
+	// cuts counts CutTransmission calls, and cutCh is closed by the one that
+	// arrives while a transmission is in progress; nil when none is. keyMu
+	// orders that call's release against the key itself. See
+	// CutTransmission.
+	cuts  uint64
+	cutCh chan struct{}
+	keyMu sync.Mutex
 	// lead is the carrier held between keying and modulation. It starts at
 	// Config.TXDelay and only the session layer lengthens it, per peer, when
 	// the far station keeps missing replies that went out at a robust rung —
@@ -1153,6 +1160,7 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	if r.cfg.Monitor {
 		return ErrMonitorOnly
 	}
+	cuts := r.cutCount()
 	waited, err := r.waitForClearChannel(ctx)
 	if err != nil {
 		return err
@@ -1164,7 +1172,7 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	if len(payloads) == 0 {
 		return nil
 	}
-	return r.keyAndPlay(payloads, nil, waited)
+	return r.keyAndPlay(payloads, nil, waited, cuts)
 }
 
 func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, modes []string) error {
@@ -1185,11 +1193,12 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, modes []string
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
 			len(payloads), (d + r.extraLead()).Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
+	cuts := r.cutCount()
 	waited, err := r.waitForClearChannel(ctx)
 	if err != nil {
 		return err
 	}
-	return r.keyAndPlay(payloads, modes, waited)
+	return r.keyAndPlay(payloads, modes, waited, cuts)
 }
 
 // modulate renders a batch as one transmission's audio, with the inter-frame
@@ -1614,10 +1623,79 @@ func (r *Radio) AckRungIndex() (int, bool) {
 // transmitter may have been on the air.
 func (r *Radio) Keyups() uint64 { return r.keyups.Load() }
 
+// ErrTransmissionCut is what a send returns when CutTransmission ended it:
+// whatever was on the air stopped part way, and a frame of it that had not
+// gone out in full was not sent.
+var ErrTransmissionCut = errors.New("radio: the transmission was cut short because the station was told to stop")
+
+// CutTransmission releases the transmitter now, if this station is
+// transmitting, and fails the send that was in progress with
+// ErrTransmissionCut. A send that had already been let through by carrier
+// sense and had not keyed yet does not key. Sends begun after it are
+// untouched, so a station that is stopping still sends its DISC and its
+// identification.
+//
+// It is for the moment the station is told to stop: Ctrl-C, a service
+// manager's SIGTERM, a lost terminal. That used to reach a transmission in
+// progress only when it ended by itself, and a group of long frames runs to
+// -max-transmit, a minute by default: the radio stayed keyed, sending, for
+// up to that long after its operator had asked it to stop. The orderly
+// shutdown was never in doubt; what it waited for was.
+//
+// What it does not do is stop the audio. The sound card is still playing
+// what it was handed, into a radio that is no longer keyed, and the send
+// returns when that ends: Play has no way to be interrupted on any backend.
+// So the shutdown that follows can still wait out the rest of the
+// transmission's length. It waits unkeyed.
+//
+// Safe from any goroutine, any number of times, and with nothing being
+// transmitted, when it only moves the count.
+func (r *Radio) CutTransmission() {
+	r.mu.Lock()
+	r.cuts++
+	cut := r.cutCh
+	r.cutCh = nil
+	r.mu.Unlock()
+	if cut == nil {
+		return
+	}
+	// Closed before the key's lock is asked for: a transmission that has
+	// not keyed yet either sees this under that lock and does not key, or
+	// keyed before we get the lock and is released by the line below.
+	close(cut)
+	r.keyMu.Lock()
+	err := r.key.Unkey()
+	r.keyMu.Unlock()
+	if err != nil {
+		r.log.Error("the transmitter could not be released when the station was told to stop: "+
+			"check the radio, it may still be keyed",
+			"ptt", r.key.String(), "err", err)
+		return
+	}
+	r.log.Info("transmission cut short: the transmitter was released because the station was told to stop")
+}
+
+// cutCount is the number of CutTransmission calls so far. A send reads it
+// before it waits for the channel and hands it to keyAndPlay, which refuses
+// to key if it has moved: the send was asked for before the stop.
+func (r *Radio) cutCount() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cuts
+}
+
+// TransmitterLost returns a channel that is closed when the PTT guard has
+// given up releasing the transmitter and will not key again
+// (ptt.ErrTransmitterLost). From then on every send fails, so whoever runs
+// the station should stop it: see ptt.Guarded.LostNotify. Nil, which is
+// never ready, for a keyer that cannot latch.
+func (r *Radio) TransmitterLost() <-chan struct{} { return ptt.LostNotify(r.key) }
+
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
-// the three call sites differ in exactly that and in nothing else.
-func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) (err error) {
+// the three call sites differ in exactly that and in nothing else. cuts is
+// cutCount as the caller read it before its carrier sense.
+func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration, cuts uint64) (err error) {
 	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {
 		return err
@@ -1628,9 +1706,33 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 	}
 
 	r.mu.Lock()
+	if r.cuts != cuts {
+		// The station was told to stop while this send waited for the
+		// channel or was being modulated. Nothing has been touched: not the
+		// keyer, not the count of keyups, not the host's PTT line.
+		r.mu.Unlock()
+		return ErrTransmissionCut
+	}
 	r.transmitting = true
+	cut := make(chan struct{})
+	r.cutCh = cut
 	lead := r.lead
 	r.mu.Unlock()
+	wasCut := func() bool {
+		select {
+		case <-cut:
+			return true
+		default:
+			return false
+		}
+	}
+	// A guard that has latched refuses the key below without touching the
+	// transmitter. The host is told PTT ON and PTT OFF around a keyup, and
+	// used to be told them around that refusal too: a client watching a
+	// station that could no longer transmit saw it key and unkey for every
+	// frame it was asked to send. The release in the deferred block still
+	// runs, because it is the one attempt a latched guard still makes.
+	latched := ptt.Lost(r.key)
 	r.echoMu.Lock()
 	// Copied, not referenced. A window is four frames of a few hundred bytes,
 	// so the cost is nothing, and it means this cannot quietly stop working if
@@ -1643,7 +1745,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 	// Counted before the key is touched, so a keyer that fails part-way is
 	// counted as a keyup: see Keyups.
 	r.keyups.Add(1)
-	if r.onPTT != nil {
+	if r.onPTT != nil && !latched {
 		r.onPTT(true)
 	}
 
@@ -1659,7 +1761,13 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		// may still be transmitting showed in the log as an ordinary
 		// transmission and the send returned nil. The guard's latch refuses
 		// the next key, but that is the next transmission's news.
-		if uerr := r.key.Unkey(); uerr != nil {
+		// Under the lock CutTransmission's release takes, so the two are
+		// never inside the keyer together. After a cut this one finds the
+		// line already released.
+		r.keyMu.Lock()
+		uerr := r.key.Unkey()
+		r.keyMu.Unlock()
+		if uerr != nil {
 			r.log.Error("the transmitter could not be released after this transmission: "+
 				"check the radio, it may still be keyed",
 				"ptt", r.key.String(), "err", uerr)
@@ -1674,6 +1782,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		}
 		r.mu.Lock()
 		r.transmitting = false
+		r.cutCh = nil
 		// The reading carrier sense holds is from before this keyup, and a
 		// station that came up during it is not in it. The next transmission
 		// waits for a chunk judged after this moment; see readingStale.
@@ -1716,22 +1825,41 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		r.armEcho()
 		// Keydown to unkey, a hair under (the key write itself takes a
 		// moment): the safe direction, an inconclusive keyup is skipped,
-		// never counted.
-		r.verifyTransmission(d + lead + r.cfg.TXTail)
+		// never counted. A transmission that was cut was unkeyed for part
+		// of what the receiver heard of it, so it is given no length and
+		// judged on nothing.
+		keyup := d + lead + r.cfg.TXTail
+		if wasCut() {
+			keyup = 0
+		}
+		r.verifyTransmission(keyup)
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
 		// from here, so the demodulator keeps a single owner.
 		r.resetWant.Store(true)
-		if r.onPTT != nil {
+		if r.onPTT != nil && !latched {
 			r.onPTT(false)
 		}
 	}()
 
-	if err := r.key.Key(); err != nil {
-		return fmt.Errorf("radio: keying transmitter: %w", err)
+	// The check and the key are one step as far as CutTransmission is
+	// concerned: see there.
+	r.keyMu.Lock()
+	if wasCut() {
+		r.keyMu.Unlock()
+		return ErrTransmissionCut
+	}
+	kerr := r.key.Key()
+	r.keyMu.Unlock()
+	if kerr != nil {
+		return fmt.Errorf("radio: keying transmitter: %w", kerr)
 	}
 	keyed = true
-	time.Sleep(lead)
+	select {
+	case <-time.After(lead):
+	case <-cut:
+		return ErrTransmissionCut
+	}
 	total := 0
 	for _, p := range payloads {
 		total += len(p)
@@ -1753,7 +1881,14 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		attrs = append(attrs, "rungs", strings.Join(rungs, ","))
 	}
 	r.log.Debug("transmitting", attrs...)
-	return r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
+	perr := r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
+	if wasCut() {
+		// Whatever Play says, the transmitter was released under it: the
+		// frames did not all go out, and the sender must not count them as
+		// sent.
+		return ErrTransmissionCut
+	}
+	return perr
 }
 
 // applyTXGain scales samples by a decibel figure, saturating rather than

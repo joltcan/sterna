@@ -62,45 +62,76 @@ that it exists is not news.
   `DATAGRAM ON` is sent none of it.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
-  the out-of-memory killer — nothing in it is left to unkey the radio, and
-  depending on the interface the transmitter can stay keyed. Set the radio's
-  own time-out timer; it is the backstop.
+  the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not
+  catch — nothing in it is left to unkey the radio, and depending on the
+  interface the transmitter can stay keyed. Ctrl-Z (SIGTSTP) is not caught
+  either: it freezes the process with the guard's timer in it, and a radio
+  keyed at that moment stays keyed until the process is continued. Set the
+  radio's own time-out timer; it is the backstop.
+- **A stop releases the transmitter at once, and the process may still take
+  a while to end.** Ctrl-C, SIGTERM, a hangup or a lost terminal unkeys a
+  transmission in progress there and then, and the send it belonged to
+  fails. The sound card goes on playing what it had been handed, into a radio
+  that is no longer keyed, and sterna waits for that to end before it sends
+  its DISC and identification and exits: up to the rest of the
+  transmission, which `-max-transmit` bounds at 60 s by default. A second
+  Ctrl-C does not hurry it. Shown with stand-ins for the keyer and the sound
+  card, not on a radio.
 - **A PTT release that fails is retried on a fresh open of the same device
   name, and of that name only.** If the interface drops off USB while keyed,
   the serial backends (Linux, macOS and Windows) and Linux's CM108 one close
   the handle that died, open the same name again and release on the new
   handle; `-ptt rig` resets its connection. The release is tried four times,
-  half a second apart. Where the device is back under its name by then, the
-  release succeeds, the station log carries a warning that the interface
+  half a second apart, by `run`, `tx` and `ptt-test` alike: all three key
+  through the same guard. Where the device is back under its name by then,
+  the release succeeds, the station log carries a warning that the interface
   dropped while keyed, and `ptt-test` says so for the cycle. A device that
   has come back under another name (`ttyACM1`, a new `hidraw` node) is not
   looked for, `cm108:auto` does not search again, and on Linux a name that a
   device attached somewhere else now answers to is not opened. Each of those
-  ends with the release failing and the station refusing to key again until
-  it is restarted (`ptt: the transmitter could not be released`). That is
-  the safe direction, but the operator has to unplug the interface and
-  confirm the radio has stopped transmitting. A serial name that follows the
-  device, `/dev/serial/by-id/...` on Linux, avoids the renaming. No release
-  has yet been seen to succeed this way on a real interface, on any system:
-  in the one case on record of an interface dropping while keyed, a Digirig
-  on Windows on 2026-08-04, the device was not back in time and the radio
+  ends with the release failing and the guard refusing to key again
+  (`ptt: the transmitter could not be released`). That is the safe
+  direction, but the operator has to unplug the interface and confirm the
+  radio has stopped transmitting. A serial name that follows the device,
+  `/dev/serial/by-id/...` on Linux, avoids the renaming. No release has yet
+  been seen to succeed this way on a real interface, on any system: in the
+  one case on record of an interface dropping while keyed, a Digirig on
+  Windows on 2026-08-04, the device was not back in time and the radio
   stayed keyed until the cable was unplugged.
-  After that refusal each later release (the one every further send attempt
-  ends with, and the one at shutdown) is tried once more on the device, and
-  one that goes through releases the transmitter; the station stays stopped
-  until it is restarted all the same. Where the release after a send attempt
-  took reopening the device, the station log carries a warning that says so;
-  a reopen by the release at shutdown is not reported.
+- **A station that cannot release its transmitter stops.** When the guard
+  refuses to key again, `sterna run` and `sterna tx` log what happened, shut
+  down and exit with status 3; `ptt-test` exits with the same status. Every
+  other failure exits with 1. Until 2026-12-28 the process stayed up: it
+  refused every key, told its host `PTT ON` and `PTT OFF` around each
+  refusal, and nothing but a line in its log per attempt showed that the
+  station was dead. On the way down each release sterna still makes (after
+  any farewell frame it tries to send, and as it closes the PTT device) is
+  tried once more on the device, and one that goes through releases the
+  transmitter; where a release after a send attempt took reopening the
+  device, the log carries a warning that says so, and a reopen by the
+  release at shutdown is not reported. What happens next is the service
+  manager's. One that starts the station again opens the PTT device afresh:
+  that fails while the device is gone, and when it is back it is a new
+  attempt at releasing the line, after which the station runs again with
+  nobody having looked at the radio. To keep it stopped until someone has,
+  tell the service manager not to restart on that status (systemd:
+  `RestartPreventExitStatus=3`). The exit was tested with the real binary
+  against a stand-in for rigctld that refuses every release, not on a radio.
 - **A key that fails is treated as a transmitter that may be keyed.** An
   error from keying does not say the line is down: rigctld can obey `T 1` and
   its reply be lost. So a failed key gets the same release at once, with the
   same four attempts, and a release that fails ends the same way, with the
-  station refusing to key again until it is restarted. The cost is that a
+  station stopping. The cost is that a
   key attempted while rigctld or the interface cannot be reached, or while
   rigctld refuses the command (radio off, CAT cable out), and still cannot
   be released by the fourth attempt, stops the station although nothing may
   have been keyed; before, a rigctld that came back, or a radio switched on,
-  was picked up at the next transmission. An interface that had dropped
+  was picked up at the next transmission. Nothing received and nothing a
+  host sends can make a release fail, but a stranger can choose when a key
+  is attempted: every CONNECT addressed to the station is answered with a
+  transmission, with `-listen=false` too (only `-monitor` transmits
+  nothing), so during such an outage one call from any station is enough to
+  stop it. An interface that had dropped
   while idle and is back under its name is reopened by that release: the key
   still fails, and the station log says the interface had dropped before the
   transmission was keyed and that nothing was sent. With `-ptt rig` one case

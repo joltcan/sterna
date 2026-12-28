@@ -112,3 +112,59 @@ func TestABackendThatDoesNotCountReportsNoRecoveries(t *testing.T) {
 		t.Errorf("a guard around a keyer that does not count reports %d", n)
 	}
 }
+
+// A station that has latched refuses every key and otherwise looks alive, so
+// whoever runs it has to be told the moment it happens (security review
+// 2026-12-28, L-16). The notice is a channel closed at the latch: not before,
+// once, and already closed for whoever asks afterwards.
+func TestTheLatchIsAnnouncedOnce(t *testing.T) {
+	closed := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+	// Built bare, as a test elsewhere might: the channel is made on demand.
+	for name, g := range map[string]*Guarded{
+		"from NewGuarded": NewGuarded(&deadKeyer{}, 0, nil),
+		"built by hand":   {inner: &deadKeyer{}},
+	} {
+		early := g.LostNotify()
+		if closed(early) {
+			t.Fatalf("%s: announced lost before anything was keyed", name)
+		}
+		if err := g.Key(); err != nil {
+			t.Fatal(err)
+		}
+		if closed(early) {
+			t.Fatalf("%s: announced lost while keyed", name)
+		}
+		if err := g.Unkey(); !errors.Is(err, ErrTransmitterLost) {
+			t.Fatalf("%s: unkey returned %v", name, err)
+		}
+		if !closed(early) || !closed(g.LostNotify()) || !Lost(g) || !closed(LostNotify(g)) {
+			t.Fatalf("%s: latched and not announced", name)
+		}
+		// Latching is not undone or repeated by what follows: the later
+		// attempts each release makes, and the keys it refuses.
+		_ = g.Unkey()
+		_ = g.Key()
+		_ = g.Unkey()
+		if !closed(early) {
+			t.Fatalf("%s: the announcement was withdrawn", name)
+		}
+	}
+	// Asked only after the latch, the answer is the same.
+	g := NewGuarded(&deadKeyer{}, 0, nil)
+	_ = g.Key()
+	_ = g.Unkey()
+	if !closed(g.LostNotify()) {
+		t.Fatal("a guard asked after it latched does not say so")
+	}
+	// A keyer with no latch has nothing to announce.
+	if Lost(&deadKeyer{}) || LostNotify(&deadKeyer{}) != nil {
+		t.Fatal("a bare keyer reports a latch it does not have")
+	}
+}

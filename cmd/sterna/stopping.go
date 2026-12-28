@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/joltcan/sterna/internal/ptt"
+)
+
+// exitTransmitterLost is the status sterna exits with when it stopped because
+// a transmitter could not be released: every other failure is 1, bad usage 2.
+//
+// It has a status of its own so that a service manager can be told what to
+// do about it, because this stop is not like the others. A station that
+// lost its sound card is best started again. One that could not unkey may
+// still be transmitting, and what the latch in package ptt says is that
+// someone should look at the radio before it runs again. systemd's
+// RestartPreventExitStatus=3 keeps it stopped and shows the unit as failed;
+// without it, a restart opens the PTT device afresh, which fails while the
+// device is gone and is a new attempt at releasing the line when it is back.
+const exitTransmitterLost = 3
+
+// errTransmitterLost is what run and tx return when they stopped for that
+// reason.
+var errTransmitterLost = fmt.Errorf("stopped: %w", ptt.ErrTransmitterLost)
+
+// stoppable is what stationContext needs of a radio.
+type stoppable interface {
+	CutTransmission()
+	TransmitterLost() <-chan struct{}
+}
+
+// stationContext is the context a transmitting command runs its work on. It
+// ends for two reasons, and in both something is done first.
+//
+// When stop ends — a signal, a lost terminal — the transmission in progress
+// is cut before anything that watches the returned context can react. Until
+// this the transmitter stayed keyed to the end of its transmission, up to
+// -max-transmit, after the operator had asked the station to stop. The order
+// matters: the shutdown that follows sends a DISC and an identification, and
+// cut after it had begun, those would be what was cut.
+//
+// When the PTT guard latches, the returned context ends with
+// errTransmitterLost as its cause. A latched station refuses every key and
+// did nothing else about it: the process stayed up, answered nothing it
+// heard, sent nothing it was given, and told neither its host nor whatever
+// supervises it. Unattended, that is a station that looks alive and is dead.
+// Stopped, it is a process that has exited with a status that says why.
+//
+// The returned func ends the context for any other reason and stops the
+// watching; nil is context.Canceled.
+func stationContext(stop context.Context, r stoppable, logger *slog.Logger) (context.Context, context.CancelCauseFunc) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(stop))
+	go func() {
+		select {
+		case <-stop.Done():
+			r.CutTransmission()
+			cancel(nil)
+		case <-r.TransmitterLost():
+			logger.Error("stopping: the transmitter could not be released, so this station will " +
+				"not key again and there is nothing left for it to do. CHECK THE RADIO: it may " +
+				"still be transmitting. Unplug the interface and confirm it has stopped before " +
+				"starting the station again")
+			cancel(errTransmitterLost)
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// lostTransmitter is errTransmitterLost when ctx ended for that reason, and
+// err otherwise: the reason a station stopped outranks whatever its last
+// operation happened to return on the way down.
+func lostTransmitter(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); errors.Is(cause, ptt.ErrTransmitterLost) {
+		return cause
+	}
+	return err
+}
+
+// pttTestGuardMargin is how far past -hold ptt-test's guard is set: the same
+// five seconds run's guard stands over its longest transmission.
+const pttTestGuardMargin = 5 * time.Second

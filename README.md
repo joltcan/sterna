@@ -373,6 +373,13 @@ transmitting, nothing of it is left to unkey the radio, and depending on the
 interface the transmitter can stay keyed. The radio's own timer is the
 backstop for that, and the only one.
 
+If sterna cannot release the transmitter (the interface dropped off USB while
+keyed and did not come back, or rigctld stopped answering), it does not key
+again: `run` and `tx` say so in the log, shut down and exit with status 3,
+where every other failure exits with 1. Go and look at the radio. A service
+manager set to restart the station will do so without anyone having looked;
+systemd's `RestartPreventExitStatus=3` keeps it stopped instead.
+
 ### Setting the receive audio level
 
 Get this wrong and nothing else matters: no amount of transmit power recovers
