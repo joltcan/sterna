@@ -926,7 +926,11 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   asked for and sends `DATAGRAM ON` itself. The outcome of a datagram the
   displaced client sent is written to nobody: an outcome goes to the
   connection that sent the datagram and to no other, so a client is never
-  told about a reference it did not choose. They
+  told about a reference it did not choose. A `DATAGRAM` line that the
+  displaced client had sent and the modem had not yet handled is dropped
+  unanswered, the switch and a send alike, so nothing a client wrote before
+  it was displaced can opt its successor in, or key the transmitter after
+  the takeover. They
   are released when the client that took them over goes, as below.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old

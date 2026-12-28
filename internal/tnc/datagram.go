@@ -145,70 +145,105 @@ func validDatagramRef(tok string) bool {
 	return true
 }
 
-// handleDatagram answers a DATAGRAM command: the switch, or a send.
-func (s *Server) handleDatagram(args []string) {
+// handleDatagram answers a DATAGRAM command read from conn: the switch, or
+// a send.
+//
+// From conn, and not from whoever is the client: a displaced client's
+// reader is still handling the lines that were in its buffer when it was
+// displaced (up to 4096 octets of them), and reply writes to the client
+// that displaced it. Such a line is dropped here, unanswered: its DATAGRAM
+// ON would opt the new client in to content it never asked for, its send
+// would key the transmitter for a client that has gone and report the
+// outcome under a reference the new client did not choose, and its OK or
+// WRONG would be read by the new client as the answer to a command of its
+// own. Every decision is taken under dgMu, which the takeover holds too,
+// so a line is wholly before a takeover or wholly after it.
+func (s *Server) handleDatagram(conn net.Conn, args []string) {
+	s.dgMu.Lock()
+	s.mu.Lock()
+	current := conn != nil && s.cmdConn == conn
+	on := current && s.datagramConn == conn
+	callBusy := s.cqInFlight || s.callInFlight
+	s.mu.Unlock()
+	if !current {
+		s.dgMu.Unlock()
+		s.log.Debug("dropped a DATAGRAM line from a command client that has been displaced")
+		return
+	}
 	if len(args) == 1 && (args[0] == "ON" || args[0] == "OFF") {
 		// Exactly ON or OFF, as PROBERESPOND takes them. Receiving is what
 		// a monitor station is for, so this is not refused under -monitor;
 		// and WRONG to DATAGRAM ON is how a host finds a modem without the
 		// feature, so it must not mean anything else.
-		on := args[0] == "ON"
 		s.mu.Lock()
-		s.datagrams = on
+		if args[0] == "ON" {
+			s.datagramConn = conn
+		} else {
+			s.datagramConn = nil
+		}
 		s.mu.Unlock()
-		s.sess.SetDatagrams(on)
-		s.reply("OK")
+		s.sess.SetDatagrams(args[0] == "ON")
+		s.dgMu.Unlock()
+		s.replyTo(conn, "OK")
 		return
 	}
-	s.mu.Lock()
-	on, conn := s.datagrams, s.cmdConn
-	callBusy := s.cqInFlight || s.callInFlight
-	s.mu.Unlock()
 	if len(args) != 3 || !on {
+		s.dgMu.Unlock()
 		// No send without the opt-in: every DATAGRAM line this station
 		// writes is then one the client asked to be sent.
 		s.logRefusedVerb("DATAGRAM", "refused DATAGRAM: not ON, OFF or a send of three fields "+
 			"after DATAGRAM ON", "fields", len(args), "datagrams_on", on)
-		s.reply("WRONG")
+		s.replyTo(conn, "WRONG")
 		return
 	}
 	kind, okKind := datagramKind(args[0])
 	content, okContent := datagramContent(args[1])
 	if !okKind || kind != arq.DatagramKindOctets || !okContent || !validDatagramRef(args[2]) {
+		s.dgMu.Unlock()
 		s.logRefusedVerb("DATAGRAM", "refused DATAGRAM: a send is <kind> <base64> <reference>, "+
 			"with kind 2, padded canonical base64 of at least one octet and a reference of "+
 			"1 to 32 letters, digits, dots, underscores and hyphens")
-		s.reply("WRONG")
+		s.replyTo(conn, "WRONG")
 		return
 	}
 	ref := args[2]
 	// Well formed, so it is answered OK and then with exactly one outcome.
 	// Everything from here that stops it is an outcome with a reason, so a
 	// client reads one stream of results and not two.
-	s.reply("OK")
-	fail := func(reason string, err error) {
-		s.logDatagramFailure(reason, err)
-		s.replyWhole(conn, datagramFailed+" "+ref+" "+reason)
-	}
-	if s.cfg.Monitor {
+	//
+	// Decided now, in this goroutine and before dgMu is let go: a refusal
+	// costs no goroutine, so a burst of lines is a burst of answers and one
+	// transmission; and a connection that is displaced a moment later was
+	// the client when its datagram was admitted.
+	var (
+		send   func() error
+		reason string
+		err    error
+	)
+	switch {
+	case s.cfg.Monitor:
 		// Said here for the word. The guarantee is the radio's interlock,
 		// which would refuse the frames all the same.
-		fail(reasonMonitor, nil)
-		return
-	}
-	if callBusy {
+		reason = reasonMonitor
+	case callBusy:
 		// A call, a probe or a general call of this station's own is with
 		// the link layer, which serves one request at a time. The datagram
 		// would wait behind it and be given back after five seconds; said
 		// at once, and as what it is.
-		fail(reasonBusy, nil)
-		return
+		reason = reasonBusy
+	default:
+		if send, err = s.sess.AdmitDatagram(kind, content); err != nil {
+			reason = datagramReason(err)
+		}
 	}
-	// Decided now, in this goroutine: a refusal costs no goroutine, so a
-	// burst of lines is a burst of answers and one transmission.
-	send, err := s.sess.AdmitDatagram(kind, content)
-	if err != nil {
-		fail(datagramReason(err), err)
+	s.dgMu.Unlock()
+	s.replyTo(conn, "OK")
+	fail := func(reason string, err error) {
+		s.logDatagramFailure(reason, err)
+		s.replyWhole(conn, datagramFailed+" "+ref+" "+reason)
+	}
+	if reason != "" {
+		fail(reason, err)
 		return
 	}
 	// Admitted, so there is one of these at a time: the link layer holds
@@ -246,9 +281,9 @@ func (s *Server) logDatagramFailure(reason string, err error) {
 // replyDatagram writes a received datagram to the client, if it asked.
 func (s *Server) replyDatagram(d arq.Datagram) {
 	s.mu.Lock()
-	on, conn := s.datagrams, s.cmdConn
+	conn := s.datagramConn
 	s.mu.Unlock()
-	if !on || conn == nil {
+	if conn == nil {
 		// The link layer was told to stop when the client that asked went;
 		// this is one that was already on its way.
 		return

@@ -471,6 +471,71 @@ func TestTheDatagramOptInAndOutcomesBelongToTheConnection(t *testing.T) {
 	}, "the departure to switch datagrams off")
 }
 
+// A client that has been displaced goes on being read: its reader handles
+// the lines already in its buffer after the takeover. Those lines must not
+// reach the datagram switch or the send, which belong to the connection
+// that asked: a late DATAGRAM ON would have the new client, which never
+// asked, written a stranger's content, and a late send would be answered to
+// it under a reference it did not choose.
+//
+// The displaced reader is held at a known point, inside a command it has
+// already begun, so the takeover falls between two of its lines every time
+// and not when a race is won.
+func TestADisplacedClientsDatagramLinesAreDropped(t *testing.T) {
+	sess := newFakeSession()
+	sess.listenHold = make(chan struct{})
+	port := start(t, sess, false)
+	old, or := dialCmd(t, port)
+	defer old.Close()
+	send(t, old, "VERSION")
+	if got := nextLine(t, or); !strings.HasPrefix(got, "VERSION ") {
+		t.Fatalf("got %q", got)
+	}
+	// One write, so the three lines behind the first are in the reader's
+	// buffer while the first is held in the link layer.
+	if _, err := old.Write([]byte("LISTEN ON\rDATAGRAM ON\rDATAGRAM 2 aGk= stolen\rLISTEN OFF\r")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return sess.listenWaiting() == 1 }, "the old client's LISTEN ON to reach the link layer")
+
+	next, nr := dialCmd(t, port)
+	defer next.Close()
+	quiet(t, next, nr)
+
+	// Let the displaced reader go on; LISTEN OFF is its last line.
+	close(sess.listenHold)
+	waitFor(t, func() bool { on, _, _ := sess.snapshot(); return len(on) == 2 },
+		"the displaced client's buffered lines to be handled; if they never are, this test shows nothing")
+
+	sess.datagrams <- arq.Datagram{Source: "N0PEER", Kind: 2, Content: []byte("hi")}
+	waitFor(t, func() bool { return len(sess.datagrams) == 0 }, "the server to take the datagram off the lane")
+	// The new client asked for nothing. The OK lines are the answers to the
+	// displaced client's two LISTEN commands, which is how every other
+	// command of a displaced client has always been answered.
+	send(t, next, "VERSION")
+	for {
+		line := nextLine(t, nr)
+		if strings.HasPrefix(line, "VERSION ") {
+			break
+		}
+		if line != "OK" {
+			t.Fatalf("the client that took over was written %q", line)
+		}
+	}
+	asked, _, sw := sess.datagramCounts()
+	if asked != 0 {
+		t.Errorf("a displaced client's datagram reached the link layer %d times", asked)
+	}
+	if len(sw) == 0 || sw[len(sw)-1] {
+		t.Errorf("the link layer was left handing datagrams over for a client that never asked: %v", sw)
+	}
+	for _, on := range sw {
+		if on {
+			t.Errorf("a displaced client's DATAGRAM ON reached the link layer: %v", sw)
+		}
+	}
+}
+
 // snrNow is the figure the stock test server's SN line gives.
 func snrNow() string {
 	rep := freshFakePath().rep
@@ -532,7 +597,7 @@ func TestADatagramLineWrittenInPartClosesTheConnection(t *testing.T) {
 	newServer := func() (*Server, *tearingConn) {
 		srv := New(DefaultConfig(), newFakeSession(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		conn := &tearingConn{}
-		srv.cmdConn, srv.datagrams = conn, true
+		srv.cmdConn, srv.datagramConn = conn, conn
 		return srv, conn
 	}
 	rx := func(srv *Server, i int) {

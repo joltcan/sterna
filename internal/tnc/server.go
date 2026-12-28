@@ -273,12 +273,23 @@ type Server struct {
 	// received data block is followed by an SN line.
 	// See reportBlockSN.
 	chat bool
-	// datagrams is true from a client's DATAGRAM ON until its DATAGRAM OFF
-	// or until it goes, closed or displaced: while it is, received
-	// datagrams are written to it and it may send. datagramFailLogged is
-	// the reason last logged for one that was not sent. See datagram.go.
-	datagrams          bool
+	// datagramConn is the command connection that sent DATAGRAM ON, from
+	// then until its DATAGRAM OFF or until it goes, closed or displaced:
+	// received datagrams are written to it and to no other, and only it
+	// may send. The connection and not a yes or no, because a displaced
+	// client's reader goes on handling the lines already in its buffer: a
+	// flag set by one of those would be the next client's opt-in, which it
+	// never gave. datagramFailLogged is the reason last logged for a
+	// datagram that was not sent. See datagram.go.
+	datagramConn       net.Conn
 	datagramFailLogged string
+	// dgMu makes one step of changing datagramConn and telling the link
+	// layer, and of a send's check that its connection is still the client
+	// and its admission. Without it a DATAGRAM ON that had set the field
+	// could tell the link layer after a takeover had told it to stop, and
+	// leave it queueing for a client that never asked. Taken before mu,
+	// never inside it, and never across a write to the client.
+	dgMu sync.Mutex
 	// cmdWait bounds one write to the command client, five seconds. A field
 	// so that a test of a client that has stopped reading need not wait it
 	// out.
@@ -756,6 +767,7 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	s.dgMu.Lock()
 	s.mu.Lock()
 	prev := s.cmdConn
 	s.cmdConn = conn
@@ -773,11 +785,13 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	// is: the newer connection has taken the state over (see the deferred
 	// function below).
 	s.chat = false
-	// Nor for datagrams: the opt-in is the client's, and content another
-	// station chose is written only to a client that asked for it.
-	s.datagrams = false
+	// Nor for datagrams: the opt-in is the connection's, and content
+	// another station chose is written only to one that asked for it. From
+	// here the displaced connection's DATAGRAM lines do nothing (dgMu).
+	s.datagramConn = nil
 	s.mu.Unlock()
 	s.sess.SetDatagrams(false)
+	s.dgMu.Unlock()
 
 	if prev != nil {
 		// Last connection wins. A client that died without closing its socket
@@ -806,14 +820,14 @@ func (s *Server) serveCommand(ctx context.Context, conn net.Conn) {
 	}()
 
 	if first != "" {
-		s.handleCommand(first)
+		s.handleCommand(conn, first)
 	}
 	for {
 		cmd, err := s.readCommand(r, conn)
 		if err != nil {
 			return
 		}
-		s.handleCommand(cmd)
+		s.handleCommand(conn, cmd)
 	}
 }
 
@@ -896,7 +910,10 @@ func readCommandLine(r *bufio.Reader) (string, error) {
 	}
 }
 
-func (s *Server) handleCommand(line string) {
+// handleCommand runs one command line read from conn. conn is used only by
+// DATAGRAM, whose opt-in and answers belong to the connection: every other
+// command acts for, and is answered to, whoever is the client now.
+func (s *Server) handleCommand(conn net.Conn, line string) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return
@@ -1304,7 +1321,7 @@ func (s *Server) handleCommand(line string) {
 
 	case "DATAGRAM":
 		// A sterna extension: unconnected datagrams. See datagram.go.
-		s.handleDatagram(args)
+		s.handleDatagram(conn, args)
 
 	case "PUBLIC", "CWID", "COMPRESSION", "P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD":
 		// Accepted for client compatibility. Compression and bandwidth are
@@ -2027,6 +2044,7 @@ func (s *Server) hostGone(stopping bool) {
 	s.log.Info("command client disconnected; releasing what it held")
 
 	// Stop answering calls: the client that asked us to is gone.
+	s.dgMu.Lock()
 	s.mu.Lock()
 	dataConn := s.dataConn
 	s.dataConn = nil
@@ -2041,10 +2059,11 @@ func (s *Server) hostGone(stopping bool) {
 	s.chat = false
 	// And the datagram opt-in, with the link layer told to stop queueing
 	// them for a reader that has gone.
-	s.datagrams = false
+	s.datagramConn = nil
 	s.mu.Unlock()
-	s.sess.SetListen(false)
 	s.sess.SetDatagrams(false)
+	s.dgMu.Unlock()
+	s.sess.SetListen(false)
 
 	// Probe answering goes back to what the operator chose, for the reason
 	// listening is switched off: it was the client's to change and is not its
@@ -2526,6 +2545,21 @@ func (s *Server) reply(msg string) {
 	s.mu.Lock()
 	conn := s.cmdConn
 	s.mu.Unlock()
+	s.writeLine(conn, msg)
+}
+
+// replyTo answers conn, if conn is still the command client: for the one
+// command whose answer belongs to the connection that sent it (DATAGRAM).
+func (s *Server) replyTo(conn net.Conn, msg string) {
+	s.mu.Lock()
+	current := conn != nil && s.cmdConn == conn
+	s.mu.Unlock()
+	if current {
+		s.writeLine(conn, msg)
+	}
+}
+
+func (s *Server) writeLine(conn net.Conn, msg string) {
 	if conn == nil {
 		return
 	}

@@ -79,6 +79,12 @@ type fakeSession struct {
 	datagramErr    error
 	datagramHold   chan struct{}
 	datagramSent   [][]byte
+
+	// listenHold parks SetListen, which a command's reader calls itself, so
+	// a test can hold a client's reader between two of its lines.
+	// listenWaits counts the calls begun.
+	listenHold  chan struct{}
+	listenWaits int
 }
 
 func newFakeSession() *fakeSession {
@@ -108,8 +114,22 @@ func (f *fakeSession) Abort() error {
 }
 func (f *fakeSession) SetListen(on bool) {
 	f.mu.Lock()
+	f.listenWaits++
+	hold := f.listenHold
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listenCalls = append(f.listenCalls, on)
+}
+
+// listenWaiting is how many SetListen calls have begun, held or not.
+func (f *fakeSession) listenWaiting() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listenWaits
 }
 func (f *fakeSession) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	f.mu.Lock()
