@@ -31,12 +31,28 @@ import (
 // would fail on the other by a least significant bit. The receiver then has
 // to decode the same audio, which ties its side to the same vector.
 //
-// The vectors were produced by this code at 14845bc and are not printed in
-// docs/SPEC.md. The frame is QPSK-1/2 carrying the forty octets 0x00 to
-// 0x27; the bits are the header symbol's, carrier by carrier, then each data
-// symbol's with its pilot carriers left out.
-var frameVectors = map[string]struct{ header, data string }{
+// The frame is QPSK-1/2 carrying the forty octets 0x00 to 0x27. The vectors
+// are the reference pair's cells (symbols 1 and 2, SPEC 20.8.3: BPSK, one bit
+// a carrier, 1 for +1), the header symbol's, carrier by carrier, then each
+// data symbol's with its pilot carriers left out, and those pilots by
+// themselves (BPSK again, symbol by symbol). The reference pair was missing
+// at first, and its seed changed at both ends, 0x4321 for 0x4322, passed
+// this test, TestSpecKnownAnswerVectors (which holds what the generator
+// gives for that seed, not that the reference symbols use it) and every
+// round trip (review of 2026-12-28).
+//
+// They are the specification's and not merely this code's. The header and
+// data strings were first printed by this code at 14845bc; the review of
+// 2026-12-28 derived all six again from the text of SPEC 20.5, 20.6, 20.8.1,
+// 20.8.2 and 20.8.4 and found them equal. The reference and pilot strings
+// were derived from the text of SPEC 20.4.2, 20.5 and 20.8.3 by a script
+// that shares nothing with this package, and equal what Modulate sends;
+// their beginnings are also the 0x4321 line and the dataport pilot rows of
+// SPEC 20.10. None of them is printed in docs/SPEC.md yet.
+var frameVectors = map[string]struct{ ref, header, data, pilots string }{
 	"anyradio": {
+		ref: "" +
+			"011110110011110101111100100110100011",
 		header: "" +
 			"101111111001011000110111001110001100111110111110011010000000000101100001",
 		data: "" +
@@ -52,8 +68,13 @@ var frameVectors = map[string]struct{ header, data string }{
 			"111100111101110000100000100010000001000110101000101000011101110101000011111000101000000001000010" +
 			"001101001101111010101010001110011010110010101000010010111100010101110110001110100000000110100111" +
 			"011000101100111101001101110011010111010111111001001101111011010011100011101110101000",
+		pilots: "" +
+			"000110100001100000111100010010100101011010000011000010110010001010010010001110100111000110100010" +
+			"101100111101101011",
 	},
 	"dataport": {
+		ref: "" +
+			"01111011001111010111110010011010001111010101010100",
 		header: "" +
 			"101111111001011000110111001110001100111110111110011010000000000101100001110100100100110010010110" +
 			"1100",
@@ -71,8 +92,14 @@ var frameVectors = map[string]struct{ header, data string }{
 			"111001001100001000000101110011000001110001101000011111010000000101100011100011000100110001001011" +
 			"011000101100111101001110101001100010011110011010100100010000010100000011101101111100000110011101" +
 			"101101010100110111101111",
+		pilots: "" +
+			"000110011000011010000001111100010100100110010110011010100000111100001000110010110010101101001000" +
+			"0011100110011101",
 	},
 	"dataport-wide": {
+		ref: "" +
+			"011110110011110101111100100110100011110101010101000000101000000011100010010111000000101101001111" +
+			"010",
 		header: "" +
 			"101111111001011000110111001110001100111110111110011010000000000101100001110100100100110010010110" +
 			"110011111011000101110011011010111011001100111000101101111100001100110111001111001111111011110111" +
@@ -91,6 +118,9 @@ var frameVectors = map[string]struct{ header, data string }{
 			"000000011010001000000101110011001000011101101000010010110110101010010111100101111011101110011000" +
 			"011010111011001111000100001010110111111000001001100100001011010011100011101110100100100110011101" +
 			"101101010111010010111111",
+		pilots: "" +
+			"000110010101101100001100110001100000010101011111100010001011010010011101000100101101110000011010" +
+			"100101010",
 	},
 }
 
@@ -130,6 +160,35 @@ func cellSigns(t *testing.T, w *Waveform, pcm []int16, sym int, skipPilots bool)
 	return sb.String()
 }
 
+// realSigns reads the BPSK cells of symbol sym: one bit a carrier, 1 for a
+// positive real part, on every carrier or on the pilots alone. A cell with a
+// quadrature part to speak of is not BPSK and fails the test.
+func realSigns(t *testing.T, w *Waveform, pcm []int16, sym int, pilotsOnly bool) string {
+	t.Helper()
+	at := rampLen + sym*symLen + cpLen
+	buf := make([]complex128, fftN)
+	for i := range buf {
+		buf[i] = complex(float64(pcm[at+i]), 0)
+	}
+	w.plan.run(buf, false)
+	var sb strings.Builder
+	for i := 0; i < w.prof.nCar; i++ {
+		if pilotsOnly && !w.prof.isPilot[i] {
+			continue
+		}
+		c := buf[w.prof.carLo+i]
+		if math.Abs(imag(c)) > math.Abs(real(c))/4 {
+			t.Fatalf("symbol %d, carrier %d: a cell at %.0f is not on the real axis", sym, i, c)
+		}
+		if real(c) > 0 {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+	}
+	return sb.String()
+}
+
 func TestAFrameOnTheAirIsTheOneWrittenHere(t *testing.T) {
 	want := make([]byte, 40)
 	for i := range want {
@@ -149,18 +208,30 @@ func TestAFrameOnTheAirIsTheOneWrittenHere(t *testing.T) {
 			t.Fatalf("%s: a frame of %d samples, want four symbols and %d of data between two ramps", p.name, len(pcm), nsym)
 		}
 		header := cellSigns(t, w, pcm, 3, false)
-		var data strings.Builder
+		var data, pilots strings.Builder
 		for s := 0; s < nsym; s++ {
 			data.WriteString(cellSigns(t, w, pcm, 4+s, true))
+			pilots.WriteString(realSigns(t, w, pcm, 4+s, true))
 		}
+		ref := realSigns(t, w, pcm, 1, false)
 		v, ok := frameVectors[p.name]
 		if !ok {
 			t.Errorf("%s: no vector is written here for this profile", p.name)
 			continue
 		}
+		if again := realSigns(t, w, pcm, 2, false); again != ref {
+			t.Errorf("%s: the two reference symbols differ\n symbol 1 %s\n symbol 2 %s", p.name, ref, again)
+		}
+		if ref != v.ref {
+			t.Errorf("%s: the reference symbols' cells\n got  %s\n want %s\n(SPEC 20.8.3: the MLS seeded 0x4321, one draw a carrier)",
+				p.name, ref, v.ref)
+		}
 		if header != v.header {
-			t.Errorf("%s: the header symbol's cells\n got  %s\n want %s\n(the header on the air is no longer the one an implementation written from the specification sends)",
+			t.Errorf("%s: the header symbol's cells\n got  %s\n want %s\n(the header on the air is no longer the one SPEC 20.8.4 describes)",
 				p.name, header, v.header)
+		}
+		if got := pilots.String(); got != v.pilots {
+			t.Errorf("%s: the pilots of the data symbols\n got  %s\n want %s\n(SPEC 20.4.2 and 20.5)", p.name, got, v.pilots)
 		}
 		if got := data.String(); got != v.data {
 			at := 0
