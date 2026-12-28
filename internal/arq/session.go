@@ -1294,7 +1294,33 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// attempt, refused, withdrawn, or one attempt being its whole
 		// budget, used to send nothing more and so ended on the CONNECT.
 		bare = sentBare || s.identificationOwed()
-		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
+		// The answer to this call cites the identifier this call proposed,
+		// whether it accepts or refuses (answerCall), and a CONNACK that
+		// cites anything else is not an answer to it: it is heard and the
+		// wait goes on to its deadline, as if it had not come. Cutting the
+		// wait short on one would have the next CONNECT go out at once and
+		// a rung lower, an attempt spent on a frame from anybody.
+		//
+		// A refusal used to be exempt, because a busy station cited its own
+		// session and could not cite ours (L-4 of the 2026-12-28 security
+		// review): any CONNACK with a reason, from any station and citing
+		// anything, ended the call as refused by the station called. That
+		// took no forger. A station called a moment ago, whose "busy" was
+		// held back by its carrier sense, ended the next call under the
+		// next station's name. To end a call now a station has to have
+		// heard its CONNECT. The CONNACK's source is still not compared: a
+		// station answers under its own callsign whatever alias it was
+		// called by.
+		var reply *wire.Frame
+		var err error
+		for until := time.Now().Add(replyWait); ; {
+			reply, err = s.await(ctx, wire.TypeConnAck, time.Until(until))
+			if err != nil || reply == nil || reply.Session == ours {
+				break
+			}
+			s.log.Info("ignoring a CONNACK that does not cite this call",
+				"from", reply.Src, "reason", reply.Reason, "want", ours, "got", reply.Session)
+		}
 		if over, why := s.callGaveWay(dst); over {
 			return why
 		}
@@ -1319,19 +1345,6 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			if s.rate != nil {
 				s.rate.silence(s.log)
 			}
-			continue
-		}
-		// An accepting answer must be for the session we proposed. The
-		// answerer adopts the caller's identifier and echoes it, so a
-		// mismatch is not a race — it is an answer to somebody else's call
-		// that happens to be addressed to us, or a stale one from a session
-		// already torn down, and adopting it would leave the two ends
-		// numbering a conversation differently for its whole life. A refusal
-		// is exempt: a station saying "busy" is entitled not to know which
-		// session it is declining, and the reason code is the whole message.
-		if reply.Reason == wire.ReasonNormal && reply.Session != ours {
-			s.log.Info("ignoring an acknowledgement for another session",
-				"from", reply.Src, "want", ours, "got", reply.Session)
 			continue
 		}
 		if reply.Reason != wire.ReasonNormal {

@@ -250,6 +250,11 @@ both ends of a link, as before.
   one call under any callsign and then put data into the session as the
   peer's, end it, or answer the call in flight. Shown in tests of the link
   layer, not on the air.
+- A call is ended only by a refusal that cites it. Any refusal addressed to
+  the calling station used to end its call, reported as refused by the
+  station called: a late "busy" from a station called just before did that
+  with nobody forging anything. A refusal or an acceptance for another call
+  is now passed over, and the wait for this call's answer goes on.
 
 - A session's peer is given up as gone after three identification intervals
   counted from where the session opened. The count used to start at the

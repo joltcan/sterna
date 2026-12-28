@@ -51,7 +51,10 @@ that it exists is not news.
   does not stop a station that has not heard the session from ending it
   another way: a call under the peer's callsign is taken for the peer
   having restarted, and the session is released for it
-  ([docs/SPEC.md](docs/SPEC.md) §30.4.4). Authentication is reserved in the
+  ([docs/SPEC.md](docs/SPEC.md) §30.4.4). A call in flight is the same: an
+  answer has to cite the call's identifier, so a station must have heard
+  the call to answer or refuse it, and one that has can do either in the
+  called station's place. Authentication is reserved in the
   frame format (`FlagAuth` and the `ExtAuthSuites` extension,
   [docs/SPEC.md](docs/SPEC.md) §10.5.2) and not yet built.
 - **Callsigns are not authenticated either.** A station that answers calls

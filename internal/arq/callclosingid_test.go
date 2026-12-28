@@ -56,8 +56,9 @@ func TestAnUnansweredCallIdentifiesWithItsLastConnect(t *testing.T) {
 // refuse, after any attempt. Either ended the exchange on a bare CONNECT.
 func TestACallThatEndsOnABareConnectIdentifiesOnTheWayOut(t *testing.T) {
 	id, connect := wire.TypeID, wire.TypeConnect
-	refusal := func(t *testing.T, ea *endpoint, _ *Session) {
-		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Reason: wire.ReasonBusy})
+	// Citing the call, as a refusal does and has to for the call to take it.
+	refusal := func(t *testing.T, ea *endpoint, s *Session) {
+		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Session: s.SessionID(), Reason: wire.ReasonBusy})
 	}
 	abandon := func(_ *testing.T, _ *endpoint, s *Session) { s.AbandonCall() }
 	for _, c := range []struct {
@@ -307,8 +308,9 @@ func TestACallEndedByAFailedSendIdentifiesOnTheWayOut(t *testing.T) {
 // identification. A call whose only CONNECT did share adds nothing.
 func TestACallEndingAfterAFirstAttemptThatCouldNotShareIdentifies(t *testing.T) {
 	id, connect := wire.TypeID, wire.TypeConnect
-	refusal := func(t *testing.T, ea *endpoint, _ *Session) {
-		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Reason: wire.ReasonBusy})
+	// Citing the call, as a refusal does and has to for the call to take it.
+	refusal := func(t *testing.T, ea *endpoint, s *Session) {
+		hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Session: s.SessionID(), Reason: wire.ReasonBusy})
 	}
 	abandon := func(_ *testing.T, _ *endpoint, s *Session) { s.AbandonCall() }
 	unanswered := func(*testing.T, *endpoint, *Session) {}

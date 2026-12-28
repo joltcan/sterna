@@ -2466,8 +2466,9 @@ reinterpreted by any conforming implementation:
   FlagPoll and MUST NOT answer a DATA frame that does not (§30.5.3).
 - **Sequence numbers are 16-bit and wrap.** Ordering is decided in a
   half-space window, never by plain integer comparison (§30.5.1).
-- **A refusal is final.** A CONNACK with a non-zero reason code ends
-  the call attempt; the caller MUST NOT retry it (§30.4.2).
+- **A refusal is final.** A CONNACK with a non-zero reason code that
+  cites the call's session identifier ends the call attempt; the caller
+  MUST NOT retry it (§30.4.2).
 - **A retransmission is never renumbered.** Sequence numbers are
   assigned once, before first transmission (§30.5.7).
 
@@ -2609,11 +2610,11 @@ To call, the station:
    callsign, Session = the new identifier.
 3. Waits for a CONNACK addressed to it.
 
-On CONNACK with reason `normal` (0x00), the session is open: the
-caller is CONNECTED, and the identifier proposed in the CONNECT is
-the session's identifier.
+On CONNACK with reason `normal` (0x00), citing the proposed identifier
+(below), the session is open: the caller is CONNECTED, and the identifier
+proposed in the CONNECT is the session's identifier.
 
-On CONNACK with any other reason, the call has been **refused, and a
+On CONNACK with any other reason, citing it likewise, the call has been **refused, and a
 refusal is final**: the caller MUST NOT retransmit the CONNECT.
 Retrying a station that said "busy" wastes airtime and tells the
 operator nothing new.
@@ -2656,9 +2657,24 @@ again or refuses:
 > DISC, and answered a call in flight as the station called. The caller's
 > own identifier tells it nothing it did not send.
 
-The reference caller matches a CONNACK by its destination address and, when
-it accepts, by its session identifier; it does not yet read the session
-identifier of a refusal.
+**A caller MUST ignore a CONNACK that does not cite the session identifier
+it proposed**, whatever its reason code: it is not an answer to this call.
+Ignored means the wait it arrived in runs on to its deadline, as if the
+frame had not been heard; it does not count as the answer, and it does not
+bring the next CONNECT forward.
+
+> **Why refusals too:** while a refusal carried the refuser's own
+> identifier a caller could not tell one meant for it from any other, and
+> the reference took every CONNACK with a reason as the called station's
+> answer. That needed no forger: a station called a moment ago, whose
+> `busy` was held back by its carrier sense, ended the next call, reported
+> to the host as refused by the station called then. With the rule, a
+> station must have heard a call's CONNECT to end it.
+>
+> **What is left:** a station that has heard the CONNECT can answer it in
+> the called station's place, accepting or refusing, and the caller cannot
+> tell. That is the absence of authentication, and the source callsign
+> would not help (below).
 
 > **Flagged, not specified:** the reference caller does not check the source
 > callsign of a CONNACK — consistent with the protocol's deliberate absence of
@@ -4113,8 +4129,8 @@ with the rest of the specification's open questions, in Appendix B. Several
 have since been closed in the reference: the reassembly buffer is now bounded
 (§30.5.6, Q17), the piggybacked Ack is consumed (§30.5.4, Q18), the
 simultaneous cross-connect resolves by a deterministic callsign tiebreak
-(§30.4, Q16, now normative and REQUIRED), an accepting CONNACK is matched
-by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
+(§30.4, Q16, now normative and REQUIRED), every CONNACK, accepting or
+refusing, is matched by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
 are refused (§30.4.3, Q25). Of Appendix B's link-layer group only Q15 is
 not wholly closed, and what it leaves open is by design: the CONNACK's
 source stays unchecked, for want of authentication. The probe exchange's
@@ -4835,8 +4851,9 @@ As the calling station:
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
 15. Treat any non-zero CONNACK reason as a final refusal — never retry a
-    refused call (§30.4.2, §30.4.5). Ignore an accepting CONNACK that
-    cites another session than the one you proposed.
+    refused call (§30.4.2, §30.4.5). Ignore a CONNACK, accepting or
+    refusing, that cites another session than the one you proposed, and
+    let the wait for the answer run on past it (§30.4.2).
 
 Data transfer, both roles:
 
@@ -5089,9 +5106,9 @@ meantime.
 now tightened: a reason-normal CONNACK whose Session is not the proposed one
 is ignored. A refusal now cites the proposed session as well (2026-12-28):
 it used to carry the refuser's own current identifier, which told any
-caller the session it had been refused for. The reference caller does not
-yet read a refusal's session. Src is still unchecked, consistent with the
-protocol's deliberate absence of authentication.
+caller the session it had been refused for. The caller ignores a refusal
+that cites anything else, as it does an acceptance. Src is still unchecked,
+consistent with the protocol's deliberate absence of authentication.
 
 **Q16 — Simultaneous cross-connect now has a deterministic tiebreak (§30.4).**
 Two stations calling each other at the same moment resolve it without a coin
