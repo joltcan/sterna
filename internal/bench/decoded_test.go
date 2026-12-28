@@ -91,18 +91,20 @@ func TestSummariseDropsAWaveformThatDidNotDecode(t *testing.T) {
 // The fastest repeat is the one kept: the machine's capacity, with whatever
 // else was running at the time left out. A Pi that browns out mid-run is why
 // there are repeats at all. The slow runs here are slow by a wide margin, so
-// which was kept does not depend on how busy this machine is.
+// which was kept does not depend on how busy this machine is; and the fast
+// one takes a time any clock can measure, because Measure reads a repeat
+// timed at zero as none yet, and a coarse clock times an instant one at zero.
 func TestMeasureKeepsTheFastestRepeat(t *testing.T) {
 	m := &stubModem{
 		answer: func(sent []byte) [][]byte { return [][]byte{sent} },
-		slow:   []time.Duration{400 * time.Millisecond, 0, 400 * time.Millisecond},
+		slow:   []time.Duration{time.Second, 20 * time.Millisecond, time.Second},
 	}
 	results := Measure(m, []int{64}, 3)
 	if len(results) != 1 || m.runs != 3 {
 		t.Fatalf("%d results from %d runs, want 1 from 3", len(results), m.runs)
 	}
-	if got := results[0].Demodulate; got >= 400*time.Millisecond {
-		t.Errorf("Measure kept a repeat that took %s; one of the three took no time at all", got)
+	if got := results[0].Demodulate; got < 20*time.Millisecond || got >= time.Second {
+		t.Errorf("Measure kept a repeat that took %s; the three took 1 s, 20 ms and 1 s", got)
 	}
 }
 
