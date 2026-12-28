@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -147,11 +148,32 @@ func TestCloseStopsACaptureHelperThatWouldRunForEver(t *testing.T) {
 	}
 }
 
-// What a capture helper says on stderr reaches the log while it runs. It
+// What a capture helper says on stderr reaches the log, to its last line. It
 // used to be collected and never read, so every overrun the card reported
 // was thrown away.
-func TestACaptureHelpersStderrReachesTheLog(t *testing.T) {
-	d, out := shDevice(t, `echo "overrun!!! (at least 12.345 ms long)" >&2`, `exit 1`, "")
+//
+// The last line is the one that matters most and the one that was still
+// being lost: a helper that gives up says why and exits ("rec FAIL sox:
+// Sorry, there is no default audio device configured"), its stdout ends, and
+// the capture goroutine called cmd.Wait, which closes the stderr pipe under
+// a relay that had not read to the end of it. With one line the loss needed
+// an unlucky schedule. Here the helper says a thousand lines in one write
+// and exits, so the relay is still reading when the helper has gone.
+func TestACaptureHelpersStderrReachesTheLogToItsLastLine(t *testing.T) {
+	const lines = 1000
+	var said strings.Builder
+	for i := 1; i <= lines; i++ {
+		said.WriteString("overrun!!! number " + strconv.Itoa(i) + "\n")
+	}
+	// Well inside what a pipe holds, so cat is not kept waiting for a reader.
+	if said.Len() > 32<<10 {
+		t.Fatalf("%d bytes of stderr may not fit a pipe", said.Len())
+	}
+	file := filepath.Join(t.TempDir(), "stderr.txt")
+	if err := os.WriteFile(file, []byte(said.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, out := shDevice(t, `exec cat "$0" >&2`, `exit 1`, file)
 	defer d.Close()
 	stream, err := d.Capture(context.Background())
 	if err != nil {
@@ -162,13 +184,14 @@ func TestACaptureHelpersStderrReachesTheLog(t *testing.T) {
 			break
 		}
 	}
-	// The relay is its own goroutine; the line is waited for, not timed.
-	deadline := time.Now().Add(20 * time.Second)
-	for !strings.Contains(out.String(), "dropped samples") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the helper's overrun line never reached the log: %q", out.String())
-		}
-		time.Sleep(5 * time.Millisecond)
+	// The stream has closed, and it closes after the helper has been waited
+	// for: everything the helper said is in the log by now or never will be.
+	got := out.String()
+	if n := strings.Count(got, "dropped samples"); n != lines {
+		t.Errorf("%d of the helper's %d overrun lines reached the log", n, lines)
+	}
+	if !strings.Contains(got, "number "+strconv.Itoa(lines)+"\"") {
+		t.Errorf("the last thing the helper said is not in the log")
 	}
 }
 
