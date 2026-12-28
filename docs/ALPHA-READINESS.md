@@ -453,7 +453,8 @@ and [TESTING.md](TESTING.md). Each hardware check needs one; see
 
 ## What stands between here and a public release
 
-Every item is the maintainer's. None is done by an automated session.
+Every open item is the maintainer's, and none of those is done by an
+automated session. The items settled since the snapshot was taken say so.
 
 1. **Get the alpha's commits onto `main`.** They are authored and committed
    by Sterna Bot and carry no `Signed-off-by`. Since 2026-12-27 they need

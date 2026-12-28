@@ -241,8 +241,9 @@ the runner's is not yours, so expect those two lines not to match.
 ## Going public
 
 Everything above works while the repository is private. These are the things
-that have to be done before, or as, it stops being. Several are decisions;
-none is done by a session.
+that have to be done before, or as, it stops being. Two are settled and say
+so: the name and the automatic triggers. Of the rest several are decisions,
+and none is done by a session.
 
 - **The name is decided: sterna, kept.** It is in the repository, the module
   path in `go.mod` (which every import of `wire` and `phy` carries), the
