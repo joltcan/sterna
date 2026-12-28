@@ -3263,6 +3263,32 @@ func (s *Session) forMe(f *wire.Frame) bool {
 	live := s.state == StateConnected || s.state == StateConnecting
 	s.mu.Unlock()
 
+	// A route is read before anything else, because it says whether the
+	// frame has arrived at all. One that has not completed its route has been
+	// overheard before the relay carried it the rest of the way, and it is
+	// not this station's to act on yet, whatever its type (SPEC §10.10.4).
+	// Our own relay() ran before this and declined it, so this is its
+	// destination, or a bystander, hearing a frame mid-route.
+	//
+	// Only the session frames and a CONNECT were held to that (L-9 of the
+	// 2026-12-28 security review). Where the two ends of a routed session
+	// hear each other as well as the relay, a DISC was answered from the
+	// direct copy, the answer keyed into the relay's repeat of it, and then
+	// answered again from the relay's copy; a CONNACK ended or opened a call
+	// before the relay had carried it; and an identification citing the
+	// session counted as hearing the peer.
+	//
+	// A route that cannot be read gives nothing to judge by, and a frame
+	// that cannot be placed on its route is not acted on either.
+	//
+	// A CONNECT is left to dispatch in both cases, which says in the log that
+	// a call was heard in transit and answers one whose route it cannot read
+	// with the refusal the caller is owed.
+	p, routed, err := wire.PathOf(f)
+	if f.Type != wire.TypeConnect && (err != nil || (routed && !p.Delivered())) {
+		return false
+	}
+
 	if !f.Type.CarriesCallsigns() {
 		// A routed session frame carries no Src, but its path names the
 		// station that first sent it. If that is us, this is our own frame
@@ -3272,18 +3298,8 @@ func (s *Session) forMe(f *wire.Frame) bool {
 		// re-encodes with the path advanced, so the bytes differ from what we
 		// sent. Refusing here also keeps it out of heard(), so our own traffic
 		// cannot hold the liveness backstop open.
-		if p, ok, err := wire.PathOf(f); err == nil && ok {
-			if s.answersTo(p.Origin) {
-				return false
-			}
-			if !p.Delivered() {
-				// Still in transit: overheard before the relay has carried it
-				// the rest of the way. Not ours to act on yet, exactly as a
-				// call still in transit is refused in the CONNECT handler. Our
-				// own relay() ran before this and declined it, so this is a
-				// bystander hearing a frame mid-route.
-				return false
-			}
+		if routed && s.answersTo(p.Origin) {
+			return false
 		}
 		if !live || sess == 0 || f.Session != sess {
 			return false

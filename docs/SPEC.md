@@ -926,8 +926,19 @@ whose `Origin` names itself: that is its own transmission returned off a relay.
 A station MUST NOT act on a routed frame that has not completed its route
 (`Next < HopCount`) even when it can hear the frame and is its destination —
 exactly as §30.4.3 requires for a CONNECT still in transit, which is neither
-answered nor refused. Only the station named at `Next` acts on such a frame, by
-relaying it.
+answered nor refused. This holds for every type: an ID, a CONNACK, a DISC, a
+DISCACK or a PING heard mid-route is no more its destination's to act on than a
+DATA frame is, and it does not count as hearing the peer (§30.8). Only the
+station named at `Next` acts on such a frame, by relaying it. Nor MUST a
+station act on a frame whose route it cannot decode, since it cannot tell
+whether the frame has arrived; the one answer such a frame draws is the refusal
+of a CONNECT (§30.4.3).
+
+> **Why every type:** the reference held only the session frames and CONNECT to
+> this. Where the two ends of a routed session heard each other as well as the
+> relay, a DISC was answered from the direct copy, that answer keyed into the
+> relay's repeat, and the DISC then answered again from the relay's copy; and a
+> refusing CONNACK ended a call before the relay had carried it.
 
 **Why critical.** An advisory route would let a station that does not
 implement relaying receive a relayed frame and deliver it as though it had
