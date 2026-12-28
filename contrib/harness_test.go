@@ -288,3 +288,35 @@ func TestEveryScriptParses(t *testing.T) {
 		}
 	}
 }
+
+// tnc-terminal.ps1 printed what it received straight to the console, and on
+// the data port that is whatever the far station sent: an escape sequence in
+// session data reached the operator's terminal (security review 2026-12-28,
+// L-26). There is no PowerShell where these tests run, so this cannot show
+// the filter working. It holds the one thing that can be read: nothing
+// decoded from the socket is written to the host except through the filter.
+func TestTheWindowsTerminalPrintsNothingUnfiltered(t *testing.T) {
+	src, err := os.ReadFile("tnc-terminal.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filtered := 0
+	for n, line := range strings.Split(string(src), "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		if !strings.Contains(code, "Write-Host") {
+			continue
+		}
+		switch {
+		case strings.Contains(code, "Format-Received"):
+			filtered++
+		case strings.Contains(code, "GetString"), strings.Contains(code, "$received"), strings.Contains(code, "$buf"):
+			t.Errorf("line %d writes received bytes to the console unfiltered: %s", n+1, strings.TrimSpace(line))
+		}
+	}
+	if filtered != 1 {
+		t.Errorf("%d lines print through Format-Received, want the one that prints what was received", filtered)
+	}
+	if !strings.Contains(string(src), "function Format-Received") {
+		t.Error("the filter is called and not defined")
+	}
+}

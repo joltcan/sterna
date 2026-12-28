@@ -28,7 +28,9 @@ upstream is not yet known: see
   [`contrib/tnc-terminal.ps1`](../contrib/tnc-terminal.ps1) is a minimal line
   terminal that needs nothing installed and ends each line with a bare CR
   (`.\tnc-terminal.ps1 -Port 8300` for the command port; the data port is its
-  default).
+  default). It shows a control character it receives as a dot, as `sterna
+  connect` does, so session data cannot drive the console; that filter was
+  written by reading and has not been run on Windows.
 - Commands are uppercase. Several may arrive before any reply is read, and
   several replies may arrive in one packet — neither side may assume lock-step.
 - Every command answers `OK` or `WRONG`, except the queries noted below. A
