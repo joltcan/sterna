@@ -10,8 +10,8 @@ import (
 
 // A session frame names nobody. DATA, ACK and SREJ carry no callsigns, so the
 // session identifier is the whole of their address, and a station acts on one
-// only when it cites the session it is in (SPEC §30.10.1: "Session frames
-// citing any other identifier, including 0, MUST be ignored"). Two pairs
+// only when it cites the session it is in (SPEC §30.3: "Session frames citing
+// any other identifier — including 0 — MUST be ignored"). Two pairs
 // working the same frequency is an ordinary evening, and nothing else stands
 // between one pair's data and the other pair's host: with the comparison gone
 // a connected station files a stranger's DATA into its own receive stream,
