@@ -15,6 +15,7 @@ package rig
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -42,7 +43,12 @@ type Controller struct {
 	br   *bufio.Reader
 
 	timeout time.Duration
+	// closed is set by Close. A closed controller does not key: see Key.
+	closed bool
 }
+
+// errClosed is what Key reports after Close.
+var errClosed = errors.New("rig: the controller is closed")
 
 // Dial connects to rigctld. An empty address means DefaultAddr; a bare host or
 // port is completed sensibly, so "localhost", ":4532" and a full host:port all
@@ -222,8 +228,22 @@ func (c *Controller) Keyed() (bool, error) {
 // the "T 0" arrives on the new connection, and acts on it afterwards. And a
 // rigctld that refuses both (radio off, CAT cable out) fails this release
 // and the guard's after it, which ends in the guard's latch.
+//
+// A closed controller does not key. Every command reconnects when there is
+// no connection, which is what makes the retries work, and it also meant a
+// Key after Close connected again and keyed a rig that nothing would then
+// release: Close had already sent its "T 0" (found by audit, 2026-12-27).
+// The check and the "T 1" are under one lock with Close's mark, so a key
+// that got in ahead of Close is followed by Close's release, and one behind
+// it is refused. Only Key is refused: a release after Close is still sent.
 func (c *Controller) Key() error {
-	_, err := c.exchange("T 1", 0)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return errClosed
+	}
+	_, err := c.exchangeLocked("T 1", 0)
+	c.mu.Unlock()
 	if err == nil {
 		return nil
 	}
@@ -253,6 +273,9 @@ func (c *Controller) Unkey() error {
 
 // Close unkeys and disconnects.
 func (c *Controller) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
 	_ = c.Unkey()
 	c.mu.Lock()
 	defer c.mu.Unlock()
