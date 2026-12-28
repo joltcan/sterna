@@ -62,12 +62,14 @@ hook and the `dco` job pass exactly those: author and committer e-mail both
 the bot's. They reach `main` only through a pull request the maintainer
 merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
 promise. The exception is not open to contributors: anyone can set those two
-addresses, so the `dco` job applies it only to a pull request from a branch
-of this repository, and in a pull request from a fork every commit it checks
+addresses, so the `dco` job applies it only on a branch of this repository
+(a pull request from one, or a run by hand), and in a pull request from a fork every commit it checks
 (all but merge commits) needs a person's sign-off, whoever its author and
 committer are said to be. The hook
 runs on your own machine and cannot tell a fork from this repository; it
-passes such a commit, and the job then fails it.
+passes such a commit, and the job then fails it. The job is the workflow as
+the pull request has it, so a change to `.github/` is read before it is
+merged like any other.
 
 ## Set up the hooks, once per clone
 

@@ -120,7 +120,8 @@ provisional `D_step` of 6 dB.
   run ends its log with the tests it skipped and why. It cross-builds five
   targets and keeps four of them as artifacts, and a `dco` job checks that
   every commit carries a person's `Signed-off-by`, other than one Sterna Bot
-  both authored and committed.
+  both authored and committed on a branch of this repository, not in a pull
+  request from a fork.
 - **Release:** a verify job runs `go vet` and the race suite on Linux with the
   newest Go, then six targets are built: four on Linux with `CGO_ENABLED=0`,
   and the two macOS ones on a macOS runner with cgo, in a job that fails if a

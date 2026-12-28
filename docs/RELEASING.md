@@ -64,8 +64,8 @@ the race suite, but a failure there lands on the tag, so find it first.
    A branch that is already on the remote can be brought up to a newer `main`
    and pushed again, also when `main` holds a commit that is neither the
    bot's own nor signed off by a person, which a merge commit made on GitHub
-   is likely to be: the hook checks only the commits that no branch of the
-   remote has ([`TESTING.md`](TESTING.md)). Until 2026-12-28 it checked
+   is likely to be: the hook checks only the commits that no branch of a
+   remote has, as of the last fetch ([`TESTING.md`](TESTING.md)). Until 2026-12-28 it checked
    everything between the remote's tip of the branch and the new one, and
    refused such a push.
 

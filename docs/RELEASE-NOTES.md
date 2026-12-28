@@ -717,8 +717,8 @@ and any of this over radios.
   binary as well as each archive. Only the publishing job holds a write token,
   and the release action is pinned by commit.
 - CI has a DCO job: only a commit Sterna Bot both authored and committed
-  passes it unsigned, and it fails any other with no person's Signed-off-by (a
-  bot's does not count), and CI and the release gate end their logs with every
+  passes it unsigned, and not in a pull request from a fork; it fails any
+  other with no person's Signed-off-by (a bot's does not count), and CI and the release gate end their logs with every
   skipped test and its reason. CI, Lint, Licenses and Vulnerabilities run on
   a pull request and on a push to `main`, and Vulnerabilities weekly.
 - `sterna eval` keeps one baseline per profile: `eval/baselines.json` for
