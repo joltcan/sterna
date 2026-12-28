@@ -62,8 +62,10 @@ responsibility for it. Only a person can make that claim. This is stated in
 `AI_POLICY.md`; violating it in this repository would make the policy a lie.
 A session's commits carry no sign-off at all, and the pre-push hook and the
 `dco` job in `.github/workflows/ci.yml` exempt exactly those commits: the ones
-whose author and committer e-mail are both the bot's. Both refuse any commit
-that carries a bot's sign-off.
+whose author and committer e-mail are both the bot's. The `dco` job does so
+only on a branch of this repository (a pull request from one, or a run by
+hand), never in a pull request from a fork. Both refuse any commit that
+carries a bot's sign-off.
 
 **You may not author commits as the maintainer.** Attribution and certification
 are different things, and a commit bearing someone's name reads as their work
@@ -109,14 +111,12 @@ GitHub, and nothing checks those: the `dco` job does not run on a push to
 `main`, and the hook has no part in a merge made there. No document here
 names the merge method yet.
 
-**A branch that is already pushed and needs a newer `main`.** For a branch
-that exists on the remote the hook checks every commit between the remote's
-tip and the new one, `main`'s new commits included, merge commits too. Once
-`main` holds a commit that is neither the bot's own nor signed off by a
-person, which the commit made by merging a pull request is likely to be, a
-pushed branch rebased onto that `main`, or with it merged in, is refused until
-the hook is changed. Until then cut a new branch from the new `main`: for a
-new branch the hook checks only the commits no branch of the remote has.
+**A branch that is already pushed and needs a newer `main`.** Merge `main` in
+and push again: the hook checks only the commits that no branch of a remote
+has, as of the last fetch, so `main`'s own commits, the one made by merging
+a pull request among them, are not checked a second time. A merge commit made
+on the way is checked like any other. Merge rather than rebase a session's
+branch, for the reason above: a rebase makes you its committer.
 
 **Your own change** goes the same way, on a branch, with your sign-off on every
 commit:
