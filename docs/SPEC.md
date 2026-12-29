@@ -2280,6 +2280,14 @@ The reference chain, in order, with the reason each stage exists:
    of the last eight symbols at most one was buried. A frame whose header is
    first read when the dip has already closed the region is given its hold
    then, and the region is judged again if that makes it longer.
+   When the 20 symbols have gone and the body has not been heard again, the
+   gate closes where the quiet began, not where the hold ended, so that a
+   frame of another transmission inside the hold starts a region of its own;
+   and a look that meets the header of a frame it is waiting for passes over
+   it and goes on. Without those two a frame more than 6 dB quieter than the
+   one that stopped, a moment behind it, could be lost in its region: two of
+   782 whole frames in 250 random mixes of whole, cut and faded frames that a
+   receiver with no hold delivers (2026-12-29), and with them neither.
 
    Offline, 400 CONNECTs at QPSK-1/2 on each of eight fading paths, alone and
    50 ms behind an identification (2026-12-29): on a path fading at 3 Hz to a

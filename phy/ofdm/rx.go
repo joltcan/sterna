@@ -1822,6 +1822,15 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		if slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
 			continue
 		}
+		// A pending look meets the header of a frame that is waited for
+		// already whenever the frame lies in it. It is known and the frame
+		// is not all here, and stopping at it as at news would leave the
+		// rest of the look unread: a frame more than 6 dB under it, which
+		// only the descent below reaches, would be passed over for good
+		// (TestWholeFramesAmongDamagedOnesAreDelivered).
+		if r.pendingScan && r.waitedFor(at, end) {
+			continue
+		}
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
 		r.attemptAt = at
 		if a := r.retried; a != nil && at > a.at-symLen && at < a.at+symLen {

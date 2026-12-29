@@ -170,6 +170,14 @@ func (r *Rx) addAppointment(a appointment) {
 	r.syncNeed()
 }
 
+// waitedFor reports whether the frame that starts at at has an appointment
+// for a stated end that the first n samples of the buffer do not reach.
+func (r *Rx) waitedFor(at int64, n int) bool {
+	return slices.ContainsFunc(r.appts, func(a appointment) bool {
+		return a.at > at-symLen && a.at < at+symLen && a.need > r.base+int64(n)
+	})
+}
+
 // heardShare is the share of a's body heard of late: of the last 32 symbols
 // read, 0.7 s, or of as many as have been read, those not buried. A body none
 // of which has been read counts as heard, as it does for bodyHeard.
@@ -309,10 +317,15 @@ const bodyHole = 12 + bodyBlock
 // Listening is what tells the two apart, and it is not the level that is
 // listened to: a frame 10 dB down can be under the gate and still read.
 //
-// Quiet that outlasts the hold is not part of the burst, from where it
-// began, as a dip longer than closeGap never was. Quiet that reaches the end
-// of what has arrived inside the hold is bridged until more is known, as
-// there; the frame is marked held meanwhile, for rememberHeld.
+// Until the hold runs out the quiet is bridged, whatever follows it, because
+// a body that has come back takes eight symbols to be known. When it runs
+// out with the body not heard again, the quiet was where the frame stopped,
+// and the gate closes there after all, from where the quiet began: a frame of
+// another transmission that began inside the hold is then the start of a
+// region of its own and not the tail of the lost one. Quiet with the body
+// heard behind it stays bridged. That goes by what is heard and not by where
+// the audio was cut into calls. While the quiet reaches the end of what has
+// arrived the frame is marked held, for rememberHeld.
 //
 // A frame has an appointment, and so a hold, from the first look that reads
 // its header. When that look is at a region the dip has closed already, it
@@ -323,6 +336,10 @@ func (r *Rx) holdGate(on []bool, step int) {
 		a := &r.appts[x]
 		a.held = false
 		end := r.holdEnd(a, n)
+		over := end < a.need && end <= r.base+int64(n)
+		if over {
+			end = a.at + int64((preambleSyms+a.body.heard)*symLen)
+		}
 		from, to := max(0, int(a.at-r.base)/step), min(len(on), int(end-r.base+int64(step)-1)/step)
 		for i := from; i < to; i++ {
 			if on[i] {
@@ -332,8 +349,8 @@ func (r *Rx) holdGate(on []bool, step int) {
 			for j < len(on) && !on[j] {
 				j++
 			}
-			if j > to && end < a.need {
-				break // it outlasts the hold: the gate closes where the quiet began
+			if over && j > to {
+				break // the body was last heard before or in this quiet
 			}
 			for k := i; k < min(j, to); k++ {
 				on[k] = true
