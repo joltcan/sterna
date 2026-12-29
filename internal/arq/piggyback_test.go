@@ -133,6 +133,7 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 			s.mu.Unlock()
 		}},
 		{"being called", func() {
+			peerSilent(s)
 			s.dispatch(context.Background(), &wire.Frame{
 				Type: wire.TypeConnect, Src: "W1AW", Dst: "N0CALL", Session: 7})
 		}},
@@ -336,8 +337,9 @@ func TestARetransmissionCarriesTheCurrentAcknowledgement(t *testing.T) {
 	}
 	// The far end's own data arrives while the caller waits for its
 	// acknowledgement, which never comes.
+	// Marked as the answering end's, which the far end is here.
 	theirs, err := (&wire.Frame{Type: wire.TypeData, Session: session, Seq: 1,
-		Flags: wire.FlagPoll, Payload: []byte("theirs")}).Encode()
+		Flags: wire.FlagPoll | wire.FlagAnswerer, Payload: []byte("theirs")}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}

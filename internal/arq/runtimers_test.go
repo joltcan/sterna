@@ -116,7 +116,8 @@ func TestTheRunLoopDropsAPeerItHasNotHeardForThreeIntervals(t *testing.T) {
 	}
 	// Nothing had gone out since the station last identified, so nothing is
 	// owed as the session is dropped, and a station with no session
-	// identifies on no timer: it stays silent however often the loop looks.
+	// identifies only what it has sent: it stays silent however often the
+	// loop looks.
 	time.Sleep(100 * time.Millisecond)
 	if n := identifications(t, tx); n != 0 {
 		t.Fatalf("a station that dropped a silent peer, having sent nothing since it "+

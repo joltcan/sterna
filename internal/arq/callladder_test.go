@@ -100,7 +100,6 @@ func (f *refusingOpen) SendBatchAt(ctx context.Context, frames [][]byte, modes [
 // ladder put back with that still shortened would let the next session probe
 // above the rung it was given back on half the evidence.
 func TestACallThatOpensNoSessionGivesTheLadderBack(t *testing.T) {
-	refusal := &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Reason: wire.ReasonBusy}
 	for _, c := range []struct {
 		name string
 		// refuse is the transmission the radio turns away, 0 for none.
@@ -108,9 +107,10 @@ func TestACallThatOpensNoSessionGivesTheLadderBack(t *testing.T) {
 		end    func(t *testing.T, ea *endpoint, tx *openEndpoint, s *Session)
 	}{
 		{"nobody answered", 0, func(*testing.T, *endpoint, *openEndpoint, *Session) {}},
-		{"refused after two attempts drew nothing", 0, func(t *testing.T, ea *endpoint, tx *openEndpoint, _ *Session) {
+		{"refused after two attempts drew nothing", 0, func(t *testing.T, ea *endpoint, tx *openEndpoint, s *Session) {
 			keyupsOf(t, tx, 3)
-			hear(t, ea, refusal)
+			// Citing the call, or the call does not take it for its refusal.
+			hear(t, ea, &wire.Frame{Type: wire.TypeConnAck, Src: "W1AW", Dst: "SM0ABC", Session: s.SessionID(), Reason: wire.ReasonBusy})
 		}},
 		{"withdrawn after two attempts drew nothing", 0, func(t *testing.T, _ *endpoint, tx *openEndpoint, s *Session) {
 			keyupsOf(t, tx, 3)

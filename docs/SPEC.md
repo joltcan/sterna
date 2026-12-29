@@ -278,6 +278,7 @@ second implementation may expose any host interface or none.
     - 40.1.4 ACK with advisory flags set
     - 40.1.5 CONNACK carrying a reason code
     - 40.1.6 BEACON carrying an unconnected datagram
+    - 40.1.7 SREJ with its bitmap padded
   - 40.2 CRC-16 worked examples
   - 40.3 FEC vectors
     - 40.3.1 Mode ladder and per-frame capacity (dataport profile)
@@ -508,11 +509,11 @@ in the first draft of this protocol became unusable.
 | 0x10 | FlagReserved| critical | Reserved. MUST be zero in v1; a v1 receiver MUST reject a frame with this bit set. |
 | 0x08 | FlagHasData | advisory | The sender has more to send and wants the channel. |
 | 0x04 | FlagPoll    | advisory | A reply is expected promptly. |
-| 0x02 | —           | advisory | Unassigned. Sent as zero; ignored on receipt. |
+| 0x02 | FlagAnswerer| advisory | On a session frame (§10.8.2): set when the frame is sent by the station that answered the session's CONNECT, clear when sent by the station that sent it. On every other type: sent as zero; ignored on receipt. |
 | 0x01 | —           | advisory | Unassigned. Sent as zero; ignored on receipt. |
 
 An encoder MUST refuse to emit a frame whose flags include any bit it does
-not know (in v1, the unassigned advisory bits 0x02 and 0x01). FlagReserved
+not know (in v1, the unassigned advisory bit 0x01). FlagReserved
 is known-but-forbidden: a sender MUST NOT set it, and a receiver enforces
 the prohibition by rejecting (the reference encoder refuses it and the
 reference decoder rejects it).
@@ -551,10 +552,34 @@ receiver does not implement is still a rejection.
 
 FlagAuth declares that an authentication trailer follows the payload. The
 frame layer does not delimit the trailer: its length and construction are
-determined by the authentication suite negotiated for the session (see the
-`ExtAuthSuites` / `ExtAuthSuiteSelect` extensions, §10.10.3). A version-1
-decoder that has not negotiated authentication treats the trailer octets as
-part of the payload; the split is the authentication layer's to make.
+determined by the authentication suite selected for the session (see the
+`ExtAuthSuites` / `ExtAuthSuiteSelect` extensions, §10.10.3). A decoder
+therefore leaves the trailer octets at the end of the payload and keeps the
+flag (a relay re-encodes the frame as it came, §10.10.4); the split is the
+authentication layer's to make.
+
+**A station MUST NOT act on a frame bearing FlagAuth unless an
+authentication suite has been selected for the session the frame cites.**
+Without the suite it cannot tell payload from trailer, and it cannot check
+the tag the sender thought worth sending. Such a frame is dropped whole, of
+whatever type, and nothing is transmitted for it: no payload delivered or
+held, no poll answered, no CONNECT answered or refused, no session opened,
+closed or kept alive (§30.8), no host event. A relay repeats it all the
+same, on the route alone (§10.10.4). Version 1 defines no suite and no way
+to select one (§30.13), so a version-1 station drops every such frame it is
+addressed by; a later revision that selects a suite accepts the flag in that
+session and in no other.
+
+> **Why drop, when the flag is defined:** the reference once acted on such a
+> frame with the flag ignored. A DATA frame's trailer reached the host as
+> data nobody had sent, and the frame was believed without the check its
+> sender had asked for. Left so, that would be what every version-1 station
+> in the field did to an authenticated frame for as long as it ran.
+>
+> **Why a CONNECT is not refused instead:** the flag is a critical bit the
+> station cannot honour, and a frame bearing any other such bit is rejected
+> without an answer, a CONNECT included (§10.13, rule 5). No design for the
+> flag sets it on a CONNECT: a suite is selected by the answer to one.
 
 ---
 
@@ -637,6 +662,21 @@ octets 11..12   Ack  (uint16)
 Semantics are given in §10.9. An encoder MUST NOT emit callsigns on a
 session frame; the reference encoder silently drops any that are supplied.
 
+**A session frame says which end of the session sent it**, in FlagAnswerer
+(0x02, §10.5): clear from the station whose CONNECT gave the session its
+identifier, set from the station that answered that CONNECT. With no
+callsigns, the session identifier is all a session frame is addressed by,
+and it is the same in both directions; the flag is what tells the two
+apart. It costs no octet. The frame layer carries the bit and does nothing
+else with it: which value a station sends, and that it drops a session frame
+bearing its own, are the session layer's rules (§30.3). A relay re-encodes
+the frame with the bit as it arrived (§10.10.4).
+
+The bit is in the advisory nibble because a frame can be parsed without
+knowing it, not because acting on it is optional: every version-1 station
+sets it and checks it. There is no "unmarked" session frame. One with the
+bit clear *is* marked, as the calling station's.
+
 *Why.* The session identifier names the link, so a long station identifier
 costs airtime only when a session is set up and when the station identifies,
 rather than on every frame. With 40-octet identifiers, a v1 DATA frame body
@@ -698,15 +738,23 @@ payload bitmap describing the frames *above* Ack:
   a SREJ acknowledges the holes' neighbours as firmly as the cumulative Ack
   acknowledges the run below it.
 * The bitmap covers sequence numbers `Ack + 1` through the highest sequence
-  number the receiver has seen; it is a whole number of octets, and the
-  final octet is padded with **zero** bits.
+  number the receiver holds; it is a whole number of octets, and the bits
+  of the final octet beyond that sequence number are padding and MUST be
+  sent as **ones**.
 
-**Pad bits MUST NOT be trusted.** A zero bit means "arrived", so a sender
-interpreting a SREJ MUST bound the bitmap by the sequence number of the poll
-the SREJ answers — the last frame of the transmission it has just made — and
-disregard bits beyond that. Trusting pad bits marks frames that were never
-sent as delivered, and the transfer then stops early believing itself
-finished. (Found by a conformance test that hung rather than failing loudly.)
+**A clear bit is only ever a frame the receiver holds.** That is what the
+padding rule is for: a clear bit means "arrived", and a SREJ can reach its
+sender late, or twice, after frames have been sent that the receiver had
+not seen when it made the reply. Padding sent as zeros would say of those
+that they had arrived. A receiver that pads with zeros is not conforming,
+and nothing in the frame lets the sender detect it (§30.5.5; §40.1.7 is a
+vector).
+
+A sender interpreting a SREJ MUST all the same bound the bitmap by the
+sequence number of the poll the SREJ answers — the last frame of the
+transmission it has just made — and disregard bits beyond that. The bound
+is older than the padding rule and is kept beside it: it is the one check
+that does not rest on what the receiver sent.
 
 A retransmission can be a single old frame, and the SREJ answering it can
 have its Ack above that frame. The sender then reads **no** bit of the bitmap:
@@ -878,8 +926,19 @@ whose `Origin` names itself: that is its own transmission returned off a relay.
 A station MUST NOT act on a routed frame that has not completed its route
 (`Next < HopCount`) even when it can hear the frame and is its destination —
 exactly as §30.4.3 requires for a CONNECT still in transit, which is neither
-answered nor refused. Only the station named at `Next` acts on such a frame, by
-relaying it.
+answered nor refused. This holds for every type: an ID, a CONNACK, a DISC, a
+DISCACK or a PING heard mid-route is no more its destination's to act on than a
+DATA frame is, and it does not count as hearing the peer (§30.8). Only the
+station named at `Next` acts on such a frame, by relaying it. Nor MUST a
+station act on a frame whose route it cannot decode, since it cannot tell
+whether the frame has arrived; the one answer such a frame draws is the refusal
+of a CONNECT (§30.4.3).
+
+> **Why every type:** the reference held only the session frames and CONNECT to
+> this. Where the two ends of a routed session heard each other as well as the
+> relay, a DISC was answered from the direct copy, that answer keyed into the
+> relay's repeat, and the DISC then answered again from the relay's copy; and a
+> refusing CONNACK ended a call before the relay had carried it.
 
 **Why critical.** An advisory route would let a station that does not
 implement relaying receive a relayed frame and deliver it as though it had
@@ -891,12 +950,33 @@ CONNECT with `ReasonUnsupportedCritical`.
 
 **Relaying.** A station relays a frame only when the callsign at `Next` names
 it. It increments `Next`, re-encodes, and transmits; it MUST NOT otherwise
-alter the frame, and in particular MUST NOT rewrite `Origin`. A station MUST
+alter the frame, and in particular MUST NOT rewrite `Origin` or change a
+flag it implements: FlagAnswerer on a session frame is the sending end's
+mark (§30.3) and is repeated as it arrived, as FlagAuth is (§10.5.2). A station MUST
 NOT relay a frame it originated, and MUST NOT relay a frame whose route it
 cannot parse.
 
-A relay MUST repeat every frame it is named to carry, every time it hears
-one, except while it waits for a reply of its own (below) — there is no
+"A frame it originated" is judged by `Origin` as well as by Src, against every
+callsign the relay answers to: DATA, ACK and SREJ carry no Src, and `Origin` is
+all that says whose they are.
+
+**What is relayed.** A relay repeats the frames calls, sessions and their
+teardown are made of: ID, CONNECT, CONNACK, DATA, ACK, NAK, SREJ, MODE, DISC
+and DISCACK. It MUST NOT repeat a frame of any other type, whatever route it
+carries: not CQ, BEACON, PING or PONG, and not a type it does not know.
+
+> **Why a list:** a relay that repeats whatever names it puts anything on the
+> air for anybody. The types left out have no use behind a relay. A CQ and a
+> datagram are for every station in range and are sent without a route, and a
+> BEACON that has one is delivered to nobody (§30.15.3). A probe asks how its
+> sender is heard, and through a relay it would measure the relay. ID stays in
+> although it names no destination: a routed session that is idle lives on the
+> identification each end sends citing it (§30.8), and an endpoint out of the
+> other's range is heard only through the relay.
+
+**How often.** A relay MUST repeat every frame it is named to carry, every time it hears
+one, except while it waits for a reply of its own, or once its airtime for
+others is spent (both below) — there is no
 duplicate suppression, for any frame type. The relay is the
 endpoints' only path and never learns whether an earlier repeat arrived, so a
 frame heard again is a retransmission it must carry, not a copy it already
@@ -921,6 +1001,31 @@ a repeat held back until the wait ends would go out stale. The endpoints' own re
 the frame, and the relay carries those once its wait is over. A station that
 relays for others while working sessions of its own therefore costs the
 others retransmissions; one that must carry every frame makes no calls.
+
+**How much.** A relay MUST bound the time for which other stations can keep its
+transmitter keyed, and MUST NOT leave that bound to a setting that removes it.
+The reference keeps a store of 10 minutes of transmitter time, full when it
+starts: each transmission that repeats draws from it for as long as it keys,
+identification included, and it fills again at one second for every ten that
+pass **[guidance as to the figures; having a bound is REQUIRED]**. While
+nothing is left the relay repeats nothing, and it transmits nothing to say so:
+to the endpoints it is a relay that has been switched off, and their own
+retries end the call or the session.
+
+> **Why, and why these figures:** nothing in a frame says who sent it that a
+> stranger could not write there too, so a relay cannot tell traffic from
+> abuse, only add up its own airtime. Inside the bound it repeats whatever
+> frame of those types names it, an identification forged in another
+> station's name included. Unbounded, a station that feeds a relay
+> frames keeps it keyed for as long as it likes. What an ordinary transfer
+> takes, computed from the reference waveform and not timed on the air: at
+> anyradio and QAM16-3/4 a full group is 4.89 s keyed and its acknowledgement
+> 0.78 s, and the relay repeats both, 37% of the clock if each of the four
+> turnarounds takes a second. The same figures make ten minutes about 105 groups, 190 kB, and at
+> BPSK-1/2, with frames of the same size, 40 kB, for all who use the relay
+> together. The
+> bound is then 16 minutes keyed in the first hour and 6 in each hour after. A
+> single transfer larger than the store fails part-way through a relay.
 
 A relay SHOULD repeat the frames it decodes from one incoming transmission in
 one transmission of its own, in the order it received them, and SHOULD
@@ -1002,7 +1107,7 @@ blindly for half a minute and knowing to come back later.
 | 0x04  | ReasonNotAccepting        | Not accepting connections. |
 | 0x05  | ReasonAuthRequired        | Authentication required. |
 | 0x06  | ReasonAuthFailed          | Authentication failed. |
-| 0x07  | ReasonRetryLater          | Retry later. |
+| 0x07  | ReasonRetryLater          | Retry later. On a CONNACK, not a refusal (§30.4.4). |
 | 0x08  | ReasonProtocolError       | Protocol error. |
 | 0x09  | ReasonIdleTimeout         | Idle timeout. |
 
@@ -1235,7 +1340,9 @@ offset  octets                    field
 ### 10.15.2 DATA with piggybacked acknowledgement
 
 DATA on session 0x5EBA0001, Seq 7, cumulative Ack 3, FlagHasData, payload
-`HELLO`. 18 octets; CRC-16 = 0x55F7. Note: no callsigns — 4 octets of body
+`HELLO`, from the station that sent the session's CONNECT (FlagAnswerer
+clear; from the answering station the flags octet would be 0x0A).
+18 octets; CRC-16 = 0x55F7. Note: no callsigns — 4 octets of body
 overhead before the payload.
 
 ```
@@ -2436,14 +2543,23 @@ reinterpreted by any conforming implementation:
 - **SREJ is cumulative plus a bitmap of holes.** Anything covered by
   the bitmap as far as the sender reads it — up to the poll the SREJ
   answers — and *not* flagged has been received and MUST NOT be
-  retransmitted (§30.5.5).
+  retransmitted. A bit is never clear for a frame the receiver does not
+  hold: the padding of the last octet is ones (§30.5.5).
 - **FlagPoll marks the frame after which exactly one reply is
   expected.** A receiver MUST answer every DATA frame carrying
   FlagPoll and MUST NOT answer a DATA frame that does not (§30.5.3).
 - **Sequence numbers are 16-bit and wrap.** Ordering is decided in a
   half-space window, never by plain integer comparison (§30.5.1).
-- **A refusal is final.** A CONNACK with a non-zero reason code ends
-  the call attempt; the caller MUST NOT retry it (§30.4.2).
+- **A session frame is marked with the end that sent it.** FlagAnswerer
+  is set on every session frame from the station that answered the
+  session's CONNECT and clear on every one from the station that sent
+  it, and a station never acts on a session frame bearing its own mark
+  (§30.3).
+- **A refusal is final.** A CONNACK that cites the call's session
+  identifier with any reason code but `normal` (0x00) and `retry later`
+  (0x07) ends the call attempt; the caller MUST NOT retry it (§30.4.2).
+  `retry later` is a question to the station that has the caller's
+  callsign, and the call goes on (§30.4.4).
 - **A retransmission is never renumbered.** Sequence numbers are
   assigned once, before first transmission (§30.5.7).
 
@@ -2480,6 +2596,50 @@ Requirements:
   callsigns) only if the frame cites the receiver's current session
   and the receiver is in a session (or opening one). Session frames
   citing any other identifier — including 0 — MUST be ignored.
+
+- **Every session frame carries the mark of the end that sent it**, in
+  FlagAnswerer (§10.5, §10.8.2). The station that sent the session's
+  CONNECT (the *calling* station: the one whose CONNECT's identifier the
+  session has) MUST send every DATA, ACK, NAK, SREJ and MODE frame of the
+  session with the flag clear. The station that answered it MUST send
+  every one with the flag set. After a crossed call (§30.4.3) the station
+  that abandoned its own call and answered is the answering station. A
+  receiver MUST ignore a session frame that cites its session and bears
+  its own mark — flag clear, at the calling station; flag set, at the
+  answering station — silently and whole: nothing delivered or held, no
+  poll answered, no acknowledgement taken from it, and the peer not
+  counted as heard (§30.8).
+
+  > **Why:** the two directions of a session were indistinguishable. A
+  > station that heard one of its own session frames again took it for
+  > its peer's: its own DATA was delivered to its own host as received
+  > from the peer, and its own ACK, heard while it waited for one,
+  > confirmed to it data the peer had never received (both shown on the
+  > reference). That takes no forger: a repeater that plays back what it
+  > has heard does it, and so does any echo later than the few seconds
+  > for which the reference's radio layer discards an exact copy of its
+  > own last transmission. On a routed session the path's `Origin` already
+  > told a station its own frames (§10.10.4); a direct session had
+  > nothing.
+  >
+  > **What a frame without the mark means:** there is none. The flag
+  > clear says "from the calling station". An implementation that never
+  > sets the bit can therefore call a conforming station and exchange
+  > data with it, and cannot answer one: its session frames would be
+  > dropped by the caller as the caller's own. That is the intended
+  > price of making the mark mandatory while there is no deployed
+  > station to stay compatible with.
+  >
+  > **What it is not:** authentication. A station that has heard the
+  > session can set the bit either way in a frame of its own making
+  > (§30.13). The mark stops a frame from being taken for the other
+  > direction's by accident or by plain replay; a replay of the *peer's*
+  > own frame is still the peer's, and is handled as any duplicate is
+  > (§30.5.6).
+
+  Addressed frames (ID, CONNECT, CONNACK, DISC, DISCACK, BEACON, CQ, PING,
+  PONG) name their sender in Src and do not use the flag: it MUST be sent
+  clear on them, and a receiver MUST NOT read it there.
 
 - Addressed frames (types that carry callsigns) are matched by
   destination callsign against every identifier the station answers
@@ -2585,11 +2745,14 @@ To call, the station:
    callsign, Session = the new identifier.
 3. Waits for a CONNACK addressed to it.
 
-On CONNACK with reason `normal` (0x00), the session is open: the
-caller is CONNECTED, and the identifier proposed in the CONNECT is
-the session's identifier.
+On CONNACK with reason `normal` (0x00), citing the proposed identifier
+(below), the session is open: the caller is CONNECTED, and the identifier
+proposed in the CONNECT is the session's identifier.
 
-On CONNACK with any other reason, the call has been **refused, and a
+On CONNACK with reason `retry later` (0x07), citing it likewise, the call
+stands and is made again: §30.4.4.
+
+On CONNACK with any other reason, citing it likewise, the call has been **refused, and a
 refusal is final**: the caller MUST NOT retransmit the CONNECT.
 Retrying a station that said "busy" wastes airtime and tells the
 operator nothing new.
@@ -2608,26 +2771,61 @@ budget is exhausted the call has failed; nothing further is
 transmitted but the identification §30.7 owes a call that ends after a
 CONNECT sent without one.
 
-The caller matches the CONNACK **by destination address only**. The
-reference requires an accepting CONNACK to cite the proposed session
-identifier and ignores one that does not; refusals in fact cannot: a station
-refusing because it is busy stamps its *current* session's identifier
-(a session with a third station, the call it is making itself, or the
-session it is closing), and a station refusing because it is not accepting
-stamps 0. Therefore:
+**Every CONNACK cites the session identifier of the CONNECT it answers**,
+the one the caller proposed, whether it accepts, answers a repeated call
+again or refuses:
 
 - An accepting CONNACK (reason `normal`) MUST cite the caller's
   proposed session identifier; the reference ignores one that does not.
-- A refusing CONNACK carries whatever the refuser's current session
-  field holds; callers MUST NOT filter refusals by session
-  identifier.
+- A refusing CONNACK MUST cite it too. It MUST NOT cite an identifier the
+  refusing station holds: not the session it is in, not the call it is
+  making, not the session it is closing. A CONNECT whose Session is 0 is
+  refused citing 0 (§30.4.3).
+- The identification sent with a refusal (§30.4.3) MUST cite Session 0.
+
+> **Why a refusal says nothing of the refuser's session:** session frames
+> are accepted on the identifier alone (§30.3) and so is a DISC (§30.10.1),
+> so the identifier is all that stands between a session and a station that
+> has not heard it. The reference once stamped every CONNACK, and the
+> identification beside a refusal, with whatever session it held. One
+> CONNECT under any callsign, sent to either station of a session or to a
+> station making a call, drew a `busy` that cited that identifier; with it
+> the sender had its own DATA delivered to the host as the peer's, put a
+> frame of its own in place of one of the peer's, ended the session with a
+> DISC, and answered a call in flight as the station called. The caller's
+> own identifier tells it nothing it did not send.
+
+**A caller MUST ignore a CONNACK that does not cite the session identifier
+it proposed**, whatever its reason code: it is not an answer to this call.
+Ignored means the wait it arrived in runs on to its deadline, as if the
+frame had not been heard; it does not count as the answer, and it does not
+bring the next CONNECT forward.
+
+> **Why refusals too:** while a refusal carried the refuser's own
+> identifier a caller could not tell one meant for it from any other, and
+> the reference took every CONNACK with a reason as the called station's
+> answer. That needed no forger: a station called a moment ago, whose
+> `busy` was held back by its carrier sense, ended the next call, reported
+> to the host as refused by the station called then. With the rule, a
+> station must have heard a call's CONNECT, or the question of §30.4.4, to
+> answer it with a CONNACK.
+>
+> **What is left:** a station that has heard the CONNECT can answer it in
+> the called station's place, accepting or refusing, and the caller cannot
+> tell. And one that has not heard it, but knows or guesses whom this
+> station is calling, can send a CONNECT of its own under that callsign: it
+> is a crossed call (§30.4.3), and where the callsign called is the lower of
+> the two the caller gives up its own call, takes the identifier the CONNECT
+> proposes and reports the station called as connected, listening or not.
+> Both are the absence of authentication, and the source callsign would not
+> help (below).
 
 > **Flagged, not specified:** the reference caller does not check the source
 > callsign of a CONNACK — consistent with the protocol's deliberate absence of
-> authentication (anyone who could forge a CONNACK could forge worse). It does
-> now check the session identifier on an accepting CONNACK: a reason-`normal`
-> CONNACK citing the wrong session is ignored. Refusals are still matched by
-> destination address alone, since a refuser cannot cite the proposed session.
+> authentication (anyone who could forge a CONNACK could forge worse), and
+> because a station answers under its own callsign whatever alias it was
+> called by, so the source of a genuine CONNACK need not be the callsign
+> called.
 
 **A station MUST NOT call itself.** A connect request whose destination is one
 of the calling station's own callsigns is refused locally, before any CONNECT
@@ -2638,12 +2836,87 @@ open a session with no second party.
 ### 30.4.3 Answering rules
 
 A station receiving a CONNECT addressed to one of its callsigns MUST
-answer it or refuse it; it MUST NOT stay silent by policy.
+answer it or refuse it; it MUST NOT stay silent by policy. It is silent in
+these cases and no others:
+
+- the airtime it gives to such answers is spent (below), or a transmission
+  it tried to make failed;
+- the CONNECT bears FlagAuth (§10.5.2), or no source callsign (below);
+- the CONNECT has not completed its route (below);
+- the CONNECT crosses this station's own call and this station's call wins
+  (below): the CONNACK it is owed settles both;
+- the CONNECT bears the callsign of the peer of the current session, and the
+  peer's answer to the question about it is awaited or the question could not
+  be sent (§30.4.4);
+- the station is one its operator has set never to transmit (the reference's
+  `-monitor`).
 
 > **Why:** to a caller, an unwilling station and an absent one are
 > indistinguishable from silence, and the caller spends its whole retry
 > budget finding out. One frame with a reason code answers the
 > question at once.
+
+**What other stations can draw is bounded.** Any station can draw a
+transmission from this one with a frame under any callsign, and by a route
+of its choosing from up to two relays as well. A station MUST bound the
+time its transmitter is keyed for each of the two groups below, and
+MUST NOT leave a bound to a setting that removes it.
+
+*Answers nobody arranged:*
+
+- a refusal, whatever its reason and whatever the station is doing;
+- the DISCACK re-sent for the session closed before this one (§30.10.1).
+
+*What a station sends for the calls it takes:*
+
+- the acceptance (rule 5), and the acceptance repeated (rule 1);
+- the DISCACK that answers the DISC of a session it accepted;
+- the question put to a peer that seems to have called again (§30.4.4).
+
+The two MUST NOT share a bound. The reference keeps a store of transmitter
+time for each, full when it starts: 10 seconds, filling again at one second
+for every twenty that pass, for the first; 10 minutes, filling at one second
+for every ten, for the second. Each transmission draws from its store for as
+long as it keys, the identification included, and one sent by a route draws
+that again for every relay on the route. It goes out while anything is left
+**[guidance as to the figures; having the bounds is REQUIRED]**. When nothing
+is left the station transmits nothing, and nothing to say so: a call that
+would be accepted is passed over and the station stays free. Two things draw
+from the second store and are never held back by it: the DISCACK of the
+current session, and the answer to a call that crossed the station's own.
+The answer to a PING has a bound of its own (§30.13).
+
+> **Why a bound, against the rule above:** the reference answered every
+> CONNECT, listening or not. Asked every 2 s it was keyed for 54% of the
+> clock (counted in a test, from the frames' keyed time), under its
+> operator's licence, for anybody. A limit that says "I will not answer" is a
+> transmission and limits nothing.
+>
+> **Why these figures:** a refusal and its identification are 1.21 s keyed
+> at the calling rung on anyradio, 1.60 s at BPSK-1/2, so the store answers
+> all six attempts of a call, or eight calls that each hear their first
+> refusal. A twentieth of the clock is then one refusal in 24 s, inside the
+> half minute a call goes on for, so a caller that meets an empty store is
+> still answered unless somebody else takes that answer first. That is the
+> cost: while a stranger keeps the store empty, a station that is busy or not
+> listening looks absent.
+>
+> **Why taking calls is bounded too, and apart:** a listening station once
+> accepted every call it was free for, on the ground that it had been told
+> to. A CONNECT and a DISC under any callsign, one after the other every 2 s,
+> then kept it keyed for half of every hour, 186 minutes in six hours by the
+> frames' keyed time. A session opened and closed is 2.4 s of the answering
+> station's keying on anyradio, so ten minutes is some 250 sessions at once
+> and then 150 an hour; the same frames now key it for 46 minutes in six
+> hours. Apart, because the first store is emptied with ten refused calls:
+> while the two were one, that also stopped the station from answering again
+> a caller that had missed its CONNACK, and from asking about a peer that had
+> restarted.
+>
+> **Why the route is followed all the same:** a caller that came through a
+> relay hears only what comes back by it. The refusal is charged for what the
+> route makes it cost instead, and each relay has a bound of its own
+> (§10.10.4).
 
 **A routed call is answered once, and by its route.** A CONNECT carrying a
 route (ExtPath, §10.10.4) is dealt with before everything below:
@@ -2659,7 +2932,7 @@ Every CONNACK answering a CONNECT, whether it accepts, answers again or
 refuses, MUST go back along the route the CONNECT came by, reversed
 (§10.10.4, *Direction*), or direct when the CONNECT came direct, and never
 along a route of the answering station's own session or call. Its Session
-field is as §30.4.2 describes.
+field is that of the CONNECT it answers, as §30.4.2 requires.
 
 > **Why:** a refusal is for the caller, and a caller that came through a relay
 > hears only what the relay brings back. The reference once stamped every
@@ -2715,7 +2988,7 @@ The decision procedure, in order:
    reply (§30.6). No state changes.
 2. **In a session, and the CONNECT is from the current peer but cites
    a different session identifier:** the restarted-peer rule,
-   §30.4.4.
+   §30.4.4, which asks the peer before it gives the session up.
 3. **In a session, or calling out, and the CONNECT is from a third
    station:** refuse with CONNACK reason `busy` (0x01), whether
    listening or not. The existing session, or the call in flight, is
@@ -2765,10 +3038,25 @@ reply, which §30.6 lets skip carrier sense; the reference carrier-senses
 it all the same — it has no separate path for replies.
 Every refusal identifies the refusing station, as an acceptance
 does (§30.7): the ID SHOULD share the CONNACK's transmission and precede
-it, and goes the way the CONNACK goes, back along the caller's route
-with the same Session field, so a relay that carries the one carries
-the other. A re-answer under rule 1 does not identify again; the
+it, and goes the way the CONNACK goes, back along the caller's route,
+so a relay that carries the one carries the other; it cites Session 0
+(§30.4.2). A re-answer under rule 1 does not identify again; the
 acceptance it repeats did.
+
+A CONNECTED station that refuses a call still owes its peer the
+identification of its interval, citing the session (§30.7): the one sent
+with the refusal cites none and MUST NOT be counted as that one. The
+reference leaves its interval where it was, so a refusal can be followed
+by an identification sooner than the interval alone would bring one. The
+same holds for the identification sent with a DISCACK re-answering a DISC
+for the session just closed (§30.10.1), which cites 0 as well and can
+reach a station that is already in its next session.
+
+> **Why:** that identification is all an idle session's peer hears
+> (§30.8). Were the refusal's to stand in for it, a station that called a
+> connected one once an interval would keep it from ever sending the frame
+> its peer is listening for, and the peer would drop a session with both
+> stations in it.
 
 > **Why a refusal identifies:** it is a transmission like any other, and
 > for a station that is not listening, or is busy with someone else, it
@@ -2784,17 +3072,63 @@ means the peer restarted, or tore its side down without the teardown
 ever reaching the air — which is exactly what happens when the peer's
 own send failed because its carrier sense was jammed.
 
-The receiver MUST release the old session (locally, without
-transmitting a DISC) and then process the CONNECT as a fresh call
-under rules 4–5 of §30.4.3 — including the listening check, so a
-station whose operator has since disabled listening refuses with
-`not accepting`.
+Or it means somebody else is using the peer's callsign, which is public.
+The receiver MUST NOT release the session on that CONNECT alone. It asks
+its peer first:
+
+1. **The question.** The receiver transmits a CONNACK with reason
+   `retry later` (0x07), citing the CONNECT's session identifier, addressed
+   to the peer, along the session's own route and not the CONNECT's, at the
+   calling rung. It MUST NOT cite the session, nor ask by any frame that
+   does. It counts against the second airtime bound of §30.4.3, and it
+   carries no identification: a CONNECTED station identifies on its interval. A
+   receiver that cannot send the question stays silent, and MUST NOT take
+   the silence that follows for an answer.
+2. **The answer.** A CONNECTED station that receives a CONNACK with reason
+   `retry later`, citing a non-zero identifier that is not its session's,
+   MUST answer with a DISC citing that same identifier, reason `busy`,
+   addressed to its own peer along its session's route, at the calling rung.
+   Its session is untouched. It does not compare the question's source, which
+   is the callsign the asker answers under and need not be the one it was
+   called by. The answers are bounded like those of §30.4.3
+   but MUST NOT share a bound with them (reference: 10 minutes keyed at once,
+   filling at one second in ten **[guidance]**).
+3. **What the receiver does with it.** The peer is there if, since the
+   CONNECT, the receiver has been sent a DISC citing the identifier it asked
+   about, or has heard any frame citing the session (§30.8). The session
+   then stands, that CONNECT when repeated is refused `busy`, and a CONNECT
+   citing yet another identifier is a new question. The DISC closes nothing
+   and does not refresh the liveness clock, and its source is not compared.
+4. **Silence.** If neither has come within the wait for one reply to one
+   frame (§30.5.7; the acknowledgement timeout, times one plus the number of
+   relays on the session's route), the next CONNECT from the peer's callsign, whatever identifier
+   it cites, is the restarted peer's: the receiver MUST release the old
+   session (locally, without transmitting a DISC) and process that CONNECT
+   as a fresh call under rules 4–5 of §30.4.3 — including the listening
+   check, so a station whose operator has since disabled listening refuses
+   with `not accepting`. A CONNECT that comes sooner is passed over. The
+   reference counts three quarters of the wait as enough, since the CONNECT
+   takes the rest to arrive, and forgets an unanswered question after the
+   length of a call **[guidance]**.
+
+A CONNECT in the peer's callsign that would be refused if there were no
+session, because its Session is 0 or it bears an unknown critical extension,
+is refused `busy` and asks nothing. The callsigns are compared as everywhere
+(§10.12), ignoring ASCII case.
+
+**The calling side.** `retry later` citing its call is not a refusal
+(§30.4.2). The caller starts its wait for the CONNACK again from it, once per
+CONNECT, and then sends its next CONNECT as after silence; it does not step
+its mode down for that attempt (§30.9), because the CONNECT was heard.
 
 Releasing the old session ends everything that was outstanding in it. DATA
 the receiver had sent in the old session and not yet seen acknowledged MUST
 NOT be transmitted again, in the old session or in the new one (§30.5.7):
 the new session numbers from 1, so a frame carried across arrives as that
-session's own data. The reference ends the send those frames belonged to
+session's own data. The same holds for any session that follows another,
+also when the two have the same identifier: it is the caller's to choose, so
+a station MUST NOT take an unchanged identifier to mean an unchanged
+session. The reference ends the send those frames belonged to
 with its data refused, as data handed over with no session is, and does not
 close the new session for it. What the host hands over next is sent in the
 session that exists by then: the reference's host interface is a stream of
@@ -2806,10 +3140,62 @@ octets with no mark of which session they were meant for (`docs/TNC.md`).
 > caller burns its retry budget on every attempt. Measured on the
 > reference harness, this state did not heal on its own.
 >
-> **Why it adds no exposure:** anyone who can forge this callsign can
-> already forge a DISC, which tears the session down with less effort.
-> The protocol authenticates nothing, deliberately; the answer to that
-> is not to refuse the honest case.
+> **Why the peer is asked:** the reference released the session on the
+> CONNECT alone, on the reasoning that anyone who can forge the callsign can
+> forge a DISC. A DISC has to cite the session, and a callsign is public: a
+> station that had never heard the session ended it with one frame. In the
+> reference's tests three such calls left the station in a stranger's
+> session, and now leave it where it was.
+>
+> **Why not simply poll the session:** a polled DATA frame is a question
+> every receiver answers already. It carries the session identifier. A
+> station that sent one CONNECT in the peer's name and listened would have
+> been handed it, and with it could inject DATA or send the DISC that ends
+> the session: the leak §30.4.2 closes for refusals. Question and answer here
+> cite only what the caller chose.
+>
+> **What it costs the honest case:** one more round. In the link simulator at
+> the reference's shipped defaults (anyradio, 500 ms TX delay, 4 s timeout) a
+> station that dropped its side and called again was back in after 9.1 to
+> 10.1 s, five runs, against 2.8 to 3.3 s before. It is the second CONNECT of
+> six that is accepted.
+>
+> **What is left:** silence is read as absence, and there are ways to make
+> a peer silent. A station that has never heard the session, only the two
+> callsigns, can still end one that is **idle**, and is then connected under
+> the peer's callsign:
+>
+> - It sends a CONNECT in the peer's name, keeps the channel occupied where
+>   the peer is for the three seconds the answer has (three quarters of a 4 s
+>   wait), so that the peer's carrier sense holds the answer back, and calls
+>   again. Nothing has to be lost. On a path that loses frames, trying often
+>   enough does the same. The answer, when it does come, cites what is now
+>   the new session and closes it; the peer is left in the old one until its
+>   own backstop or its next data.
+> - It puts the question itself to the peer until the peer has no airtime
+>   left to answer, and then calls twice. At the reference's figures and
+>   0.84 s an answer that is some 700 forged questions, fewer where the
+>   session has relays, which are charged for as well (180 with two, in the
+>   reference's tests), and then one in every eight seconds to keep the store
+>   empty.
+>
+> A frame citing the session, heard after the question, defeats both, so a
+> session that carries traffic is not open to them. A longer wait or a second
+> question would raise the price of the first and not close it, and the
+> honest peer would pay it at every restart.
+>
+> Each question, forged or not, has the peer transmit a DISC addressed to the
+> station it is connected to, by the session's route. So anybody can ask a
+> station whom it is connected to; the session it cannot learn that way.
+>
+> And a forged answer keeps a peer out that really has restarted: a station
+> that hears its call, or the question, sends a DISC citing it, and the call
+> is refused `busy`, each call in turn, while the station called stays in the
+> dead session until the backstop (§30.8) ends it. The answers do not put
+> that off. A station that hears a call can refuse it in the called station's
+> place without any of this (§30.4.2).
+>
+> A station that has heard the session needs none of it (§30.13).
 
 ### 30.4.5 Reason codes on CONNACK
 
@@ -2822,18 +3208,19 @@ CONNACK:
 | busy                 | 0x01  | in or closing a session, or making a call       |
 | unsupported critical | 0x03  | the CONNECT bears a critical extension this station does not implement (§10.10.2) |
 | not accepting        | 0x04  | listening disabled; try later or not at all     |
+| retry later          | 0x07  | not a refusal: the station is in a session with this callsign and is asking whether its peer is still there (§30.4.4) |
 | protocol error       | 0x08  | the CONNECT's route cannot be decoded, or its Session is 0 (§30.4.3) |
 
 Where in the decision procedure each is chosen is §30.4.3's: normal at rules 1
 and 5, busy at the teardown rule and rule 3, not accepting at rule 4, protocol
 error for an undecodable route ahead of the numbered rules and for Session 0
-after rule 4, and unsupported critical after that.
+after rule 4, and unsupported critical after that; retry later at rule 2.
 
 The remaining reason codes defined by chapter 10 (§10.11)
-(unsupported version, authentication codes, retry later, idle timeout)
+(unsupported version, authentication codes, idle timeout)
 are reserved for their stated purposes; a v1 caller MUST treat **any**
-non-zero reason as a final refusal, including codes it does not
-recognise.
+non-zero reason but `retry later` as a final refusal, including codes it does
+not recognise.
 
 ---
 
@@ -2926,8 +3313,11 @@ acknowledgement precisely because the previous one was lost.
 A sender MAY set FlagPoll on every frame; that is stop-and-wait, it
 draws an acknowledgement per frame, and it interoperates.
 
+Every frame of a group, like every session frame, also carries its
+sender's mark in FlagAnswerer (§30.3).
+
 FlagPoll is acted on only when it rides a DATA frame. On every other
-type the advisory bits are information, not obligation: the vector ACK
+type FlagPoll and FlagHasData are information, not obligation: the vector ACK
 of §40.1.4 carries POLL and HAS-DATA, and it draws no reply — a
 receiver MUST NOT answer a poll on a non-DATA frame (the reference
 reads FlagPoll only in its DATA handler).
@@ -3028,47 +3418,73 @@ missing above it:
   bit means *received*.
 - The bitmap extends to the highest sequence number the receiver is
   holding out of order; it is a whole number of octets, and the final
-  octet's unused high bits are padded with zeros.
+  octet's unused high bits are padding. **The receiver MUST send the
+  padding as ones.** No bit of a SREJ is clear unless the receiver holds
+  the frame it stands for.
 
 Example: contiguous point 5; frames 7 and 8 held; 6 missing. SREJ
-carries Ack = 5 and a one-octet bitmap 0x01 (bit 0 set, for sequence
-6). A frame held directly above the contiguous point would already have
-advanced it, so the first bit of every SREJ is set.
+carries Ack = 5 and a one-octet bitmap 0xF9: bit 0 set, for sequence
+6; bits 1 and 2 clear, for 7 and 8; bits 3 to 7 set, as padding
+(§40.1.7). A frame held directly above the contiguous point would
+already have advanced it, so the first bit of every SREJ is set.
+
+> **Why ones:** a reply is not always the answer to the group just sent.
+> It can be held up on the way, and a poll sent twice draws two. What an
+> ACK says stays true however late it is read, because the delivery point
+> only moves forward. A SREJ's bits have to be the same: a clear bit says
+> "received", which stays true of a frame the receiver holds; a set bit
+> says "missing", and read late that costs at most one retransmission of a
+> frame since received, for each such reply that also confirms something new
+> (one that does not is no answer, §30.5.7). Padding as zeros broke this. Window 4: frames 1–4 are
+> sent and 1 is lost, and the answer is SREJ Ack = 0 with the bitmap
+> 0x01, as it was then. The next group is 1, 5, 6, 7 and 6 is lost. A
+> second copy of that SREJ arrives as the reply. Its bits for 5, 6 and 7
+> are padding, zeros, inside the poll: frame 6 is marked received and
+> never sent again, the sender reports the whole message delivered, and
+> the receiver's host has it as far as frame 5 and no further. The
+> reference did this between two of its own stations, with
+> no transmit-time limit and nobody forging anything; with the padding as
+> ones (0xF1) the copy confirms 2, 3 and 4, which is true.
+>
+> **Why not name the poll being answered in the reply's Seq field
+> instead,** which is unused (§30.5.4): the sender could then discard a
+> reply to an earlier poll. But a late reply's clear bits and its Ack are
+> true and worth having, a poll retransmitted has the same sequence number
+> as the first copy, so its two replies cannot be told apart that way, and
+> the rule would make the sender's correctness depend on a second field
+> where one rule about the bitmap is enough. Seq stays unused.
 
 On receiving a SREJ the sender MUST mark received: everything at or
 before Ack, and everything covered by a **clear** bit that it reads.
 Of the frames whose bits it reads, it MUST retransmit only what a set
-bit names. The sender MUST bound its reading of the bitmap by the
+bit names. The sender MUST also bound its reading of the bitmap by the
 poll the SREJ answers, the sequence number of the last frame of the
-group it has just transmitted: bits beyond that point are padding or
-may be, padding is zeros, and a zero means "received" — trusting pads
-would mark frames never sent as delivered and end the transfer early,
-believing itself finished.
+group it has just transmitted. The bound was the rule before padding was
+ones, when a pad bit inside it was read as "received"; it is kept because
+it does not depend on the receiver conforming, which no field of the
+frame shows. A receiver that pads with zeros is not conforming, and
+against one the bound helps only where the padding lies above the poll.
 
 The Ack can be above that poll, whenever a group ends below a frame
 sent before it — a group cut short by the transmit-time limit
 (§30.5.3), most simply. Frames 1–7 sent, 1 and 6 outstanding, and
 frame 1 retransmitted alone: the conforming answer is SREJ Ack = 5
-with the one octet 0x01, naming 6. "poll − Ack" taken as the bitmap's
-length is then 1 − 5 in 16 bits, 65532, which bounds nothing: the
-octet's six pad bits confirm frames 8–13. The reference did exactly
-that. When Ack is above the poll the sender MUST read no bit at all:
+with the one octet 0xFD, naming 6. "poll − Ack" taken as the bitmap's
+length is then 1 − 5 in 16 bits, 65532, which bounds nothing: with
+padding as zeros, as it then was, the octet's six pad bits confirmed
+frames 8–13. The reference did exactly that. When Ack is above the poll the sender MUST read no bit at all:
 here it marks 1–5 received from the Ack and leaves 6 and 7 as they
 were. Frame 7, which the receiver holds, is transmitted once more
 unless an earlier reply confirmed it. That is the price: one frame the
 receiver already has, which it delivers once all the same (§30.5.6).
 
 The bound is not the highest sequence number transmitted in the
-session, although that also keeps the subtraction from wrapping. A
-reply is not always the answer to the group just sent. In the same
-exchange, the answer to the first group, frames 1–4, was SREJ Ack = 0
-with the octet 0x01; let a second copy of it arrive after frame 1 has
-been retransmitted alone. Read as far as frame 7, its pad bits mark 5,
-6 and 7 received, and frame 6 was lost. Read as far as the poll, a
-late or repeated SREJ can confirm nothing above the frames the sender
-has just asked about. The Ack itself is checked against the highest
-sequence number transmitted in the session, and a SREJ whose Ack is
-above it is ignored whole (§30.5.4).
+session, although that also keeps the subtraction from wrapping, and
+with padding as ones would read nothing false. Read as far as the poll,
+a late or repeated SREJ confirms nothing above the frames the sender
+has just asked about, whatever its padding. The Ack itself is checked
+against the highest sequence number transmitted in the session, and a
+SREJ whose Ack is above it is ignored whole (§30.5.4).
 
 A receiver with no held out-of-order frames MUST answer with ACK, not
 a SREJ with an empty bitmap.
@@ -3121,7 +3537,11 @@ new session) stops retransmitting it.
 > 17 of 19 simultaneous sends, and in 10 of 20 with this change and no other
 > (`docs/RELEASE-NOTES.md`).
 
-After transmitting a group, the sender waits for one ACK or SREJ. The
+After transmitting a group, the sender waits for one ACK or SREJ that
+confirms at least one frame of the group not confirmed before. **A reply
+that confirms none is not the group's answer:** the wait runs on to its
+deadline, as if the reply had not come, and if nothing better arrives the
+attempt counts as unanswered. The
 reference waits the acknowledgement timeout multiplied by the number of frames
 in the group — and for a routed session multiplied again by one plus the
 number of relays a reply must cross **[guidance]** — because the far end
@@ -3140,14 +3560,27 @@ The call path, by contrast, is a fixed
 count of Retries + 1 attempts, 6 at the default (§30.4.2).
 Acknowledgement timeout default 4 s **[guidance]**.
 
+> **Why a reply must confirm something:** a receiver replies to a poll it
+> has taken in, so its reply confirms the polled frame at least. One that
+> confirms nothing of the group is a copy of an earlier reply, or comes from
+> a station that does not conform or is not the peer. (A conforming receiver
+> leaves the polled frame out in one case, when it lies beyond what it holds
+> above a hole, §30.5.6; the hole is then the first frame of every attempt,
+> inside the same budget.) The reference took any reply for the answer and sent the
+> group again at once, with a fresh retry budget and no backoff, so a far
+> end that answered every poll with "nothing received" kept the sender
+> transmitting without end. In a test on a channel without airtime one frame
+> went out thirteen million times in 20 s, and now goes out six at most.
+
 Before each retransmission the sender MUST delay a random interval, drawn
 from a cryptographically seeded source **[the randomness itself is
 REQUIRED]**. The reference takes a span of half the acknowledgement timeout
 and draws uniformly from its first quarter or from its last, and the two ends
 of a session take opposite quarters **[guidance]**: let *n* be the number of
 times the station has transmitted DATA (a group counting once) since it last
-received a frame citing the session (an identification, which cites none,
-does not count), and take bit *n* mod 32 of the Session
+received a session frame citing the session (DATA, ACK or SREJ; an
+identification does not count, although a connected station's cites the
+session), and take bit *n* mod 32 of the Session
 identifier, bit 0 being the least significant. The station that sent the
 session's CONNECT draws from the last quarter when the bit is 1 and from the
 first when it is 0; the station that answered it does the reverse. Two ends
@@ -3276,7 +3709,7 @@ and only if the station has transmitted anything since it last
 identified. The two are:
 
 1. **Retry budget exhausted:** no acknowledgement after every
-   attempt.
+   attempt, or none that confirmed anything of the group (§30.5.7).
 2. **A transmit failure after sequence numbers were assigned** (the
    radio refused the transmission — carrier sense gave up, transmit
    budget exceeded, hardware fault). The numbers are burned: some may
@@ -3370,10 +3803,22 @@ aborts the operation that needed it.
 ## 30.7 Identification
 
 Stations MUST identify in cleartext: an ID frame whose payload is the
-station's own callsign, addressed to nobody (empty destination). ID
-frames MAY carry the current session identifier in the Session field
-(the reference stamps whatever is current, including 0); receivers
-MUST NOT require any particular value there.
+station's own callsign, addressed to nobody (empty destination).
+
+The Session field of an ID is whatever identifier the station holds when
+it sends it: the session's while it is CONNECTED or closing that session,
+the identifier of its own call while it is calling, and 0 otherwise (the
+reference clears the field when a session or a call ends, so the
+identification that closes a failed call cites 0). A CONNECTED station's
+identification MUST cite the session — the one it sends on its interval,
+with a data group or an acknowledgement, or with a CQ (§30.11) — because
+that frame is what tells its peer it is still there (§30.8). Three
+identifications are the exception, because a station that has not heard
+the session can draw them: the one sent with a refusal (§30.4.3), the
+one sent with a re-answered DISCACK (§30.10.1) and the one a relay sends
+with what it repeats for others (§10.10.4) cite 0, whatever the
+station holds, and do not count as the interval's. A receiver MUST NOT require any particular value there in
+order to take an ID as an identification; only §30.8 reads the field.
 
 Identification MUST be transmitted:
 
@@ -3396,10 +3841,9 @@ Identification MUST be transmitted:
   it could not share a transmission it went alone, after its
   identification, and a call that ends after it identifies again — a
   call refused or withdrawn then, and a call whose retry budget is that
-  one attempt. A calling station is not in a
-  session and identifies on no interval, so without this its last
+  one attempt. Without this the call's last
   transmission is a CONNECT, which names its sender in a header and
-  identifies nobody;
+  identifies nobody, for up to an interval (below);
 - when answering a call, whether accepting it (§30.4.3, rule 5) or
   refusing it (§30.4.3) — when adapting, at the calling rung, for the
   same reason. A re-answer to a repeated call (§30.4.3, rule 1) need
@@ -3407,8 +3851,8 @@ Identification MUST be transmitted:
 - before every CQ (§30.11) — typically the first transmission of an
   otherwise silent station, so nothing else will carry the callsign;
 - before every datagram (§30.15.2), for the same reason and one more: a
-  station outside a session identifies on no interval, so nothing would
-  follow the last datagram of a run to identify it;
+  datagram is complete in itself, and the last of a run would otherwise
+  be identified only when the interval next ran out (below);
 - during a session, at least every identification interval — when
   adapting, at the calling rung, for the same reason: a station that has
   only received may still be at its configured ceiling (§30.10.1). A
@@ -3505,6 +3949,26 @@ identification travelled with.
 > decoded 2029 times in 2700 and one sent alone 2029 (the six fading
 > points among them: 298 and 289 of 600).
 
+**Every transmission is followed by an identification, if it did not carry
+one.** A station that is not in a session and has transmitted anything since
+it last identified MUST identify once an interval has passed since that last
+identification, and in any case within the ten minutes below (the reference:
+at the first look at its timers, one every 30 s, that finds the interval run
+out and the channel clear): a relay that repeated a frame (§10.10.4), a station that sent
+or answered a probe (§30.13), one that answered a stranger. One that has
+transmitted nothing since stays silent. An identification owed at the end of a
+session or a call that could not be sent then, on a channel that stayed busy
+for longer than the attempt lasted, stays owed and MUST be sent when the
+channel allows, not an interval later; the reference tries again at every
+look at its timers, for up to 5 s each **[guidance]**. A station that stops
+with an identification owed makes one last attempt first.
+
+> **Why:** the interval once ran only in a session. A relay or a probing
+> station that had identified within the interval sent its frame bare, and if
+> it was asked for nothing more, that frame was its last transmission and
+> nothing followed it. And an end-of-session identification that did not find
+> the channel clear within 5 s was forgotten.
+
 The identification interval MUST NOT exceed 10 minutes. It cannot be
 disabled. The reference default is 9 minutes, leaving margin under
 the common regulatory limit, and a configured interval outside
@@ -3516,7 +3980,9 @@ REQUIRED]**.
 > implementation that silently accepts an out-of-envelope interval
 > puts the operator, not the software, in the wrong.
 
-The reference checks its timers every 30 s **[guidance]**; a shorter
+The reference checks its timers every 30 s **[guidance]**, and lets a
+configured interval run to 9.5 minutes at most, so that the check that finds
+it run out still falls inside the ten; a shorter
 identification interval therefore does not identify an idle session
 more often than that tick. A data group or acknowledgement made once the
 interval has lapsed brings the identification with it (above), whatever
@@ -3531,23 +3997,52 @@ state and need no reply. A received BEACON is a datagram or is dropped
 ## 30.8 Peer liveness
 
 A connected station tracks when it last heard **its peer**: a frame
-that cites the current session, or any frame whose source is the peer's
-callsign — including an unaddressed ID or CQ from the peer, the
-strongest liveness evidence there is. Nothing else refreshes the clock —
-not a stranger's CQ, not third-party traffic, however well it decodes; and
+that cites the current session, of any type but the three below. Nothing
+else refreshes the clock — not a frame bearing the peer's callsign that
+cites no session or another one, be it an ID, a CQ or anything else; not
+a stranger's CQ or third-party traffic, however well it decodes; and
 never a frame this station sourced itself, heard back through a relay or a
 loop. Three types never refresh it, whatever their source and whatever
 session they cite: PING and PONG (§30.13), and BEACON, because a station
 in a session sends none (§30.15.3 says why; a station from before §30.15
 does refresh it from a BEACON in its peer's callsign, §30.15.4).
 
+> **Why the callsign is not enough:** a callsign is public, and anybody
+> can send under it. While a frame bearing the peer's callsign refreshed
+> the clock, as it did in the reference, a station that had never heard
+> the session could hold a dead one open with one ID in the peer's name
+> every few intervals, and the station at the live end stayed CONNECTED
+> to nobody, refusing other callers `busy`. The session identifier is
+> what such a station does not have. A station that has heard the session
+> has it and can still do this; nothing short of authentication stops
+> that (§30.13).
+
 > **Why so strict:** a liveness timer that anybody on the frequency
 > can reset is not a liveness timer. Measured before the rule: one
 > unrelated station calling CQ every two seconds kept a vanished peer
 > "alive" forever.
 
-A connected peer is obliged to transmit at least once per
-identification interval (§30.7). A station that has heard nothing
+**The clock starts when the session opens.** A station MUST start it at
+the moment it becomes CONNECTED, whichever way the session came up: on
+transmitting the accepting CONNACK (the station that lost a crossed call
+included, §30.4.3), or on receiving it. It MUST NOT carry a time over
+from an earlier session, and it MUST NOT leave the clock unset until the
+first frame arrives.
+
+> **Why:** the reference did both. Its clock was set only by a frame heard
+> while connected, and with no time to compare it did nothing: a station
+> that answered one CONNECT, sent under any callsign, and heard nothing
+> more stayed CONNECTED until its host hung up, refusing every other
+> caller `busy` and identifying on its interval, and a station can listen
+> with no host attached. The time was not cleared between sessions
+> either, so a session opened later than the backstop's wait after the
+> previous one's last frame was dropped at the next tick. With the rule
+> one such CONNECT holds a listening station for the backstop's wait, 27
+> minutes at the reference's defaults, and no longer.
+
+A connected peer is obliged to transmit a frame citing the session at
+least once per identification interval: its identification does
+(§30.7). A station that has heard nothing
 from its peer for **three** of those obligations MUST conclude the
 peer is gone and drop the session — locally, with reason
 `protocol error` and no teardown frame, identifying once, best effort,
@@ -3835,13 +4330,18 @@ A station receiving DISC addressed to it:
   session (above);
 - **citing the immediately previous session** (the one most recently
   closed): reply DISCACK again — the earlier one was evidently lost —
-  identifying ahead of it as before (§30.7), and change nothing. Implementations MUST retain the last-closed
+  identifying ahead of it as before (§30.7), and change nothing. This
+  answer is on the bound of §30.4.3: whoever heard that DISC can send it
+  again. Implementations MUST retain the last-closed
   session identifier for this purpose. The re-answering DISCACK's
   Session field is not meaningful (the reference stamps 0);
   disconnecting stations match DISCACK by address, not session. If
   that session was routed, the re-answer goes by its route (§10.10.4),
   which is retained with the identifier: the peer may hear this
   station only through the relay.
+- **citing a call it has asked its peer about** (§30.4.4): the peer is
+  still in the session and did not make that call. The session stands,
+  and nothing is transmitted;
 - **citing anything else:** ignore it.
 
 On process shutdown while connected, a station SHOULD make one
@@ -3909,7 +4409,9 @@ Transmitting:
   token.
 - Identification precedes the CQ, and SHOULD share its transmission
   (§30.7). If the identification cannot be transmitted, the CQ MUST
-  NOT follow it.
+  NOT follow it. Sent by a CONNECTED station, that identification cites
+  the session and takes the session's route, as its interval's does
+  (§30.7); the CQ itself still cites 0.
 
 Receiving — a CQ is information and nothing else:
 
@@ -3927,10 +4429,10 @@ Receiving — a CQ is information and nothing else:
   > the character rules a remote station could inject text into a
   > client's command stream.
 
-- A stranger's CQ MUST NOT refresh peer liveness (§30.8); nor does a
-  station's OWN CQ, heard back through a relay or a loop — a station is not a
-  contact of itself, and MUST neither report such a CQ to the host nor let it
-  refresh liveness.
+- No CQ refreshes peer liveness (§30.8): it cites no session, whoever
+  sent it. A station's OWN CQ, heard back through a relay or a loop, MUST
+  NOT be reported to the host either — a station is not a contact of
+  itself.
 
 ---
 
@@ -3952,9 +4454,13 @@ Receiving — a CQ is information and nothing else:
 | Datagram interval              | 30 s from the end of the last datagram that keyed the transmitter or may have | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram keyed time            | 5 s at most, identification included, at the mode and lead-in in use | a bound MUST exist and MUST NOT be the host's to change (§30.15.2) |
 | Datagram content               | 128 octets sent; 423 accepted | a sender MUST NOT exceed 128; a receiver drops more than 423 (§30.15) |
+| Airtime for unasked answers    | 10 s keyed at once, then 1 s in 20 | a bound MUST exist that no setting removes (§30.4.3) |
+| Airtime for calls taken        | 10 min keyed at once, then 1 s in 10 | a bound MUST exist that no setting removes, apart from the one above (§30.4.3) |
+| Airtime for denying a call in one's name | 10 min keyed at once, then 1 s in 10 | a bound MUST exist, apart from the two above (§30.4.4) |
+| Airtime for relaying others    | 10 min keyed at once, then 1 s in 10 | a relay MUST have a bound no setting removes (§10.10.4) |
 | Datagram take-up               | given up unsent after 5 s | MUST NOT be held and sent later (§30.15.2) |
 | Rate controller constants      | 0.85, 8, 16, 128, 2, 0.5, 0.85, and 8 for a rung to carry its own polls; above a QAM16-3/4 ceiling, open at QAM16-3/4, climb on one clean group of at least 2 frames at the rung, judge that climb on 2 frames (see §30.9.3) | contract of §30.9.1 only |
-| TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe) | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
+| TX delay (carrier before modulation) | 500 ms; lengthened per peer in 200 ms steps, to at most 2 s, on a repeated call (one) or unheard acknowledgements (two in a row), each only for a direct, timely reply at a rung that cannot explain the loss; probed one step shorter after 16 heard replies (doubling to 128 after a failed probe); remembered for the 64 stations most recently worked | must exceed the far radio's return to receive after its own transmission, or every reply's preamble is lost |
 
 ---
 
@@ -3985,10 +4491,11 @@ note):
   (Appendix A.4), and one that does not implement it ignores both types,
   and the optional extension with them (§10.10.2).
 - **FlagAuth**: never set; it awaits an authentication suite (§10.5.2).
-  Received, it decodes, its trailer is folded into the payload (§10.5.2),
-  and this layer ignores the flag, except on a BEACON, which is dropped
-  for it: there the payload goes to the host, and octets nobody sent as
-  content would go with it (§30.15.3). **0x20**, formerly FlagMore, is retired:
+  Received, the frame decodes with its trailer at the end of the payload
+  and the flag kept, and this layer drops it whole, whatever its type,
+  because no suite is selected to read it with (§10.5.2): the reference
+  does so after the relay has had the frame and before anything else is
+  done with it, in the wait for a reply as well as outside it. **0x20**, formerly FlagMore, is retired:
   no v1 station sets it, and the decoder rejects a frame carrying it as an
   unknown critical bit (§10.5; Appendix B, Q23).
 - **ExtMaxRecvPayload, ExtARQWindow** and the other negotiation TLVs:
@@ -4002,8 +4509,11 @@ note):
   PING and PONG only (above).
 - **Reason codes:** a v1 station transmits `ReasonNormal`, `ReasonBusy`,
   `ReasonNotAccepting`, `ReasonProtocolError` (a Session-0 or malformed-path
-  CONNECT) and `ReasonUnsupportedCritical` (a CONNECT bearing an unimplemented
-  critical extension) in a CONNACK. `ReasonUnsupportedVersion` is still never
+  CONNECT), `ReasonUnsupportedCritical` (a CONNECT bearing an unimplemented
+  critical extension) and `ReasonRetryLater` (the question of §30.4.4, which
+  refuses nothing) in a CONNACK. In a DISC it transmits `ReasonNormal` when
+  it ends a session, and `ReasonBusy` when the DISC cites a call its peer
+  asked about, which ends none (§30.4.4). `ReasonUnsupportedVersion` is still never
   transmitted by a v1 station (§10.3, §10.4); the wire layer defines it for a
   future revision.
 - **Received payload octets** on types this layer assigns none — every
@@ -4025,8 +4535,8 @@ with the rest of the specification's open questions, in Appendix B. Several
 have since been closed in the reference: the reassembly buffer is now bounded
 (§30.5.6, Q17), the piggybacked Ack is consumed (§30.5.4, Q18), the
 simultaneous cross-connect resolves by a deterministic callsign tiebreak
-(§30.4, Q16, now normative and REQUIRED), an accepting CONNACK is matched
-by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
+(§30.4, Q16, now normative and REQUIRED), every CONNACK, accepting or
+refusing, is matched by session as well as address (§30.4.2, Q15), and both degenerate CONNECTs
 are refused (§30.4.3, Q25). Of Appendix B's link-layer group only Q15 is
 not wholly closed, and what it leaves open is by design: the CONNACK's
 source stays unchecked, for want of authentication. The probe exchange's
@@ -4128,10 +4638,10 @@ A station that sends a datagram:
   Session 0 and no route. If the identification cannot be transmitted,
   the datagram MUST NOT follow it.
 
-  > **Why every time, and not when the interval has lapsed:** a station
-  > outside a session identifies on no timer, so an identification sent
-  > only once per interval would leave the last datagrams of a run
-  > followed by nothing that identifies them. The datagram's own source
+  > **Why every time, and not when the interval has lapsed:** a datagram
+  > is a whole communication, and an identification sent only once per
+  > interval would follow the last of a run by as much as that interval.
+  > The datagram's own source
   > field names its sender in a header and identifies nobody (§30.7).
 
 - MUST wait for a clear channel (§30.6). A monitor-only station sends
@@ -4235,7 +4745,8 @@ A received BEACON is a datagram, and is handed to the host, only if
   receiving station's own callsigns (its own transmission, heard back
   through a relay or a loop);
 - Session is 0;
-- FlagAuth is clear;
+- FlagAuth is clear (the general rule of §10.5.2, which no datagram of
+  this revision can meet: none is in a session);
 - the frame carries no ExtPath and no critical extension the receiver
   does not implement (§10.10.2). An optional extension it does not know
   is ignored and the datagram is still delivered;
@@ -4282,10 +4793,8 @@ during a session as outside one.
 receiving station's own**, delivered or dropped: it opens no session,
 answers nothing, and MUST NOT refresh peer liveness (§30.8), whatever
 its source and whatever session it cites. It MAY enter its source in a
-heard list, as any decoded frame does. The one transmission a BEACON can
-occasion is a relay's repeat of one whose ExtPath names that relay
-(§10.10.4): that is the route's rule, which holds for every frame type,
-and the repeat is delivered to no host (§30.15.4).
+heard list, as any decoded frame does. Nor does a relay repeat one: BEACON
+is not among the types that are relayed (§10.10.4).
 
 > **Why not liveness:** a station in a session sends no datagram
 > (§30.15.2), so a BEACON bearing the peer's callsign comes from a peer
@@ -4309,12 +4818,10 @@ station from before this section cannot be changed from here:
 
 - it refreshes peer liveness from a BEACON bearing its session peer's
   callsign, as §30.8 stood then;
-- one that relays repeats a BEACON whose ExtPath names it, because a
-  relay carries every frame type (§10.10.4). So does a relay of this
-  revision: the route's rule is not changed here, and the relay hands
-  the frame it repeats to no host of its own. A conforming datagram
-  carries no path, and a conforming receiver drops a BEACON that has
-  one, so a relayed BEACON is delivered nowhere.
+- one that relays repeats a BEACON whose ExtPath names it, as that
+  station relayed every frame type. A conforming datagram carries no
+  path, and a conforming receiver drops a BEACON that has one, so a
+  relayed BEACON is delivered nowhere.
 
 ### 30.15.5 Reserved for later revisions
 
@@ -4437,7 +4944,10 @@ identifier names the link — so octets 9..12 are `Seq` and `Ack` instead
 of the callsign length pair. `Seq` numbers this frame; `Ack` cumulatively
 acknowledges everything up to and including it (§10.9), which lets an
 acknowledgement ride along on data flowing the other way. Here `Seq` = 7,
-`Ack` = 3, and the payload is the ASCII text `"Hello via sterna"`.
+`Ack` = 3, and the payload is the ASCII text `"Hello via sterna"`. No flag
+is set, ANSWERER (0x02) included: this frame is from the station that sent
+the session's CONNECT (§30.3). The same frame from the station that
+answered would have flags `0x02`; §40.1.7 is a session frame from that end.
 
 Encoded frame, 29 octets:
 
@@ -4465,9 +4975,10 @@ The flags octet is split by nibble: the high nibble is critical (an
 unrecognised set bit there MUST cause rejection), the low nibble is
 advisory (unrecognised bits MUST be ignored, and a v1 decoder drops
 advisory bits it does not know rather than carrying them). This ACK sets
-both advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic
+two of the advisory bits defined in v1: HAS-DATA (0x08, the sender has traffic
 queued and wants the channel) and POLL (0x04, a prompt reply is
-expected), giving flags `0x0C`. On an ACK these bits are advisory
+expected), giving flags `0x0C`. The third, ANSWERER (0x02), is clear:
+this ACK is from the station that sent the session's CONNECT (§30.3). On an ACK HAS-DATA and POLL are advisory
 information only: version 1 acts on POLL solely when it rides a DATA
 frame (§30.5.3), so this ACK draws no reply.
 
@@ -4548,6 +5059,38 @@ Encoded frame, 23 octets:
 | 20 | `02 68 69` | Payload | 3 octets |
 
 CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x5959`.
+
+### 40.1.7 SREJ with its bitmap padded
+
+A selective reject (§10.9.2, §30.5.5), from the station that answered the
+session's CONNECT: a session frame from that end has ANSWERER (0x02) set,
+and one from the calling end has it clear, as the DATA frame of §40.1.3
+does (§30.3). The receiver has everything up to
+and including 5, is missing 6, and holds 7 and 8 above the hole. `Ack` = 5
+and the payload is the bitmap, which starts at sequence number 6, least
+significant bit first: bit 0 set (6 is missing), bits 1 and 2 clear (7 and
+8 have arrived). The bitmap ends at the highest frame held, 8, and the
+five bits left in its octet are padding, sent as **ones**: the octet is
+`0xF9`, not `0x01`. `Seq` is unused on a SREJ and sent as 0.
+
+Encoded frame, 14 octets:
+
+```
+0000  0b 01 00 0e 02 01 02 03  04 00 00 00 05 f9
+```
+
+| Offset | Octets | Field | Value |
+|-------:|--------|-------|-------|
+| 0 | `0B` | Type | 0x0b SREJ (frozen position) |
+| 1 | `01` | Version | 1 (frozen position) |
+| 2 | `00 0E` | Length | 14 octets, whole PDU incl. header (frozen position, big endian) |
+| 4 | `02` | Flags | 0x02 (ANSWERER) |
+| 5 | `01 02 03 04` | Session | 0x01020304 |
+| 9 | `00 00` | Seq | 0 |
+| 11 | `00 05` | Ack | 5 (cumulative: everything up to and including 5 is acknowledged) |
+| 13 | `F9` | Payload | 1 octets |
+
+CRC-16/CCITT-FALSE over this PDU (a checking aid, §10.14 — not part of the PDU, and not transmitted by the sterna-OFDM waveform, §20.8.9): `0x3C54`.
 
 ## 40.2 CRC-16 worked examples
 
@@ -4683,11 +5226,13 @@ What this specification has to say about it:
   §30.10.1 and `ABORT` the abort of §30.10.2, which sends no DISC;
   `BUFFER` counts bytes accepted from the client but not yet
   acknowledged by the far end (§30.5).
-* Two of the dialect's rules exist to protect parties beyond the local
-  host, and any reimplementation of the dialect SHOULD keep them: strings
+* Three of the dialect's rules exist to protect parties beyond the local
+  host, and any reimplementation of the dialect SHOULD keep them: what a
+  host wrote in one session is transmitted in that session or discarded,
+  never carried in the next, which may be with another station; strings
   that arrived from the air (callsigns, bandwidth tokens) are validated
   before being echoed into the line-oriented client protocol — the
-  injection rationale of §10.12 and §30.11 — and the modem never claims
+  injection rationale of §10.12 and §30.11; and the modem never claims
   to be another mode (`VERSION` replies `VERSION sterna FM <version>`).
 * The reference has an optional third listener, off unless asked for: a
   KISS port, which carries the data of standard KISS data frames between
@@ -4757,7 +5302,9 @@ and close the link cleanly.
    unknown types by range (§10.3), reject unknown critical flag bits and
    clear unknown advisory bits (§10.5), reject any Length/size
    disagreement, validate callsigns (§10.12), preserve unknown optional
-   extensions (§10.10.2).
+   extensions (§10.10.2). Decode a frame bearing FlagAuth with the flag
+   kept and every trailing octet in the payload, and never act on one:
+   version 1 selects no suite to read the trailer with (§10.5.2).
 10. Never emit: a PDU over 8192 octets, a type or flag bit you do not
     implement, callsigns on session frames, or an invalid identifier
     (§10.2, §10.5, §10.8.2, §10.12).
@@ -4766,18 +5313,27 @@ and close the link cleanly.
 
 As the called station:
 
-11. Answer or refuse every CONNECT addressed to you — never silence by
-    policy — using the decision procedure of §30.4.3: the REQUIRED
+11. Answer or refuse every CONNECT addressed to you — silent only in the
+    cases §30.4.3 lists, one of them that the airtime you allow for such
+    answers is spent, and do have such bounds — using the decision procedure of §30.4.3: the REQUIRED
     crossed-call tiebreak (the call whose CONNECT's Src is lower octet
     by octet after upper-casing ASCII letters alone, §10.12, wins), the
     teardown rule, the numbered rules with the restarted-peer rule of
-    §30.4.4, and the refusal of the degenerate CONNECTs (no source callsign: drop it;
+    §30.4.4 (ask the peer with CONNACK `retry later` before giving a
+    session up, never in a frame citing the session; in a session, answer
+    such a question with a DISC citing the call), and the refusal of the degenerate CONNECTs (no source callsign: drop it;
     Session 0: refuse with `protocol error`). When accepting or refusing,
     identify at the calling rung — in the CONNACK's transmission, ahead
-    of it, where you can (§30.4.3, §30.7).
+    of it, where you can (§30.4.3, §30.7). Cite the CONNECT's own
+    session identifier in every CONNACK, a refusal included, and Session
+    0 in the identification sent with a refusal: nothing sent for a
+    stranger's call may carry a session identifier you hold (§30.4.2).
 12. Adopt the caller's session identifier and cite it in the accepting
     CONNACK; accept session frames only for the current session
-    identifier; treat session identifier 0 as "no session"; accept a
+    identifier, and only with the other end's mark: send every session
+    frame with FlagAnswerer set if you answered the session's CONNECT
+    and clear if you sent it, and ignore one that bears your own
+    (§30.3); treat session identifier 0 as "no session"; accept a
     frame addressed to nobody or to a broadcast destination only on ID,
     BEACON and CQ — never answer a CONNECT to `CQ` or `ALL` (§30.3,
     §30.4.2).
@@ -4793,10 +5349,11 @@ As the calling station:
     included (§30.7); choose
     a cryptographically random non-zero session identifier (§30.3);
     never call one of your own callsigns (§30.4.2).
-15. Treat any non-zero CONNACK reason as a final refusal — never retry a
-    refused call — and do not filter refusals by session identifier: a
-    refuser cannot cite the session you proposed (§30.4.2, §30.4.5). The
-    reference ignores an accepting CONNACK that cites another session.
+15. Treat any non-zero CONNACK reason but `retry later` as a final
+    refusal — never retry a refused call (§30.4.2, §30.4.5); on `retry
+    later` wait again and send the next CONNECT (§30.4.4). Ignore a CONNACK, accepting or
+    refusing, that cites another session than the one you proposed, and
+    let the wait for the answer run on past it (§30.4.2).
 
 Data transfer, both roles:
 
@@ -4812,10 +5369,12 @@ Data transfer, both roles:
     for a DATA frame, its payload undelivered and its poll unanswered
     (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
-    bit k%8 **LSB-first**, set = missing, clear = received; read the
+    bit k%8 **LSB-first**, set = missing, clear = received; pad the last
+    octet with **ones**, so that no bit is clear for a frame you do not
+    hold (§40.1.7); read the
     bitmap only as far as the poll being answered, and not at all when
-    Ack is above that poll (a trimmed group; poll − Ack wraps there) —
-    never trust pad bits (§10.9.2, §30.5.5). With no frames held out of
+    Ack is above that poll (a trimmed group; poll − Ack wraps there)
+    (§10.9.2, §30.5.5). With no frames held out of
     order, answer a poll with ACK, never with a SREJ whose bitmap is
     empty (§30.5.5).
 19. Carry FlagPoll on the last frame of each group actually transmitted,
@@ -4831,7 +5390,8 @@ Data transfer, both roles:
     the Ack field of a retransmitted DATA frame again; never its Seq, and
     never under another Session than it was first sent in (§30.5.7,
     §30.4.4).
-22. Tear the session down — no teardown frame, only the best-effort
+22. Take only a reply that confirms a frame of the group for its answer
+    (§30.5.7). Tear the session down — no teardown frame, only the best-effort
     identification of §30.7 — when the retry budget is exhausted or a
     transmission fails after sequence numbers were assigned (§30.5.8).
 
@@ -4842,9 +5402,14 @@ Housekeeping:
     on every other occasion §30.7 lists, among them before every CQ and
     at the end of every session, by both stations, whether or not it
     ended in a teardown; the ceiling is REQUIRED and MUST NOT be
-    disableable (§30.7).
+    disableable. Out of a session too: whatever you transmit, repeats and
+    probes included, is followed by an identification within the interval,
+    and one the channel held back stays owed (§30.7).
 24. Keep a peer-liveness backstop floored at your real identification
-    rate; a stranger's traffic never refreshes it (§30.8).
+    rate, its clock started when the session opens and never carried
+    over from an earlier one; only a frame citing the session refreshes
+    it, never one that only bears the peer's callsign, and a CONNECTED
+    station's identification cites the session (§30.7, §30.8).
 25. Wait for a clear channel before every transmission you originate;
     only genuine immediate answers (an accepting CONNACK, or an ACK/SREJ
     to a poll, with any ID sharing its transmission) may skip carrier
@@ -4861,8 +5426,8 @@ Housekeeping:
     identifier and re-answer a repeated DISC for it, identifying ahead
     of the DISCACK as before (§30.10.1, §30.7).
 28. A received BEACON opens no session, changes no state, refreshes no
-    liveness clock and draws no transmission but a relay's repeat of a
-    routed one (§10.10.4). Hand one to a host only
+    liveness clock and draws no transmission, a relay's included
+    (§10.10.4). Hand one to a host only
     when the host has asked for datagrams and every rule of §30.15.3
     holds — destination `ALL`, a source that is a station and not your
     own, Session 0, FlagAuth clear, no ExtPath, a kind octet and 1 to 423
@@ -4887,7 +5452,11 @@ Housekeeping:
 * Routing (ExtPath, §10.10.4, §30.5.9) — neither relaying nor answering
   by a route. A station that does not implement ExtPath MUST NOT act on a
   routed frame as though it understood it, and refuses a routed CONNECT,
-  saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4).
+  saying so with `ReasonUnsupportedCritical` (§10.10.2, §10.10.4). A station
+  that does implement it acts on no routed frame, of any type, that has not
+  completed its route. One that relays is bound by all of §10.10.4: only the
+  types listed there, never a frame it originated, and an airtime bound no
+  setting removes.
 * Matching the reference's timers, window, retry budget, chunk size or
   controller constants — all [guidance] (§30.12).
 
@@ -4918,10 +5487,13 @@ Ack+1. The wire comment now reads "Ack is cumulative and inclusive", as
 this specification does.
 
 **Q3 — FlagAuth trailer is not frame-delimited (§10.5.2).** The flag is
-defined and accepted, but nothing in `wire/` delimits a trailer: `Decode`
-folds trailer octets into the payload. Spec'd as delimited by the
-negotiated authentication suite, not by the frame layer. Confirm before
-any auth suite ships.
+defined and decoded, but nothing in `wire/` delimits a trailer: `Decode`
+leaves trailer octets at the end of the payload. Spec'd as delimited by the
+selected authentication suite, not by the frame layer. Confirm before
+any auth suite ships. **Closed in part:** what a station without the suite
+does with such a frame is no longer open. It drops the frame whole
+(§10.5.2); the reference used to act on it and deliver the trailer as
+payload.
 
 **Q4 — MaxPDU on receive (§10.2). Closed** (bca7914). `Encode` enforced
 8192 and no receive-path code checked it, though the constant's comment
@@ -5044,10 +5616,11 @@ meantime.
 
 **Q15 — CONNACK matching (§30.4.2). Partly closed.** The accepting case is
 now tightened: a reason-normal CONNACK whose Session is not the proposed one
-is ignored. Refusals genuinely cannot cite the proposed session (a busy
-refuser stamps its own current session's identifier) and so are not filtered
-by session. Src is still unchecked, consistent with the protocol's deliberate
-absence of authentication.
+is ignored. A refusal now cites the proposed session as well (2026-12-28):
+it used to carry the refuser's own current identifier, which told any
+caller the session it had been refused for. The caller ignores a refusal
+that cites anything else, as it does an acceptance. Src is still unchecked,
+consistent with the protocol's deliberate absence of authentication.
 
 **Q16 — Simultaneous cross-connect now has a deterministic tiebreak (§30.4).**
 Two stations calling each other at the same moment resolve it without a coin

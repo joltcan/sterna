@@ -236,6 +236,119 @@ what bears on transmitting safely:
   DISC, and the radio refuses to key for a send whose caller has already
   stopped.
 
+#### What a frame from the air is trusted for
+
+Changes that came out of a security review of the link layer (2026-12-28).
+Several change what is sent or accepted on the air, so run the same build at
+both ends of a link, as before.
+
+- A refused call is answered with the caller's own session identifier, and
+  the identification sent with the refusal cites none. A station that was
+  busy used to answer with the identifier of the session it was in, or of
+  the call it was making. Data and a disconnect are acted on when they cite
+  that identifier and on nothing else, so any station could ask for it with
+  one call under any callsign and then put data into the session as the
+  peer's, end it, or answer the call in flight. Shown in tests of the link
+  layer, not on the air.
+- A selective reject pads its bitmap with ones. Padded with zeros, a copy
+  of one that arrived late, or twice, told the sender that frames sent since
+  had arrived: one of them lost was never sent again, the sender reported
+  the transfer complete, and the receiving client was left with the data up
+  to that frame and none after it. It needs a reply to arrive late and two
+  particular frames to be lost, and has not been seen on the air; it was
+  reproduced between two stations in a test, where the far client held 5
+  frames of 12.
+- A reply that confirms nothing no longer keeps a transfer going. A far end
+  that answered every group with "nothing received" had it sent again at
+  once, without end: the send never failed and the station went on
+  transmitting. Such a reply is now passed over, and the group gets the
+  retry budget and the backoff that silence gets, after which the session is
+  over. Shown in tests of the link layer.
+- A data frame or an acknowledgement says which end of the session sent it
+  (one flag bit, no extra octet), and a station drops one marked as its own.
+  A station that heard its own frame again, off a repeater that plays back
+  what it hears or later than the three seconds for which the radio layer
+  discards its own echo, used to take it for the other station's: its own
+  data was handed to its own client as received, and its own acknowledgement
+  confirmed data the far end never got. Shown in tests of the link layer;
+  the radio layer's echo filter was not part of them.
+- A call is ended only by a refusal that cites it. Any refusal addressed to
+  the calling station used to end its call, reported as refused by the
+  station called: a late "busy" from a station called just before did that
+  with nobody forging anything. A refusal or an acceptance for another call
+  is now passed over, and the wait for this call's answer goes on.
+
+- A session's peer is given up as gone after three identification intervals
+  counted from where the session opened. The count used to start at the
+  first frame heard in the session: a station that answered one call and
+  then heard nothing stayed connected until its host hung up, and one
+  CONNECT under any callsign is enough for that. A session opened more than
+  those 27 minutes after the previous one's last frame was dropped within 30
+  seconds if its peer had sent nothing yet. Shown in tests of the link layer,
+  not on the air.
+- Only a frame that cites the session counts as hearing the peer. A frame
+  that bore the peer's callsign used to count whatever it cited, so a
+  station that had never heard a session could keep a dead one open with an
+  identification in the peer's name. A station in a session now identifies
+  citing the session when it makes a general call too, since that
+  identification stands in for the one its peer is waiting to hear.
+- A frame marked as carrying an authentication trailer (`FlagAuth`) is
+  dropped. This release has no authentication, so it cannot tell such a
+  frame's payload from its trailer; it used to act on the frame and hand the
+  trailer to the client as data. No sterna station sends one.
+- A routed frame is acted on only once it has completed its route, whatever
+  its type. Where the two ends of a routed session also heard each other, a
+  disconnect was answered from the copy heard directly, over the relay's
+  repeat, and then again from the relay's copy, and a refusal overheard on
+  its way ended the call.
+- A station run with `-digipeat` repeats only calls, sessions, teardowns and
+  identification, never a frame of its own, and gives other stations ten
+  minutes of its transmitter at once and one second in ten after that. It
+  used to repeat any frame that named it, for anybody, without limit. A
+  transfer of more than about 190 kB through a relay (`anyradio`,
+  QAM16-3/4) now fails part-way. The identification it sends with what it
+  repeats cites no session, where a relay that was in one itself told
+  anybody who named it which. Counted in tests of the link layer; no
+  relay has been tried on the air.
+- What anybody can make a station transmit is bounded. Refused calls, and a
+  disconnect repeated for the session before this one, share ten seconds of
+  transmitter time, which fills again at one second in twenty: a refusal to
+  every attempt of a call, and then one in about 24 seconds. Calls a
+  listening station takes have ten minutes, filling at one second in ten:
+  some 250 sessions at once and then 150 an hour. When a store is empty the
+  station stays silent and logs it. A station that was not even listening
+  used to answer every call it heard, and one call every two seconds kept it
+  keyed for half the time; so did calling a listening one and hanging up.
+  Counted in tests of the link layer. No flag or command changes the figures.
+- A call under the callsign of the station a session is with no longer ends
+  the session by itself. The station asks its peer first, and a peer that is
+  still there says it made no such call. Before, any station could end a
+  session it had never heard with one call. It still can end an idle one if
+  it also keeps the peer from answering; `SECURITY.md` says how. A station that really has
+  restarted, or dropped its side, gets back in one round later: 9.1 to 10.1 s
+  against 2.8 to 3.3 in the link simulator at the shipped defaults, five
+  runs each. The callsign is compared without regard to case, as
+  everywhere; a peer whose callsign came back in another case used to be
+  refused as a stranger.
+- Everything a station transmits is followed by an identification when the
+  nine minutes are up, also when it has no session. The timer used to run only in a
+  session, so a frame repeated with `-digipeat`, or a probe sent or answered,
+  could be a station's last transmission with nothing after it. An
+  identification owed at the end of a session that found the channel busy for
+  five seconds is now tried again every thirty until it goes out, where it
+  used to be dropped, and a station being stopped identifies first if it owes
+  one.
+- A client that reads slowly is still told of every session's end before the
+  next one's beginning. The link layer dropped those notifications like any
+  other when its queue was full, and what the client then went on writing for
+  one station was sent to the next.
+- Data waiting to be sent again when a session closes is not sent in the next
+  one, also when that one has the same identifier, which the calling station
+  chooses. The count of a peer's repeats, which steps the mode down after two
+  in a row, starts again with each session.
+- The lead-in learned for each station is remembered for the 64 stations
+  most recently worked, not for every callsign that ever called.
+
 #### Host interface
 
 - `sterna-chat`, a keyboard-to-keyboard chat, as a separate program
@@ -334,10 +447,35 @@ what bears on transmitting safely:
 - The command port closes a connection that speaks HTTP, so a web page's
   request is no longer obeyed; a command line is capped at 64 KiB; and a new
   connection takes the port from a working client only once it has sent a
-  command, or after a minute of silence.
+  command this station knows.
+- It also closes a connection that sends anything but text. A TLS client is
+  not HTTP and used to take the port: the working client was closed, commands
+  hidden in the TLS message were obeyed, and listening went off when the
+  intruder left. A connection that stays silent no longer takes the port over
+  after a minute, one that sends something and no command is closed after
+  one, and at most 16 may wait. A client that sent nothing and waited to be
+  spoken to would now wait for ever; none is known.
 - One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
   answers `WRONG`, and `ABORT` stops a call or probe in flight or still
   waiting to start.
+- What a client writes for one station is never sent to the next. When a
+  session ended with a long write still coming through and another station's
+  call was answered at once, the rest of the write was transmitted to that
+  station; a disconnect forged by anyone who had heard the session, with a
+  call behind it, was enough. Data is now carried in the session it was
+  written in or discarded, and the next `CONNECTED` waits until the data
+  socket has been read empty, at the earliest half a second after the
+  `DISCONNECTED` before it. Reproduced and tested over loopback with the link
+  layer at its shipped timers, not on the air. Also, a send whose session
+  ends no longer waits out its acknowledgement time (up to 16 s at the
+  defaults), during which the next session's data stood still.
+- Lines a displaced command client had sent and the modem had not begun on are
+  dropped. They used to run after the takeover: a `LISTEN OFF`, a `MYCALL` or
+  a `CONNECT` from a client that was gone, answered `OK` to the one that had
+  replaced it.
+- A client that repeats a refused command, or reconnects in a loop, no longer
+  writes a log line each time: eight lines of a message at once, 32 for an
+  unknown command, and then one a minute.
 - `BUFFER` counts what the modem has read from the data socket as well as what
   the link layer holds, so it no longer reads 0 in the middle of a write;
   `sterna connect -send` used to hang up on that 0 and lose the tail of the

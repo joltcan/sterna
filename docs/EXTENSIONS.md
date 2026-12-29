@@ -624,8 +624,9 @@ has to go.
   and `lastPath` until the next session replaces it: the repeated `DISC` is
   verified with it and the re-answered `DISCACK` is tagged with it.
 - **Refusal `CONNACK`s are never tagged.** `answerCall` sends them, with
-  `ReasonBusy` and the like, to third stations, citing the refuser's current
-  session. The receiver shares no suite state with the refuser.
+  `ReasonBusy` and the like, to third stations, citing the session identifier
+  of the `CONNECT` they refuse (since 2026-12-28; until then, the refuser's
+  current session). The receiver shares no suite state with the refuser.
 - **The accepting `CONNACK` is built in two places**: `sendIdentified` when a
   call is first accepted, and `answerCall` when the caller repeats a `CONNECT`
   because the answer was lost. Both must carry the same selection and the same
@@ -704,8 +705,11 @@ Details:
   the suite: a direction octet, both nonces, and the encoded frame from its
   first octet to the end of its payload, with two normalisations. The octet of
   `ExtPath` that records the position along the route is taken as zero, because
-  each relay advances it. The two unassigned advisory flag bits are taken as
-  zero, because a decoder clears them. A relay changes nothing else.
+  each relay advances it. The unassigned advisory flag bit (0x01) is taken as
+  zero, because a decoder clears it; when this was written 0x02 was
+  unassigned too, and since 2026-12-28 it is `FlagAnswerer`, the mark of the
+  end that sent a session frame (SPEC §30.3), which a relay repeats as it
+  arrived and the tag therefore covers. A relay changes nothing else.
 - **Tagged per transmission.** A retransmitted data frame carries a new
   acknowledgement number and different flags, so its tag is computed each time
   it is sent. That is safe for a message authentication code. It is the reason
@@ -718,21 +722,23 @@ Details:
   specification, each with a document giving its key derivation and tag length.
   0xF0 to 0xFF are experimental and never assigned.
 - **Receivers get stricter.** A frame with `FlagAuth` that arrives in a session
-  with no selected suite is dropped. Today such a frame is accepted and its
-  trailer is delivered to the host as data (SPEC §30.13, "this layer ignores the
-  flag"), which is a case where the present code can deliver something that
-  was not sent as data. In a session with a selected suite, a frame
-  without `FlagAuth` is dropped likewise.
+  with no selected suite is dropped. That half is done and is the rule of
+  SPEC §10.5.2 since 2026-12-28: until then such a frame was accepted and its
+  trailer delivered to the host as data. In a session with a selected suite,
+  a frame without `FlagAuth` is dropped likewise; that half waits for a
+  suite.
 - **What the stricter rule must not catch.** A refusal `CONNACK` is never
   tagged: it comes from a station that shares no suite with its receiver. The
   `DISCACK` that answers a `DISC` repeated for a session already closed cites
   session 0 and is tagged with the suite state kept from that session.
 - **A plain `CONNECT` still ends an authenticated session.** A `CONNECT` is
   never tagged, and today a `CONNECT` from the current peer's callsign with a
-  new session identifier releases the connected session, so that a peer that
-  restarted is not locked out. Under this design any station that sends one
-  with the peer's callsign ends an authenticated session, under require as
-  well. Whether such a session should be released only after the new call's
+  new session identifier releases the connected session once the peer has been
+  asked and has not answered (`docs/SPEC.md` §30.4.4), so that a peer that
+  restarted is not locked out. Neither the question nor the answer is tagged
+  either. Under this design a station that sends one with the peer's callsign,
+  and keeps the peer's answer from being heard, ends an authenticated session,
+  under require as well. Whether such a session should be released only after the new call's
   own authentication succeeds is an [open question](#open-questions).
 - **A failed tag draws no reply.** No reason code is sent for a frame that may
   be forged.
@@ -948,7 +954,7 @@ What this does not show:
 | T2 | The default binary prints no confidentiality extension; today, exactly `extensions: none` | 1 |
 | T3 | `internal/ext` imports nothing from this module, and nothing in it mentions a frame, a transceiver or a keyer type. This checks what the core hands out, not what an extension imports: that is T18. | 1 |
 | T4 | With a counting suite and transform registered on the simulated link, a call, a transfer, a refusal, a general call, a probe and a timed identification produce identification frames byte-identical to a bare session's; the callsigns of the `CONNECT` are unchanged and it differs from a bare one only by the offered extensions; and `Tag`, `Verify`, `Outbound` and `Inbound` were called for none of them | 3 |
-| T5 | A `FlagAuth` data frame into a session with no suite yields no data event. Written first; it fails on today's code. | 3 |
+| T5 | A `FlagAuth` data frame into a session with no suite yields no data event. In the repository since 2026-12-28, ahead of its stage: `TestAFrameBearingFlagAuthIsDroppedWhole` and `TestAnAcknowledgementBearingFlagAuthConfirmsNothing` in `internal/arq`. | 3 |
 | T6 | A peer with version 1 behaviour never receives `FlagAuth`, a selection or transformed payload, under either policy | 3, 5 |
 | T7 | One flipped tag bit: no delivery, no state change (the peer's liveness included), nothing transmitted, in `handleIncoming` and in `awaitAny`. A transform that errors: no data event for that chunk, and the session ends. | 3, 5 |
 | T8 | Routed session: the tag verifies after one and after two relays, and a relay built without the suite carries the frames | 3 |
@@ -1026,7 +1032,7 @@ What this does not show:
 - **An unauthenticated `CONNECT` ends an authenticated session.** Should a
   session with a selected suite be released by a new `CONNECT` from the peer's
   callsign only after that call's own authentication succeeds? The present
-  release exists so that a peer that restarted is not locked out, and that
+  release, which first asks the peer (`docs/SPEC.md` §30.4.4), exists so that a peer that restarted is not locked out, and that
   case must keep working.
 - **A number for content encryption in the core specification.** 0x0F would be
   assigned in a specification whose core binary carries no encryption. The
@@ -1063,9 +1069,9 @@ What this does not show:
   has in hand. After compression the first figure counts compressed octets. A
   client that waits for zero is unaffected; one that compares the figure with
   what it wrote is not.
-- **The stricter receive rule on its own.** Dropping a `FlagAuth` frame in a
-  session with no suite could be adopted before any suite exists. It changes a
-  documented version 1 behaviour and needs the specification edited with it.
+- **The stricter receive rule on its own.** Settled 2026-12-28: a `FlagAuth`
+  frame is dropped by a station with no suite selected for its session, which
+  in version 1 is every station, and SPEC §10.5.2 and §30.13 say so.
 - **Where a suite's document lives.** In the specification, or in the suite's
   own repository with only its number registered here.
 - **Whether the first authentication suite ships in the default build**, and
@@ -1078,7 +1084,8 @@ Read in the source at `cd80660`:
 - `FlagAuth` is defined and accepted by the codec, and the extension numbers
   and the two authentication reasons exist (`wire/frame.go`). No link-layer
   code refers to any of them; outside the codec only the vector generator and
-  tests use `ExtNonce`.
+  tests use `ExtNonce`. (Since then, 2026-12-28, the link layer refers to
+  `FlagAuth` in one place: `authUnread` drops a frame bearing it.)
 - SPEC §10.5.2, §10.10.2, §10.10.3, the "FlagAuth: never set" note, and open
   questions Q3 and Q24.
 - The "Value formats" paragraph at the end of SPEC §10.10 and the table of

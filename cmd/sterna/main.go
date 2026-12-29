@@ -878,7 +878,8 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 	// keep an unattended station off the air would otherwise find it keying.
 	listen := fs.Bool("listen", true, "answer incoming connections at startup. "+
 		"-listen=false refuses them until a client sends LISTEN ON, and the refusal "+
-		"is a short transmission, so that the caller stops retrying; only -monitor "+
+		"is a short transmission, so that the caller stops retrying: at most ten "+
+		"seconds of them at once and one second in twenty after that. Only -monitor "+
 		"keeps the transmitter silent")
 	// A window is only free if the far end can demodulate the whole group as
 	// fast as it arrives. A station with little decode headroom overruns its
@@ -900,8 +901,11 @@ func runFlags(args []string) (radioFlags, runOptions, error) {
 			"default, and it is not a small switch: a digipeater keys YOUR "+
 			"transmitter to carry somebody else's contact, so your licence, your "+
 			"identification and your responsibility cover every frame it repeats. "+
-			"Carrier sense and the transmit guard apply unchanged, and the station "+
-			"identifies on its usual schedule whether the traffic is its own or not")
+			"Carrier sense and the transmit guard apply unchanged, and whatever it "+
+			"repeats is followed by its own identification within ten minutes, "+
+			"in a session of its own or not. It repeats calls and sessions and "+
+			"nothing else, and gives them ten minutes of transmitting at once and "+
+			"one second in ten after that")
 	// Off by default, and this is the one default in the probe exchange worth
 	// arguing about. A probe responder transmits unattended, indefinitely, to
 	// anyone who learns the callsign; every other layer of the rate limit is

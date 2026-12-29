@@ -47,10 +47,12 @@ type fakeSession struct {
 	discErr   error
 	callsigns []string
 	sent      [][]byte
-	cqs       []string
-	state     arq.State
-	events    chan arq.Event
-	cqHold    chan struct{}
+	// sentIn is the session each send was offered for, refused ones too.
+	sentIn []uint64
+	cqs    []string
+	state  arq.State
+	events chan arq.Event
+	cqHold chan struct{}
 	// cqErr is what SendCQ returns: a general call the link layer took and
 	// could not transmit.
 	cqErr error
@@ -166,8 +168,9 @@ func (f *fakeSession) Disconnect() error {
 	}
 	return err
 }
-func (f *fakeSession) Send(b []byte) error {
+func (f *fakeSession) SendIn(no uint64, b []byte) error {
 	f.mu.Lock()
+	f.sentIn = append(f.sentIn, no)
 	f.sendCalls++
 	hold, delay, err := f.sendHold, f.sendDelay, f.sendErr
 	f.mu.Unlock()

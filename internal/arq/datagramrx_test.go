@@ -347,12 +347,19 @@ func TestABeaconIsNotEvidenceOfASession(t *testing.T) {
 	if n := sentOn(ch) - sent; n != 0 {
 		t.Errorf("%d frames were transmitted on hearing BEACONs mid-session", n)
 	}
-	// The control: the peer's general call is still evidence.
+	// The control: the peer's identification citing the session is still
+	// evidence that it is there, and says nothing about the exchange, so the
+	// count of unanswered transmissions stays where it was.
 	time.Sleep(2 * time.Millisecond)
-	eb.inbox <- encode(t, &wire.Frame{Type: wire.TypeCQ, Src: "SM0ABC", Dst: "CQ", Payload: []byte("NARROW")})
+	eb.inbox <- encode(t, &wire.Frame{Type: wire.TypeID, Src: "SM0ABC", Session: sess, Payload: []byte("SM0ABC")})
 	settleB()
-	if now, _ := read(); !now.After(before) {
-		t.Error("the peer's own general call no longer refreshes the backstop; the test measures nothing")
+	now, unheard := read()
+	if !now.After(before) {
+		t.Error("the peer's identification citing the session no longer refreshes the backstop; the test measures nothing")
+	}
+	if unheard != 3 {
+		t.Errorf("an identification reset the count of unanswered transmissions to %d; "+
+			"heard by one end and not the other it would set the two ends' counts apart", unheard)
 	}
 }
 
@@ -436,14 +443,12 @@ func TestADatagramCrossesBetweenTwoStations(t *testing.T) {
 	}
 }
 
-// The one transmission a BEACON can occasion is a relay's repeat: a relay
-// carries every frame type it is named to (SPEC 10.10.4), and that rule is
-// not the datagram's to change. So a station run as a relay repeats a
-// routed BEACON that names it, with its identification, and hands its own
-// host nothing; and the repeat, like any BEACON with a route, is a datagram
-// to nobody. A conforming datagram carries no route, and one without is
-// never repeated.
-func TestARelayRepeatsARoutedBeaconAndDeliversItToNobody(t *testing.T) {
+// A BEACON with a route is a datagram to nobody, at every station it reaches:
+// a relay it names does not repeat it (SPEC §10.10.4) and hands its own host
+// nothing, and a station that receives one whose route is complete, off a
+// relay that repeats every type, drops it. A conforming datagram carries no
+// route.
+func TestARoutedBeaconIsNeitherRepeatedNorDelivered(t *testing.T) {
 	tx := &recordingTx{}
 	cfg := DefaultConfig()
 	cfg.MyCall = "SM2DIGI"
@@ -456,12 +461,13 @@ func TestARelayRepeatsARoutedBeaconAndDeliversItToNobody(t *testing.T) {
 	ctx := context.Background()
 
 	routed := kind2("SM0ABC", 'h', 'i')
-	if err := wire.SetPath(routed, wire.Path{Hops: []string{"SM2DIGI"}, Next: 0, Origin: "SM0ABC"}); err != nil {
+	path := wire.Path{Hops: []string{"SM2DIGI"}, Next: 0, Origin: "SM0ABC"}
+	if err := wire.SetPath(routed, path); err != nil {
 		t.Fatal(err)
 	}
 	relay.handleIncoming(ctx, encode(t, routed))
-	if n := tx.countType(wire.TypeBeacon); n != 1 {
-		t.Fatalf("the relay repeated a routed BEACON %d times, want once: a relay carries every frame type", n)
+	if n := len(tx.sent); n != 0 {
+		t.Fatalf("the relay transmitted %d frames for a routed BEACON, want none", n)
 	}
 	select {
 	case d := <-relay.Datagrams():
@@ -471,17 +477,13 @@ func TestARelayRepeatsARoutedBeaconAndDeliversItToNobody(t *testing.T) {
 	default:
 	}
 
-	// What it put on the air, arriving at a station that takes datagrams.
-	var repeat []byte
-	tx.mu.Lock()
-	for _, raw := range tx.sent {
-		if f, err := wire.Decode(raw); err == nil && f.Type == wire.TypeBeacon {
-			repeat = raw
-		}
+	// As a relay that repeats every type would put it on the air, arriving
+	// at a station that takes datagrams.
+	if err := wire.SetPath(routed, path.Advance()); err != nil {
+		t.Fatal(err)
 	}
-	tx.mu.Unlock()
 	st, ea, ch := rxStation(t, true)
-	ea.inbox <- repeat
+	ea.inbox <- encode(t, routed)
 	ea.inbox <- encode(t, kind2("SM0GOOD", 'o', 'k'))
 	if d := nextDatagram(t, st.sess); d.Source != "SM0GOOD" {
 		t.Fatalf("a relayed BEACON was handed to a host: %+v", d)
@@ -499,11 +501,5 @@ func TestARelayRepeatsARoutedBeaconAndDeliversItToNobody(t *testing.T) {
 	}
 	if d := nextDatagram(t, relay); d.Source != "SM0ABC" || string(d.Content) != "hi" {
 		t.Fatalf("the relay's host was handed %+v", d)
-	}
-	tx.mu.Lock()
-	n := len(tx.sent)
-	tx.mu.Unlock()
-	if n != 2 || tx.countType(wire.TypeID) != 1 {
-		t.Errorf("the relay made %d frames in all; want its identification and the one repeat", n)
 	}
 }

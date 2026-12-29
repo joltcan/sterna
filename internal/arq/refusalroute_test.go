@@ -15,6 +15,10 @@ import (
 func putIn(s *Session, st State, peer string, sess uint32, via ...string) {
 	s.mu.Lock()
 	s.state, s.peer, s.sessID = st, peer, sess
+	// As the end that answered, unless it is making the call: a session
+	// frame a test then writes by hand, with no mark on it, is the peer's
+	// (wire.FlagAnswerer), and one marked would be this station's own.
+	s.answered = st != StateConnecting
 	s.path = wire.Path{}
 	if len(via) > 0 {
 		s.path = wire.Path{Hops: via}
@@ -80,7 +84,8 @@ func TestARoutedCallerHearsItsRefusalThroughItsRelay(t *testing.T) {
 // What the refusal carries, whatever the refusing station is in the middle of:
 // the caller's own route turned around, or none when the call came direct —
 // never the route of the refuser's session or call. And the session field
-// §30.4.2 describes: the current one, or none.
+// §30.4.2 describes: the identifier of the call refused, never the one the
+// refuser holds.
 //
 // A CONNECT whose route cannot be read has no way back to reverse, so it is
 // refused direct, and for what it is — a protocol error — whatever else the
@@ -91,13 +96,12 @@ func TestARefusalCarriesTheCallersRouteNotOurs(t *testing.T) {
 		listen bool
 		set    func(*Session)
 		reason wire.Reason
-		sess   uint32
 	}
 	situations := []situation{
-		{"idle, not listening", false, nil, wire.ReasonNotAccepting, 0},
-		{"calling by a route", true, func(s *Session) { putIn(s, StateConnecting, "SM1ABC", 0x1234, "SM2DIGI") }, wire.ReasonBusy, 0x1234},
-		{"in a routed session", true, func(s *Session) { putIn(s, StateConnected, "N0CALL", 0x1234, "SM2DIGI") }, wire.ReasonBusy, 0x1234},
-		{"closing a routed session", true, func(s *Session) { putIn(s, StateDisconnecting, "N0CALL", 0x1234, "SM2DIGI") }, wire.ReasonBusy, 0x1234},
+		{"idle, not listening", false, nil, wire.ReasonNotAccepting},
+		{"calling by a route", true, func(s *Session) { putIn(s, StateConnecting, "SM1ABC", 0x1234, "SM2DIGI") }, wire.ReasonBusy},
+		{"in a routed session", true, func(s *Session) { putIn(s, StateConnected, "N0CALL", 0x1234, "SM2DIGI") }, wire.ReasonBusy},
+		{"closing a routed session", true, func(s *Session) { putIn(s, StateDisconnecting, "N0CALL", 0x1234, "SM2DIGI") }, wire.ReasonBusy},
 	}
 	for _, sit := range situations {
 		for _, via := range []string{"", "SM3RLY", "a malformed route"} {
@@ -135,8 +139,8 @@ func TestARefusalCarriesTheCallersRouteNotOurs(t *testing.T) {
 				case wantRoute != nil && (!routed || fmt.Sprint(p.Hops) != fmt.Sprint(wantRoute) || p.Next != 0 || p.Origin != "W1AW"):
 					t.Errorf("the refusal went by %+v (routed=%v), want back through %v from W1AW", p, routed, wantRoute)
 				}
-				if want != wire.ReasonProtocolError && refusal.Session != sit.sess {
-					t.Errorf("the refusal cited session %#x, want the current %#x", refusal.Session, sit.sess)
+				if refusal.Session != 0x33 {
+					t.Errorf("the refusal cited session %#x, want 0x33, the call's own", refusal.Session)
 				}
 			})
 		}

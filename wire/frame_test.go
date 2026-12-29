@@ -397,6 +397,7 @@ func TestOnAirNumbersAreTheSpecs(t *testing.T) {
 	}{
 		{"FlagAuth", FlagAuth, 0x80}, {"FlagExt", FlagExt, 0x40}, {"FlagReserved", FlagReserved, 0x10},
 		{"FlagHasData", FlagHasData, 0x08}, {"FlagPoll", FlagPoll, 0x04},
+		{"FlagAnswerer", FlagAnswerer, 0x02},
 
 		{"ExtVersions", ExtVersions, 0x01}, {"ExtAuthSuites", ExtAuthSuites, 0x02},
 		{"ExtNonce", ExtNonce, 0x04}, {"ExtKeyID", ExtKeyID, 0x05},
@@ -495,8 +496,39 @@ func TestEncodeRejectsUndefinedFlagsAndTypes(t *testing.T) {
 	if _, err := (&Frame{Type: 0x7F, Src: "A", Dst: "B"}).Encode(); err == nil {
 		t.Error("encoding an unassigned type should fail")
 	}
-	if _, err := (&Frame{Type: TypeData, Flags: 0x02}).Encode(); err == nil {
+	if _, err := (&Frame{Type: TypeData, Flags: 0x01}).Encode(); err == nil {
 		t.Error("encoding an undefined flag bit should fail")
+	}
+}
+
+// FlagAnswerer is the one bit that tells a session frame's two directions
+// apart, so it has to survive everything a frame goes through: encoding,
+// decoding, and the decode-then-encode a relay does (SPEC §10.5, §30.3). A
+// decoder that took it for an unknown advisory bit would clear it, and every
+// frame from the answering end would arrive as one from the calling end,
+// which that end drops as its own.
+func TestFlagAnswererSurvivesEncodingAndARelaysReencoding(t *testing.T) {
+	for _, typ := range []Type{TypeData, TypeAck, TypeSREJ, TypeNak, TypeMode} {
+		for _, flags := range []uint8{FlagAnswerer, FlagAnswerer | FlagPoll, FlagPoll, 0} {
+			raw, err := (&Frame{Type: typ, Session: 7, Seq: 1, Ack: 2, Flags: flags}).Encode()
+			if err != nil {
+				t.Fatalf("%v with flags %#02x does not encode: %v", typ, flags, err)
+			}
+			if raw[4] != flags {
+				t.Fatalf("%v with flags %#02x went out with %#02x in the flags octet", typ, flags, raw[4])
+			}
+			f, err := Decode(raw)
+			if err != nil {
+				t.Fatalf("%v with flags %#02x does not decode: %v", typ, flags, err)
+			}
+			if f.Flags != flags {
+				t.Fatalf("%v sent with flags %#02x decoded with %#02x", typ, flags, f.Flags)
+			}
+			again, err := f.Encode()
+			if err != nil || !bytes.Equal(again, raw) {
+				t.Fatalf("%v with flags %#02x re-encodes as % x (%v); want the octets it arrived as", typ, flags, again, err)
+			}
+		}
 	}
 }
 

@@ -146,16 +146,13 @@ func validDatagramRef(tok string) bool {
 // handleDatagram answers a DATAGRAM command read from conn: the switch, or
 // a send.
 //
-// From conn, and not from whoever is the client: a displaced client's
-// reader is still handling the lines that were in its buffer when it was
-// displaced (up to 4096 octets of them), and reply writes to the client
-// that displaced it. Such a line is dropped here, unanswered: its DATAGRAM
-// ON would opt the new client in to content it never asked for, its send
-// would key the transmitter for a client that has gone and report the
-// outcome under a reference the new client did not choose, and its OK or
-// WRONG would be read by the new client as the answer to a command of its
-// own. Every decision is taken under dgMu, which the takeover holds too,
-// so a line is wholly before a takeover or wholly after it.
+// From conn, and not from whoever is the client. runCommand has checked that
+// conn is the client, but a takeover does not wait for a command that is
+// running, and one that falls just here must find neither its opt-in given
+// nor a datagram sent for a client that has gone. So it is asked again under
+// dgMu, which the takeover holds too, and every decision is taken there: a
+// DATAGRAM line is wholly before a takeover or wholly after it, and after it
+// the line is dropped, unanswered.
 func (s *Server) handleDatagram(conn net.Conn, args []string) {
 	s.dgMu.Lock()
 	s.mu.Lock()
@@ -254,7 +251,7 @@ func (s *Server) logDatagramFailure(reason string, err error) {
 	repeat := s.datagramFailLogged == reason
 	s.datagramFailLogged = reason
 	s.mu.Unlock()
-	say := s.log.Info
+	say := s.info
 	if repeat {
 		say = s.log.Debug
 	}
@@ -275,7 +272,7 @@ func (s *Server) replyDatagram(d arq.Datagram) {
 		// The two words and four fields, or nothing. The link layer hands over only a source
 		// that wire.Decode validated, so this is for a Session that is not
 		// the link layer.
-		s.log.Info("a datagram with no usable source was not reported", "source", d.Source)
+		s.info("a datagram with no usable source was not reported", "source", d.Source)
 		return
 	}
 	// The receiver's newest measurement, as the SN line gives it, and not

@@ -49,6 +49,11 @@ upstream is not yet known: see
   does not know, or a bandwidth it refuses, is logged at the default level
   once per client, naming the verb, so the operator can see what a client
   that failed to initialise asked for.
+  What clients make the
+  station log is bounded, whoever they are and however often they reconnect:
+  eight lines of any one message at once (32 of a refused verb or bandwidth),
+  then one a minute, which says how many were held back. `sterna run -v`
+  shows them all.
 - A command line may be at most **64 KiB**. A longer one closes the connection.
 - **Bind address defaults to loopback.** The command socket can key a
   transmitter and set the station callsign, so exposing it to a network without
@@ -57,11 +62,17 @@ upstream is not yet known: see
   transmitter too.
 - **Loopback is not the operator alone.** Every program on the machine can
   reach it, and so can a web page if the browser lets public pages reach local
-  addresses. A browser's request is the one shape of input the command port
-  recognises as hostile: a line shaped like HTTP (a request line ending in a
-  protocol version such as HTTP/1.1, or a Host header) closes the connection
-  unanswered, and nothing after it is read. The data port carries binary and cannot be screened the
-  same way — see [Robustness](#robustness). The KISS port carries binary
+  addresses. So the command port closes a connection that sends what no client
+  does, without answering it and without acting on anything behind it: a line
+  shaped like HTTP (a request line ending in a protocol version such as
+  HTTP/1.1, or a Host header), and anything that is not text, which is what a
+  TLS client and most other protocols send. Text is UTF-8 with no control
+  character but the tab and the line ends; one NUL ahead of a line is let
+  pass, because telnet may end a line with CR NUL. So a telnet program that
+  negotiates options, or a terminal that sends backspace, Ctrl-C or an arrow
+  key as it is typed, loses the connection; use one that sends whole lines. A line of text that is not
+  a command is answered `WRONG`, whoever sent it. The data port carries binary
+  and cannot be screened the same way — see [Robustness](#robustness). The KISS port carries binary
   too, and is screened on the first octet a connection sends.
 
 ## Commands
@@ -70,7 +81,7 @@ upstream is not yet known: see
 |---|---|
 | `MYCALL <call> [alias…]` | Sets the station callsign and as many aliases as fit in one command line. sterna answers on **all** of them and reports which one was called. Clients typically register a node callsign plus one per application. A broadcast name (CQ or ALL, in any case) as the callsign or any alias answers `WRONG` with a logged reason and changes nothing, as `-mycall` refuses one: it names every station, so it identifies none. A host need not send `MYCALL` at all: a station started with `-mycall` has its callsign already. There is no query for the callsign; a host that has not set it learns it from `CONNECTED`, where it is the field that is not the far station. |
 | `CHAT ON` / `OFF` | Enables or disables answering, exactly as `LISTEN`, refusals included: the published command document says `CHAT ON` "Includes the LISTEN ON command", so a client written to it need send no `LISTEN`. While it is on, each data block received is followed by an `SN` line (see [Notifications](#notifications)). The line per block lasts until `CHAT OFF` or until the client goes, whether it closes or another client displaces it. A client that displaces it is left the answering it turned on, as with `LISTEN ON`, and gets no `SN` per block until it sends `CHAT ON` itself. The other properties the document gives `CHAT ON` are not acted on: see [the published chat commands](#the-published-chat-commands). |
-| `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. Only `-monitor` keeps the transmitter silent. |
+| `LISTEN ON` / `OFF` | Answer, or refuse, calls addressed to this station. An argument is required. **`LISTEN OFF` does not keep the transmitter silent:** a call addressed to this station is refused, and the refusal is a short transmission that identifies the station, so the caller stops retrying instead of calling for its whole retry budget. What strangers can draw this way is bounded: ten seconds keyed at once and then one second in twenty, after which calls go unanswered, with a warning in the log, until the time has come back. With `LISTEN ON` the calls the station takes are bounded too, at ten minutes keyed at once and then one second in ten. No command changes that. Only `-monitor` keeps the transmitter silent. |
 | `CONNECT <mycall> <target>` | Open a session. The `<mycall>` argument is not read: the call goes out under `MYCALL`, as a general call does, so a client cannot choose a callsign to transmit under by naming one here. The ASCII letters of `<target>` are upper-cased and nothing else in it is changed, and `CONNECTED` names the station as called. Answers `OK` immediately, before any transmission; the outcome arrives later as `CONNECTED` or `DISCONNECTED`. A `CONNECT` while already connected to a **different** station is refused after the `OK` and arrives as `DISCONNECTED`, leaving the existing session untouched; a `CONNECT` to the station already connected answers `OK` with no further notification. Nothing in that `DISCONNECTED` sets it apart from the one that ends the session, so a host that is connected should not send `CONNECT`. A host cannot always know that it is about to be connected: see [two calls at once](#two-calls-at-once). While the call is in flight, a call from any other station is refused busy, `LISTEN ON` or not. **One call at a time:** a `CONNECT` or a `PROBE` sent while a call or a probe is still in flight answers `WRONG` and is not queued, so nothing is left waiting to transmit after the client that asked has given up or gone. A call stops being in flight as its outcome is sent, so a `CONNECT` sent on reading `CONNECTED` or `DISCONNECTED` is taken. |
 | `CQFRAME <sourcecall> [<bandwidth>]` | Transmit a general call. Answers `OK` immediately, before any transmission; `PENDING` and `CANCELPENDING` then bracket the call from the moment the link layer takes it up, so a client can show it as an operation in progress. A form naming digipeaters answers `WRONG`. See [the general call](#the-general-call) for the forms, the bandwidth token and the callsign argument. |
 | `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64> <ref>` | A **sterna extension**, proposed for sharing with other open modems and not a VARA command: receive and send unconnected datagrams, short messages to every station in range outside any session. `ON` and `OFF` answer `OK`. A send answers `OK` and then exactly one `DATAGRAM SENT` or `DATAGRAM FAILED` line; it transmits, with the station's identification in front, at most once every 30 seconds. See [datagrams](#datagrams-sterna-extension-proposed-for-sharing). |
@@ -725,14 +736,22 @@ still connected. It identifies before every call, and again at the end of
 one that opened no session if a CONNECT has gone out since; when it answers
 one, refusals included; before every general call; at the end of every session;
 and during a session whenever nine minutes have passed since it last did,
-never more than ten minutes apart while the channel lets it transmit. A
+never more than ten minutes apart while the channel lets it transmit. The
+identification sent with a refusal does not restart those nine minutes: the
+one a session brings also tells the far station this one is still there,
+which a refusal's does not, so a station that has refused a call mid-session
+identifies again when it would have without it. A
 probe, an answer to one and a frame repeated for others carry an
-identification too when nine minutes have passed. A session that ends without
+identification too when nine minutes have passed, and are followed by one
+when those nine minutes are up if they did not carry it: a station with no
+session identifies on the same interval for as long as it has sent something
+since it last did, and otherwise stays silent. A session that ends without
 a teardown — the link lost, the far station no longer heard, an `ABORT` — is
 identified once if anything has gone out since the last identification, and a
-station stopped mid-session sends its identification with a DISC frame. Those
-are best effort: a busy channel, or the five seconds each is given, can stop
-them.
+station stopped mid-session sends its identification with a DISC frame. Each
+of those is given five seconds to find the channel clear. One that does not is
+tried again every thirty seconds until it goes out, except by a station that is
+stopping, which has the one attempt.
 
 Arguments accepted and not read:
 
@@ -762,7 +781,18 @@ contact, so carrier sense, the transmit guard and station identification all
 apply to a repeated frame exactly as they do to the station's own — and the
 operator is responsible for what it repeats.
 
-A frame the relay is named to carry is repeated every time it is heard —
+It repeats what calls and sessions are made of (a call and its answer, data
+and its acknowledgements, a teardown, and identification) and nothing else: a
+general call, a datagram or a path probe that names it is not repeated, and
+neither is a frame it sent itself. And it gives other stations a bounded
+share of its transmitter: ten minutes keyed at once, and one second in ten
+after that. That is about 190 kB through the relay on `anyradio` at
+QAM16-3/4, 40 kB at BPSK-1/2, for everybody who uses it together. When it is spent the relay stops repeating, logs a warning at most
+once a minute, and starts again as the time comes back; the two ends see a
+relay that has gone quiet. No flag or command changes the figures, because
+nothing in a frame tells the relay a stranger's traffic from its friends'.
+
+Within that, a frame the relay is named to carry is repeated every time it is heard —
 there is no duplicate suppression. The relay is the two ends' only path and
 never learns whether its earlier repeat arrived, so a frame heard again is a
 retransmission to carry, not a copy already delivered. Measured in the test
@@ -847,11 +877,11 @@ Winlink maintainers, not to report something else.
 Sent unsolicited on the command socket, interleaved with command replies.
 
 **A connection is sent nothing until it has taken the port over**, which it
-does with its first command, or after a minute of silence (see
+does with the first command it sends that this station knows (see
 [Robustness](#robustness)). Until then it gets no `BUFFER`, no `IAMALIVE` and
-no other line, and the lines go to the client it has not yet displaced, if
-there is one. A client that waits to be spoken to before it sends anything
-therefore waits a minute; one that starts with `MYCALL` or any other command
+no other line but `WRONG` to a command this station does not know, and the
+lines go to the client it has not yet displaced, if there is one. A client that waits to be spoken to before it sends anything
+therefore waits for ever; one that starts with `MYCALL` or any other command
 is told `BUFFER` within about half a second of it.
 
 | Notification | Meaning |
@@ -905,6 +935,31 @@ the modem's business. Do not invent framing here.
 one: there is nobody to send them to. Nothing on either socket says so; the
 station logs the first refusal and, when the client next has something accepted
 or closes the data connection, how much was discarded in all.
+
+**What is written in a session goes to that session's station or to nobody.**
+The stream has no marks in it, so the modem goes by the lines on the command
+socket: only octets written after `CONNECTED` was sent belong to the session it
+announces. When a session ends, whatever of a write has not been transmitted is
+discarded, wherever it is: in the modem, in the socket, or still leaving the
+client. Another station's call may already have been answered by then, and its
+`CONNECTED` is held back until the data socket has been read empty, at the
+earliest half a second after the `DISCONNECTED` before it, and half a second
+after the last octet that had to be discarded. The call itself is
+not held up: the caller has its answer. So a client
+
+- MUST NOT write for a session before it has read its `CONNECTED`;
+- MUST stop writing when it reads `DISCONNECTED`, and MUST do so within half a
+  second of being sent it. Data it writes for the old session later than that,
+  after a pause of half a second or more, cannot be told from data for the
+  next;
+- may keep one data connection open for as long as it likes or open a new one
+  for each session. Both are safe. One that opens a new one, closing the old at
+  `DISCONNECTED` and opening the next at `CONNECTED`, leaves nothing to
+  timing on its own side.
+
+A client that is still writing, with no pause of half a second, five seconds later has its data
+connection closed, with a warning in the log, and the new session goes on
+without one until the client opens another.
 
 **The two sockets have no order between them for a reader.** The modem writes a
 session's `CONNECTED` before its first data and `DISCONNECTED` after its last,
@@ -1140,11 +1195,11 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
 
 ## Robustness
 
-- **A new client displaces the old one** once it has sent its first command, or
-  after a minute of saying nothing, and the modem closes the old one's
-  command connection, so a displaced client sees its stream end. A client that died without closing its
+- **A new client displaces the old one** once it has sent a command this
+  station knows, whatever the answer to it is, and the modem closes the old
+  one's command connection, so a displaced client sees its stream end. A client that died without closing its
   socket can never lock the modem out — the failure this dialect is otherwise
-  prone to. Waiting for the first command is what stops a connection that is
+  prone to. Waiting for a command is what stops a connection that is
   not a client — a port scan, a health check, a web page's request — from
   pushing the working client off, and from releasing everything that client
   held by leaving in its turn. The takeover itself releases nothing: a
@@ -1155,16 +1210,23 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   asked for and sends `DATAGRAM ON` itself. The outcome of a datagram the
   displaced client sent is written to nobody: an outcome goes to the
   connection that sent the datagram and to no other, so a client is never
-  told about a reference it did not choose. A `DATAGRAM` line that the
-  displaced client had sent and the modem had not yet handled is dropped
-  unanswered, the switch and a send alike, so nothing a client wrote before
-  it was displaced can opt its successor in, or key the transmitter after
-  the takeover. They
-  are released when the client that took them over goes, as below.
+  told about a reference it did not choose. A line that the displaced client
+  had sent and the modem had not yet begun on is dropped unanswered, whatever
+  the command, so nothing a client wrote before it was displaced can change
+  the station under its successor or key the transmitter after the takeover,
+  and a client is answered only for its own commands. What passed to the new
+  client is released when that client goes, as below.
   Nothing tells the new client what it has taken over. No line says that a
   session is up, and there is no query for it, so a client that finds itself
   given session data without having read `CONNECTED` has inherited one.
   `DISCONNECT` ends it, and is harmless when there is none.
+- **A connection that has not become the client is not kept for ever.** One
+  that has sent anything at all has a minute from its first octet to send a
+  command, and is then closed. One that has sent nothing is left open, since
+  a client may open its sockets long before its operator does anything; but
+  at most 16 connections wait at a time, and one more closes the one that has
+  waited longest. A client that sends a command as it connects does not
+  notice either limit.
 - **The data port has no such screen.** It is a raw byte stream, so nothing on
   it can be told apart from payload, and a new data connection replaces the old
   one at once, since a receive-only client may never write a byte. Anything
@@ -1237,8 +1299,11 @@ had taken the call up. Another station's call arrives unsolicited as `CQFRAME <t
   has arrived, and whatever precedes the end of the stream without one MUST
   be discarded, a `DATAGRAM` line in particular. Received
   datagrams that such a client is not reading are dropped meanwhile, and
-  they wait on a queue of their own, so they do not push `CONNECTED` or
-  `DISCONNECTED` out of the queue those travel in.
+  they wait on a queue of their own. `CONNECTED` and `DISCONNECTED` are
+  never dropped for a client that reads slowly: they wait for it, in order,
+  and other notifications behind them are lost first. The one exception is a
+  session that began and ended while its `CONNECTED` was still waiting: the
+  client is told of neither.
 
 ## Monitor mode
 
