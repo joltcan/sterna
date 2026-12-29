@@ -361,6 +361,33 @@ func (r *Rx) holdGate(on []bool, step int) {
 	}
 }
 
+// heardTo is where the scan goes on behind the frame just decoded, whose
+// header puts its end at end: there, or, if its body was listened to and was
+// not heard to the last, where it stopped being heard.
+//
+// A frame that stopped a few symbols short decodes when its code covers
+// them, and the station behind it may have begun by then. Held together by
+// the gate the two are in one region, and a scan sent to the stated end is
+// past the start of the second: two whole frames in 750 random mixes of
+// whole, cut and faded ones (2026-12-29). A tail that only faded is scanned
+// once more and holds nothing.
+func (r *Rx) heardTo(end int) int {
+	same := func(a appointment) bool { return a.at > r.attemptAt-symLen && a.at < r.attemptAt+symLen }
+	a := r.retried
+	if a == nil || !same(*a) {
+		i := slices.IndexFunc(r.appts, same)
+		if i < 0 {
+			return end
+		}
+		a = &r.appts[i]
+	}
+	if a.body == nil || a.body.next < a.body.nsym || a.body.heard >= a.body.nsym {
+		return end
+	}
+	// One symbol less than counts as heard: one buried symbol is allowed for.
+	return min(end, int(a.at-r.base)+(preambleSyms+max(a.body.heard, 1)-1)*symLen)
+}
+
 // rememberHeld remembers, as frames whose header was read and whose payload
 // never came, the frames that alone keep the gate open now. Reset calls it:
 // without the hold the gate would have closed behind such a frame and a

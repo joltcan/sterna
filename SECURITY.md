@@ -199,12 +199,12 @@ that it exists is not news.
   does, for as long as they are sent. Under a closed squelch a header alone
   keeps the receiver from closing that transmission for half a second. Under
   an open one it still costs one look over the whole length it stated: up to
-  3.2 s of one processor core on an Apple M4 Pro, up to 4.1 s after a run of
+  3.2 s of one processor core on an Apple M4 Pro, up to 3.8 s after a run of
   such headers, not measured on a Raspberry Pi, where it will be longer. Received
   audio waits meanwhile, and carrier sense reads late: a reading that has
   grown old counts as a busy channel, so the station waits rather than
   transmits. At most four such headers are remembered at once, and a run of 40
-  to 200 made 5 to 8 looks of over a second. Audio need not hold a header to
+  to 200 made 6 to 10 looks of over a second. Audio need not hold a header to
   cost a long look: a look reads at most three times the audio it is given,
   which for 72 s made to be read that often took 2.1 s, and 8.4 s before
   there was a bound ([docs/SPEC.md](docs/SPEC.md) §20.9.2).

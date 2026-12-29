@@ -2283,11 +2283,15 @@ The reference chain, in order, with the reason each stage exists:
    When the 20 symbols have gone and the body has not been heard again, the
    gate closes where the quiet began, not where the hold ended, so that a
    frame of another transmission inside the hold starts a region of its own;
-   and a look that meets the header of a frame it is waiting for passes over
-   it and goes on. Without those two a frame more than 6 dB quieter than the
-   one that stopped, a moment behind it, could be lost in its region: two of
-   782 whole frames in 250 random mixes of whole, cut and faded frames that a
-   receiver with no hold delivers (2026-12-29), and with them neither.
+   a look that meets the header of a frame it is waiting for passes over it
+   and goes on; and behind a frame that decoded though its body stopped short
+   of the stated end, the scan goes on from where the body was last heard.
+   Without those three, a frame a moment behind one that stopped could be
+   lost with it: three times in 750 random mixes of whole, cut and faded
+   frames (2026-12-29). With them, in 100 ms chunks, 2245 of the 2246 whole
+   frames of those mixes and 1089 of the 2254 damaged ones are delivered; a
+   receiver with no hold delivers 2238 and 1004, one that holds to the stated
+   end 2170 and 1042.
 
    Offline, 400 CONNECTs at QPSK-1/2 on each of eight fading paths, alone and
    50 ms behind an identification (2026-12-29): on a path fading at 3 Hz to a
@@ -2313,16 +2317,16 @@ The reference chain, in order, with the reason each stage exists:
    them. A header whose frame never came still stands to its stated end
    when nothing decodes behind it under an open squelch, and the one retry
    then reads the whole stated length in one look (3.2 s for the 52 s of
-   4095 octets of BPSK-1/2 on `anyradio`, 2.5 s on `dataport`, with 30 s
-   more hiss than that behind the header, on an Apple M4 Pro; 3.7 and 2.6 s
+   4095 octets of BPSK-1/2 on `anyradio`, 2.4 s on `dataport`, with 30 s
+   more hiss than that behind the header, on an Apple M4 Pro; 3.7 and 2.5 s
    until 2026-12-29; not measured on a Raspberry Pi). At most four
    appointments stand at once, so that headers sent one after another do
    not cost such a look each. They cost more than four, because a retry that
    fails can read another of the headers and make an appointment for it: 40
-   to 200 headers 0.1 s apart and then hiss made 5 to 8 looks of over a
-   second, the longest 4.1 s, and the receiver that waited on every header
-   made 4 or 5, the longest 5.2 s. In all it is up to 1.6 times the work (40
-   headers on `dataport`: 23 s for 70 s of audio, and 14 s then). A fifth
+   to 200 headers 0.1 s apart and then hiss made 6 to 10 looks of over a
+   second, the longest 3.8 s, and the receiver that waited on every header
+   made 4 or 5, the longest 5.2 s. In all it is up to 1.7 times the work (40
+   headers on `dataport`: 24 s for 70 s of audio, and 14 s then). A fifth
    appointment puts out the one least of whose body was heard over the last
    32 symbols read, the oldest of equals, and that frame is then not
    retried. A frame that is there keeps its place: with 0 to 12 headers of a

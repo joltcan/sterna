@@ -380,18 +380,17 @@ func mixedScene(t *testing.T, seed int64) (prof *Profile, air []int16, whole, da
 // behind it shares a region with it, and if it is more than 6 dB the quieter
 // it is reached only by the descent under that region's level.
 //
-// Two of these scenes each lost a whole frame to the hold as it was first
-// joined to the appointments, of 250 in 100 ms chunks and in one call, where
-// de8c7c5 delivered it (2026-12-29). In scene 163 the look stopped at the
-// header of the frame that had stopped, read once more, and never got under
-// it (waitedFor). In scene 4 the hold bridged the silence behind the cut
-// frame up to the next one for good, though the cut one was not heard again
-// (holdGate). The others are the first few of the 250, all of which read as
-// they did or better: 781 of 782 whole frames in 100 ms chunks and 692 in
-// one call at de8c7c5 and now, 281 and 251 of 718 damaged ones then and 304
-// and 272 now.
+// Three of these scenes each lost a whole frame to the hold as it was first
+// joined to the appointments, where de8c7c5 delivered it (2026-12-29, 750
+// scenes in 100 ms chunks and in one call). In scene 163 the look stopped at
+// the header of the frame that had stopped, read once more, and never got
+// under it (waitedFor). In scene 4 the hold bridged the silence behind the
+// cut frame up to the next one for good, though the cut one was not heard
+// again (holdGate). In scene 677 a frame cut five symbols short decoded, and
+// the scan went on at the end it stated, past the start of the next
+// (heardTo). The others are the first few of the 750.
 func TestWholeFramesAmongDamagedOnesAreDelivered(t *testing.T) {
-	for _, seed := range []int64{4, 163, 1, 2, 3, 5, 6, 7}[:sweep(8)] {
+	for _, seed := range []int64{4, 163, 677, 1, 2, 3, 5, 6}[:sweep(8)] {
 		prof, air, whole, damaged := mixedScene(t, seed)
 		for _, chunk := range []int{4800, len(air)} {
 			if chunk > 4800 && seed != 4 {

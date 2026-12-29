@@ -571,6 +571,9 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
+		if p != nil {
+			end = r.heardTo(end)
+		}
 		if p != nil && r.heardAt == 0 {
 			r.heardAt = r.base + int64(end) // a transmission, not a louder channel; see floorDeafAfter
 		}
