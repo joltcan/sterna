@@ -1052,9 +1052,10 @@ and any of this over radios.
   low and the second 2 to 50 ms behind, 34 of 80 first frames were decoded
   on `anyradio`, and now all 80. Two such frames that arrive whole in one piece
   of audio can still be lost to each other.
-- `Undecoded` counts two cases more truthfully: a frame that stopped and was
-  followed closely by another station's was sometimes not counted, and one that
-  stopped just ahead of a louder one that also stopped could be counted twice.
+- `Undecoded` counts more truthfully. A frame that failed could be counted by
+  each look that came to it (in 126 of 5400 runs over random mixes of frames it
+  read more than were lost, now in none), and one that stopped and was followed
+  closely by another station's was sometimes not counted.
 
 #### Profiles and modes
 

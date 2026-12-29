@@ -2318,8 +2318,8 @@ The reference chain, in order, with the reason each stage exists:
    read its header: its sync symbol may have come in a fade that the rest of
    it has come out of, or the look may also hold the next station's sync
    symbol. Then the frame was not found, and nothing tried it again. So a
-   look that holds the whole of a frame with an appointment, heard to its
-   end, and has not judged its header, tries that frame at the start and the
+   look that holds the whole of a frame with an appointment, heard to within
+   the 20 symbols of its end, and has not judged its header, tries that frame at the start and the
    offset its header was read at, before any start behind it.
 
    What it brings, in 100 ms chunks (2026-12-29). A CONNECT at QPSK-1/2 on
@@ -2340,6 +2340,12 @@ The reference chain, in order, with the reason each stage exists:
    a frame shorter than the period, or a program that hands over a whole
    recording in one call: those mixes delivered 1639 of the 2281 whole frames
    that way, and 1638 before.
+
+   Each frame that is lost is counted once, whatever looks come to it: what a
+   look has counted of frames the scan has not passed is taken back when they
+   will be looked at again. In 1800 random mixes, each sliced three ways,
+   `Undecoded` read more than the frames lost in 126 of 5400 runs before and
+   in none now.
 
    Frames of 440 octets at rate 1/2 and 1024 at rate 3/4 with part of the
    body cut down to a floor of −92, −60 or −40 dBFS, sixteen placements a
@@ -2462,7 +2468,8 @@ The reference chain, in order, with the reason each stage exists:
    through, at most four starts a pass, comes on top, and so does trying a
    frame where its header was read (stage 1): one more run and one more
    demodulation over that frame's own length, for each of the five there can
-   be at most in one look and only for one heard to its end. Over the recordings
+   be at most in one look and only for one heard to within 20 symbols of its
+   end. Over the recordings
    and the receiver's own tests a look had read at the most 0.95 of its
    audio again when it found a frame this way (159 looks).
    The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so

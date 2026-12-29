@@ -810,3 +810,163 @@ func TestAFrameBehindAHeldOneIsFoundWhenTheHoldRunsOut(t *testing.T) {
 		}
 	}
 }
+
+// Undecoded never reads more than the frames that were lost, however the
+// looks fall. In these scenes one look counted a frame and another came to it
+// again: the region was reopened for a cut frame behind it, or a quieter frame
+// ahead of it decoded in the same look (takeBack). Over 1800 mixes, each sliced
+// three ways, it was over in 126 cells at de8c7c5 and is in none.
+func TestALostFrameIsCountedOnceHoweverManyLooksComeToIt(t *testing.T) {
+	for _, seed := range []int64{54, 628, 664, 734}[:sweep(4)] {
+		prof, air, whole, damaged := mixedScene(t, seed)
+		for _, chunk := range []int{4800, len(air)} {
+			w, err := NewWaveformProfile("QPSK-1/2", prof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rx := w.NewRx()
+			got := feed(rx, air, chunk)
+			if lost := len(whole) + len(damaged) - len(got); rx.Undecoded() > lost {
+				t.Errorf("scene %d on %s, %d-sample chunks: Undecoded %d and %d frames lost", seed, prof.name, chunk, rx.Undecoded(), lost)
+			}
+		}
+	}
+}
+
+// The frame of a header alone is not tried where the header was read: its
+// body was not heard, and a demodulation of the length it states, up to 52 s,
+// would find nothing. The retry of a dead header costs what a search costs.
+// Here the hiss that follows the header is 15 dB over it, so that the search at
+// its stated end refuses it and only that rule keeps it from being tried.
+func TestAHeaderAloneIsNotTriedWhereItWasRead(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide} {
+		w, err := NewWaveformProfile("BPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		frame, err := w.Modulate(payload(440, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rng := rand.New(rand.NewSource(5))
+		air := levelAt(rng, 2*sampleRate, -92)
+		air = append(air, onCarrier(rng, frame[:rampLen+(4+4)*symLen], -35, -200)...)
+		air = append(air, levelAt(rng, len(frame)+3*sampleRate, -20)...)
+		rx := w.NewRx()
+		stood, known := false, 0
+		for i := 0; i < len(air); i += 4800 {
+			rx.Process(air[i:min(len(air), i+4800)])
+			stood = stood || len(rx.appts) > 0
+			known += len(rx.lookKnown)
+		}
+		if !stood || known != 0 {
+			t.Errorf("%s: an appointment stood: %v; frames tried where their header was read: %d, want one and none", prof.name, stood, known)
+		}
+	}
+}
+
+// stationMix is five frames of one profile, each of a station of its own: at
+// chance modes, sizes and levels, up to 20 Hz off and up to 1800 ppm fast or
+// slow, 2 to 300 ms apart. About half are whole, the others cut off within
+// thirty body symbols or dipped for 2 to 15.
+func stationMix(t *testing.T, seed int64) (prof *Profile, air []int16, whole, damaged [][]byte) {
+	t.Helper()
+	rng := rand.New(rand.NewSource(77000 + seed))
+	prof = []*Profile{AnyRadio, DataPort, DataPortWide}[rng.Intn(3)]
+	base := []float64{-92, -60, -40}[rng.Intn(3)]
+	air = levelAt(rng, 2*sampleRate, -92)
+	air = append(air, levelAt(rng, sampleRate, base)...)
+	for k := range 5 {
+		w, err := NewWaveformProfile([]string{"BPSK-1/2", "QPSK-1/2", "QAM16-1/2", "QAM16-3/4", "QPSK-3/4"}[rng.Intn(5)], prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(20+rng.Intn(900), seed*10+int64(k))
+		f, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsym := (len(f)-2*rampLen)/symLen - 4
+		f = onCarrier(rng, f, -35+15*rng.Float64(), -200)
+		kind := rng.Intn(4)
+		switch kind {
+		case 0:
+			f = f[:min(len(f), rampLen+(4+rng.Intn(30))*symLen)]
+		case 1:
+			a := rampLen + (4+rng.Intn(max(1, nsym)))*symLen
+			b := min(len(f), a+(2+rng.Intn(14))*symLen)
+			d := []float64{0, 0.03, 0.1}[rng.Intn(3)]
+			for i := a; i < b; i++ {
+				f[i] = int16(float64(f[i]) * d)
+			}
+		}
+		f = channel.New(channel.Config{NoNoise: true, Seed: 1,
+			ClockPPM:     []float64{0, 1800, -1800, 600, -1000}[rng.Intn(5)],
+			FreqOffsetHz: []float64{0, 0, 15, -20}[rng.Intn(4)]}, sampleRate).Apply(f)
+		under := levelAt(rng, len(f), base)
+		for i := range f {
+			under[i] += f[i]
+		}
+		air = append(air, under...)
+		if kind >= 2 {
+			whole = append(whole, p)
+		} else {
+			damaged = append(damaged, p)
+		}
+		gap := []int{2, 5, 12, 22, 50, 50, 300}[rng.Intn(7)] * sampleRate / 1000
+		air = append(air, levelAt(rng, gap, []float64{base, base, -92}[rng.Intn(3)])...)
+	}
+	return prof, append(air, levelAt(rng, 2*sampleRate, base)...), whole, damaged
+}
+
+// Scenes of several stations that each lose a whole frame, or miscount a lost
+// one, when one rule of the receiver is taken out; which is named beside it.
+// They are picked out of 900 such mixes (2026-12-29), where in 100 ms chunks
+// 2209 of the 2281 whole frames are delivered, and at de8c7c5 2061. undecoded
+// is what the receiver counted then, never more than the frames lost.
+func TestStationsCloseTogetherAreHeardAndCounted(t *testing.T) {
+	const oneCall = 0
+	scenes := []struct {
+		seed      int64
+		chunk     int
+		undecoded int
+		rule      string
+	}{
+		{212, 4800, 1, "a known frame is tried when no start is found behind it (decodeBurst)"},
+		{280, 4800, 1, "a known frame is tried where its header was read (tryKnown)"},
+		{352, 4800, 1, "a look passes over the header of a frame it waits for (waitedFor)"},
+		{505, 1067, 1, "a known frame may still want its last window (demodKnown)"},
+		{779, 4800, 1, "the scan starts afresh where a region ended (scanAfresh)"},
+		{162, 4800, 1, "a frame passed by a settled look without a verdict is counted (passAppointments)"},
+		{576, oneCall, 1, "a frame noted for reopening has had its look's verdict (decodeSpan)"},
+		{700, oneCall, 2, "a frame the scan has not passed is not counted yet (takeBack in consumeRegion)"},
+	}
+	for _, c := range scenes[:sweep(len(scenes))] {
+		prof, air, whole, damaged := stationMix(t, c.seed)
+		w, err := NewWaveformProfile("QPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunk := c.chunk
+		if chunk == oneCall {
+			chunk = len(air)
+		}
+		rx := w.NewRx()
+		n, lost := 0, len(whole)+len(damaged)
+		for _, f := range feed(rx, air, chunk) {
+			same := func(p []byte) bool { return bytes.Equal(p, f) }
+			if slices.ContainsFunc(whole, same) {
+				n++
+			} else if !slices.ContainsFunc(damaged, same) {
+				t.Errorf("scene %d: %d octets delivered that were not sent", c.seed, len(f))
+			}
+			lost--
+		}
+		if n != len(whole) || rx.Undecoded() != c.undecoded || rx.Undecoded() > lost {
+			t.Errorf("scene %d on %s, %d-sample chunks: %d of %d whole frames delivered, %d of all lost and Undecoded %d, want every whole one and %d; %s",
+				c.seed, prof.name, chunk, n, len(whole), lost, rx.Undecoded(), c.undecoded, c.rule)
+		}
+	}
+}

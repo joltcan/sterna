@@ -207,7 +207,8 @@ that it exists is not news.
   to 200 made 6 to 10 looks of over a second. Audio need not hold a header to
   cost a long look: a look reads at most three times the audio it is given,
   which for 72 s made to be read that often took 2.1 s, and 8.4 s before
-  there was a bound ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
+  there was a bound; frames it has read the headers of and heard, five at the
+  most, are each read once more ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not

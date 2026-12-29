@@ -136,6 +136,8 @@ type Rx struct {
 	pendingScan bool
 	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
 	lookKnown   []int64 // and those it has tried where the header was first read; see tryKnown
+	lookLost    []int64 // starts this look, a settled one, has counted in hdr,
+	lookHdrFail []int64 // and in hdrFail; see takeBack
 	read        int     // samples this look has read, its region and the stretches under its level
 	readMax     int     // and how many it may; see descentPasses
 	needRel     int
@@ -525,6 +527,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 
 	var out [][]byte
 	reopened := int64(-1) // where the energy of the region just reopened ended; see reopen
+	headerFails := 0      // and what the look before had counted in hdrFail
 	for {
 		lo, hi, settled, ok := r.nextBurst()
 		if !ok {
@@ -537,6 +540,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			for _, a := range r.cuts {
 				r.rememberFailed(a.at)
 			}
+			r.hdrFail += headerFails
 			r.consumeRegion(hi)
 			continue
 		}
@@ -685,6 +689,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			} else {
 				r.done = hi
 			}
+			r.takeBack(r.base + int64(r.done))
 			r.passAppointments(r.attemptAt, r.base+int64(end))
 			r.dropPassed()
 			continue
@@ -698,6 +703,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				a.from = r.base + int64(lo)
 				r.addAppointment(a)
 			}
+			headerFails = r.takeBack(math.MinInt64) // all of it is judged again
 			reopened = r.regionEnd
 			continue
 		}
@@ -781,8 +787,37 @@ func (r *Rx) consumeRegion(hi int) {
 		r.done = hi
 	}
 	r.scanAfresh()
+	r.takeBack(r.base + int64(r.done))
 	r.passAppointments(r.base+int64(r.done), r.base+int64(r.done)-symLen)
 	r.dropPassed()
+}
+
+// takeBack makes what the look on hand has counted of frames that start at
+// from or later provisional again, because the scan goes on from there and
+// they are judged once more: they are remembered as a pending scan's failures
+// are (noteAttempt) and counted when the scan has passed them, or by the
+// settled look that passes them. It reports how many failed headers it took
+// out of hdrFail.
+//
+// Counted by each look that came to it, a frame that failed read as two
+// undecodable ones when a cut frame behind it had the region reopened, and when
+// a quieter frame ahead of it decoded (2026-12-29: in 5400 runs over random
+// mixes Undecoded read more than the frames that were lost in 126 on
+// de8c7c5). It is all inside one call, so nobody reads the counters between.
+func (r *Rx) takeBack(from int64) (headerFails int) {
+	r.lookLost = slices.DeleteFunc(r.lookLost, func(at int64) bool {
+		if at < from {
+			return false
+		}
+		r.hdr--
+		r.rememberFailed(at)
+		return true
+	})
+	n := len(r.lookHdrFail)
+	r.lookHdrFail = slices.DeleteFunc(r.lookHdrFail, func(at int64) bool { return at >= from })
+	n -= len(r.lookHdrFail)
+	r.hdrFail -= n
+	return n
 }
 
 // scanAfresh puts the pending scan's marker back to the start of what is
@@ -1801,6 +1836,7 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needBody = nil
 	r.lookTried = r.lookTried[:0]
 	r.lookKnown = r.lookKnown[:0]
+	r.lookLost, r.lookHdrFail = r.lookLost[:0], r.lookHdrFail[:0]
 	r.cuts = r.cuts[:0]
 	r.read, r.readMax = hi-lo, (1+descentPasses)*(hi-lo)
 	p, at := r.decodeSpan(lo, lo, hi, hi)
@@ -2609,6 +2645,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// compared with anything, and which I nonetheless compared.
 		if !r.pendingScan && rn < 1 && r.hum.again == nil {
 			r.hdrFail++
+			r.lookHdrFail = append(r.lookHdrFail, r.attemptAt)
 			r.hdrRead = true // this pass's verdict on the frame; see noteAttempt
 		}
 		return nil
@@ -2660,6 +2697,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// A truncated transmission, and exactly what Undecoded exists to show.
 		if r.hum.again == nil {
 			r.hdr++
+			r.lookLost = append(r.lookLost, r.attemptAt)
 		}
 		r.hdrRead = true
 		return nil
@@ -2681,6 +2719,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// settled pass will come, to the scan moving past it (see noteAttempt).
 	if !r.pendingScan && r.hum.again == nil {
 		r.hdr++
+		r.lookLost = append(r.lookLost, r.attemptAt)
 	}
 	r.hdrRead = true
 	// Where this frame's audio ends, region-relative: sync, two references,

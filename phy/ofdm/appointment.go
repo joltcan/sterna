@@ -401,10 +401,10 @@ func (r *Rx) holdGate(on []bool, step int) (behind []int) {
 //     that brought the frame's end brought the next sync symbol too
 //     (TestTheNextStationsOffsetDoesNotCostTheFrameBeforeIt).
 //
-// The appointment has the start and the offset, so there is nothing to search for. A
-// frame the search does come to is tried as it always was. One whose body was
-// not heard to its end is not there, and is not tried: the retry of a header
-// alone costs what it did.
+// The appointment has the start and the offset, so there is nothing to search
+// for. A frame the search does come to is tried as it always was. One whose
+// body was not heard to within bodyHole of its end is not there, and is not
+// tried: the retry of a header alone costs what it did.
 func (r *Rx) tryKnown(lo, hi, upTo int) ([]byte, int) {
 	for {
 		var a *appointment
