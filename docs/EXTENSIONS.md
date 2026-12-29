@@ -744,7 +744,9 @@ Details:
   SPEC §10.5.2 since 2026-12-28: until then such a frame was accepted and its
   trailer delivered to the host as data. In a session with a selected suite,
   a frame of the types listed in step 3 that cites the session without
-  `FlagAuth` is dropped likewise; that half waits for a suite.
+  `FlagAuth` is dropped likewise, and so is a `DISCACK` without it whatever
+  it cites, because a `DISCACK` is matched by address and not by session
+  (SPEC §30.10.1); that half waits for a suite.
 - **What the stricter rule must not catch.** A refusal `CONNACK` is never
   tagged: it comes from a station that shares no suite with its receiver. The
   `DISCACK` that answers a `DISC` repeated for a session already closed cites
@@ -771,20 +773,21 @@ Details:
 ### What an authentication extension must bind
 
 The requirements in this section come from a security review of the version 1
-link (December 2026), read again against the link as corrected after it. They
-are provisional like the rest of the design: they say what a suite and the
-core must achieve between them, and where the means is not settled they say
-so.
+link (December 2026), read again against the link as corrected after it.
+Where a point is this document's own addition and not the review's, it is
+marked *(added here)*. All of it is provisional like the rest of the design:
+it says what a suite and the core must achieve between them, and where the
+means is not settled it says so.
 
 The tag and the key behind it must bind each of these. "Version 1 today" is
 what a station does without any authentication.
 
 | What must be bound | The attack it closes | Version 1 today | In this design |
 |---|---|---|---|
-| Callsigns, both, and the key identifier | A station calls, or answers, under another station's callsign | Open: no callsign is checked. A station that has not heard a call cannot answer it with a `CONNACK`, because the answer must cite the call's identifier, but it can still send a call under the called station's callsign and win as a crossed call (SPEC §30.4.2). | Only through the `CONNECT` and `CONNACK` of the next row, because session frames carry no callsigns. A station answers under its own callsign whatever alias was called (SPEC §30.4.2), so both the callsign called and the one that answers are bound. Where a callsign selects or derives a key it is folded as SPEC §10.12 compares it. |
+| Callsigns, both, and the key identifier | A station calls, or answers, under another station's callsign | Open: no callsign is checked. A station that has not heard a call cannot answer it with a `CONNACK`, because the answer must cite the call's identifier, but it can still send a call under the called station's callsign and win as a crossed call, where the callsign called sorts before the caller's own (SPEC §30.4.2). | Only through the `CONNECT` and `CONNACK` of the next row, because session frames carry no callsigns. A station answers under its own callsign whatever alias was called (SPEC §30.4.2), so both the callsign called and the one that answers are bound. Where a callsign selects or derives a key it is folded as SPEC §10.12 compares it. |
 | The `CONNECT`, whole, and the `CONNACK` | Downgrade: a station between the two removes the stronger suite from the offer, and the tag still verifies under the weaker | Nothing to downgrade: version 1 negotiates nothing (SPEC §30.13) | Missing until this section was written. The nonces alone do not do it. See [below](#the-connect-inside-the-tag). |
 | Direction | Reflection: a station's own frame is played back to it and taken for its peer's | Narrowed: `FlagAnswerer` on a session frame says which end sent it, and a station drops its own (SPEC §30.3). It is one bit in clear, so it stops a replay and not a forger who has heard the session. | The direction octet, which also covers the types that do not use the flag |
-| Extension block | An optional extension is removed or altered on the way | Open: unknown extensions are kept through decoding and through a relay (SPEC §10.10.2), but nothing notices one that is gone | Covered as transmitted, with the route position taken as zero |
+| Extension block | An optional extension is removed or altered on the way | Open: unknown extensions are kept through decoding (SPEC §10.10.2) and a relay is told to alter nothing but the route position (§10.10.4), but nothing notices one that is gone | Covered as transmitted, with the route position taken as zero |
 | Frame type, flags and reason | A tag made for one frame is moved to a frame that says something else | Open | Covered: the encoded frame from its first octet |
 | Freshness of the session | A recorded call, its `CONNECT` and its data, is played back whole to the station that answered it | Open towards the answering station, which adds nothing of its own to a session. Towards the caller it fails: the caller draws a new identifier for each call (SPEC §30.3) and ignores an answer that cites another (§30.4.2). | The answerer's nonce, new for every session. A caller's nonce alone is replayed with the call. |
 | Replies, to what they answer | An old `ACK` or `SREJ` of the same session is played back as the answer to a later poll | Narrowed: whatever a conforming receiver has said stays true, because the padding of a `SREJ` is ones (SPEC §30.5.5), and a reply that confirms nothing new is not taken for the answer (§30.5.7). Forging a reply is open to whoever has heard the session. | The tag makes the reply the peer's own. No tie to the poll is needed to keep a false confirmation out; `Seq` on `ACK` and `SREJ` stays unused (SPEC §30.5.4). A `CONNACK` is tied to its call by the `CONNECT` inside the tag, and a `DISCACK` to its session by the session's keys or nonces, since the repeated one cites 0. |
@@ -852,33 +855,33 @@ octets and the first tag fails.
   offer and another the last, both from octets whose tag verifies. So a
   station that implements authentication must not act on a `CONNECT` or
   `CONNACK` in which one of `ExtAuthSuites`, `ExtAuthSuiteSelect`, `ExtNonce`
-  or `ExtKeyID` occurs twice, nor on a frame bearing `FlagAuth` in which any
-  type does. This changes §10.10.1 for such stations. A version 1 station
-  ignores the optional ones, repeated or not. Whether the `CONNECT` is
-  refused with a reason, and which, is not settled.
+  or `ExtKeyID` occurs twice, nor *(added here)* on a frame bearing
+  `FlagAuth` in which any type does. This changes §10.10.1 for such stations.
+  A version 1 station ignores the optional ones, repeated or not. Whether the
+  `CONNECT` is refused with a reason, and which, is not settled.
 - **Every value needs a layout first.** The lengths in the steps above are the
   proposal; SPEC Appendix B, Q24, wants them in the specification before
   anything sends them. An `ExtAuthSuites`, `ExtAuthSuiteSelect`, `ExtNonce` or
   `ExtKeyID` whose length is outside its layout is treated as a repeated one
-  is.
-- **The selecting `CONNACK` comes before the rule that admits it.** It bears
-  `FlagAuth` and arrives when the caller has no suite selected, so the rule of
-  SPEC §10.5.2 applied first would drop it. The caller has to read the
-  selection from that one frame, check that it was offered, and verify the
-  tag before it acts on anything else in the frame.
+  is *(added here)*.
+- **The selecting `CONNACK` comes before the rule that admits it** *(added
+  here)*. It bears `FlagAuth` and arrives when the caller has no suite
+  selected, so the rule of SPEC §10.5.2 applied first would drop it. The
+  caller has to read the selection from that one frame, check that it was
+  offered, and verify the tag before it acts on anything else in the frame.
 - **The tag goes after the payload, not in an extension.** `FlagAuth` declares
   a trailer (SPEC §10.5.2), and the extension block is itself covered, so a
   tag inside it would have to be left out of its own input. The trailer is
   split off before the payload is read for any purpose: the payload of a
   `SREJ` is its bitmap. The specification has to say which value of the
   Length field is covered, the one sent, which counts the trailer, or the one
-  without it, and that `FlagAuth` is covered as set.
+  without it, and that `FlagAuth` is covered as set *(added here)*.
 - **What a station without the extension does.** It drops a frame bearing
   `FlagAuth` whole, whatever its type, and transmits nothing: no payload
   delivered, no poll answered, no session opened, closed or kept alive (SPEC
-  §10.5.2). It still relays the frame if it is named to. To the sender it is
-  silence, not a refusal, so nothing tagged may be sent to a station that has
-  not made an offer.
+  §10.5.2). A relay still repeats it, on the terms of SPEC §10.10.4. To the
+  sender it is silence, not a refusal, so nothing tagged may be sent to a
+  station that has not made an offer.
 
 #### What a tag between the two ends does not reach: the relay
 
@@ -1217,11 +1220,12 @@ What this does not show:
   alternative is to leave it unassigned and let an edition's own document
   claim it, at the price of a number the specification does not control.
 - **The caller's first tag.** The answering station waits for a valid tag
-  before it reports a session, but a caller may have nothing to send, and many
-  exchanges begin with the station called. An `ACK` that acknowledges nothing
-  could carry the tag; version 1 ignores an `ACK` nobody is waiting for (SPEC
-  §30.13), and one more transmission costs a turnaround on every call. Not
-  settled, and not measured.
+  before it reports a session, but a caller may have nothing to send, and may
+  be waiting for the station called to speak first. An `ACK` that acknowledges
+  nothing could carry the tag, which is a suggestion made here and not the
+  review's. Version 1 ignores an `ACK` nobody is waiting for (SPEC §30.13), and
+  one more transmission costs a turnaround on every call. Not settled, and not
+  measured.
 - **Confidentiality without authentication.** Should a confidentiality
   transform be refused unless an authentication suite is also selected?
 - **Critical selection for transforms.** A selection is only sent in answer to
@@ -1256,10 +1260,9 @@ What this does not show:
   chosen. A policy at the relay needs nothing on the air: the airtime store is
   one, and a list of the origins it will carry would be another, which rests
   on callsigns the relay cannot verify. A tag of its own for each hop, which
-  the relay can check, needs a place in the format that is not reserved, and
-  keys shared with relays. A relay that carries only sessions it saw open
-  through it has to keep state for each of them, which a relay in version 1
-  does not.
+  the relay can check, needs a place in the format that is not reserved. A
+  relay that carries only sessions it saw open through it has to keep state
+  for each of them, which a relay in version 1 does not.
 - **Replay inside a session.** The 64-bit count covers `DATA`. `ACK`, `SREJ`
   and `DISC` carry no sequence number. For `ACK` and `SREJ` the security
   review found no false confirmation in a replay once the padding of a `SREJ`
@@ -1290,8 +1293,8 @@ Read in the source at `cd80660`:
 - `FlagAuth` is defined and accepted by the codec, and the extension numbers
   and the two authentication reasons exist (`wire/frame.go`). No link-layer
   code refers to any of them; outside the codec only the vector generator and
-  tests use `ExtNonce`. (Since then, 2026-12-28, the link layer refers to
-  `FlagAuth` in two places: `authUnread` drops a frame bearing it, and the
+  tests use `ExtNonce`. (Since then the link layer refers to `FlagAuth` in
+  two places: `authUnread` drops a frame bearing it, since 2026-12-28, and the
   datagram check in `internal/arq/datagram.go` names it as a reason to drop.)
 - SPEC §10.5.2, §10.10.2, §10.10.3, the "FlagAuth: never set" note, and open
   questions Q3 and Q24.
@@ -1332,7 +1335,7 @@ Read in the source at `88a8de8`, for the requirements on an authentication
 extension:
 
 - SPEC §10.5, §10.8 to §10.12, §30.2 to §30.4, §30.5.4 to §30.5.7, §30.7,
-  §30.8, §30.9.4, §30.10, §30.13, §30.15 and Appendix B, for what version 1
+  §30.8, §30.9.4, §30.10, §30.13, §30.15.3 to §30.15.5 and Appendix B, for what version 1
   does today, and `wire/frame.go`.
 - In the link layer: `authUnread` and its place in `handleIncoming` and
   `awaitAny`, `unknownCritical`, `heard`, and `repeatOf` and `relayed` in the
