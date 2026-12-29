@@ -135,7 +135,7 @@ func (r *Rx) humRetry(x []float64, cfo float64) []byte {
 	if r.hum.peek != nil {
 		r.hum.peek(first)
 	}
-	needRel, notYet, hdrRead, refBuried := r.needRel, r.notYet, r.hdrRead, r.refBuried
+	needRel, needBody, notYet, hdrRead, refBuried := r.needRel, r.needBody, r.notYet, r.hdrRead, r.refBuried
 
 	c := first
 	best := countOK(c.ok)
@@ -166,7 +166,7 @@ func (r *Rx) humRetry(x []float64, cfo float64) []byte {
 	if p == nil {
 		// The same header over the same audio: the scan's books stand as the
 		// first look left them.
-		r.needRel, r.notYet, r.hdrRead, r.refBuried = needRel, notYet, hdrRead, refBuried
+		r.needRel, r.needBody, r.notYet, r.hdrRead, r.refBuried = needRel, needBody, notYet, hdrRead, refBuried
 		r.blocks = first.blocks
 		r.hum.tried = append(r.hum.tried, at)
 	}

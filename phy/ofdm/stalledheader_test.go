@@ -5,52 +5,48 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"os"
 	"testing"
 )
 
 // A header whose frame never arrives must not stop the receiver hearing the
-// frames that do. Today it does, for as long as the header says its frame
-// lasts, which is why this test runs only when asked.
+// frames that do.
 //
+// Until 2026-12-28 it did, for as long as the header said its frame lasted.
 // A pending scan that reads a header for a frame still arriving makes an
-// appointment for the frame's stated end (pendingNeed), and nextBurst does
-// not offer the region again until that sample has come. In a region that
-// settles the appointment ends with the region. Under an open squelch the
-// region never settles, and a header can state up to 4095 octets: 37 s in
-// BPSK-1/2 on dataport. If the sender's carrier goes a second in, or the
-// header was one that passed its CRC by chance in hiss (the appointment's
-// length is then chance too), nothing behind it is looked at until the
-// appointment is met, and the scan that comes then has lost what the buffer
-// no longer holds.
+// appointment for the frame's stated end, and the next look was offered
+// nothing until that sample had come. In a region that settles the wait
+// ended with the region. Under an open squelch the region never settles,
+// and a header can state up to 4095 octets: 37 s in BPSK-1/2 on dataport. If
+// the sender's carrier went a second in, or the header was one that passed
+// its CRC by chance in hiss (the appointment's length is then chance too),
+// nothing behind it was looked at until the appointment was met, and the
+// scan that came then had lost what the buffer no longer held.
 //
 // Measured by the audit of 2026-12-27 and again at 14845bc, on the scene
 // below run for 60 s (a cut 128-block header at 4.05 s, thirteen QPSK-1/2
 // frames of forty octets every 4 s from 6 s, 100 ms chunks): without the cut
 // header each frame is delivered 0.4 s after it starts; with it the frames
-// sent at 10 to 38 s all come out together at 41.1 s and the one sent at 6 s
-// never does. An acknowledgement 30 s late is a transfer that has already
+// sent at 10 to 38 s all came out together at 41.1 s and the one sent at 6 s
+// never did. An acknowledgement 30 s late is a transfer that has already
 // timed out. A frame of the default size is about a second, so an honest
-// cut costs about that; the long wait needs SetPayloadBlocks at the sender,
-// a header sent on purpose, or the chance pass.
+// cut cost about that; the long wait needed SetPayloadBlocks at the sender,
+// a header sent on purpose, or the chance pass. On this scene at 92136f4: 5
+// of 5 without the cut header and 0 of 5 behind it.
 //
 // TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor is the case
-// that is handled: there the hiss returns louder than the frame, the header
-// is read in a stretch under it, and the appointment is dropped because the
-// stretch ends. Here the cut frame stands over the hiss and nothing ends.
+// that was handled already: there the hiss returns louder than the frame,
+// the header is read in a stretch under it, and the appointment is dropped
+// because the stretch ends. Here the cut frame stands over the hiss and
+// nothing ends.
 //
-// Not fixed with the test, on purpose. The appointment is what keeps a
-// growing region from being read again on every chunk
-// (TestAnEndlessBurstStaysAffordable), so the remedy is a choice: go on
-// scanning the audio behind an unmet appointment, bound an appointment by
-// what has been heard since it was made, or drop it when the level the
-// header was read at has gone. Whichever is chosen can delete the gate.
+// The remedy chosen of the three this comment used to list: go on scanning
+// the audio behind an appointment, but only while the frame it is for is
+// not heard arriving, so that the appointment still keeps a growing region
+// from being read again on every chunk while a real frame fills it
+// (TestAnEndlessBurstStaysAffordable). See appointment. The cut frame is a
+// frame whose header was read and whose payload never came, and is counted
+// as one, once.
 func TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan(t *testing.T) {
-	if os.Getenv("STERNA_STALLEDHEADER") == "" {
-		t.Skip("known failure, measured 2026-12-28 at 14845bc: after a 128-block BPSK-1/2 header cut off a second in, " +
-			"under an open squelch, none of the five frames of the next 10 s is delivered while it could matter " +
-			"(the receiver waits 37 s for the frame the header describes); STERNA_STALLEDHEADER=1 runs the measurement")
-	}
 	long, err := NewWaveform("BPSK-1/2")
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +112,9 @@ func TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d of %d delivered, the latest %.1f s after its end; Undecoded %d", what, len(got), len(want), late, rx.Undecoded())
+		if wantUndecoded := map[bool]int{false: 0, true: 1}[withHeader]; rx.Undecoded() != wantUndecoded {
+			t.Errorf("%s: Undecoded %d, want %d", what, rx.Undecoded(), wantUndecoded)
+		}
 		if !withHeader && (inOrder(got, want) != len(want) || len(got) != len(want)) {
 			t.Fatalf("%s: %d frames delivered; the scene shows nothing if it does not decode by itself", what, len(got))
 		}

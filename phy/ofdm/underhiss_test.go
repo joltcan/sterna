@@ -326,7 +326,11 @@ func TestADeadFrameUnderTheHissIsCountedOnce(t *testing.T) {
 // louder frame's start and one false start behind it, the louder frame
 // decoded, and the next region began past both frames; in 100 ms chunks
 // the quiet frame was decoded, at its own level, before the louder one had
-// arrived. No counter moves, because nothing was tried.
+// arrived. In one call no counter moves, because nothing was tried. In
+// 400 ms periods the look before had read the quiet frame's header and made
+// an appointment for it, which the louder frame overtakes, and since
+// 2026-12-28 that is counted (passAppointments): the 6 frames lost of 12 at
+// 9 dB and at 25 dB read 6 failures, where they read 0.
 //
 // Measured over twenty alignments, two frames 50 ms apart on one carrier,
 // no hiss, the floor from a mute: 20 of 40 delivered in one call and in

@@ -2133,6 +2133,14 @@ measured properties of the channel, and the reference receiver meets them):
    The reference receiver acquires to about ±2000 ppm.
 9. **Reject its own transmit audio gracefully** and re-arm promptly after
    transmitting (the ARQ turnaround budget of chapter 30 assumes it).
+10. **Not wait on a header alone.** A header states how long its frame
+    lasts: up to 52 s, for 4095 octets of BPSK-1/2 on `anyradio` (§20.8.8).
+    A receiver that decodes a frame once its stated end has arrived must go
+    on looking for other frames when the frame's body does not follow. A
+    carrier lost part-way, a header sent with nothing behind it, and noise
+    that passes the header's CRC each leave a header whose frame never
+    comes, and a receiver that waits it out is deaf for the stated length
+    (§20.9.2).
 
 Per-block CRC status SHOULD be exposed to the layer above (§20.6.3), along
 with whatever link-quality measurements the rate controller of §30.9
@@ -2205,6 +2213,87 @@ The reference chain, in order, with the reason each stage exists:
    held while a departure, or the chain's own silence, is in the window;
    the floor itself learns as before. A floor learned from a closed squelch
    sits below the silence line, so there the gate is the plain threshold.
+
+   **Waiting for a frame's stated end.** A header read while its frame is
+   still arriving makes an appointment: the frame is tried again once, when
+   the end its header states has arrived, and is not read again on every
+   chunk until then. Until 2026-12-28 nothing else was read until then
+   either. In a burst that ends, the wait ended with it; under an open
+   squelch, or a carrier that stays up, nothing ends it, and a header whose
+   frame did not follow cost the frames behind it for the length it
+   stated. Measured over 45 scenes for each (three profiles, BPSK-1/2,
+   QAM16-3/4 and QAM64-3/4, headers for 100 to 4095 octets cut off 0.18 s
+   in, a 13-octet frame every 0.75 s behind them, 100 ms chunks): under an
+   open squelch 665 of 801 frames were delivered and 546 within a second of
+   their end, and with the carrier left up 638 and 546; the station was
+   deaf for 50.8 s behind a header for 4095 octets of BPSK-1/2 on
+   `anyradio`, 35.8 s on `dataport` and 17.8 s on `dataport-wide`, and the
+   one look at the stated end took up to 7.3 s. Where each keyup ended in a
+   receive mute all 801 came out, but an appointment left behind by one
+   keyup switched off the decoding of the next as it arrived: four frames
+   in a keyup 2 s after a cut header came out together when the keyup
+   ended, the first 3.7 s after its own end on `anyradio`.
+
+   The reference receiver now listens for the body while it waits. Each
+   body symbol is read as it arrives, on the header's channel estimate and
+   with the carrier offset the header was read at, as stage 8's first pass
+   reads it, and the body is judged in blocks of eight symbols counted from
+   its first: a block in which two or more symbols have pilots that fit
+   with noise at or over the signal is absent. While a frame with an
+   appointment is heard, nothing is scanned, as before. While none is, the
+   scan goes on behind the header as though it were not there. The
+   appointment stands either way and the frame is tried at its stated end,
+   so, but for the two cases named below, the verdict decides only whether
+   the audio behind a header is scanned meanwhile, and a frame that fades
+   and comes back is delivered as before: holes of 0 to 16 symbols in frames of four modes and four
+   lengths on each profile were survived in the same number of placements
+   of six, before and after, in all 48 rows (never 16). A keyup's
+   appointments end with the keyup, and Reset drops them. The same 135
+   scenes now deliver 801 of 801 in each state, the latest 0.09 s after its
+   end, and the four frames behind a cut header each within 0.09 s. Eighteen
+   of the scenes, the BPSK-1/2 headers for 440 and 4095 octets, were run in
+   256- and 1024-sample periods as well, with the same result. The retry at
+   the stated end does not stand in for the scan: it reads everything since
+   the header and tries the few starts that stand out most, so when it fails
+   the newest audio is scanned after it, and a frame that begins about where
+   a dead header's end falls is heard. The recordings kept for the tests
+   decode as they did: 195 decodes (63 recordings on three profiles and six
+   synthetic scenes) gave the same frames and payloads at the same times. One
+   counter moved in one of them: four frames of a session under mains hum
+   whose headers had been read, and which the retry never reached, are now
+   counted undecodable (`Undecoded` 1, now 5) where nothing showed them.
+
+   What this leaves. A sender who follows a header with audio that carries
+   the body's pilots is heard, and holds the scan for as long as he sends
+   them. A header whose frame never came still stands to its stated end
+   when nothing decodes behind it: the floor's all-loud count below is
+   held that long, and the one retry reads the whole stated length in one
+   look (3.6 to 4.0 s for the 52 s of 4095 octets of BPSK-1/2 on `anyradio`,
+   2.5 s on `dataport`, with 30 s more hiss than that behind the header, on an
+   Apple M4 Pro, before and after; not measured on a Raspberry Pi). At most four
+   appointments stand at once, so that headers sent one after another do
+   not cost such a look each. They cost more than four, because a retry that
+   fails can read another of the headers and make an appointment for it: 40 to
+   200 headers 0.1 s apart and then hiss made 5 to 10 looks of over a second,
+   the longest 5.2 s, and the receiver before this change made 4 or 5, the
+   longest 5.2 s too. In all it is up to 1.9 times the work (40 headers on
+   `dataport`: 26 s for 70 s of audio, and 14 s before). A fifth
+   appointment puts out the one least of whose body was heard over the last
+   32 symbols read, the oldest of equals, and that frame is then not
+   retried. A frame that is there keeps its place: with 0 to 12 headers of a
+   stronger station landing in the body of a 1024-octet BPSK-1/2 frame, 2 to
+   5 dB over it, all 309 cells of six frames delivered in 100 ms chunks what
+   the receiver before this change did, and so did the 192 cells at 2 and
+   4 dB in 256-sample periods and in periods of a second. And of two
+   frames that collide it is not always the same one that is delivered: a
+   frame decoded from inside the stated span of another ends
+   that other's appointment. With a 13-octet QPSK-1/2 frame 3 dB over the
+   body of a 440-octet BPSK-1/2 frame, the long frame was delivered in 6 of
+   6 placements before; now it is the long one in 3, 2 and 5 of 6 on the
+   three profiles and the short one in the rest. Level with it or 6 dB
+   under, and from 6 dB over, the same frame is delivered as before. With
+   QAM16-3/4 for the short frame, 6 and 10 dB over, mostly neither survives:
+   33 of those 36 placements before and 32 now.
 
    **Where this gate does not meet §20.9.1 item 5.** The floor is learned
    in the order audio arrives, and one call to the receiver is one look. A
@@ -2336,15 +2425,18 @@ A frame whose payload fails may be looked at more than once. A streaming
 scan that finds no frame starts its next look eight symbols short of where
 it stopped, for a preamble straddling the boundary, so once more audio
 arrives it reaches again a frame short enough to lie in that overlap; a
-settled pass often tries the frame once more when its region ends; and the
-hum retry adds up to three passes. Delivery is decided by the CRCs at every
-look, and §20.9.3 counts what the extra looks cost.
+settled pass often tries the frame once more when its region ends; a scan
+that went on behind a header whose frame was not heard (stage 1) is
+followed, at that frame's stated end, by a retry that reads the same audio
+again; and the hum retry adds up to three passes. Delivery is decided by the
+CRCs at every look, and §20.9.3 counts what the extra looks cost.
 
 **Where stage 3 does not meet §20.9.1 item 5.** Its stretches under a
 level are looked at only when nothing decodes at that level. A frame more
 than 6 dB under a louder frame that follows it in the same look is
-therefore not tried: the louder frame decodes, the scan resumes at its end,
-and no counter moves. Measured 2026-12-28 with two frames 50 ms apart on
+therefore not tried: the louder frame decodes and the scan resumes at its
+end. A counter moves only when an earlier look had read the quiet frame's
+header, as in the 400 ms periods below and not in one call. Measured 2026-12-28 with two frames 50 ms apart on
 one carrier, over twenty alignments: 20 of 40 delivered in one call and in
 400 ms periods with the first frame 7, 9, 15 or 25 dB under the second;
 40 of 40 at 3 and 5 dB, and at every level in 100 ms chunks, where the

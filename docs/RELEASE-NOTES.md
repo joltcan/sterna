@@ -911,6 +911,31 @@ and any of this over radios.
   followed the hiss. Each is counted once now, when the receiver has moved
   past it (`TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor` in
   `phy/ofdm`).
+- A header whose frame never comes no longer deafens the receiver. A header
+  says how long its frame lasts, and the receiver waited for that long before
+  it looked at anything behind it. On an open squelch, or a carrier that
+  stays up, a transmission that broke off after the header of the longest
+  frame there is (4095 octets of BPSK-1/2) cost whatever followed it for 51 s
+  on `anyradio`, 36 s on `dataport` and 18 s on `dataport-wide`; after a frame
+  of 440 octets it was 4.3 and 2.8 s on the first two. With a squelch that
+  closes, such a header held back the frames of the next keyup until it ended,
+  the first by up to 3.7 s. The receiver now listens for the rest of the frame
+  while it waits, and goes on looking for others when it is not there: over
+  135 synthesised scenes every one of 2403 frames came out within 0.1 s of its
+  end, where 2104 came out at all and 1893 within a second. A frame that fades
+  and comes back, or that a stronger station's headers land on, is delivered
+  as before (`TestHeadersLandingOnALongFrameDoNotPutItOut`). A header whose
+  frame never came is counted as undecodable, and logged, once a later frame
+  has been delivered; before, most of those behind an open squelch were not
+  seen at all, so a channel with such headers on it now reports more
+  undecodable frames than it did. Four frames of a recording under mains
+  hum that were lost without a trace are now counted as undecodable. When two
+  stations send at once and a short QPSK-1/2 frame lands on a long BPSK-1/2
+  one, one of the two is delivered as before, but where the short one is 3 dB
+  stronger it is now sometimes the short one (8 of 18 placements) where it
+  was always the long.
+  `TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan` in `phy/ofdm`; not
+  tried on the air, and its cost not measured on a Raspberry Pi.
 - Windows: a capture buffer that ran dry is now logged, as an overrun is on
   every other backend, and serial PTT releases the line that keys the radio
   first.
@@ -1281,7 +1306,9 @@ and any of this over radios.
   receiver in one piece of more than 100 ms. The timing search refuses
   anything more than 6 dB under the loudest sustained level in the audio it
   is looking at; the louder frame decodes, the receiver moves on from its
-  end, and the quiet frame is never tried and never counted. Two frames
+  end, and the quiet frame is never tried again. It is counted as
+  undecodable when an earlier piece held its header (12 of 12 such losses in
+  400 ms periods), and not counted when both came in one call. Two frames
   50 ms apart: 20 of 40 delivered in one call and in 400 ms periods with
   the first 7 to 25 dB under the second, 40 of 40 at 3 and 5 dB and at
   every level in 100 ms chunks. It has been so since the level test was

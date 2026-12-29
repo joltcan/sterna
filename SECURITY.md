@@ -190,6 +190,19 @@ that it exists is not news.
   channel by the last thing the recording held, however long ago, and with a
   real `-ptt` line it keys that line all the same. Shown with a stand-in for
   the sound card, not on one.
+- **Anyone on the channel can keep a receiver from hearing others.** Any
+  signal on the frequency does that; what the receiver adds is small and
+  bounded. A frame's header, which nothing authenticates, states how long the
+  frame lasts, up to 52 s. A header with nothing behind it does not stop the
+  receiver hearing other stations (until 2026-12-28 it did, for as long as it
+  said). A header followed by the reference carriers of the body it announces
+  does, for as long as they are sent. A header alone still costs one look over
+  the whole length it stated: up to 4.0 s of one processor core on an Apple M4
+  Pro, up to 5.2 s after a run of such headers, not measured on a Raspberry Pi, where
+  it will be longer. Received audio waits meanwhile, and carrier sense reads
+  late. At most four such headers are remembered at once, and a run
+  of 40 to 200 made 5 to 10 looks of over a second
+  ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not
