@@ -2263,8 +2263,10 @@ The reference chain, in order, with the reason each stage exists:
    decode as they did: 195 decodes (63 recordings on three profiles and six
    synthetic scenes) gave the same frames and payloads at the same times. One
    counter moved in one of them: four frames of a session under mains hum
-   whose headers had been read, and which the retry never reached, are now
-   counted undecodable (`Undecoded` 1, now 5) where nothing showed them.
+   whose headers had been read, and which the retry's search never reached,
+   were counted undecodable (`Undecoded` 1, then 5) where nothing had shown
+   them. Two of the four have since been decoded ("Trying a known frame",
+   below).
 
    **Holding the gate for a frame.** Under a closed squelch a fade can take a
    frame's level under the gate. Until 2026-12-28 a dip longer than a symbol
@@ -2277,7 +2279,10 @@ The reference chain, in order, with the reason each stage exists:
    last heard, and never beyond its stated end. The 20 are the longest hole a
    frame survives, 12 symbols at rate 1/2 (8 at rate 3/4, and never 16), and
    the eight symbols it takes to know that the body is back. Heard means that
-   of the last eight symbols at most one was buried. A frame whose header is
+   of the last eight symbols at most one was buried. A body unheard for longer
+   than the 20 is lost, and nothing that comes after brings it back: read a
+   minute at a time, eight symbols that read clear turn up by chance. A frame
+   whose header is
    first read when the dip has already closed the region is given its hold
    then, and the region is judged again if that makes it longer.
    When the 20 symbols have gone and the body has not been heard again, the
@@ -2286,12 +2291,13 @@ The reference chain, in order, with the reason each stage exists:
    a look that meets the header of a frame it is waiting for passes over it
    and goes on; and behind a frame that decoded though its body stopped short
    of the stated end, the scan goes on from where the body was last heard.
-   Without those three, a frame a moment behind one that stopped could be
-   lost with it: three times in 750 random mixes of whole, cut and faded
-   frames (2026-12-29). With them, in 100 ms chunks, 2245 of the 2246 whole
-   frames of those mixes and 1089 of the 2254 damaged ones are delivered; a
-   receiver with no hold delivers 2238 and 1004, one that holds to the stated
-   end 2170 and 1042.
+   The same holds when the frame has failed before the hold ran out: what is
+   behind the quiet is then looked at by itself, from its start, and not
+   consumed with it. Without those, a frame a moment behind one that stopped
+   could be lost with it. In 900 random mixes of whole, cut and faded
+   frames of one offset in 100 ms chunks (2026-12-29), 2707 of the 2708 whole frames and
+   1313 of the 2692 damaged ones are delivered; a receiver with no hold
+   delivers 2700 and 1203, one that holds to the stated end 2612 and 1253.
 
    Offline, 400 CONNECTs at QPSK-1/2 on each of eight fading paths, alone and
    50 ms behind an identification (2026-12-29): on a path fading at 3 Hz to a
@@ -2304,6 +2310,37 @@ The reference chain, in order, with the reason each stage exists:
    31 against 30); with the floor pinned the two were cut alike (108 of 220,
    94 of 190).
 
+   **Trying a known frame where its header was read.** A look finds its
+   frames by searching. It refuses a sync symbol more than 6 dB under the
+   level of the audio it holds (stage 3), and takes one carrier offset for all
+   of it, from the sync symbol that stands out most (stage 2). At a frame's
+   stated end both can go against that frame, though an earlier look has
+   read its header: its sync symbol may have come in a fade that the rest of
+   it has come out of, or the look may also hold the next station's sync
+   symbol. Then the frame was not found, and nothing tried it again. So a
+   look that holds the whole of a frame with an appointment, heard to its
+   end, and has not judged its header, tries that frame at the start and the
+   offset its header was read at, before any start behind it.
+
+   What it brings, in 100 ms chunks (2026-12-29). A CONNECT at QPSK-1/2 on
+   the eight fading paths above, alone and behind an identification, 3200
+   each: 1981 and 1996 decoded with the hold alone and 2202 and 2274 with
+   this. The gain is on the slow fades (at 0.5 Hz to a tenth of the level 336
+   and 339 of 400, now 395 and 398); there the sync symbol was more than 6 dB
+   under in every one of the 449 frames this found. Two whole frames of two
+   stations on `anyradio`, the first 20 Hz low, 2 to 50 ms apart: 34 of 80
+   first frames before, 80 now. And 900 random mixes with offsets of up to
+   20 Hz and clocks up to 1800 ppm out: 2209 of 2281 whole frames and 1055 of
+   2219 damaged ones, where with neither this nor the hold it was 2061 and
+   909.
+
+   A frame has to have been met by an earlier look for that. When one look
+   brings two stations' frames at once, header and all, the one offset is
+   still taken for both, and a frame some 20 Hz from it can be lost. It takes
+   a frame shorter than the period, or a program that hands over a whole
+   recording in one call: those mixes delivered 1639 of the 2281 whole frames
+   that way, and 1638 before.
+
    Frames of 440 octets at rate 1/2 and 1024 at rate 3/4 with part of the
    body cut down to a floor of −92, −60 or −40 dBFS, sixteen placements a
    cell on three profiles: a cut of 2 symbols lost every one before, and now
@@ -2311,9 +2348,10 @@ The reference chain, in order, with the reason each stage exists:
    with up to 8. A header for 4095 octets with 4 or 23 symbols of a body
    behind it leaves the gate open for about half a second after the carrier
    has gone, and a frame that starts inside the span it stated is delivered
-   at its own end. Of the 195 decodes above one changed: an air recording of
-   2026-09-25 on `anyradio` gives three of its frames where it gave one, in
-   100 ms chunks.
+   at its own end. Of the 195 decodes above two changed, both of air
+   recordings on `anyradio` in 100 ms chunks: one of 2026-09-25 gives three of
+   its frames where it gave one, and the session under mains hum seven where
+   it gave five.
 
    What this leaves. A sender who follows a header with audio that carries
    the body's pilots is heard, and holds the scan for as long as he sends
@@ -2500,12 +2538,13 @@ CRCs at every look, and §20.9.3 counts what the extra looks cost.
 level are looked at only when nothing decodes at that level. A frame more
 than 6 dB under a louder frame that follows it in the same look is
 therefore not tried: the louder frame decodes and the scan resumes at its
-end. A counter moves only when an earlier look had read the quiet frame's
-header, as in the 400 ms periods below and not in one call. Measured 2026-12-28 with two frames 50 ms apart on
-one carrier, over twenty alignments: 20 of 40 delivered in one call and in
-400 ms periods with the first frame 7, 9, 15 or 25 dB under the second;
-40 of 40 at 3 and 5 dB, and at every level in 100 ms chunks, where the
-first frame decodes before the second has arrived. The loss is as old as
+end. No counter moves, since nothing was tried. Measured 2026-12-28 with two
+frames 50 ms apart on one carrier, over twenty alignments: 20 of 40 delivered
+in one call with the first frame 7, 9, 15 or 25 dB under the second; 40 of 40
+at 3 and 5 dB, and at every level in 100 ms chunks, where the first frame
+decodes before the second has arrived. In 400 ms periods it was 20 of 40 too
+until 2026-12-29; there an earlier look has read the quiet frame's header, and
+it is now tried where that was (stage 1). The loss is as old as
 the level test (the same counts before any stretch was looked at), and a
 louder frame ahead of a quieter one is delivered every way. The capture
 backends deliver 100 ms at a time, so a station does not meet it; a program
@@ -4133,9 +4172,10 @@ identification travelled with.
 > of 2800), and the eighth, a fade at 3 Hz to a hundredth of the level, 46
 > against 71 of 400. That one was the reference receiver ending a burst at a
 > fade's null inside a frame, on that path more often behind another frame
-> (§20.9.2 item 1); with that corrected the eight paths read 1996 behind an
-> identification and 1981 behind silence. Held in place, sharing costs the
-> CONNECT nothing that was measured. The first table, which does not hold the
+> (§20.9.2 item 1). With that corrected, and a frame whose sync symbol came in
+> a fade tried again where its header was read, the eight paths read 2274
+> behind an identification and 2202 behind silence. Held in place, sharing
+> costs the CONNECT nothing that was measured. The first table, which does not hold the
 > place, reads 2000 against 2064 on those paths with the correction (1792
 > against 1906 without), and what makes that difference has not been found.
 > Those figures were taken with every CONNECT of the call at the calling

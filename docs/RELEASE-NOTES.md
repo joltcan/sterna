@@ -1040,6 +1040,21 @@ and any of this over radios.
   hold the receiver for the length it states (up to 52 s) but for half a
   second, and no longer keeps it from following a channel that has become
   louder. Simulator only; not checked on the air.
+- A frame whose start came in a fade is no longer lost when the rest of it is
+  clear. The receiver read its header as it arrived, but when the whole
+  frame was there it searched for the start again, and refused it for being
+  more than 6 dB under the rest. It now goes back to where it read the header.
+  On eight simulated fading paths a call's CONNECT was decoded 2202 times in
+  3200 alone and 2274 behind an identification, where it was 1822 and 1796
+  before this and the change above. An air recording of a session under mains
+  hum gives seven frames where it gave five. The same search could also take
+  the frequency of another station that followed closely: with the first 20 Hz
+  low and the second 2 to 50 ms behind, 34 of 80 first frames were decoded
+  on `anyradio`, and now all 80. Two such frames that arrive whole in one piece
+  of audio can still be lost to each other.
+- `Undecoded` counts two cases more truthfully: a frame that stopped and was
+  followed closely by another station's was sometimes not counted, and one that
+  stopped just ahead of a louder one that also stopped could be counted twice.
 
 #### Profiles and modes
 
@@ -1333,15 +1348,14 @@ and any of this over radios.
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
 - A quiet frame just ahead of a louder one is lost when both reach the
-  receiver in one piece of more than 100 ms. The timing search refuses
+  receiver whole in one piece. The timing search refuses
   anything more than 6 dB under the loudest sustained level in the audio it
   is looking at; the louder frame decodes, the receiver moves on from its
-  end, and the quiet frame is never tried again. It is counted as
-  undecodable when an earlier piece held its header (12 of 12 such losses in
-  400 ms periods), and not counted when both came in one call. Two frames
-  50 ms apart: 20 of 40 delivered in one call and in 400 ms periods with
-  the first 7 to 25 dB under the second, 40 of 40 at 3 and 5 dB and at
-  every level in 100 ms chunks. It has been so since the level test was
+  end, and the quiet frame is never tried, nor counted. Two frames 50 ms
+  apart: 20 of 40 delivered in one call with the first 7 to 25 dB under the
+  second, 40 of 40 at 3 and 5 dB and at every level in 100 ms chunks. When an
+  earlier piece held the quiet frame's header it is no longer lost (400 ms
+  periods, where it was 20 of 40 too). It has been so since the level test was
   written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
   running station is not affected: the capture backends deliver 100 ms at a
   time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a

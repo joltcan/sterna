@@ -195,7 +195,9 @@ func b2RMS(p []int16) float64 {
 // see holdEnd), in a receiver that had changed in other ways as well: 336 and
 // 339, 274 and 275, 237 and 237, 228 and 228, 183 and 199, 290 and 289, 183
 // and 183, 250 and 246. The last path is the other changes' doing: it reads
-// the same without any hold.
+// the same without any hold. And with a frame then tried where its header was
+// read, whatever the search makes of it (tryKnown): 395 and 398, 339 and 359,
+// 269 and 273, 283 and 288, 191 and 227, 290 and 290, 184 and 185, 251 and 254.
 //
 // Two things in it are not explained. At 3 Hz to a depth of 0.99 the second
 // frame is now decoded more often behind a frame than behind silence (816

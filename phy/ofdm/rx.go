@@ -1836,8 +1836,15 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	var im []float64   // the Hilbert transform of region, once a start needs it
 	for _, start := range r.acquireStarts(region) {
 		// Frames come out earliest first, and one ahead of this start may be
-		// known to be there.
-		if p, at := r.tryKnown(origin, end, lo+start-symLen); p != nil {
+		// known to be there. In a stretch so may the one at it, and the
+		// stretch may end inside that: a frame that came up out of a fade
+		// is quiet at its start and loud behind, and was given up here as cut
+		// short (TestAFrameWhoseStartCameInAFadeIsDelivered).
+		upTo := lo + start - symLen
+		if hi < end {
+			upTo = lo + start + symLen
+		}
+		if p, at := r.tryKnown(origin, end, upTo); p != nil {
 			return p, at
 		}
 		// Take the carrier frequency offset out before demodulating. Timing

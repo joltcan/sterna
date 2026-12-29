@@ -611,6 +611,36 @@ func TestALostBodyIsNotHeardAgain(t *testing.T) {
 	}
 }
 
+// A frame near the gate whose own ramp and preamble dip under it, and whose body
+// has a hole it does not survive, is read as one region and counted once.
+func TestADipInThePreambleIsNotWhereTheHeldGateCloses(t *testing.T) {
+	w, err := NewWaveformProfile("QAM16-3/4", DataPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(maxFrameBlocks)
+	frame, err := w.Modulate(payload(1024, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := range sweep(16) {
+		rng := rand.New(rand.NewSource(int64(40 + k)))
+		f := append([]int16(nil), frame...)
+		a := rampLen + (4+8+k)*symLen
+		clear(f[a : a+12*symLen])
+		air := levelAt(rng, len(f)+5*sampleRate, -40)
+		for i, v := range onCarrier(rng, f, -25, -200) {
+			air[2*sampleRate+k*311+i] += v
+		}
+		for _, chunk := range []int{4800, len(air)} {
+			rx := w.NewRx()
+			if got := feed(rx, air, chunk); len(got) != 0 || rx.Undecoded() != 1 {
+				t.Errorf("placement %d, %d-sample chunks: %d frames delivered and Undecoded %d, want 0 and 1", k, chunk, len(got), rx.Undecoded())
+			}
+		}
+	}
+}
+
 // stationFrame is p on a sender hz off the receiver's carrier, at -27 dBFS.
 func stationFrame(t *testing.T, rng *rand.Rand, prof *Profile, mode string, p []byte, hz float64) []int16 {
 	t.Helper()
@@ -624,6 +654,33 @@ func stationFrame(t *testing.T, rng *rand.Rand, prof *Profile, mode string, p []
 		t.Fatal(err)
 	}
 	return channel.New(channel.Config{NoNoise: true, Seed: 1, FreqOffsetHz: hz}, sampleRate).Apply(onCarrier(rng, f, -27, -200))
+}
+
+// A frame that comes up out of a fade, 14 dB down at its first symbol and at
+// its full level from the thirtieth, is delivered. Its header is read while
+// the look is short; when the whole of it is there its sync symbol is more
+// than 6 dB under the level of the look, and the search refuses it
+// (syncCandidates), so it is tried where the header was read (tryKnown).
+func TestAFrameWhoseStartCameInAFadeIsDelivered(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide}[:sweep(3)] {
+		for k := range sweep(8) {
+			rng := rand.New(rand.NewSource(int64(30 + k)))
+			p := payload(440, int64(k))
+			f := stationFrame(t, rng, prof, "BPSK-1/2", p, 0)
+			for i := range min(len(f), 30*symLen) {
+				f[i] = int16(float64(f[i]) * math.Pow(10, -14*(1-float64(i)/(30*symLen))/20))
+			}
+			air := levelAt(rng, 4*sampleRate+k*600+len(f), -60)
+			for i, v := range f {
+				air[2*sampleRate+k*600+i] += v
+			}
+			w, _ := NewWaveformProfile("QPSK-1/2", prof)
+			rx := w.NewRx()
+			if got := feed(rx, air, 4800); len(got) != 1 || !bytes.Equal(got[0], p) || rx.Undecoded() != 0 {
+				t.Errorf("%s, placement %d: %d frames delivered and Undecoded %d, want the one sent and 0", prof.name, k, len(got), rx.Undecoded())
+			}
+		}
+	}
 }
 
 // A look takes one carrier offset for all the audio in it, and the frame

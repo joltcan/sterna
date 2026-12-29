@@ -339,8 +339,11 @@ const bodyHole = 12 + bodyBlock
 // its header. When that look is at a region the dip has closed already, it
 // is reopen that makes it.
 //
-// It returns the block behind each quiet it bridged: where the gate would
-// have opened again.
+// It returns the block behind each quiet it bridged in a body: where the
+// gate would have opened again. A dip in the frame's own preamble is not one of
+// them. What is behind that is the frame, and a region taken up there again
+// had it read and counted twice (2026-12-29: a 1024-octet frame at -25 dBFS,
+// over the threshold of a -40 dBFS floor by 2 dB).
 func (r *Rx) holdGate(on []bool, step int) (behind []int) {
 	n := len(r.buf)
 	for x := range r.appts {
@@ -367,7 +370,7 @@ func (r *Rx) holdGate(on []bool, step int) (behind []int) {
 				on[k] = true
 			}
 			a.held = j >= len(on)
-			if j <= to {
+			if j <= to && j*step >= int(a.at-r.base)+preambleSyms*symLen {
 				behind = append(behind, j)
 			}
 			i = j
@@ -381,17 +384,24 @@ func (r *Rx) holdGate(on []bool, step int) (behind []int) {
 // where its header was read and at the carrier offset it was read at. Like
 // decodeSpan it reports the index behind the frame that decodes.
 //
-// A look finds its frames by searching, and it takes one carrier offset for
-// all the audio it holds, from the sync symbol that stands out most
-// (precorrectCFO). That can be another station's. A whole frame at -20 Hz,
-// 12 ms ahead of one on frequency, had 4.8 Hz taken out of it at its stated
-// end and was not found; its appointment was spent and the scan behind it,
-// so nothing tried it again. It hung on whether the period that brought the
-// frame's end brought the next sync symbol too: such a frame was lost in 50
-// and 100 ms periods and not in 21 ms ones (2026-12-29, and the same before
-// there was a hold; TestTheNextStationsOffsetDoesNotCostTheFrameBeforeIt).
+// A look finds its frames by searching, and at a frame's stated end the
+// search can go against it, though a look has read its header. Its
+// appointment is spent then and the scan behind it, so nothing tried it
+// again. There were two ways (2026-12-29, both older than the hold):
 //
-// The appointment has both numbers, so there is nothing to search for. A
+//   - The level test refuses a sync symbol more than 6 dB under the level the
+//     look holds (syncCandidates). One that came in a fade was read while the
+//     look was short, and refused when the rest of its own frame had come
+//     out of the fade: 445 of the 449 frames found here on a path fading at
+//     0.5 Hz to a tenth (TestBurstPair; 336 of 400 CONNECTs decoded, now 395).
+//   - It takes one carrier offset for all the audio it holds, from the sync
+//     symbol that stands out most (precorrectCFO), and that can be another
+//     station's. A whole frame at -20 Hz, 12 ms ahead of one on frequency, had
+//     4.8 Hz taken out of it and was not found. It hung on whether the period
+//     that brought the frame's end brought the next sync symbol too
+//     (TestTheNextStationsOffsetDoesNotCostTheFrameBeforeIt).
+//
+// The appointment has the start and the offset, so there is nothing to search for. A
 // frame the search does come to is tried as it always was. One whose body was
 // not heard to its end is not there, and is not tried: the retry of a header
 // alone costs what it did.
