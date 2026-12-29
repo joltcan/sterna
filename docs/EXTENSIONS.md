@@ -37,7 +37,9 @@ corrections of a later review were confirmed at `bdf8a02`; no Go source under
 were then written on top of `bdf8a02`: `internal/ext` is new, and
 `routedPathOverhead` in `internal/arq` and the `version` command in
 `cmd/sterna` changed as those stages say. What this document says about the
-rest of the link layer was read before that and was not read again after it.
+rest of the link layer was read before that and was not read again after it,
+except for the parts that the requirements on an authentication extension rest
+on: those were read again at `88a8de8`.
 Function names are cited instead of line numbers so the references survive
 edits. What was checked, and what was not, is listed
 [at the end](#what-this-was-checked-against).
@@ -587,19 +589,20 @@ has to go.
   suite's constant `TagLen`, and `Tag` is called only on the encode that is
   handed to `send`.
 - **Three places read the receive channel**: the run loop's `handleIncoming`,
-  the wait for a reply in `awaitAny`, and the relay's batcher `collectRepeats`,
-  which drains the channel, consumes the frames this station is named to
-  repeat and holds the rest for `handleIncoming`. The tag check goes in the
-  first two, at the same place: where `authUnread` has stood since 2026-12-28.
-  That function drops every frame bearing `FlagAuth`, and with a suite
-  selected it becomes the check. `forMe` comes before it and has already
-  dropped a frame still on its way along a route and a session frame bearing
-  this station's own mark; `unknownCritical`, `acksUnsent` and `heard`, the
-  update of the peer's liveness, come after it. Placed after `heard`, a
-  forged frame would keep a dead session alive. Relayed frames are exempt, so
-  `collectRepeats` needs no check. The heard list (`noteHeard`) stays ahead of
-  the check, and so does the relay in `handleIncoming`; `awaitAny` never
-  relays.
+  the wait for a reply in `awaitAny`, and the relay's batcher
+  `collectRepeats`, which drains the channel, consumes the frames this station
+  is named to repeat and holds the rest for `handleIncoming`. The tag check
+  goes in the first two, at the same place: where `authUnread` has stood since
+  2026-12-28. That function drops every frame bearing `FlagAuth`, and with a
+  suite selected it becomes the check. `forMe` comes before it and has already
+  dropped a session frame bearing this station's own mark, and a frame still
+  on its way along a route or whose route cannot be read. A `CONNECT` in
+  either of those two states is the exception: it passes `forMe` and reaches
+  the check. `unknownCritical`, `acksUnsent` and `heard`, the update of the
+  peer's liveness, come after it. Placed after `heard`, a forged frame would
+  keep a dead session alive. Relayed frames are exempt, so `collectRepeats`
+  needs no check. The heard list (`noteHeard`) stays ahead of the check, and
+  so does the relay in `handleIncoming`; `awaitAny` never relays.
 - **The monitor copy is taken in all three**, or frames the station relays in a
   batch would never be observed.
 - **The hook deadline.** Every call into an extension that the link layer
@@ -723,11 +726,12 @@ Details:
   unassigned too, and since 2026-12-28 it is `FlagAnswerer`, the mark of the
   end that sent a session frame (SPEC §30.3), which a relay repeats as it
   arrived and the tag therefore covers. A relay changes nothing else. For
-  every frame from the selecting `CONNACK` on, the tag has to cover the
+  every frame from the selecting `CONNACK` on, the tag has to depend on the
   `CONNECT` that opened the session as well, which this list did not say until
   a security review of the version 1 link (December 2026) asked for it.
   [What an authentication extension must bind](#what-an-authentication-extension-must-bind)
-  gives the reason, and the other requirements.
+  gives the reason, the two ways to do it, neither of them chosen, and the
+  other requirements.
 - **Tagged per transmission.** A retransmitted data frame carries a new
   acknowledgement number and different flags, so its tag is computed each time
   it is sent. That is safe for a message authentication code. It is the reason
@@ -735,7 +739,9 @@ Details:
 - **Sequence numbers wrap.** A data frame's sequence number is 16 bits. For
   `DATA`, the covered octets therefore also include a 64-bit count that both
   ends extend from the sequence number, so a frame recorded early in a long
-  session cannot be replayed after the wrap.
+  session cannot be replayed once that number has wrapped. The count covers
+  the frame's own number and not the `Ack` a frame carries, which is an
+  [open question](#open-questions).
 - **Suite identifiers.** 0x00 is never sent. 0x01 to 0xEF are assigned in the
   specification, each with a document giving its key derivation and tag length.
   0xF0 to 0xFF are experimental and never assigned.
@@ -772,28 +778,32 @@ Details:
 
 ### What an authentication extension must bind
 
-The requirements in this section come from a security review of the version 1
-link (December 2026), read again against the link as corrected after it.
-Where a point is this document's own addition and not the review's, it is
-marked *(added here)*. All of it is provisional like the rest of the design:
-it says what a suite and the core must achieve between them, and where the
-means is not settled it says so.
+The requirements in this section come from the report of a security review of
+the version 1 link (December 2026), read again against the link as corrected
+after it. A requirement, a rule or a limit that the report does not state is
+marked *(added here)*. What version 1 does today, and how this design would
+meet a requirement, is this document's own account throughout. All of it is
+provisional like the rest of the design: it says what a suite and the core
+must achieve between them, and where the means is not settled it says so.
 
 The tag and the key behind it must bind each of these. "Version 1 today" is
-what a station does without any authentication.
+what a station does without any authentication. Two rows are not met by this
+design as it stands: the one on probes, and the one on replies once the
+sequence numbers have wrapped.
 
 | What must be bound | The attack it closes | Version 1 today | In this design |
 |---|---|---|---|
-| Callsigns, both, and the key identifier | A station calls, or answers, under another station's callsign | Open: no callsign is checked. A station that has not heard a call cannot answer it with a `CONNACK`, because the answer must cite the call's identifier, but it can still send a call under the called station's callsign and win as a crossed call, where the callsign called sorts before the caller's own (SPEC §30.4.2). | Only through the `CONNECT` and `CONNACK` of the next row, because session frames carry no callsigns. A station answers under its own callsign whatever alias was called (SPEC §30.4.2), so both the callsign called and the one that answers are bound. Where a callsign selects or derives a key it is folded as SPEC §10.12 compares it. |
+| Callsigns, both, and the key identifier | A station calls, or answers, under another station's callsign | Open: no callsign is checked. An answer must cite the call's identifier, so a station cannot answer with a `CONNACK` unless it has heard the call's `CONNECT` or the question of SPEC §30.4.4, which cites the call too; but it can still send a call under the called station's callsign and win as a crossed call, where the callsign called sorts before the caller's own (SPEC §30.4.2). | Only through the `CONNECT` and `CONNACK` of the next row, because session frames carry no callsigns. A station answers under its own callsign whatever alias was called (SPEC §30.4.2), so both the callsign called and the one that answers are bound. Where a callsign selects or derives a key it is folded as SPEC §10.12 compares it. |
 | The `CONNECT`, whole, and the `CONNACK` | Downgrade: a station between the two removes the stronger suite from the offer, and the tag still verifies under the weaker | Nothing to downgrade: version 1 negotiates nothing (SPEC §30.13) | Missing until this section was written. The nonces alone do not do it. See [below](#the-connect-inside-the-tag). |
 | Direction | Reflection: a station's own frame is played back to it and taken for its peer's | Narrowed: `FlagAnswerer` on a session frame says which end sent it, and a station drops its own (SPEC §30.3). It is one bit in clear, so it stops a replay and not a forger who has heard the session. | The direction octet, which also covers the types that do not use the flag |
 | Extension block | An optional extension is removed or altered on the way | Open: unknown extensions are kept through decoding (SPEC §10.10.2) and a relay is told to alter nothing but the route position (§10.10.4), but nothing notices one that is gone | Covered as transmitted, with the route position taken as zero |
-| Frame type, flags and reason | A tag made for one frame is moved to a frame that says something else | Open | Covered: the encoded frame from its first octet |
-| Freshness of the session | A recorded call, its `CONNECT` and its data, is played back whole to the station that answered it | Open towards the answering station, which adds nothing of its own to a session. Towards the caller it fails: the caller draws a new identifier for each call (SPEC §30.3) and ignores an answer that cites another (§30.4.2). | The answerer's nonce, new for every session. A caller's nonce alone is replayed with the call. |
-| Replies, to what they answer | An old `ACK` or `SREJ` of the same session is played back as the answer to a later poll | Narrowed: whatever a conforming receiver has said stays true, because the padding of a `SREJ` is ones (SPEC §30.5.5), and a reply that confirms nothing new is not taken for the answer (§30.5.7). Forging a reply is open to whoever has heard the session. | The tag makes the reply the peer's own. No tie to the poll is needed to keep a false confirmation out; `Seq` on `ACK` and `SREJ` stays unused (SPEC §30.5.4). A `CONNACK` is tied to its call by the `CONNECT` inside the tag, and a `DISCACK` to its session by the session's keys or nonces, since the repeated one cites 0. |
-| Route | A station named in the route rewrites the hop list or `Origin` | Open: a relay is told not to alter a frame (SPEC §10.10.4), and nothing detects one that does | `Origin` and the hop list are in the covered frame. The key is bound to the route through the `CONNECT` and `CONNACK`. A relay can still drop a frame; no tag prevents that. |
-| Sequence, extended | A data frame recorded early in a long session is played back after the number has wrapped | Within the wrap a repeated data frame is a duplicate and is delivered once (SPEC §30.5.6). After it, open. | The 64-bit count |
-| Session | A frame from one session is used in another, or is sent by a station outside it | Narrowed: the identifier is random and must be cited, and a refusal no longer gives it away (SPEC §30.4.2). It is in clear in every session frame, so it stops only a station that has not heard one. | The identifier is in the covered frame. The caller chooses it and may repeat it, so the nonces are what make the session unique. |
+| Frame type, flags and reason *(added here)* | A tag made for one frame is moved to a frame that says something else | Open | Covered: the encoded frame from its first octet |
+| Freshness of the session | A recorded call, its `CONNECT` and its data, is played back whole to the station that answered it | Open towards the answering station, which adds nothing of its own to a session. Towards the caller it fails: the caller draws a new identifier for each call and ignores an answer that cites another (SPEC §30.4.2). | The answerer's nonce, new for every session. A caller's nonce alone is replayed with the call. |
+| Probes: a `PONG` to the `PING` it answers, and to the station that answers | Any station answers a `PING` in the name of the station asked, or plays back a `PONG` it has recorded | Open: both cite session 0, and the specification gives them no nonce (SPEC §30.13). | Not met: a probe is outside a session and is never tagged in this revision (step 4 above). See the [open question](#open-questions). |
+| Replies, to what they answer | An old `ACK` or `SREJ` of the same session is played back as the answer to a later poll | Narrowed, until the sequence numbers wrap: whatever a conforming receiver has said stays true, because the padding of a `SREJ` is ones (SPEC §30.5.5), and a reply that confirms nothing new is not taken for the answer (§30.5.7). After the wrap *(added here)* the same 16-bit number names a later frame (§30.5.1), and an old reply can confirm frames the peer does not hold. Forging a reply is open to whoever has heard the session. | The tag makes the reply the peer's own. Until the wrap no tie to the poll is needed to keep a false confirmation out; `Seq` on `ACK` and `SREJ` stays unused (SPEC §30.5.4). After it, not met *(added here)*: the 64-bit count is for `DATA` only, so the tag of the old reply still verifies. See the [open question](#open-questions). A `CONNACK` is tied to its call because its tag depends on the `CONNECT`, and a `DISCACK` to its session by the session's keys or nonces, since the repeated one cites 0. |
+| Route | A station named in the route rewrites the hop list or `Origin` | Open: a relay is told not to alter a frame (SPEC §10.10.4), and nothing detects one that does | `Origin` and the hop list are in the covered frame. The tags of session frames depend on the route as it stood in the `CONNECT` and `CONNACK`, by one of the two ways [below](#the-connect-inside-the-tag); which is not settled. A relay can still drop a frame; no tag prevents that. |
+| Sequence, extended | A data frame recorded early in a long session is played back after the number has wrapped | Within the wrap a repeated data frame is a duplicate and is delivered once (SPEC §30.5.6). After it, open. | The 64-bit count, which covers the frame's own number and not the `Ack` it carries |
+| Session (the review names the identifier; the need for the nonces beside it is *added here*) | A frame from one session is used in another, or is sent by a station outside it | Narrowed: the identifier is random and must be cited, and a refusal no longer gives it away (SPEC §30.4.2). It is in clear in every session frame, so it stops only a station that has not heard one. | The identifier is in the covered frame. The caller chooses it and may repeat it, so the nonces are what make the session unique. |
 | Teardown | A forged `DISC` ends the session, or a forged `DISCACK` ends the wait for one | Narrowed: a `DISC` must cite the session, or the session closed before it, which is only answered again. A `DISCACK` is matched by address alone (SPEC §30.10.1). | Both are tagged. The other way to end a session, a `CONNECT` in the peer's name, is among the rules below. |
 
 #### The `CONNECT` inside the tag
@@ -805,21 +815,21 @@ offer, the nonces, the key identifiers, the callsigns, the route and any other
 extension. If anything was changed on the way the two ends hold different
 octets and the first tag fails.
 
-- **The same two normalisations apply** as for any covered frame: the route
-  position is zero and the unassigned advisory bit is zero. Without the first
-  no routed call would verify.
-- **A repeated `CONNECT` changes nothing.** The caller sends the same values
-  on every retry, so it does not matter which copy was heard.
-- **The tag of the selecting `CONNACK`** covers the `CONNECT` and that
+- **The same two normalisations apply** *(added here)* as for any covered
+  frame: the route position is zero and the unassigned advisory bit is zero.
+  Without the first no routed call would verify.
+- **A repeated `CONNECT` changes nothing** *(added here)*. The caller sends
+  the same values on every retry, so it does not matter which copy was heard.
+- **The tag of the selecting `CONNACK`** depends on the `CONNECT` and on that
   `CONNACK` itself. Later tags depend on both.
 - **How they depend is not settled.** The two frames can go into the octets
   the core hands to the suite for every tag, which leaves nothing to the
   suite, or into the derivation of the session's key, which `SessionInfo` as
   written does not allow: it carries the offered suites and the peer's key
   identifier and not the frames. Neither costs airtime.
-- **It protects the choice between suites, not the presence of one.** An
-  offer removed altogether gives a session with no tag to fail. Only require
-  resists that.
+- **It protects the choice between suites, not the presence of one** *(added
+  here)*. An offer removed altogether gives a session with no tag to fail.
+  Only require resists that.
 
 #### Rules that no tag can replace
 
@@ -838,8 +848,8 @@ octets and the first tag fails.
   the caller, so a refusal is not tagged and a forged one still ends a call.
   Version 1 narrows it: a refusal counts only if it cites the call's
   identifier, which a station has to have heard (SPEC §30.4.2). Comparing its
-  source with the callsign called is not the remedy, because a station called
-  by an alias answers under its own callsign.
+  source with the callsign called is not the remedy *(added here)*, because a
+  station called by an alias answers under its own callsign.
 - **An unproved session must be short.** A `CONNECT` under any callsign holds
   the station that answers it. Version 1 bounds that by the liveness backstop,
   27 minutes at the reference's defaults (SPEC §30.8), but a frame citing the
@@ -861,27 +871,30 @@ octets and the first tag fails.
   `CONNECT` is refused with a reason, and which, is not settled.
 - **Every value needs a layout first.** The lengths in the steps above are the
   proposal; SPEC Appendix B, Q24, wants them in the specification before
-  anything sends them. An `ExtAuthSuites`, `ExtAuthSuiteSelect`, `ExtNonce` or
-  `ExtKeyID` whose length is outside its layout is treated as a repeated one
-  is *(added here)*.
+  anything sends them. The review counts five extensions without listing them.
+  SPEC §10.10.3 names four for authentication, `ExtAuthSuites`,
+  `ExtAuthSuiteSelect`, `ExtKeyID` and `ExtNonce`, and reserves 0x03 beside
+  them without a name. If one of the four has a length outside its layout, the
+  station treats the frame as it treats one in which that extension occurs
+  twice *(added here)*.
 - **The selecting `CONNACK` comes before the rule that admits it** *(added
   here)*. It bears `FlagAuth` and arrives when the caller has no suite
   selected, so the rule of SPEC §10.5.2 applied first would drop it. The
   caller has to read the selection from that one frame, check that it was
   offered, and verify the tag before it acts on anything else in the frame.
-- **The tag goes after the payload, not in an extension.** `FlagAuth` declares
-  a trailer (SPEC §10.5.2), and the extension block is itself covered, so a
-  tag inside it would have to be left out of its own input. The trailer is
-  split off before the payload is read for any purpose: the payload of a
-  `SREJ` is its bitmap. The specification has to say which value of the
-  Length field is covered, the one sent, which counts the trailer, or the one
-  without it, and that `FlagAuth` is covered as set *(added here)*.
+- **The tag goes after the payload, not in an extension** *(added here)*.
+  `FlagAuth` declares a trailer (SPEC §10.5.2), and the extension block is
+  itself covered, so a tag inside it would have to be left out of its own
+  input. The trailer is split off before the payload is read for any purpose:
+  the payload of a `SREJ` is its bitmap. The specification has to say which
+  value of the Length field is covered, the one sent, which counts the
+  trailer, or the one without it, and that `FlagAuth` is covered as set.
 - **What a station without the extension does.** It drops a frame bearing
   `FlagAuth` whole, whatever its type, and transmits nothing: no payload
   delivered, no poll answered, no session opened, closed or kept alive (SPEC
   §10.5.2). A relay still repeats it, on the terms of SPEC §10.10.4. To the
   sender it is silence, not a refusal, so nothing tagged may be sent to a
-  station that has not made an offer.
+  station that has neither offered a suite nor selected one *(added here)*.
 
 #### What a tag between the two ends does not reach: the relay
 
@@ -1140,7 +1153,7 @@ What this does not show:
 | T17 | The spec vectors (`go run ./vectors`) are unchanged with no extensions registered | 1 onward |
 | T18 | The extension source gate, in the conformance kit and the edition template: the packages of an extension import nothing under this module's `internal/` except `internal/ext`, and none of `net`, `os/exec`, `plugin`, `syscall`, `unsafe`; a `go` statement is reported | 3, 6 |
 | T19 | A hook that blocks for ever: the session ends at the deadline, the closing identification is sent, the timed identification is not late, the extension is disabled, and nothing is keyed while the core waits. The same for a `KeyID` that blocks while a `CONNECT` is built and for a `Begin` that blocks: the call is given up, identification is not late, and the suite is disabled. After an overrun no further call reaches that extension, `Close` included. An abandoned hook that panics late, during a transmission, does not end the process. | 3 |
-| T20 | Each row and rule under "What an authentication extension must bind", as the attack it names: a `CONNECT` whose offer, key identifier or route was changed on the way gives no session that either host is told of; a recorded call played back whole opens nothing the host is told of and delivers nothing; a frame with any covered field changed is dropped; a repeated extension type is refused; a caller that never sends a valid tag is let go at the bound; the untagged frames the stricter rule must not catch are acted on as before | 3 |
+| T20 | The rows and rules under "What an authentication extension must bind", each as the attack it names, except the two rows that section says are not met. Those, a `PONG` that is forged or played back and a reply played back after the sequence numbers have wrapped, are added when their open questions are settled. The rest: a `CONNECT` whose offer, key identifier or route was changed on the way gives no session that either host is told of; a recorded call played back whole opens nothing the host is told of and delivers nothing; a frame with any covered field changed is dropped; a repeated extension type is refused; a caller that never sends a valid tag is let go at the bound; the untagged frames the stricter rule must not catch are acted on as before | 3 |
 
 ## Staged plan
 
@@ -1202,9 +1215,10 @@ What this does not show:
   every station can skip and still read the content would instead be an
   optional extension; a one-octet length leaves it 255 octets. For a probe,
   `PING` and `PONG` cite session 0 and version 1 specifies no nonce for them:
-  a `PONG` would have to be bound to the `PING` it answers and to the
-  responder's callsign, or any station can answer, and a recorded answer can
-  be played back.
+  the security review asks that a `PONG` be bound to the `PING` it answers and
+  to the station that answers. Otherwise any station can answer, and a
+  recorded answer can be played back. How to do it without a session is not
+  settled.
 - **An unauthenticated `CONNECT` ends an authenticated session.** The security
   review asks that a session with a selected suite be released by a new
   `CONNECT` from the peer's callsign only after that call's own authentication
@@ -1256,23 +1270,43 @@ What this does not show:
 - **Public packages.** When, if ever, `ext` and `station` become commitments
   alongside `wire` and `phy`.
 - **Relays.** How should a relay be protected from strangers, beyond the bound
-  on its airtime? Three ways were named by the security review, and none is
-  chosen. A policy at the relay needs nothing on the air: the airtime store is
-  one, and a list of the origins it will carry would be another, which rests
-  on callsigns the relay cannot verify. A tag of its own for each hop, which
-  the relay can check, needs a place in the format that is not reserved. A
-  relay that carries only sessions it saw open through it has to keep state
-  for each of them, which a relay in version 1 does not.
-- **Replay inside a session.** The 64-bit count covers `DATA`. `ACK`, `SREJ`
-  and `DISC` carry no sequence number. For `ACK` and `SREJ` the security
-  review found no false confirmation in a replay once the padding of a `SREJ`
-  is ones, and since then a reply that confirms nothing new is not taken for
-  an answer either (SPEC §30.5.5, §30.5.7). A `DISC` played back after its
-  session draws a `DISCACK` again, within the bound of SPEC §30.4.3. A data
-  frame played back within the wrap is a duplicate and delivers nothing, but
-  one that bears a poll draws a reply, and two duplicates in a row step the
-  answering station's rate down (SPEC §30.9.4). Whether any of that is worth a
-  counter of its own is not settled.
+  on its airtime? The security review says that a relay can verify something
+  only if the format has a place for a second tag, that the reserved fields
+  have none, and that this is to be decided before the format is public. Three
+  ways are set side by side here, and none is chosen. The review's report has
+  the second and the airtime limit in the first, and not the rest:
+  - A policy at the relay needs nothing on the air. The airtime store is one; a
+    list of the origins it will carry would be another, which rests on
+    callsigns the relay cannot verify.
+  - A tag of its own for each hop, which the relay can check, needs the place
+    in the format that is not reserved.
+  - A relay that carries only sessions it saw open through it has to keep state
+    for each of them, which a relay in version 1 does not.
+- **Replay inside a session.** The 64-bit count covers the sequence number of
+  `DATA`. `ACK`, `SREJ` and `DISC` carry no sequence number of their own.
+  - *Until the sequence numbers wrap*, a replayed `ACK` or `SREJ` confirms
+    nothing false once the padding of a `SREJ` is ones. The security review
+    found this and did not mention the wrap. Since then a reply that confirms
+    nothing new is not taken for an answer either (SPEC §30.5.5, §30.5.7).
+  - *After the wrap this is not closed* *(added here)*. An `Ack` is 16 bits and
+    is compared as such (SPEC §30.5.1). An `ACK` or `SREJ` recorded about
+    65536 frames earlier has a tag that still verifies, and its numbers then
+    name frames of the group now outstanding. It is taken for the answer, and
+    frames the peer may not hold are reported delivered. The `Ack` carried by
+    a `DATA` frame has the same fault when the station that sent it has sent
+    little since: its own number has not wrapped, so the 64-bit count agrees,
+    and the frame is a duplicate whose `Ack` is still read, and used when no
+    reply to the group comes (SPEC §30.5.4). Extending the `Ack` to a 64-bit
+    count in the covered octets, as is done for the sequence number, or ending
+    a session before its numbers wrap, might close it. Both are suggestions
+    made here and neither has been checked.
+  - *A `DISC`* played back after its session draws a `DISCACK` again, within
+    the bound of SPEC §30.4.3.
+  - *A data frame* played back within the wrap is a duplicate and delivers
+    nothing, but one that bears a poll draws a reply, and two duplicates in a
+    row step the answering station's rate down (SPEC §30.9.4).
+
+  Whether the last two are worth a counter of their own is not settled.
 - **Size accounting on the host interface.** `BUFFER` reports the octets the
   link layer still holds and, when it holds none, the octets the host interface
   has in hand. After compression the first figure counts compressed octets. A
@@ -1334,12 +1368,13 @@ Read in the source at `cd80660`:
 Read in the source at `88a8de8`, for the requirements on an authentication
 extension:
 
-- SPEC §10.5, §10.8 to §10.12, §30.2 to §30.4, §30.5.4 to §30.5.7, §30.7,
-  §30.8, §30.9.4, §30.10, §30.13, §30.15.3 to §30.15.5 and Appendix B, for what version 1
-  does today, and `wire/frame.go`.
+- SPEC §10.5, §10.8 to §10.12, §30.2 to §30.4, §30.5.1, §30.5.4 to §30.5.7,
+  §30.7, §30.8, §30.9.4, §30.10, §30.13, §30.15.3 to §30.15.5 and Appendix B,
+  for what version 1 does today, and `wire/frame.go`.
 - In the link layer: `authUnread` and its place in `handleIncoming` and
-  `awaitAny`, `unknownCritical`, `heard`, and `repeatOf` and `relayed` in the
-  relay.
+  `awaitAny`, `forMe`, `unknownCritical`, `heard`, and `repeatOf` and
+  `relayed` in the relay; and for replies `acksUnsent`, `applyAck`,
+  `notePeerAck`, `foldPeerAck` and the `TypeData` case of `dispatch`.
 
 Run in a scratch copy, not in the repository:
 
@@ -1348,6 +1383,12 @@ Run in a scratch copy, not in the repository:
   repository.
 - A relay's re-encode of a `FlagAuth` frame: flag and payload kept, one octet
   changed.
+- An old reply after the wrap, by calling `acksUnsent` and `applyAck` directly
+  with the highest number sent set by hand to 4, as it is after 65540 frames,
+  and the group 1 to 4 outstanding. An `ACK` with `Ack` 4 passed as
+  conforming and confirmed all four; a `SREJ` with `Ack` 0 and the bitmap 0xF1
+  confirmed 2, 3 and 4. `notePeerAck` and `foldPeerAck` with an `Ack` of 4
+  confirmed all four. Nothing in that says the peer holds them.
 - `go list -deps ./cmd/sterna`, for the standard library's own cipher packages.
 - A module under this module's path prefix, with a local `replace`, importing
   `internal/ptt`: it built. The same source under another module path was
@@ -1362,7 +1403,8 @@ Not checked, and stated above on that basis:
   when its source is in another repository with a real `require` (only a local
   `replace` was tried).
 - That extending the 16-bit sequence number to 64 bits is unambiguous in every
-  state of the receive window.
+  state of the receive window, or that the same can be done for an `Ack`.
+- A replay after the wrap in a whole session: none was run that far.
 - That a `CONNECT` lengthened by an offer still shares one transmission with
   the identification on every profile.
 - What the build information holds for the core in an edition built with a
