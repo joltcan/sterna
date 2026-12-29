@@ -144,6 +144,9 @@ func TestDataIsNotSentInASessionThatReusesTheIdentifier(t *testing.T) {
 			t.Errorf("data of the old session went out in the new one: seq %d payload %q", f.Seq, f.Payload)
 		}
 	}
+	// The send ends with its session, which can be before the call behind the
+	// DISC has been taken up.
+	waitState(t, st.sess, StateConnected)
 	if st.sess.State() != StateConnected || st.sess.SessionID() != id {
 		t.Errorf("the new session did not survive the old one's send: %s in %#x", st.sess.State(), st.sess.SessionID())
 	}

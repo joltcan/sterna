@@ -3174,9 +3174,10 @@ octets with no mark of which session they were meant for (`docs/TNC.md`).
 >   own backstop or its next data.
 > - It puts the question itself to the peer until the peer has no airtime
 >   left to answer, and then calls twice. At the reference's figures and
->   0.84 s an answer that is some 700 forged questions, 350 or 240 in a
->   session with one relay or two, and then one in every eight seconds to
->   keep the store empty.
+>   0.84 s an answer that is some 700 forged questions, fewer where the
+>   session has relays, which are charged for as well (180 with two, in the
+>   reference's tests), and then one in every eight seconds to keep the store
+>   empty.
 >
 > A frame citing the session, heard after the question, defeats both, so a
 > session that carries traffic is not open to them. A longer wait or a second

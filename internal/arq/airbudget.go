@@ -98,7 +98,6 @@ const (
 	// Fed without end, the station is keyed for at most 190 s of the first
 	// hour and 180 s of each one after, 5%. A datagram's sender is held to
 	// 14.3% and a probe responder at its operator's fastest setting to 13.6%.
-	//
 	answerAirCapacity = 10 * time.Second
 	answerAirRefill   = 20
 
@@ -128,8 +127,8 @@ const (
 	// running it dry is a way to end a session: a stranger that puts the
 	// question to this station until it can say nothing more can then call
 	// the peer in its name (denyCall). At 0.84 s a denial (anyradio, the
-	// calling rung) that takes some 700 forged questions; by a route with
-	// relays, which are charged for too, 350 with one and 240 with two.
+	// calling rung) that takes some 700 forged questions, and 180 where the
+	// session goes by two relays, which are charged for too.
 	callerAirCapacity = 10 * time.Minute
 	callerAirRefill   = 10
 
