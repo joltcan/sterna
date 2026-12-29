@@ -2296,7 +2296,7 @@ The reference chain, in order, with the reason each stage exists:
    consumed with it. Without those, a frame a moment behind one that stopped
    could be lost with it. In 900 random mixes of whole, cut and faded
    frames of one offset in 100 ms chunks (2026-12-29), 2707 of the 2708 whole frames and
-   1313 of the 2692 damaged ones are delivered; a receiver with no hold
+   1314 of the 2692 damaged ones are delivered; a receiver with no hold
    delivers 2700 and 1203, one that holds to the stated end 2612 and 1253.
 
    Offline, 400 CONNECTs at QPSK-1/2 on each of eight fading paths, alone and
