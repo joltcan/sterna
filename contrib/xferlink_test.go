@@ -22,6 +22,9 @@ import (
 //	completes      present when the transfer finishes by itself; absent, the
 //	               receiver's file never grows and the sender never returns
 //
+// mktemp is answered with a directory named after the host, so a test can
+// see which of a run's files went where.
+//
 // The two clients stay up until the harness stops them (modem_stop_connect),
 // as the real ones do, or until "over" appears, which the test's cleanup
 // writes so that nothing outlives it.
@@ -36,6 +39,7 @@ held() { # stay up, as a client does, until this host's clients are stopped
 }
 case $cmd in
   true) ;;
+  mktemp*) echo "/tmp/sterna-stub.$host" ;;
   *" version") echo "sterna test-build" ;;
   sha256sum*xfer-dst.bin*) [ -e "$STUB/completes" ] && echo "feedface  /tmp/xfer-dst.bin" ;;
   sha256sum*) cat "$STUB/sha.$host" 2>/dev/null || echo 0123456789abcdef ;;
@@ -269,6 +273,53 @@ func TestBenchLinkRefusesABenchItCannotTrust(t *testing.T) {
 				issued(calls, h, "modem_stop") >= 0 {
 				t.Errorf("%s: something was started or stopped at %s after the refusal:\n%s",
 					c.name, h, strings.Join(calls, "\n"))
+			}
+		}
+	}
+}
+
+// Everything a run leaves on a station goes in a directory the station's
+// mktemp made for that run. The names used to be fixed ones in /tmp, which
+// another account there could have made first, as a file or a link, for the
+// run to write through (security review 2026-12-28, L-27).
+//
+// The stand-in ssh answers mktemp with a directory named after the host, so
+// the commands the harness goes on to issue show where each file went.
+func TestXferLinkKeepsItsStationFilesInADirectoryMktempMade(t *testing.T) {
+	out, calls, err := xferLink(t, map[string]string{"completes": ""}, "STALL=600")
+	if err != nil || !strings.Contains(out, "PASS") {
+		t.Fatalf("a completed transfer: %v\n%s", err, out)
+	}
+	for _, host := range []string{"rx.invalid", "tx.invalid"} {
+		asked := issued(calls, host, "mktemp -d /tmp/sterna-xfer.XXXXXX")
+		started := issued(calls, host, " run -v ")
+		if asked < 0 || started < 0 || asked > started {
+			t.Errorf("%s: mktemp was command %d and the modem's start command %d; want a directory "+
+				"asked for before anything is written there", host, asked, started)
+		}
+	}
+	// Each file the run names on a station, and the station whose directory
+	// it has to be in.
+	for _, f := range []struct{ host, flag, name string }{
+		{"rx.invalid", "-record ", "xfer-rx-"},
+		{"tx.invalid", "-record ", "xfer-tx-"},
+		{"rx.invalid", "-recv ", "xfer-dst.bin"},
+		{"tx.invalid", "-send ", "xfer-src.bin"},
+		{"tx.invalid", "/dev/urandom > ", "xfer-src.bin"},
+		{"rx.invalid", "sha256sum ", "xfer-dst.bin"},
+		{"rx.invalid", "stat -c %s ", "xfer-dst.bin"},
+	} {
+		want := f.flag + "/tmp/sterna-stub." + f.host + "/" + f.name
+		if issued(calls, f.host, want) < 0 {
+			t.Errorf("%s: no command with %q; the file is not in the directory mktemp made:\n%s",
+				f.host, want, strings.Join(calls, "\n"))
+		}
+	}
+	// And nothing is left under a name of the harness's own choosing.
+	for _, c := range calls {
+		for _, fixed := range []string{"/tmp/xfer-", "/tmp/bench.wav"} {
+			if strings.Contains(c, fixed) {
+				t.Errorf("a command still names a fixed file under /tmp (%s): %s", fixed, c)
 			}
 		}
 	}

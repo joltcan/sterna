@@ -344,7 +344,21 @@ type cPlayer struct{ p *C.ca_player }
 
 func (c cPlayer) play(samples []int16) error {
 	st := C.ca_player_play(c.p, (*C.int16_t)(unsafe.Pointer(&samples[0])), C.int(len(samples)))
+	if st == C.CA_PLAY_STALLED {
+		// The same words as the winmm backend's, which has had this
+		// deadline from the start: the caller unkeys on any error, and the
+		// operator reads the same fault the same way on either system.
+		return fmt.Errorf("audio: playback stalled: the output unit did not take %d samples in time", len(samples))
+	}
 	return caError("playback", st)
+}
+
+// playbackWaitTimesOut runs the wait a transmission makes for its audio to be
+// taken, against an output unit that never takes any, and reports whether it
+// gave up within the limit it was given. It opens no device: it is how the
+// deadline is tested on a machine with no radio interface.
+func playbackWaitTimesOut(limit time.Duration) bool {
+	return C.ca_player_wait_unrendered(C.double(limit.Seconds())) != 0
 }
 
 func (c cPlayer) free() { C.ca_player_close(c.p) }

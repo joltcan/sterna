@@ -199,6 +199,32 @@ what bears on transmitting safely:
   interface that had dropped while idle is reopened by the release a failed
   key gets, and the station log says it had dropped before the transmission
   was keyed and that nothing was sent. Shown with stand-ins, not on a radio.
+- A stop releases the transmitter at once. Ctrl-C, SIGTERM, a hangup or a
+  lost terminal used to reach a transmission in progress only when it ended,
+  so the radio stayed keyed, sending, for up to `-max-transmit` (60 s by
+  default) after the station had been told to stop. `run` and `tx` now unkey
+  there and then and fail the send that was on the air; a send carrier sense
+  had already let through does not key. The audio the sound card was handed
+  still plays out, into an unkeyed radio, and the DISC and identification
+  that end the run go out after it, so the process can still take that long
+  to exit. A stop that comes while the station is already stopping for
+  another reason, such as a failed host interface, unkeys it the same way. A
+  radio keyed by VOX (`-ptt none`) gains nothing from this: it
+  has no line to release and transmits for as long as the audio plays.
+  Shown with stand-ins, not on a radio.
+- A station that cannot release its transmitter stops, with exit status 3.
+  The guard has always refused to key again after a release that failed four
+  times; the process then stayed up, refusing, with `PTT ON` and `PTT OFF`
+  sent to its host around every refusal and no other sign that it was dead.
+  `run` and `tx` now log what happened, shut down and exit with status 3,
+  kept for this, so a service manager can be told not to restart on it
+  (`SECURITY.md`, "Known limitations"). The status is the same where the
+  station was already stopping for another reason when the release failed. A refused key no longer sends the
+  host `PTT` lines.
+- `ptt-test` keys through the same guard as `run` and `tx`: a release that
+  fails is tried four times half a second apart, where it was tried once,
+  and a timer five seconds past `-hold` releases a line the command itself
+  failed to. It was the one command that keyed a bare keyer.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the
@@ -235,6 +261,52 @@ what bears on transmitting safely:
 - A stopping station acts on nothing but its shutdown's identification and
   DISC, and the radio refuses to key for a send whose caller has already
   stopped.
+- Carrier sense reads a channel it has no current reading of as busy. The
+  reading used to have no age. It is written once per 100 ms of captured
+  audio, and a station read the last one for as long as nothing replaced it:
+  with a capture device that had stopped delivering audio without closing,
+  or with the receiver held up inside one long piece of work, "clear" stayed
+  clear and the station keyed on a channel it was no longer listening to
+  (shown with stand-ins by the security review of 2026-12-28: forty quiet
+  chunks, two seconds of nothing, and the transmitter keyed). A reading is
+  now believed for the length of its chunk and 200 ms more. The 200 ms is
+  from timing the receiver on this tree's kept recordings on one Mac:
+  100,077 calls, 99.9 % of them within 104 ms and 53 over 200 ms. A receiver
+  that is slower than its audio all the time, on a machine too small for the
+  waveform, has no current reading either: each of its readings looked fresh
+  and was of audio up to 0.9 s old. Such a station now does not transmit
+  until it keeps up. A
+  transmission asked for with no current reading waits for one as it waits
+  for a busy channel, and after 30 s fails saying that the station has no
+  reading, not that the channel was busy.
+- A transmission that follows the station's own, with nothing decoded in
+  between, waits until a second of audio has been heard after that one ended.
+  Audio captured while keyed is not judged, so a second keyup asked for at
+  once was judged on the reading from before the first, and a station that
+  had come up meanwhile was keyed over. The first audio after an unkey is no
+  better: it was captured while still keyed, or by a radio that has not come
+  back to receive (0.60 to 0.70 s on one bench radio, over 18 keyups), and
+  sounds quiet whoever is on the air. Decoding another station's frame ends
+  the wait at once, so an answer is not held by it; what pays it is the
+  station that acknowledges the last data and then sends some of its own, or
+  a DISC, which goes up to about 0.9 s later than before. A radio that takes longer
+  than a second to hear again is not covered. Shown with stand-ins, not on a
+  radio.
+- A station whose capture device has delivered nothing for five seconds says
+  so in its log, once: that it cannot hear the channel and will not transmit
+  until audio arrives again. It says once more when the audio is back.
+  Nothing in the host interface reports the state, and `BUSY` is not raised
+  for it. After five minutes with no audio `run` and `tx` stop, with exit
+  status 1, as they do when the sound card disappears outright: a station
+  that can neither hear nor transmit is not left running for someone to find.
+  That includes one whose device never delivered anything after it was
+  opened. It leaves without the DISC and closing identification it would
+  otherwise send, because those wait for a clear channel too and it can no
+  longer tell. A station whose sound card disappears sends them only if they
+  begin within the 0.3 s its last reading still counts. A station replaying a
+  recording (`-audio wav`) is outside all of this; one run without audio
+  (`-audio null`) is not stopped, and since it hears nothing it does not
+  transmit.
 
 #### What a frame from the air is trusted for
 
@@ -771,6 +843,33 @@ and any of this over radios.
   with the radio keyed.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- Windows: the header and the samples of a transmission being played are
+  pinned in memory for as long as the sound driver holds them. The header
+  was a variable on the stack of the part of the modem that transmits, and
+  Go may move a stack while it is in use; the driver would then have written
+  its "finished" flag into memory that was no longer the header, and the
+  send would have failed as "playback stalled" two seconds after its audio
+  ended, with the transmitter keyed for those two seconds. Found by reading;
+  no log shows it happening, and neither the fault nor the fix has been run
+  on Windows.
+- macOS: playing a transmission through CoreAudio gives up when the output
+  has not taken the audio within its own length and two seconds, and the
+  send fails with "playback stalled", as it already did on Windows. The wait
+  had no end: an output that stopped asking for audio would have held the
+  transmitter keyed until the PTT guard released it, and the part of the
+  modem that transmits for good. Whether macOS stops asking when the
+  interface is unplugged has not been tried, and the deadline itself was
+  tested without a sound device, not on one. The `-record` wrapper's own
+  goroutine now ends when its capture is stopped, whatever the device under
+  it does.
+- Linux: `-ptt cm108:auto` takes a device with vendor id `1209` only when its
+  product id is the AIOC's, `7388`. `1209` is the pid.codes pool, shared by
+  every project that has a product id from it, and any such device with a HID
+  interface was taken for the PTT interface when it was the only candidate:
+  the keying report went to it and the radio was never keyed. C-Media
+  (`0d8c`) and SSS/JMTek (`0c76`) devices are still taken on the vendor id
+  alone. The rule is tested on every system; the search of
+  `/sys/class/hidraw` that uses it runs on Linux only.
 - A frame under open-squelch hiss is found when the hiss is in the same
   look. A frame over a carrier that quiets the hiss sits under the hiss,
   and the receiver's timing search refused every part of a frame more than
@@ -988,6 +1087,17 @@ and any of this over radios.
 
 ### Known issues and limitations
 
+- Carrier sense can be transmitted through by a signal sterna cannot decode.
+  One that holds over the busy threshold for about three seconds with no
+  sterna frame found in it is taken for a change in the channel's noise, as
+  a receive volume turned up would be, and about two seconds later the
+  channel reads clear with the signal still there. With the squelch open, a
+  signal that arrives about as loud as the hiss it replaces is not seen at
+  all, and a station started while someone is transmitting learns that
+  signal as its quiet. None of this is new in this release and none of it
+  has been seen on the air; the first was shown on the squelch alone and on
+  simulated noise, and could not be measured on a recording from a radio,
+  because none of those replayed holds a long signal louder than the floor (`SECURITY.md`, "Known limitations").
 - Of the clients, only Pat has been tried. It has driven sterna unmodified,
   end to end over the air: a Winlink message with an attachment, Pat to Pat
   over two radios, delivered byte-exact. That run is not among this release's
@@ -1042,11 +1152,12 @@ and any of this over radios.
   four attempts, half a second apart, that a failed PTT release gets. One
   that comes back under another name (`ttyACM1`, a new `hidraw` node) is not
   looked for, and `cm108:auto` does not search again: the release fails and
-  the station refuses to key until it is restarted. Each later send attempt,
-  and shutdown, tries the release once more, so a device that returns under
-  its name after the four attempts is still released, but the station stays
-  stopped. Unplug the interface and confirm the radio has stopped
-  transmitting. A serial name that follows the device,
+  the station stops, exiting with status 3. On its way down each release it
+  still makes is tried once more, so a device that returns under its name
+  just after the four attempts can still be released. Unplug the interface
+  and confirm the radio has stopped transmitting before starting the station
+  again; a service manager that restarts it does so without anyone having
+  looked. A serial name that follows the device,
   `/dev/serial/by-id/...` on Linux, avoids it. When the release does succeed
   on the reopened device, the station log carries a warning that the
   interface dropped while keyed, and `ptt-test` says so for the cycle. No
@@ -1054,10 +1165,12 @@ and any of this over radios.
   any system (`SECURITY.md`, "Known limitations").
 - A key attempted while rigctld or the PTT interface cannot be reached, or
   while rigctld refuses the command (radio off, CAT cable out), stops the
-  station until it is restarted, if the release that follows a failed key
-  still cannot get through in its four attempts: a key that fails is
-  treated as a transmitter that may be keyed. Nothing may have been keyed.
-  Before, switching the radio on or bringing rigctld back was enough.
+  station, if the release that follows a failed key still cannot get through
+  in its four attempts: a key that fails is treated as a transmitter that
+  may be keyed. Nothing may have been keyed. Before, switching the radio on
+  or bringing rigctld back was enough. A call from any station is a key
+  attempt, since a call addressed to the station is answered with a
+  transmission, so during such an outage a stranger's call stops the station.
   With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
   the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
   "Known limitations").

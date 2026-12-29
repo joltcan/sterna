@@ -194,15 +194,6 @@ func (k *cm108Keyer) String() string {
 	return fmt.Sprintf("cm108 HID %s (GPIO mask 0x%02x)", k.dev, k.mask)
 }
 
-// findCM108 looks for a hidraw node belonging to a known CMedia-compatible
-// vendor. We match on vendor ID only: the device IDs vary between clones, and
-// writing a GPIO report to the wrong device is harmless (it will simply fail).
-var cm108Vendors = map[string]string{
-	"0d8c": "C-Media (CM108/CM119 family and the fobs built on them)",
-	"0c76": "SSS/JMTek clone",
-	"1209": "pid.codes community devices, including the AIOC",
-}
-
 // hidrawClass is where the kernel lists the machine's hidraw nodes.
 const hidrawClass = "/sys/class/hidraw"
 
@@ -222,15 +213,8 @@ func findCM108(class string) (string, error) {
 			if !strings.HasPrefix(line, "HID_ID=") {
 				continue
 			}
-			parts := strings.Split(strings.TrimPrefix(line, "HID_ID="), ":")
-			if len(parts) != 3 {
-				continue
-			}
-			vendor := strings.ToLower(strings.TrimLeft(parts[1], "0"))
-			for id := range cm108Vendors {
-				if vendor == strings.TrimLeft(id, "0") {
-					candidates = append(candidates, "/dev/"+filepath.Base(sysPath))
-				}
+			if cm108Candidate(strings.TrimPrefix(line, "HID_ID=")) {
+				candidates = append(candidates, "/dev/"+filepath.Base(sysPath))
 			}
 		}
 	}

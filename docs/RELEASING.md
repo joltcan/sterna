@@ -330,6 +330,40 @@ and none is done by a session.
   require a pull request and mark the `CI`, `Lint` and DCO checks as required.
   Until that is set, "nobody pushes `main`" is a rule and not a lock: neither
   the hook nor any workflow refuses a direct push to it.
+- **A pull request that touches `.github/` or `.githooks/` is read there
+  first.** Its checks are the workflows as the pull request has them, so a
+  change to `ci.yml`, to `.github/scripts/go-test.sh` or to the `dco` step
+  can make every required check pass on the contributor's terms. Read that
+  part of the diff before believing a green check, on every such pull
+  request, the bot's included. `.github/CODEOWNERS` names the maintainer for
+  both directories; in the branch protection rules for `main`, switch on
+  "Require review from Code Owners", or the file only asks.
+- **Check the pinned actions against GitHub before the first run.** Four
+  actions are pinned by commit. `softprops/action-gh-release` was checked
+  when it was pinned. `actions/upload-artifact` (v7.0.1),
+  `actions/download-artifact` (v8.0.1) and `golang/govulncheck-action`
+  (v1.0.4) were pinned on 2026-12-28 from commits read in other projects'
+  workflow files on the maintainer's machine, with no network. Confirm each:
+
+  ```bash
+  git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
+  git ls-remote https://github.com/actions/download-artifact 'refs/tags/v8.0.1*'
+  git ls-remote https://github.com/golang/govulncheck-action 'refs/tags/v1.0.4*'
+  ```
+
+  Where a tag gives two lines, the commit is the one ending in `^{}`; the
+  other is the tag object, and comparing the pin with that makes a right pin
+  look wrong.
+  `actions/checkout@v5`, `actions/setup-go@v7` and
+  `golangci/golangci-lint-action@v9` are still pinned by tag, because no
+  commit for those versions could be read locally; pin them the same way.
+  Nothing verifies the release tag's signature, though the tag is made with
+  `git tag -s`: a `git verify-tag` step needs the maintainer's public key in
+  the repository, which is the maintainer's to add.
+- **The workflows have never run on GitHub.** They were written and changed
+  while the repository was private and its workflows manual-only, and what
+  is known of them is from reading and from parsing the YAML. The first run
+  of each is a test of the workflow, not of the code.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

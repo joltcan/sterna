@@ -196,3 +196,27 @@ func TestCloseWithNothingPlayingFreesThePlayer(t *testing.T) {
 		t.Errorf("the player was freed %d times by two Closes with nothing playing, want once", f.frees)
 	}
 }
+
+// Playback waited for the output unit to take the transmission with no
+// deadline, and the transmitter is keyed across that wait: a unit that had
+// stopped asking for audio held the call for good (security review
+// 2026-12-28, L-14). The wait now gives up. Shown on the wait itself, with a
+// player nothing renders and no device opened: it must come back, and not
+// before its limit.
+func TestCoreAudioPlaybackWaitGivesUp(t *testing.T) {
+	const limit = 150 * time.Millisecond
+	began := time.Now()
+	done := make(chan bool, 1)
+	go func() { done <- playbackWaitTimesOut(limit) }()
+	select {
+	case stalled := <-done:
+		if !stalled {
+			t.Fatal("the wait reported the audio taken, with nothing there to take it")
+		}
+		if took := time.Since(began); took < limit {
+			t.Fatalf("the wait gave up after %s, before its %s limit", took, limit)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the wait for an output unit that never renders had not come back after 30 s")
+	}
+}

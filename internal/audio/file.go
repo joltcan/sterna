@@ -73,6 +73,9 @@ func (d *wavDevice) String() string {
 
 func (d *wavDevice) logger() *slog.Logger { return d.cfg.Logger }
 
+// Unclocked implements Unclocked: a file is read as fast as its reader goes.
+func (d *wavDevice) Unclocked() bool { return true }
+
 type nullDevice struct{}
 
 func openNull(Config) Device { return &nullDevice{} }
@@ -88,6 +91,9 @@ func (d *nullDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 func (d *nullDevice) Play([]int16) error { return nil }
 func (d *nullDevice) Close() error       { return nil }
 func (d *nullDevice) String() string     { return "null" }
+
+// HearsNothing implements HearsNothing: that no audio comes is not a fault.
+func (d *nullDevice) HearsNothing() bool { return true }
 
 // maxWAVSamples is the most audio a WAV file can describe in this format. The
 // RIFF size field is 32 bits and counts the 36 header bytes after it as well

@@ -63,6 +63,7 @@ func TestAStationDoesNotPublishItsOwnTransmission(t *testing.T) {
 	cfg.BusyThreshold = 0.5 // an explicit threshold: carrier sense answers without a measured floor
 	cfg.Persistence = 1.0
 	r := New(cfg, dev, &recordingKeyer{}, handedModem{Modem: fsk.New(), rx: rx}, nil)
+	r.now = newTestClock().now
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := r.Start(ctx); err != nil {
@@ -92,6 +93,9 @@ func TestAStationDoesNotPublishItsOwnTransmission(t *testing.T) {
 		}
 	}
 
+	// Carrier sense wants a reading no older than a chunk and a little, so
+	// the station hears one first, on a clock that then stands still.
+	chunk()
 	if err := r.SendBatch(context.Background(), [][]byte{[]byte("ours, first"), []byte("ours, second")}); err != nil {
 		t.Fatal(err)
 	}

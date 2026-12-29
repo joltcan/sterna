@@ -90,6 +90,39 @@ func CaptureBacklog(dev Device) (depth time.Duration, known bool) {
 	return 0, false
 }
 
+// Unclocked is implemented by a Device whose capture is not tied to the clock:
+// a recording, delivered as fast as it is read and then over.
+//
+// A consumer that judges how old its last chunk is needs to know. Against a
+// sound card, audio that stops arriving is a fault and the last thing heard
+// goes out of date; a file's minute of audio arrives in milliseconds, means
+// the same whenever it is read, and its ending is the end of the input, not
+// a card that has gone deaf.
+type Unclocked interface {
+	Unclocked() bool
+}
+
+// IsUnclocked reports whether dev says its capture is not tied to the clock.
+// A device that does not say is a sound card.
+func IsUnclocked(dev Device) bool {
+	u, ok := dev.(Unclocked)
+	return ok && u.Unclocked()
+}
+
+// HearsNothing is implemented by a Device that delivers no audio by design,
+// which is the null one. Its silence is not a device that has stopped, so a
+// station run on it is not to be given up as deaf. It is deaf all the same:
+// this says nothing about whether the channel is clear.
+type HearsNothing interface {
+	HearsNothing() bool
+}
+
+// IsDeafByDesign reports whether dev says it never delivers audio.
+func IsDeafByDesign(dev Device) bool {
+	h, ok := dev.(HearsNothing)
+	return ok && h.HearsNothing()
+}
+
 // captureQueue is how many chunks the channel behind every backend's capture
 // holds. One constant, so the channel each backend makes and the depth it
 // reports cannot come apart.

@@ -1,0 +1,9 @@
+# What a pull request is checked by is in the pull request: a workflow runs
+# as the pull request has it, so one that edits a file here can change a check
+# or take it out and then pass. The hook is what runs on a contributor's own
+# machine before a push. A change to either is not an ordinary change, and
+# this file makes GitHub ask the maintainer for a review of it, and refuse
+# the merge without one once "Require review from Code Owners" is switched on
+# in main's branch protection (docs/RELEASING.md, "Going public").
+/.github/   @joltcan
+/.githooks/ @joltcan

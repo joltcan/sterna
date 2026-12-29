@@ -330,6 +330,34 @@ func (d *winmmDevice) Play(samples []int16) error {
 	}
 	defer closeEvent(event)
 
+	// The header and the audio are handed to the driver by address, as plain
+	// numbers the runtime does not follow, and the driver keeps both until
+	// the audio has left the card: it reads the samples and writes WHDR_DONE
+	// into the header from its own thread. So neither may move or be freed
+	// while it has them.
+	//
+	// The header used to be a local variable, which the compiler kept on
+	// this goroutine's stack, and a goroutine's stack is moved when it grows
+	// or is shrunk at a collection. After a move the driver would set the
+	// flag in memory that was no longer the header, Play would watch a copy
+	// that never changed and report "playback stalled" two seconds after the
+	// audio ended with the transmitter keyed, and the driver's write would
+	// land in whatever had been given the old stack. Found by reading in the
+	// security review of 2026-12-28; never seen in a log, and not reproduced
+	// on Windows.
+	//
+	// Pinned rather than merely allocated: the pin is the runtime's own
+	// promise that an object stays where it is and stays alive, and handing
+	// the pointers to Pin is also what makes the compiler put the header on
+	// the heap. Registered before the device is opened so that it is undone
+	// last, after waveOutClose has run and the driver holds nothing.
+	buf := samplesToBytes(samples)
+	hdr := &waveHdr{data: uintptr(unsafe.Pointer(&buf[0])), bufferLength: uint32(len(buf))}
+	var pin runtime.Pinner
+	pin.Pin(hdr)
+	pin.Pin(&buf[0])
+	defer pin.Unpin()
+
 	// The device is opened per call, mirroring the exec backends' process per
 	// playback: nothing is held between transmissions, so a monitor-only or
 	// idle station never owns the output device. Opening costs a few
@@ -346,17 +374,15 @@ func (d *winmmDevice) Play(samples []int16) error {
 	// not, and a device that will not close has nothing further to be told.
 	defer func() { _ = callr(procWaveOutClose, h) }()
 
-	buf := samplesToBytes(samples)
-	hdr := waveHdr{data: uintptr(unsafe.Pointer(&buf[0])), bufferLength: uint32(len(buf))}
 	if err := mmErr("waveOutPrepareHeader", callr(procWaveOutPrepare,
-		h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))); err != nil {
+		h, uintptr(unsafe.Pointer(hdr)), unsafe.Sizeof(*hdr))); err != nil {
 		return err
 	}
 	if err := mmErr("waveOutWrite", callr(procWaveOutWrite,
-		h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))); err != nil {
+		h, uintptr(unsafe.Pointer(hdr)), unsafe.Sizeof(*hdr))); err != nil {
 		// The write's error is the one worth returning; a failed unprepare
 		// after it would only replace the cause with a consequence.
-		_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
+		_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(hdr)), unsafe.Sizeof(*hdr))
 		return err
 	}
 
@@ -371,15 +397,13 @@ func (d *winmmDevice) Play(samples []int16) error {
 			// best effort: the stall is the error being returned, and the
 			// caller unkeys on it whatever these two answer.
 			_ = callr(procWaveOutReset, h)
-			_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr))
+			_ = callr(procWaveOutUnprepare, h, uintptr(unsafe.Pointer(hdr)), unsafe.Sizeof(*hdr))
 			return fmt.Errorf("audio: playback stalled: driver did not finish %d samples in time", len(samples))
 		}
 		waitEvent(event, 100)
 	}
-	err = mmErr("waveOutUnprepareHeader", callr(procWaveOutUnprepare,
-		h, uintptr(unsafe.Pointer(&hdr)), unsafe.Sizeof(hdr)))
-	runtime.KeepAlive(buf)
-	return err
+	return mmErr("waveOutUnprepareHeader", callr(procWaveOutUnprepare,
+		h, uintptr(unsafe.Pointer(hdr)), unsafe.Sizeof(*hdr)))
 }
 
 func (d *winmmDevice) Close() error {

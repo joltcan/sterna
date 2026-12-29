@@ -421,6 +421,13 @@ transmitting, nothing of it is left to unkey the radio, and depending on the
 interface the transmitter can stay keyed. The radio's own timer is the
 backstop for that, and the only one.
 
+If sterna cannot release the transmitter (the interface dropped off USB while
+keyed and did not come back, or rigctld stopped answering), it does not key
+again: `run` and `tx` say so in the log, shut down and exit with status 3,
+where other failures exit with 1. Go and look at the radio. A service
+manager set to restart the station will do so without anyone having looked;
+systemd's `RestartPreventExitStatus=3` keeps it stopped instead.
+
 ### Setting the receive audio level
 
 Get this wrong and nothing else matters: no amount of transmit power recovers
@@ -486,6 +493,17 @@ levels` refuses to call such a reading idle.
 is far more certain on silence than on hiss: with the squelch open it has
 about 3 dB to tell a signal from noise, and closed about 50
 ([FIELD-TEST](docs/FIELD-TEST.md) step 11).
+
+Carrier sense cannot be switched off, and it is still yours to back up by
+listening. It judges level, not content, so it has limits: a signal sterna
+cannot decode (voice, another data mode, a carrier) that stays over the
+threshold for about five seconds is taken for a change in the channel's
+noise, and the channel then reads clear with the signal still on it; with
+the squelch open, a signal about as loud as the hiss it replaces is not seen
+at all; and a station started while someone is transmitting learns that
+signal as its quiet. Listen before you start a station, and do not leave one
+unattended on a channel shared with other modes. The measurements are in
+[SECURITY.md](SECURITY.md), "Known limitations".
 
 ### Signing the macOS build
 

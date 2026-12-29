@@ -272,6 +272,13 @@ type Radio struct {
 
 	mu           sync.Mutex
 	transmitting bool
+	// cuts counts CutTransmission calls, and cutCh is closed by the one that
+	// arrives while a transmission is in progress; nil when none is. keyMu
+	// orders that call's release against the key itself. See
+	// CutTransmission.
+	cuts  uint64
+	cutCh chan struct{}
+	keyMu sync.Mutex
 	// lead is the carrier held between keying and modulation. It starts at
 	// Config.TXDelay and only the session layer lengthens it, per peer, when
 	// the far station keeps missing replies that went out at a robust rung —
@@ -351,6 +358,38 @@ type Radio struct {
 
 	busy atomic.Bool
 	sq   *squelch
+	// The age of the busy reading, all guarded by mu. See readingStale.
+	//
+	// judgedAt is when the capture loop last judged a chunk, and judgedSpan
+	// how much audio that chunk held; zero means no chunk has been judged
+	// since Start, or that none since this station's own last keyup counts
+	// yet. unkeys counts those keyups, so the loop can tell that one ended
+	// while it had a chunk in hand; unkeyedAt is when the last did,
+	// settling says its aftermath is not over, and settled is how much audio
+	// has been judged since; see afterKeyupSettle. listening is set by Start: a radio that was never
+	// started has no reading to grow old. waitingSince is when the loop went
+	// back to wait for the device's next chunk, zero while it has one in
+	// hand, and heardAny says a chunk has ever arrived; see watchCapture.
+	judgedAt     time.Time
+	judgedSpan   time.Duration
+	unkeys       uint64
+	unkeyedAt    time.Time
+	settling     bool
+	settled      time.Duration
+	listening    bool
+	waitingSince time.Time
+	heardAny     bool
+	// now is time.Now and stallTick is captureStallTick outside the tests,
+	// which need a reading to grow old, and a capture to have been silent
+	// for captureDeadline, without waiting either out. stallLooks counts the
+	// times watchCapture has looked, so that a test can wait for it to have
+	// looked instead of for time to have passed.
+	now        func() time.Time
+	stallTick  time.Duration
+	stallLooks atomic.Uint64
+	// stalled is closed when the capture has delivered nothing for
+	// captureGiveUp; see CaptureStalled.
+	stalled chan struct{}
 	// silentSpells counts the keyups carrier sense heard that explained
 	// nothing; see SilentSpells. foreign is the profile the foreign-profile
 	// probe named, once it has; see ForeignProfile.
@@ -432,6 +471,9 @@ func New(cfg Config, dev audio.Device, key ptt.Keyer, modem phy.Modem, onPTT fun
 		// measured its own audio.
 		captureBacklog: echoWindowSeconds * time.Second,
 		lead:           cfg.TXDelay,
+		now:            time.Now,
+		stallTick:      captureStallTick,
+		stalled:        make(chan struct{}),
 	}
 	r.meter = newPeakMeter(r.rx)
 	if cfg.BusyThreshold > 0 {
@@ -510,10 +552,27 @@ func (r *Radio) Start(ctx context.Context) error {
 		}
 	}()
 
+	// A recording has no clock for a reading to be old by: see readingStale.
+	r.mu.Lock()
+	r.listening = !audio.IsUnclocked(r.dev)
+	r.mu.Unlock()
+	// The null device delivers nothing by design, which is no stall. It is
+	// still under the age rule: with nothing heard it does not transmit.
+	if !audio.IsDeafByDesign(r.dev) {
+		go r.watchCapture(ctx)
+	}
+
 	go func() {
 		defer close(r.frames)
 		gotFirst := false
-		for chunk := range stream {
+		for {
+			r.mu.Lock()
+			r.waitingSince = r.now()
+			r.mu.Unlock()
+			chunk, open := <-stream
+			if !open {
+				break
+			}
 			if !gotFirst {
 				gotFirst = true
 				close(firstChunk)
@@ -523,6 +582,11 @@ func (r *Radio) Start(ctx context.Context) error {
 			// decoding our own frames would confuse the link layer.
 			r.mu.Lock()
 			tx := r.transmitting
+			// Read with the flag, so the reading this chunk gives is known
+			// to be from before or after a keyup that ends while the
+			// receiver still has it; see noteJudged.
+			unkeys := r.unkeys
+			r.waitingSince, r.heardAny = time.Time{}, true
 			r.mu.Unlock()
 			if tx {
 				// Not decoded, but measured on the way past. What our own
@@ -681,10 +745,15 @@ func (r *Radio) Start(ctx context.Context) error {
 			if now && !was {
 				edge()
 			}
-			for _, f := range frames {
-				if r.ownEcho(f) {
-					continue
-				}
+			// The reading's stamp goes on after a rising edge is in the
+			// latch and before a falling one is, so a current stamp never
+			// stands beside a "clear" this chunk has just refuted. Stamped
+			// ahead of the edge, the moment between the two read clear with
+			// a fresh date on it, after the station's own keyup above all,
+			// when the latch is still the one from before it.
+			theirs := slices.DeleteFunc(slices.Clone(frames), r.ownEcho)
+			r.noteJudged(len(chunk), unkeys, len(theirs) > 0, len(stream) > 0)
+			for _, f := range theirs {
 				r.log.Debug("frame demodulated", "bytes", len(f), "level", fmt.Sprintf("%.4f", lvl))
 				select {
 				case r.frames <- f:
@@ -853,11 +922,256 @@ func (r *Radio) Bitrate() (mode string, bps int, ok bool) {
 // was that carrier sense read the latch and not the squelch. An explicitly
 // configured BusyThreshold marks the squelch ready, so a deliberate override
 // still bypasses measurement exactly as before.
+//
+// And a channel this station has stopped listening to counts as occupied: a
+// reading older than readingStale allows is not a reading of the channel as
+// it is now.
 func (r *Radio) Busy() bool {
+	busy, _ := r.carrierSense()
+	return busy
+}
+
+// carrierSense is Busy with the reason: deaf says the answer is busy because
+// there is no current reading of the channel, and not because one says so.
+func (r *Radio) carrierSense() (busy, deaf bool) {
 	if _, _, ready := r.sq.state(); !ready {
-		return true
+		return true, false
 	}
-	return r.busy.Load()
+	if r.readingStale() {
+		return true, true
+	}
+	return r.busy.Load(), false
+}
+
+// busyReadingSlack is how much older than one chunk of audio the busy reading
+// may be before carrier sense stops believing it.
+//
+// The reading is written once per captured chunk, after the receiver has
+// been through that chunk, so on a station that is keeping up it is renewed
+// every chunk period (100 ms) give or take how long the receiver took. That
+// was measured on this tree's kept recordings, each replayed through a
+// receiver of all three profiles a chunk at a time (TestProcessCallTiming,
+// an M4 Pro with other work running, 2026-12-28): 100,077 calls, median
+// 28 µs, 99.9 % of them within 104 ms, 53 over 200 ms, the longest 4.36 s on
+// one recording of frames under mains hum. So a reading is trusted for its
+// chunk and 200 ms more, 300 ms in all.
+//
+// A longer call is not an error to be allowed for. While the receiver is
+// inside it nothing is listening, a station that came up in that time has
+// not been heard, and busy is the true answer; the chunks that queued behind
+// the call are judged as soon as it returns and the reading is current
+// again. On a slower machine more calls pass the line and each costs a
+// transmission the length of the call, which is the safe direction.
+const busyReadingSlack = 200 * time.Millisecond
+
+// afterKeyupSettle is how long after this station's own keyup what it hears
+// is not yet taken for the channel: one second, both of audio judged and on
+// the clock, unless a frame from another station is decoded sooner.
+//
+// The first audio delivered after an unkey says nothing about who is on the
+// air. It was captured while the station was still keyed, or cut through by
+// the unkey, and then the radio has to come back to receive: one radio of
+// the bench pair could not hear for 0.60 to 0.70 s after its own audio ended,
+// over 18 keyups (2026-09-25, see DefaultTXDelay). All of it sounds quiet,
+// so a second transmission that waited for one chunk judged after the first
+// found the channel clear and keyed over a station that had come up
+// meanwhile. The second is that 0.70 s, the 0.1 s chunk the unkey falls in,
+// and 0.2 s for the sound card's own delay, which has not been measured.
+//
+// It is not the most the pipeline can hold (audio.CaptureBacklog, 1.7 to
+// 3.8 s). That is every buffer full, which is what a stall leaves, and the
+// audio then comes in a burst: hence the clock beside the audio, so that a
+// second of old audio handed over at once is not a second of listening. The
+// audio is counted too, because the clock alone runs on through a stall.
+//
+// What it costs falls on a second transmission with nothing heard in
+// between, because a decoded frame ends it: the receiver that found one is
+// hearing the channel, and the reply to it goes when it always did. This
+// station's own frame coming back is no such proof. In practice it is paid
+// once each time a session changes direction, by the station that sends the
+// last acknowledgement and then has data, or a DISC, of its own: over the
+// simulator's cable those waited about 0.9 s where they had waited up to
+// about 0.2, 6 of 87 transmissions in three runs each of three tests, while the
+// acknowledgements waited as before (mean 0.12 s both ways, 21 of each).
+//
+// A radio that needs longer than this to hear again, or a sound card that
+// holds back more, can still be keyed over a station it has not heard.
+const afterKeyupSettle = time.Second
+
+// readingStale reports whether carrier sense has no current reading of the
+// channel: none since Start, none that counts since this station's own last
+// keyup (afterKeyupSettle), or one older than its chunk and busyReadingSlack.
+// A receiver that has fallen behind the audio takes no current ones; see
+// noteJudged.
+//
+// The busy latch alone has no age. It is written by the capture loop and
+// read by whoever wants to transmit, and it used to be read as it stood for
+// as long as nothing rewrote it: a capture device that stopped delivering
+// without closing its stream, or a receiver held up inside one call, left
+// "clear" standing and the station keyed on a channel it was no longer
+// listening to. The same went for a second transmission asked for straight
+// after the station's own: chunks captured while keyed are not judged, so
+// the reading was the one from before the first keyup, and a station that
+// had come up during it was keyed over. Unmeasured is busy, as it is while
+// the squelch is still learning its floor.
+//
+// What this cannot see: how old the audio in a chunk was when the device
+// delivered it. The capture pipeline holds up to a few seconds (see
+// captureBacklog), and a device that hands over one late chunk with nothing
+// yet behind it is believed. Nor whether the audio is the channel at all: a
+// device that goes on delivering silence gives current readings of nothing.
+//
+// Two radios are left as they were. One that was never started has no
+// capture loop and nothing to grow old; only tests make one, with a
+// BusyThreshold to stand in for the measured floor. And one whose audio is a
+// recording (audio.Unclocked): a file is delivered in milliseconds and then
+// ends, so by the clock its last chunk is out of date almost at once, while
+// what it transmits goes to a file or nowhere. Its carrier sense reads the
+// last thing the recording held, as it always has, which is what lets a
+// station be run from files end to end.
+func (r *Radio) readingStale() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.listening {
+		return false
+	}
+	return r.judgedAt.IsZero() || r.now().Sub(r.judgedAt) > r.judgedSpan+busyReadingSlack
+}
+
+// noteJudged stamps the busy reading the capture loop has just taken from a
+// chunk of n samples. unkeys is the count the loop read when it took the
+// chunk: if a keyup of this station's own has ended since, the chunk was
+// captured before or during it, and what it says is not a reading of the
+// channel after it. decoded says it completed a frame from another station.
+//
+// behind says another chunk was already waiting when this one had been
+// judged. Then this is not the newest thing the station has been given, and
+// it gets no date: the next one, judged at once if the receiver was only held
+// up for a moment, does. A receiver a little slower than the audio never gets
+// there. Its queue stays full, chunks are lost in front of it, and it judges
+// everything late, by up to 0.9 s with a queue of eight, and with each call
+// short enough to pass the age limit its readings used to look current for as
+// long as that lasted. Every backend here hands its chunks over through a
+// buffered channel that its reader refills from the card's ring, so while
+// the receiver is behind, the channel is not empty. After a stall there is a
+// moment in which the reader has not yet moved the ring's next chunk up, and
+// a chunk judged in it is dated although it is old; the next replaces it.
+//
+// Measured with a stand-in device on the clock, carrier sense asked about
+// once a millisecond for 6 s: a receiver held to 150 and to 250 ms per 100 ms chunk
+// has no current reading in 4801 of 4801 and 4794 of 4794 polls, where it had
+// one in all of them, and an ordinary one has one in 4792 of 4792.
+func (r *Radio) noteJudged(n int, unkeys uint64, decoded, behind bool) {
+	span := time.Duration(n) * time.Second / time.Duration(r.modem.SampleRate())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unkeys != unkeys {
+		return
+	}
+	now := r.now()
+	if r.settling {
+		r.settled += span
+		if !decoded && (r.settled < afterKeyupSettle || now.Sub(r.unkeyedAt) < afterKeyupSettle) {
+			return
+		}
+		r.settling = false
+	}
+	if behind {
+		return
+	}
+	r.judgedAt, r.judgedSpan = now, span
+}
+
+// captureStallTick is how often watchCapture looks.
+const captureStallTick = time.Second
+
+// captureGiveUp is how long a capture may deliver nothing before the radio
+// says it is not coming back: five minutes.
+//
+// A stall can clear by itself, and a station that rode one out keeps its
+// session and its host's connections, so the first thing done about one is
+// to say so and wait (captureDeadline). But a station that waits for ever is
+// deaf, does not transmit, and is running: unattended, nothing but one line
+// in its log distinguishes it from a station on a quiet channel, and nothing
+// will start it again. Five minutes is ten of the thirty-second waits a
+// transmission gets before it is given up, far past anything a sound card
+// does in passing, and by then any session has been torn down for want of
+// its peer. Not measured on a device: no interface has been seen to stall
+// and return, or to stall at all after its first chunk.
+const captureGiveUp = 5 * time.Minute
+
+// CaptureStalled returns a channel that is closed when the capture device has
+// delivered no audio for captureGiveUp with its stream still open. The radio
+// itself only stops transmitting; whoever runs the station should stop it, as
+// it does when the capture ends (CaptureErr), so that a supervisor sees a
+// failure and starts it again on a freshly opened device.
+func (r *Radio) CaptureStalled() <-chan struct{} { return r.stalled }
+
+// watchCapture tells the operator, once, when the capture device has stopped
+// delivering audio without closing its stream, and once more when it starts
+// again.
+//
+// Carrier sense reads busy from busyReadingSlack on, so a station in this
+// state does not transmit; every send waits out carrierSenseLimit and fails,
+// saying why. But a station that is deaf and mute and says nothing looks
+// like a quiet channel, to its operator and in its log, and the sends' own
+// errors only appear when something asks it to transmit. So the fault is
+// named here, after captureDeadline of nothing, the same patience the first
+// chunk gets.
+//
+// It is the wait for the device that is timed, not the time since the last
+// chunk: a receiver that spends seconds inside one call has not lost its
+// device, and the device is not to be blamed for it. A capture that never
+// delivered anything is named by the first-chunk watchdog, whose advice is for
+// that case, and is given up here at captureGiveUp like any other: a station
+// brought up at boot on a wedged interface is as deaf, and as unattended, as
+// one whose interface wedged later.
+func (r *Radio) watchCapture(ctx context.Context) {
+	tick := time.NewTicker(r.stallTick)
+	defer tick.Stop()
+	told := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		r.stallLooks.Add(1)
+		if r.captureEnded.Load() {
+			return
+		}
+		r.mu.Lock()
+		since, heard := r.waitingSince, r.heardAny
+		r.mu.Unlock()
+		var silent time.Duration
+		if !since.IsZero() {
+			silent = r.now().Sub(since)
+		}
+		if silent > captureGiveUp {
+			r.log.Error("the capture device has delivered no audio for "+
+				silent.Round(time.Second).String()+" and is taken to be gone: this station "+
+				"can neither hear nor transmit",
+				"device", r.dev.String())
+			close(r.stalled)
+			return
+		}
+		switch {
+		case !heard:
+			// Said already, by the first-chunk watchdog.
+		case silent > captureDeadline && !told:
+			told = true
+			r.log.Error("the capture device has stopped delivering audio: nothing for "+
+				silent.Round(time.Second).String()+". This station cannot hear the channel, "+
+				"so it will not transmit until audio arrives again. Check the audio interface "+
+				"and its cable; if nothing comes back, re-seat it and restart the station",
+				"device", r.dev.String())
+		case silent <= captureDeadline && told:
+			told = false
+			r.log.Warn("the capture device is delivering audio again; carrier sense has a "+
+				"reading of the channel and the station can transmit",
+				"device", r.dev.String())
+		}
+	}
 }
 
 // Squelch reports the measured noise floor, the threshold derived from it, and
@@ -964,6 +1278,7 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	if r.cfg.Monitor {
 		return ErrMonitorOnly
 	}
+	cuts := r.cutCount()
 	waited, err := r.waitForClearChannel(ctx)
 	if err != nil {
 		return err
@@ -975,7 +1290,7 @@ func (r *Radio) SendBatchAfterWait(ctx context.Context, build func(time.Duration
 	if len(payloads) == 0 {
 		return nil
 	}
-	return r.keyAndPlay(payloads, nil, waited)
+	return r.keyAndPlay(payloads, nil, waited, cuts)
 }
 
 func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, modes []string) error {
@@ -996,11 +1311,12 @@ func (r *Radio) sendBatch(ctx context.Context, payloads [][]byte, modes []string
 		return fmt.Errorf("radio: %d frames would transmit for %s, over the %s limit",
 			len(payloads), (d + r.extraLead()).Round(time.Millisecond), r.cfg.MaxTransmit)
 	}
+	cuts := r.cutCount()
 	waited, err := r.waitForClearChannel(ctx)
 	if err != nil {
 		return err
 	}
-	return r.keyAndPlay(payloads, modes, waited)
+	return r.keyAndPlay(payloads, modes, waited, cuts)
 }
 
 // modulate renders a batch as one transmission's audio, with the inter-frame
@@ -1425,10 +1741,89 @@ func (r *Radio) AckRungIndex() (int, bool) {
 // transmitter may have been on the air.
 func (r *Radio) Keyups() uint64 { return r.keyups.Load() }
 
+// ErrTransmissionCut is what a send returns when CutTransmission ended it:
+// whatever was on the air stopped part way, and a frame of it that had not
+// gone out in full was not sent.
+var ErrTransmissionCut = errors.New("radio: the transmission was cut short because the station was told to stop")
+
+// CutTransmission releases the transmitter now, if this station is
+// transmitting, and fails the send that was in progress with
+// ErrTransmissionCut. A send that had already been let through by carrier
+// sense and had not keyed yet does not key. Sends begun after it are
+// untouched, so a station that is stopping still sends its DISC and its
+// identification.
+//
+// It is for the moment the station is told to stop: Ctrl-C, a service
+// manager's SIGTERM, a lost terminal. That used to reach a transmission in
+// progress only when it ended by itself, and a group of long frames runs to
+// -max-transmit, a minute by default: the radio stayed keyed, sending, for
+// up to that long after its operator had asked it to stop. The orderly
+// shutdown was never in doubt; what it waited for was.
+//
+// What it does not do is stop the audio. The sound card is still playing
+// what it was handed, into a radio that is no longer keyed, and the send
+// returns when that ends: Play has no way to be interrupted on any backend.
+// So the shutdown that follows can still wait out the rest of the
+// transmission's length. It waits unkeyed.
+//
+// Unless the radio keys from the audio. With -ptt none there is no line to
+// release, the keyer's Unkey does nothing, and a VOX radio goes on
+// transmitting for as long as the audio plays: for that station this changes
+// nothing, and a stop still takes up to -max-transmit to leave the air.
+//
+// A keyer that is inside Key when this is called is let finish: the release
+// follows it. A serial or GPIO line takes no time to speak of; a rigctld
+// slow to answer takes up to internal/rig's timeout, 3 s, and one that does
+// not answer longer, in the releases a failed key is followed by.
+//
+// Safe from any goroutine, any number of times, and with nothing being
+// transmitted, when it only moves the count.
+func (r *Radio) CutTransmission() {
+	r.mu.Lock()
+	r.cuts++
+	cut := r.cutCh
+	r.cutCh = nil
+	r.mu.Unlock()
+	if cut == nil {
+		return
+	}
+	// Closed before the key's lock is asked for: a transmission that has
+	// not keyed yet either sees this under that lock and does not key, or
+	// keyed before we get the lock and is released by the line below.
+	close(cut)
+	r.keyMu.Lock()
+	err := r.key.Unkey()
+	r.keyMu.Unlock()
+	if err != nil {
+		r.log.Error("the transmitter could not be released when the station was told to stop: "+
+			"check the radio, it may still be keyed",
+			"ptt", r.key.String(), "err", err)
+		return
+	}
+	r.log.Info("transmission cut short: the transmitter was released because the station was told to stop")
+}
+
+// cutCount is the number of CutTransmission calls so far. A send reads it
+// before it waits for the channel and hands it to keyAndPlay, which refuses
+// to key if it has moved: the send was asked for before the stop.
+func (r *Radio) cutCount() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cuts
+}
+
+// TransmitterLost returns a channel that is closed when the PTT guard has
+// given up releasing the transmitter and will not key again
+// (ptt.ErrTransmitterLost). From then on every send fails, so whoever runs
+// the station should stop it: see ptt.Guarded.LostNotify. Nil, which is
+// never ready, for a keyer that cannot latch.
+func (r *Radio) TransmitterLost() <-chan struct{} { return ptt.LostNotify(r.key) }
+
 // keyAndPlay is everything after carrier sense: modulate, check the
 // transmit-time cap, key, play, unkey. Carrier sense is the caller's, because
-// the three call sites differ in exactly that and in nothing else.
-func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration) (err error) {
+// the three call sites differ in exactly that and in nothing else. cuts is
+// cutCount as the caller read it before its carrier sense.
+func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Duration, cuts uint64) (err error) {
 	samples, d, err := r.modulate(payloads, modes)
 	if err != nil {
 		return err
@@ -1439,9 +1834,33 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 	}
 
 	r.mu.Lock()
+	if r.cuts != cuts {
+		// The station was told to stop while this send waited for the
+		// channel or was being modulated. Nothing has been touched: not the
+		// keyer, not the count of keyups, not the host's PTT line.
+		r.mu.Unlock()
+		return ErrTransmissionCut
+	}
 	r.transmitting = true
+	cut := make(chan struct{})
+	r.cutCh = cut
 	lead := r.lead
 	r.mu.Unlock()
+	wasCut := func() bool {
+		select {
+		case <-cut:
+			return true
+		default:
+			return false
+		}
+	}
+	// A guard that has latched refuses the key below without touching the
+	// transmitter. The host is told PTT ON and PTT OFF around a keyup, and
+	// used to be told them around that refusal too: a client watching a
+	// station that could no longer transmit saw it key and unkey for every
+	// frame it was asked to send. The release in the deferred block still
+	// runs, because it is the one attempt a latched guard still makes.
+	latched := ptt.Lost(r.key)
 	r.echoMu.Lock()
 	// Copied, not referenced. A window is four frames of a few hundred bytes,
 	// so the cost is nothing, and it means this cannot quietly stop working if
@@ -1454,7 +1873,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 	// Counted before the key is touched, so a keyer that fails part-way is
 	// counted as a keyup: see Keyups.
 	r.keyups.Add(1)
-	if r.onPTT != nil {
+	if r.onPTT != nil && !latched {
 		r.onPTT(true)
 	}
 
@@ -1470,7 +1889,13 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		// may still be transmitting showed in the log as an ordinary
 		// transmission and the send returned nil. The guard's latch refuses
 		// the next key, but that is the next transmission's news.
-		if uerr := r.key.Unkey(); uerr != nil {
+		// Under the lock CutTransmission's release takes, so the two are
+		// never inside the keyer together. After a cut this one finds the
+		// line already released.
+		r.keyMu.Lock()
+		uerr := r.key.Unkey()
+		r.keyMu.Unlock()
+		if uerr != nil {
 			r.log.Error("the transmitter could not be released after this transmission: "+
 				"check the radio, it may still be keyed",
 				"ptt", r.key.String(), "err", uerr)
@@ -1485,6 +1910,13 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		}
 		r.mu.Lock()
 		r.transmitting = false
+		r.cutCh = nil
+		// The reading carrier sense holds is from before this keyup, and a
+		// station that came up during it is not in it. The next transmission
+		// waits until the receiver is hearing again; see afterKeyupSettle.
+		r.unkeys++
+		r.judgedAt = time.Time{}
+		r.unkeyedAt, r.settling, r.settled = r.now(), true, 0
 		// A release that went through only after the keyer reopened its
 		// device is a success to everything above it, so the count is read
 		// here or the station log shows an ordinary transmission.
@@ -1501,7 +1933,7 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 			// the release that could not get through.
 			r.log.Warn("a transmitter that could not be released earlier has now been released, "+
 				"on its PTT device reopened: it may have been keyed until now. The station "+
-				"stays stopped until it is restarted",
+				"does not key again until it is restarted",
 				"ptt", r.key.String(), "recovered_releases", recovered)
 		case rose && keyed:
 			r.log.Warn("the PTT interface dropped while the transmitter was keyed and came back: "+
@@ -1522,22 +1954,41 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		r.armEcho()
 		// Keydown to unkey, a hair under (the key write itself takes a
 		// moment): the safe direction, an inconclusive keyup is skipped,
-		// never counted.
-		r.verifyTransmission(d + lead + r.cfg.TXTail)
+		// never counted. A transmission that was cut was unkeyed for part
+		// of what the receiver heard of it, so it is given no length and
+		// judged on nothing.
+		keyup := d + lead + r.cfg.TXTail
+		if wasCut() {
+			keyup = 0
+		}
+		r.verifyTransmission(keyup)
 		// Our own transmission has polluted the demodulator's state. Ask the
 		// capture goroutine to clear it rather than reaching into the receiver
 		// from here, so the demodulator keeps a single owner.
 		r.resetWant.Store(true)
-		if r.onPTT != nil {
+		if r.onPTT != nil && !latched {
 			r.onPTT(false)
 		}
 	}()
 
-	if err := r.key.Key(); err != nil {
-		return fmt.Errorf("radio: keying transmitter: %w", err)
+	// The check and the key are one step as far as CutTransmission is
+	// concerned: see there.
+	r.keyMu.Lock()
+	if wasCut() {
+		r.keyMu.Unlock()
+		return ErrTransmissionCut
+	}
+	kerr := r.key.Key()
+	r.keyMu.Unlock()
+	if kerr != nil {
+		return fmt.Errorf("radio: keying transmitter: %w", kerr)
 	}
 	keyed = true
-	time.Sleep(lead)
+	select {
+	case <-time.After(lead):
+	case <-cut:
+		return ErrTransmissionCut
+	}
 	total := 0
 	for _, p := range payloads {
 		total += len(p)
@@ -1559,7 +2010,14 @@ func (r *Radio) keyAndPlay(payloads [][]byte, modes []string, waited time.Durati
 		attrs = append(attrs, "rungs", strings.Join(rungs, ","))
 	}
 	r.log.Debug("transmitting", attrs...)
-	return r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
+	perr := r.dev.Play(applyTXGain(samples, r.cfg.TXGainDB))
+	if wasCut() {
+		// Whatever Play says, the transmitter was released under it: the
+		// frames did not all go out, and the sender must not count them as
+		// sent.
+		return ErrTransmissionCut
+	}
+	return perr
 }
 
 // applyTXGain scales samples by a decibel figure, saturating rather than
@@ -2324,6 +2782,16 @@ func (r *Radio) waitForClearChannel(ctx context.Context) (time.Duration, error) 
 			}
 		}
 		if time.Now().After(deadline) {
+			if _, deaf := r.carrierSense(); deaf {
+				// Not "channel busy": nobody is on the channel as far as this
+				// station knows, it is the station that cannot hear, and an
+				// operator sent to look for interference would not find the
+				// fault.
+				return time.Since(started),
+					fmt.Errorf("radio: no current reading of the channel for %s (the capture device "+
+						"is delivering no audio, or the receiver is not keeping up with it), "+
+						"giving up on this transmission", limit)
+			}
 			return time.Since(started),
 				fmt.Errorf("radio: channel busy for %s, giving up on this transmission", limit)
 		}

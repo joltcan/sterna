@@ -24,8 +24,14 @@ jobs:
           go-version: '1.23'
           check-latest: true
 
+      # A version, not @latest: this runs on every pull request, and whatever
+      # the newest release happens to be would run with it. v1.6.0 is the
+      # version in the maintainer's module cache when this was pinned; whether
+      # it was then the newest was not checked. Built from the module cache
+      # with go1.26.1 on darwin/arm64, its check passes on this tree; it has
+      # not been run here, with Go 1.23 on Linux.
       - name: Install go-licenses
-        run: go install github.com/google/go-licenses@latest
+        run: go install github.com/google/go-licenses@v1.6.0
 
       # Today this only sees the Go standard library, which is the point: the
       # guardrail is in place before anyone proposes a dependency, so a

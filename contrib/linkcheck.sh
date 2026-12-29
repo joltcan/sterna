@@ -115,7 +115,12 @@ pttfor() { [ "$1" = "$A_SSH" ] && echo "$PTT_A" || echo "$PTT_B"; }
 TXGAIN_A=${TXGAIN_A:-0}
 TXGAIN_B=${TXGAIN_B:-0}
 HISTORY=${HISTORY:-$HOME/.sterna-linkcheck.tsv}
-RXLOG=${RXLOG:-/tmp/linkcheck-rx.log}   # on the receiving station
+# The receiver's log, on the receiving station. Unset, each direction makes
+# its own with mktemp, so the name is one nobody else on the station can have
+# made first; it used to be a fixed name in /tmp, which another account could
+# create as a file or a link for the check to write through (security review
+# 2026-12-28, L-27). Set, it is the operator's own choice of path.
+RXLOG=${RXLOG:-}
 
 FRAMES=5
 WAVEFORM=fsk1200
@@ -218,16 +223,22 @@ say "-- idle B: ${B_IDLE:-unknown}"
 # substitution it could only end a subshell, and the script would go on to
 # score a direction that was never measured.
 direction() { # $1 tx-ssh  $2 rx-ssh  $3 txgain  $4 tx-call
-  local txs=$1 rxs=$2 gain=$3 call=$4 out txout
-  timeout 20 $SSH "$rxs" "rm -f $RXLOG; setsid nohup $BIN rx -waveform $WAVEFORM \
-      -in '$(infor "$rxs")' -out '$(outfor "$rxs")' -ptt none > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null 2>&1
+  local txs=$1 rxs=$2 gain=$3 call=$4 out txout log=$RXLOG
+  if [ -z "$log" ]; then
+    log=$(timeout 20 $SSH "$rxs" 'mktemp /tmp/sterna-linkcheck.XXXXXX' 2>/dev/null)
+    [ -n "$log" ] || die "$rxs: mktemp could not make a log file under /tmp"
+  fi
+  # Truncated by the redirection, not removed first: removing a file mktemp
+  # made would give its name away again.
+  timeout 20 $SSH "$rxs" "setsid nohup $BIN rx -waveform $WAVEFORM \
+      -in '$(infor "$rxs")' -out '$(outfor "$rxs")' -ptt none > $log 2>&1 < /dev/null & echo started" >/dev/null 2>&1
 
   # The squelch reports "still learning the noise floor" until it has measured
   # one and treats unmeasured as busy, so a sender that goes first has its
   # opening frames delayed by carrier sense. Wait for the latest level line to
   # be one that is not learning, not for a guess at how long that takes.
   timeout 90 $SSH "$rxs" "for i in \$(seq 1 60); do
-      L=\$(grep 'msg=\"receive level\"' $RXLOG 2>/dev/null | tail -1)
+      L=\$(grep 'msg=\"receive level\"' $log 2>/dev/null | tail -1)
       case \"\$L\" in ''|*'still learning'*) ;; *) exit 0 ;; esac
       sleep 1
     done
@@ -255,7 +266,7 @@ direction() { # $1 tx-ssh  $2 rx-ssh  $3 txgain  $4 tx-call
   # coming (a frame lost for good). Either way the sender is done, so nothing
   # is cut short.
   if [ "$D_SENT" -gt 0 ]; then
-    $SSH "$rxs" sh -s -- "$RXLOG" "$D_SENT" >/dev/null 2>&1 <<'EOF'
+    $SSH "$rxs" sh -s -- "$log" "$D_SENT" >/dev/null 2>&1 <<'EOF'
 log=$1 want=$2 last=-1 idle=0
 for i in $(seq 1 120); do
   n=$(grep -c 'msg=frame ' "$log" 2>/dev/null)
@@ -268,7 +279,7 @@ EOF
   fi
 
   # SIGINT the receiver and wait for it to exit before reading its log.
-  out=$(timeout 60 $SSH "$rxs" "$MODEM_PROCS; modem_stop; modem_wait_gone; cat $RXLOG" 2>/dev/null)
+  out=$(timeout 60 $SSH "$rxs" "$MODEM_PROCS; modem_stop; modem_wait_gone; cat $log" 2>/dev/null)
   # Test frames only. A decoded station identification is logged as
   # msg="station identified", which this pattern does not match.
   D_GOT=$(printf '%s\n' "$out" | grep -c 'msg=frame ')

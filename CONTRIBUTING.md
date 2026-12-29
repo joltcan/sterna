@@ -68,8 +68,11 @@ addresses, so the `dco` job applies it only on a branch of this repository
 committer are said to be. The hook
 runs on your own machine and cannot tell a fork from this repository; it
 passes such a commit, and the job then fails it. The job is the workflow as
-the pull request has it, so a change to `.github/` is read before it is
-merged like any other.
+the pull request has it, so a pull request that changes anything under
+`.github/` or `.githooks/` has its green checks on its own terms: that part
+of the diff is read first, and on its own, before the checks are believed.
+[`.github/CODEOWNERS`](.github/CODEOWNERS) asks the maintainer for a review
+of any such change.
 
 ## Set up the hooks, once per clone
 

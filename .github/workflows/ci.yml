@@ -154,8 +154,24 @@ jobs:
       #
       # armv7, not arm7: one character should not be all that separates a 32-bit
       # download from a 64-bit one (see the Makefile).
-      - uses: actions/upload-artifact@v7
-        if: matrix.goos != 'darwin'
+      #
+      # Not on a pull request. The build still runs there, which is the check;
+      # but a pull request's code has been read by nobody yet, a fork's
+      # included, and its binaries would sit in the Actions tab for two weeks
+      # under the same names as a build of main, for someone to carry to a
+      # station that keys a transmitter.
+      #
+      # Pinned by commit, because a tag can be moved. The commit was read
+      # from another project's workflow in the Go module cache on the
+      # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
+      # it carries the version beside it; it has not been checked against
+      # GitHub. Check it before the first run:
+      #   git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
+      # The hash wanted is the one on the line ending in ^{} if there is
+      # one: an annotated tag's own line shows the tag object, not the commit.
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.goos != 'darwin' && github.event_name != 'pull_request'
         with:
           name: sterna-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
           path: dist/
