@@ -352,7 +352,7 @@ func mixedScene(t *testing.T, seed int64) (prof *Profile, air []int16, whole, da
 		f = onCarrier(rng, f, -35+15*rng.Float64(), -200)
 		switch rng.Intn(4) {
 		case 0:
-			f = f[:rampLen+(4+rng.Intn(20))*symLen%len(f)]
+			f = f[:min(len(f), rampLen+(4+rng.Intn(20))*symLen)]
 			damaged = append(damaged, p)
 		case 1:
 			a := rng.Intn(len(f))

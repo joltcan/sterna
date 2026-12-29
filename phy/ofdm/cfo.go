@@ -72,8 +72,11 @@ func (r *Rx) estimateCFO(x []float64, start int) (float64, bool) {
 // a small offset, but it leaves the inter-carrier interference behind — and at
 // this numerology the carriers are 46.875 Hz apart, so a 20 Hz offset is 43%
 // of the spacing and the interference, not the phase, is what kills it.
-func derotate(x []float64, hz float64) []float64 {
-	im := hilbertAligned(x)
+//
+// im is the Hilbert transform of x (hilbertAligned). It does not depend on
+// the offset and is nearly all of what this costs, so the caller takes it
+// once for every frame start tried in the same audio.
+func derotate(x, im []float64, hz float64) []float64 {
 	out := make([]float64, len(x))
 	w := 2 * math.Pi * hz / sampleRate
 	for i := range x {

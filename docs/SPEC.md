@@ -2312,17 +2312,17 @@ The reference chain, in order, with the reason each stage exists:
    the body's pilots is heard, and holds the scan for as long as he sends
    them. A header whose frame never came still stands to its stated end
    when nothing decodes behind it under an open squelch, and the one retry
-   then reads the whole stated length in one look (3.6 to 4.0 s for the
-   52 s of 4095 octets of BPSK-1/2 on `anyradio`,
-   2.5 s on `dataport`, with 30 s more hiss than that behind the header, on an
-   Apple M4 Pro, before and after; not measured on a Raspberry Pi). At most four
+   then reads the whole stated length in one look (3.2 s for the 52 s of
+   4095 octets of BPSK-1/2 on `anyradio`, 2.5 s on `dataport`, with 30 s
+   more hiss than that behind the header, on an Apple M4 Pro; 3.7 and 2.6 s
+   until 2026-12-29; not measured on a Raspberry Pi). At most four
    appointments stand at once, so that headers sent one after another do
    not cost such a look each. They cost more than four, because a retry that
-   fails can read another of the headers and make an appointment for it: 40 to
-   200 headers 0.1 s apart and then hiss made 5 to 10 looks of over a second,
-   the longest 5.2 s, and the receiver before this change made 4 or 5, the
-   longest 5.2 s too. In all it is up to 1.9 times the work (40 headers on
-   `dataport`: 26 s for 70 s of audio, and 14 s before). A fifth
+   fails can read another of the headers and make an appointment for it: 40
+   to 200 headers 0.1 s apart and then hiss made 5 to 8 looks of over a
+   second, the longest 4.1 s, and the receiver that waited on every header
+   made 4 or 5, the longest 5.2 s. In all it is up to 1.6 times the work (40
+   headers on `dataport`: 23 s for 70 s of audio, and 14 s then). A fifth
    appointment puts out the one least of whose body was heard over the last
    32 symbols read, the oldest of equals, and that frame is then not
    retried. A frame that is there keeps its place: with 0 to 12 headers of a
@@ -2402,7 +2402,20 @@ The reference chain, in order, with the reason each stage exists:
    audio decodes nothing at its own level, and holds no header of a frame
    still arriving, each stretch of it 3 dB or more under that level is put
    through stages 2 to 9 by itself, provided it is long enough for a frame;
-   and so on down.
+   and so on down, until the look has read again twice the length of the
+   audio it began with. A stretch longer than what is left of that is passed
+   over. Without the bound (until 2026-12-29) audio that steps down 3.2 dB
+   at a time and then holds its lowest level was read again for one level
+   after another, none of it a frame: 72 s of it in one look of 8.4 s on an
+   Apple M4 Pro, now 2.1 s. The cost of a pass is nearly all stage 2's filter, which is
+   run once for the bulk offset and once more, whatever the number of
+   starts, for the offsets of stage 5: some 9 ms of that machine for each
+   second of audio each time. A look that finds no header is therefore at
+   most six runs of it over at most 75 s of audio, by that figure about 4 s
+   there; not measured on a Raspberry Pi. Demodulating what the header check lets
+   through, at most four starts a pass, comes on top. Over the recordings
+   and the receiver's own tests a look had read at the most 0.95 of its
+   audio again when it found a frame this way (159 looks).
    The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
    that no frame straddles one, and a look does not try again a frame
    start whose header it has judged, so that a frame between them is one

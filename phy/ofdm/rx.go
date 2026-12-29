@@ -134,6 +134,8 @@ type Rx struct {
 	// the scan back only while its frame is heard arriving; see appointment.
 	pendingScan bool
 	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
+	read        int     // samples this look has read, its region and the stretches under its level
+	readMax     int     // and how many it may; see descentPasses
 	needRel     int
 	needAt      int64
 	needBody    *bodyWatch
@@ -1758,6 +1760,7 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needBody = nil
 	r.lookTried = r.lookTried[:0]
 	r.cuts = r.cuts[:0]
+	r.read, r.readMax = hi-lo, (1+descentPasses)*(hi-lo)
 	return r.decodeSpan(lo, lo, hi, hi)
 }
 
@@ -1784,6 +1787,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// that wins an attempt still dies at the header or block CRC — silent,
 	// never wrong, exactly as before.
 	cutAt := int64(-1) // the start whose header set needRel; see below
+	var im []float64   // the Hilbert transform of region, once a start needs it
 	for _, start := range r.acquireStarts(region) {
 		// Take the carrier frequency offset out before demodulating. Timing
 		// comes first because the estimate is read off the two reference
@@ -1797,7 +1801,14 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 		total := coarse
 		if f, ok := r.estimateCFO(region, start); ok && math.Abs(f) > cfoDeadband {
 			total += f
-			attempt = derotate(region, -f)
+			// The transform is the same for every start and is taken once.
+			// Taken for each of four it was three quarters of the longest
+			// call on levels-frames-under-hum-20261102.wav, which is 63 s of
+			// audio in one look (dataport, 2026-12-29: 4115 ms).
+			if im == nil {
+				im = hilbertAligned(region)
+			}
+			attempt = derotate(region, im, -f)
 		}
 		// One verdict a look for one frame. The two lines overlap (see
 		// underLevelFraction), so a frame 3 to 6 dB under its region's level
@@ -1917,19 +1928,51 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// 32 of its chunks last).
 	// Carrier sense is brought up to date when a look returns
 	// (internal/radio), so a long look is a late reading. Not measured on
-	// a Raspberry Pi.
+	// a Raspberry Pi. Since 2026-12-29 the descent is bounded
+	// (descentPasses) and a pass takes one Hilbert transform for all its
+	// starts, and the two recordings read 123 and 1851 ms.
 	//
 	// Nothing at this span's own level decoded or is on its way. What it
 	// holds under that level has not been looked at yet: both level tests,
 	// the one in precorrectCFO and the one in syncCandidates, are relative
 	// to the loudest thing in the audio they are handed.
 	for _, q := range quieterSpans(heard) {
+		if r.read+q[1]-q[0] > r.readMax {
+			continue
+		}
+		r.read += q[1] - q[0]
 		if p, at := r.decodeSpan(origin, lo+q[0], lo+q[1], end); p != nil || r.needRel > 0 {
 			return p, at
 		}
 	}
 	return nil, 0
 }
+
+// descentPasses is how much audio one look may read again on its way down
+// through the stretches under its own level, in lengths of the region it was
+// offered. With the pass over the region itself, a look reads no more than
+// three times the audio in it, whatever that audio is.
+//
+// Without a bound the audio decides, and audio can be made for it. A burst
+// that steps down 3.2 dB at a time, eighteen times, and then holds its lowest
+// level has a stretch under one step after another that is nearly the whole
+// of it, and each was read in full: one call took 8.4 s for 72 s of
+// such audio on an Apple M4 Pro, and takes 2.1 with this, where 60 s at one
+// level takes 0.6 (the security review of 2026-12-27, L-1; timed 2026-12-29).
+// Nothing in it need be a frame, and carrier sense is not brought up to date
+// until the call returns.
+//
+// Two because frames need one. Over the recordings under debug/ on three
+// profiles, in 256-, 1024-, 4800- and 48000-sample chunks, and all this
+// package's tests, the 159 looks that found a frame under their level, or
+// the header of one still arriving, had read at the most 0.95 of their
+// region again by then (2026-12-29). A frame
+// under a run of steps that each leave a long stretch is lost with this and
+// was not without; none has been seen.
+//
+// A stretch that is over what is left is passed over and a shorter one
+// behind it still tried.
+const descentPasses = 2
 
 // quieterSpans returns the stretches of x that sit under its own level,
 // earliest first: runs of lags whose windows are 3 dB or more under the level
