@@ -1,11 +1,11 @@
 # Release notes
 
 Each release gets a section here, newest first. A section says what the
-release is, what was measured on it and under which conditions, what changed
-since the release before (for the first, in the run-up to it), and what is
-known not to work. It is what the release's page carries as its notes; what
-every release shares (which file to take, how to verify it, the macOS and
-Linux setup) is written on that page by the release workflow.
+release is, what works, what changed since the release before (for the first,
+in the run-up to it), what is known not to work, and how it was checked and
+under which conditions. It is what the release's page carries as its notes;
+what every release shares (which file to take, how to verify it, the macOS
+and Linux setup) is written on that page by the release workflow.
 
 ## v0.1.0-alpha.1 — not yet tagged
 
@@ -17,164 +17,68 @@ never claims to be another mode. On the air it talks only to other sterna
 stations on the same profile: it cannot connect to a VARA FM station, or to a
 Winlink gateway running VARA FM. Run the same release at both ends of a link.
 
-### What has been measured
+### What works, and where it was shown
 
-The figures below were taken on 2026-11-05, all from one commit, and those
-from the air on one pair of stations; the one exception, dated where it
-stands, is a set of on-air transfers from 2026-11-14. It is an alpha's
-evidence: one bench, two days. The release is that commit with later ones on
-it, which change comments, tests and documentation and, where a user sees
-it, `sterna levels` (its hiss centre, its floor, its verdicts, what it counts
-as clipping, how it reads a recording and its answer to an `-interval` of
-zero), the `-profile` help, when `sterna connect` hangs up, the time its
-`-send` reports and what it says when a session drops before the modem has
-reported anything acknowledged, one line of the modem's log, where a
-session's data opens under a `-mode` above `QAM16-3/4` and after a call
-nobody answered, and the identification a call nobody took ends on, all
-under What changed.
+- **On the air, between one pair of stations:** calls, transfers and
+  teardowns with ARQ and rate control, on the `anyradio` profile: 21 of 26
+  transfers on 2026-11-05, all five failures a mode pinned above what one
+  direction carried, and 16 of 16 on 2026-11-14. The clients that have been
+  on the air are Pat, which carried a Winlink message from Pat to Pat, and
+  the built-in `sterna connect`.
+- **In simulation and in tests only:** everything the work of 2026-12-27 to
+  2026-12-29 added or changed. That is datagrams, the KISS port,
+  `sterna-chat`, the changes that came out of the security review, the way
+  two stations that send at once draw apart, and the receiver's handling of
+  fades and of headers whose frame never comes. No figure taken on the air,
+  on a processor or on a station's hardware is of the released code: each is
+  of an earlier commit and carries its date.
+- **Not at all, for this release:** a relayed session on the air,
+  `dataport-wide` on the air, a Raspberry Pi, a Windows machine, and any other
+  existing client (Winlink Express, BPQ32, VarAC).
 
-**On the air.** Two stations, both on Linux: one with an AIOC (PTT
-`serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one with a Digirig Mobile
-(PTT `serial:/dev/ttyUSB0:rts`) on an AMD Ryzen 9 5950X, both interfaces behind
-USB isolators. Each of 26 transfers moved a 2000-byte file through ARQ with
-`contrib/xfer-link.sh`, whose client at both ends is `sterna connect`, not
-Pat: the OFDM waveform, the `anyradio` profile, a 500 ms TX delay, and a
-recording at both ends. A transfer passed only when the received file's
-SHA-256 matched the sent one.
+### What changed on the air: run this release at both ends
 
-| mode | rate control | AIOC → Digirig | Digirig → AIOC |
-|---|---|---|---|
-| QAM64-3/4 ceiling | adaptive | 5/5: 17, 18, 35, 35, 20 s | 5/5: 38, 41, 41, 53, 44 s |
-| QPSK-1/2 | fixed | 2/2: 42, 41 s | 2/2: 41, 42 s |
-| QAM16-1/2 | fixed | 2/2: 23, 22 s | 2/2: 22, 22 s |
-| QAM16-3/4 | fixed | 2/2: 20, 19 s | 1/2: failed (0 bytes in 59 s), 19 s |
-| QAM64-3/4 | fixed | 0/2: the call never connected (30 s, 30 s) | 0/2: failed (0 bytes in 124 s); the call never connected (29 s) |
+**Builds from before 2026-12-28 and this release do not interoperate.** Run
+the same release at both ends of a link, and at any relay between them. None
+of the earlier builds was a release. The waveform is the same and so is the
+layout of a frame, so the two decode each other's frames; what differs is
+what a session's frames say and which of them a station acts on. No mixed pair
+has been run; this is from the code and the specification:
 
-21 of the 26 passed. All five failures were a mode pinned above what the
-Digirig → AIOC direction carried that day. In the two fixed QAM64-3/4 runs
-that way, most frames arrived strong but undecodable: 2 of 25 decoded (best
-SNR 25.4 dB, median 24.5) and 0 of 7 (best 25.4, median 25.2). A fixed
-QAM64-3/4 call from the AIOC station failed because the answers come back that
-same way at that mode: the Digirig station decoded all 7 of the AIOC station's
-frames in each run, and the AIOC station 0 of 7 and 1 of 7 of the replies. The
-failed QAM16-3/4 run decoded 7 of its 15 data frames. The adaptive runs lost
-the same QAM64-3/4 frames, 5 or 6 per Digirig → AIOC run, stepped down and
-finished. Every failed run ended cleanly, with "did not answer after 6
-attempts" or a session dropped with its data unacknowledged; nothing was
-delivered wrong.
+- **A call in the peer's name is a question.** A station in a session that
+  hears a call under its peer's callsign answers it with a CONNACK whose
+  reason is `retry later`, and the peer, if it is still there, sends a
+  disconnect that cites the call and not the session. Both are new uses of
+  frames that existed (`docs/SPEC.md` §30.4.4).
+- **A refusal cites the caller's session identifier**, and a caller passes
+  over one that cites anything else. An earlier build's refusal cites its own
+  session or none, so a station of this release does not take it as one, and
+  goes on calling (§30.4.2).
+- **A selective reject pads its bitmap with ones.** An earlier build pads it
+  with zeros, which this release reads as frames that arrived, and nothing in
+  the frame lets a station tell (§10.9.2).
+- **A session's frames say which end sent them**, in one flag bit that was
+  unassigned (0x02). A station drops a session frame that bears its own end's
+  mark, and the station that called takes a frame without the bit for its
+  own. An earlier build never sets it, so a station of this release that
+  calls one drops all the data and every acknowledgement it is sent, and no
+  transfer completes (§10.5, §30.3).
+- **Datagrams are new**: a BEACON frame to `ALL` (§30.15). An earlier build
+  decodes one, tells its host nothing, and lists the sender as heard.
+- **Stations identify more often outside sessions**, and a relay repeats less
+  (§30.7, §10.10.4).
 
-The channel on 2026-11-05: in every run the receiving modem warned of mains
-hum under the far carrier, at a fundamental of 49.96-50.04 Hz and 15.4-22.3
-dB over the noise, in both directions. The median data SNR of a run was
-24.3-28.0 dB, and the median reply SNR 24.2-26.9 dB.
-
-**On the air again, 2026-11-14.** On a later commit, the same two hosts and
-interfaces and the same harness ran the adaptive transfers at two ceilings,
-two of each in each direction, at 2000 and at 8000 bytes: 16 transfers, 16
-passed. Times are the harness's, from the start of the call, as in the table
-above. The client in these runs hangs up as soon as the last byte is
-acknowledged, where the client of 2026-11-05 waited for its next 3 s check,
-so the same transfer reads up to 3 s longer in the table above.
-
-| ceiling | bytes | AIOC → Digirig | Digirig → AIOC |
-|---|---|---|---|
-| QAM16-3/4, the default | 2000 | 19, 20 s | 20, 21 s |
-| QAM64-3/4 | 2000 | 18, 15 s | 40, 56 s |
-| QAM16-3/4, the default | 8000 | 46, 47 s | 52, 55 s |
-| QAM64-3/4 | 8000 | 36, 37 s | 108, 89 s |
-
-The eight runs at the default ceiling had no group timeout. From the Digirig
-station the four at the QAM64-3/4 ceiling each sent their first data
-transmission at QAM64-3/4 and their second at QAM64-1/2, the last frame of
-each one rung lower, and had one to three group timeouts; the AIOC station
-decoded none of the 25 QAM64 frames sent to it (0 of 10 at QAM64-3/4, 0 of
-15 at QAM64-1/2). From the AIOC station the higher ceiling was the faster
-at 8000 bytes. The adaptive runs of 2026-11-05 above were at the QAM64-3/4
-ceiling, so their Digirig → AIOC times are what that ceiling cost on this
-path while a session's data opened at the ceiling, and not what the default
-does.
-
-**CPU.** `sterna bench -save=false`, five repeats per payload size with the
-fastest kept. Each figure is the worst case over payload sizes, in times
-faster than real time; the modem's own threshold is 3x.
-
-| CPU | `anyradio`, slowest mode (QAM256-3/4) | slowest of all profiles (`dataport-wide` QAM256-3/4) | `fsk1200` |
-|---|---|---|---|
-| Apple M4 Pro, 12 CPUs, on AC, macOS | 32.2x | 31.5x | 169.7x |
-| AMD Ryzen 9 5950X, 32 threads, Linux, powersave governor | 27.2x | 26.2x | 94.1x |
-| Intel i5-6360U, 4 threads, on mains, Linux, powersave governor | 15.3x | 11.9x | 40.8x |
-
-No Raspberry Pi was measured for this release.
-
-**Hardware checks.**
-
-- With another sterna holding the AIOC, `sterna rx` naming
-  `plughw:CARD=AllInOneCable` refused at startup with "device or resource busy
-  — another program is using this card", and `sterna levels` with no `-in`
-  named the AIOC as the only radio card and refused rather than pick another.
-- With the Digirig free, `sterna levels` with no `-in` picked it by itself.
-- `sterna tx` on the AIOC station, four modes of 10 frames each: every first
-  and last keyup carried the station's identification, and carrier sense held
-  each first keyup 2-2.5 s while the squelch learned the noise floor.
-
-**Tests.** Counts include subtests.
-
-| platform | Go | run | tests | pass | fail | skip |
-|---|---|---|---|---|---|---|
-| macOS, arm64 | 1.26.1 | `-race`, with the on-air recordings | 1021 | 1001 | 0 | 20 |
-| macOS, arm64 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
-| macOS, arm64 | 1.26.1 | without the recordings, as CI sees it | 1021 | 988 | 0 | 33 |
-| Linux, arm64, in a container | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
-| Linux, arm64, in a container | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
-
-`go vet` for Linux and for Windows is clean, and `gofmt -l .` prints nothing.
-None of these runs was on Windows. The skips are opt-in sweeps and slow
-contracts, one test waiting on a maintainer decision, a few measurements that
-skip under `-race`, and, without the recordings, the 18 tests that replay
-recordings made on the air; "What a fresh clone and CI do not run" in
-`docs/TESTING.md` says what each group is.
-
-A separate run of `internal/link` with `LINK_SOAK=1`, on macOS with the
-recordings, ran the three slow contracts that otherwise skip, and they passed:
-`TestLongFramesSurviveClockWander` in 59.15 s,
-`TestCarrierSenseGiveUpTearsTheSessionDown` in 49.54 s and
-`TestTornDownSessionStopsBeaconing` in 102.21 s. The package passed in
-636.189 s, and no test reported that the variable had not reached it.
-
-**Simulator.** `sterna eval -check` on the `anyradio` profile, 5 seeds and 4
-frames per point: no regression against the stored baseline, and 5 points
-improved. Its low-SNR columns are a known limit; see below.
-
-To retake them, from a checkout:
-
-```bash
-go test -race -count=1 -timeout 30m ./...
-LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
-sterna bench -save=false
-sterna eval -check
-```
-
-and the transfers, between two stations, the receiving one named first:
-
-```bash
-RX_HOST=user@host-b.example TX_HOST=user@host-a.example
-RXCALL=N0CALL TXCALL=N0CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
-```
-
-RXCALL and TXCALL are the receiving and the sending station's own callsigns,
-which go on the air; swap them with the hosts for the other direction. ADAPT=0
-with a fixed mode gives the pinned rows. `xfer-link.sh` takes the rest of a
-bench from `~/.config/sterna/bench.env` or the environment, whose variables
-`contrib/bench.env.example` documents. The on-air recordings the fixture tests
-replay are not published ("Recordings" in `docs/TESTING.md`).
+Why each was changed is under "What a frame from the air is trusted for"
+below.
 
 ### What changed
 
 The work before this alpha was a search for dead code, a release-readiness
-audit, and the fixes they led to. What an operator or a client will notice, or
-what bears on transmitting safely:
+audit, a second audit of what the tests did not cover, a security review, and
+the fixes they led to. What an operator or a client will notice, or what
+bears on transmitting safely:
 
-#### Safety and licensing
+#### Transmitting, stopping and identifying
 
 - `sterna tx` requires `-mycall` and identifies: its identification frame goes
   out in the same transmission as the first test frame and the last, always
@@ -185,7 +89,11 @@ what bears on transmitting safely:
   a frame.
 - `ptt-test` unkeys on Ctrl-C, SIGTERM or a hangup, refuses a `-hold` longer
   than 60 s and `-ptt none`, and says it is for a dummy load only: it keys a
-  bare carrier, with no identification and no carrier sense.
+  bare carrier, with no identification and no carrier sense. It keys through
+  the same guard as `run` and `tx`: a release that fails is tried four times
+  half a second apart, where it was tried once, and a timer five seconds past
+  `-hold` releases a line the command itself failed to. It was the one
+  command that keyed a bare keyer.
 - A key that fails is released at once, as though it had worked. An error
   from keying does not say the transmitter is unkeyed: rigctld can obey `T 1`
   and its reply be lost, and the rig then stayed keyed until the next
@@ -199,6 +107,21 @@ what bears on transmitting safely:
   interface that had dropped while idle is reopened by the release a failed
   key gets, and the station log says it had dropped before the transmission
   was keyed and that nothing was sent. Shown with stand-ins, not on a radio.
+- A PTT release that fails is retried on a fresh open of the same device
+  name by the serial backend on Linux and macOS and by Linux's CM108 one, as
+  the Windows serial backend already did. They used to retry on the handle
+  that had died, which cannot reach a device that has come back. On Linux a
+  name that a device attached somewhere else now answers to is not opened.
+  See the known issues for what is still not reached.
+- A station that cannot release its transmitter stops, with exit status 3. The
+  guard has always refused to key again after a release that failed four
+  times; the process then stayed up, refusing, with `PTT ON` and `PTT OFF`
+  sent to its host around every refusal and no other sign that it was dead.
+  `run` and `tx` now log what happened, shut down and exit with status 3, kept
+  for this, so a service manager can be told not to restart on it
+  (`SECURITY.md`, "Known limitations"). The status is the same where the
+  station was already stopping for another reason when the release failed. A
+  refused key no longer sends the host `PTT` lines.
 - A stop releases the transmitter at once. Ctrl-C, SIGTERM, a hangup or a
   lost terminal used to reach a transmission in progress only when it ended,
   so the radio stayed keyed, sending, for up to `-max-transmit` (60 s by
@@ -212,27 +135,25 @@ what bears on transmitting safely:
   radio keyed by VOX (`-ptt none`) gains nothing from this: it
   has no line to release and transmits for as long as the audio plays.
   Shown with stand-ins, not on a radio.
-- A station that cannot release its transmitter stops, with exit status 3.
-  The guard has always refused to key again after a release that failed four
-  times; the process then stayed up, refusing, with `PTT ON` and `PTT OFF`
-  sent to its host around every refusal and no other sign that it was dead.
-  `run` and `tx` now log what happened, shut down and exit with status 3,
-  kept for this, so a service manager can be told not to restart on it
-  (`SECURITY.md`, "Known limitations"). The status is the same where the
-  station was already stopping for another reason when the release failed. A refused key no longer sends the
-  host `PTT` lines.
-- `ptt-test` keys through the same guard as `run` and `tx`: a release that
-  fails is tried four times half a second apart, where it was tried once,
-  and a timer five seconds past `-hold` releases a line the command itself
-  failed to. It was the one command that keyed a bare keyer.
 - `run`, `tx`, `rx` and `ptt-test` run their orderly shutdown on a hangup:
   SIGHUP, unless it was ignored as `nohup` does, or a terminal whose reader has
   gone, as when an ssh session without a pty drops. They used to exit on the
   spot, without unkeying.
+- A stopping station acts on nothing but its shutdown's identification and
+  DISC, and the radio refuses to key for a send whose caller has already
+  stopped.
 - The identification interval holds inside a long host write: each data
   group, on every attempt, and each acknowledgement checks the nine-minute
   interval itself. One slow write used to be able to carry a station past ten
   minutes without identifying.
+- Everything a station transmits is followed by an identification when the
+  nine minutes are up, also when it has no session. The timer used to run only
+  in a session, so a frame repeated with `-digipeat`, or a probe sent or
+  answered, could be a station's last transmission with nothing after it. An
+  identification owed at the end of a session that found the channel busy for
+  five seconds is now tried again every thirty until it goes out, where it
+  used to be dropped, and a station being stopped identifies first if it owes
+  one.
 - A session ends on an identification from both ends. The DISCACK and the
   shutdown DISC carry one in the same transmission; a session that ends
   without a teardown (the link lost, an `ABORT`) identifies once, best effort,
@@ -258,9 +179,6 @@ what bears on transmitting safely:
 - The bounds on transmitting cannot be configured away: a `-txdelay` outside 0
   to 2 s, a `-max-transmit` of zero or less, and a `-probe-budget` outside 10 s
   to 24 h are refused before any device opens.
-- A stopping station acts on nothing but its shutdown's identification and
-  DISC, and the radio refuses to key for a send whose caller has already
-  stopped.
 - Carrier sense reads a channel it has no current reading of as busy. The
   reading used to have no age. It is written once per 100 ms of captured
   audio, and a station read the last one for as long as nothing replaced it:
@@ -282,16 +200,16 @@ what bears on transmitting safely:
 - A transmission that follows the station's own, with nothing decoded in
   between, waits until a second of audio has been heard after that one ended.
   Audio captured while keyed is not judged, so a second keyup asked for at
-  once was judged on the reading from before the first, and a station that
-  had come up meanwhile was keyed over. The first audio after an unkey is no
+  once was judged on the reading from before the first, and a station that had
+  come up meanwhile was keyed over. The first audio after an unkey is no
   better: it was captured while still keyed, or by a radio that has not come
   back to receive (0.60 to 0.70 s on one bench radio, over 18 keyups), and
   sounds quiet whoever is on the air. Decoding another station's frame ends
   the wait at once, so an answer is not held by it; what pays it is the
-  station that acknowledges the last data and then sends some of its own, or
-  a DISC, which goes up to about 0.9 s later than before. A radio that takes longer
-  than a second to hear again is not covered. Shown with stand-ins, not on a
-  radio.
+  station that acknowledges the last data and then sends some of its own, or a
+  DISC, which goes up to about 0.9 s later than before. A radio that takes
+  longer than a second to hear again is not covered. Shown with stand-ins, not
+  on a radio.
 - A station whose capture device has delivered nothing for five seconds says
   so in its log, once: that it cannot hear the channel and will not transmit
   until audio arrives again. It says once more when the audio is back.
@@ -307,12 +225,21 @@ what bears on transmitting safely:
   recording (`-audio wav`) is outside all of this; one run without audio
   (`-audio null`) is not stopped, and since it hears nothing it does not
   transmit.
+- How long after its own transmission a station will discard a frame equal
+  to one it just sent, as its own signal heard back through its receiver,
+  now follows the sound backend: three seconds of captured audio as before,
+  or as much as the backend says its capture path can hold where that is
+  more. Only macOS with `-record` is: 3.8 s, by the count of its buffers.
+  With a stalled reader 3.4 to 3.5 s was measured there on 2026-12-27, past
+  the three seconds, so a frame of the station's own could have reached its
+  session as the far station's. `alsa-exec` and `sox` cannot say what they
+  hold and keep the three seconds.
 
 #### What a frame from the air is trusted for
 
 Changes that came out of a security review of the link layer (2026-12-28).
-Several change what is sent or accepted on the air, so run the same build at
-both ends of a link, as before.
+Several change what is sent or accepted on the air; those are also listed
+under "What changed on the air" above.
 
 - A refused call is answered with the caller's own session identifier, and
   the identification sent with the refusal cites none. A station that was
@@ -322,6 +249,11 @@ both ends of a link, as before.
   one call under any callsign and then put data into the session as the
   peer's, end it, or answer the call in flight. Shown in tests of the link
   layer, not on the air.
+- A call is ended only by a refusal that cites it. Any refusal addressed to
+  the calling station used to end its call, reported as refused by the
+  station called: a late "busy" from a station called just before did that
+  with nobody forging anything. A refusal or an acceptance for another call
+  is now passed over, and the wait for this call's answer goes on.
 - A selective reject pads its bitmap with ones. Padded with zeros, a copy
   of one that arrived late, or twice, told the sender that frames sent since
   had arrived: one of them lost was never sent again, the sender reported
@@ -344,26 +276,37 @@ both ends of a link, as before.
   data was handed to its own client as received, and its own acknowledgement
   confirmed data the far end never got. Shown in tests of the link layer;
   the radio layer's echo filter was not part of them.
-- A call is ended only by a refusal that cites it. Any refusal addressed to
-  the calling station used to end its call, reported as refused by the
-  station called: a late "busy" from a station called just before did that
-  with nobody forging anything. A refusal or an acceptance for another call
-  is now passed over, and the wait for this call's answer goes on.
-
 - A session's peer is given up as gone after three identification intervals
   counted from where the session opened. The count used to start at the
-  first frame heard in the session: a station that answered one call and
-  then heard nothing stayed connected until its host hung up, and one
-  CONNECT under any callsign is enough for that. A session opened more than
-  those 27 minutes after the previous one's last frame was dropped within 30
-  seconds if its peer had sent nothing yet. Shown in tests of the link layer,
-  not on the air.
+  first frame heard in the session and was not cleared between sessions. So
+  a station that answered one call and then heard nothing stayed connected
+  until its host hung up (one was still connected 40 minutes after the far
+  station was cut off, on the simulated cable), and one CONNECT under any
+  callsign is enough for that. And a session opened more than those 27
+  minutes after the previous one's last frame was dropped within 30 seconds
+  if its peer had sent nothing yet (with a 30-second identification interval
+  and 100 s between the sessions, 7.7 and 7.8 s after connecting in two
+  runs). Shown in tests of the link layer, not on the air.
 - Only a frame that cites the session counts as hearing the peer. A frame
   that bore the peer's callsign used to count whatever it cited, so a
   station that had never heard a session could keep a dead one open with an
   identification in the peer's name. A station in a session now identifies
   citing the session when it makes a general call too, since that
-  identification stands in for the one its peer is waiting to hear.
+  identification stands in for the one its peer is waiting to hear. A BEACON
+  does not count whatever it cites (`docs/SPEC.md` §30.8), because a station
+  in a session sends none; one used to put off the 90 seconds or more after
+  which a silent peer is written off. A station running an earlier build still
+  counts one.
+- A call under the callsign of the station a session is with no longer ends
+  the session by itself. The station asks its peer first, and a peer that is
+  still there says it made no such call. Before, any station could end a
+  session it had never heard with one call. It still can end an idle one if it
+  also keeps the peer from answering; `SECURITY.md` says how. A station that
+  really has restarted, or dropped its side, gets back in one round later: 9.1
+  to 10.1 s against 2.8 to 3.3 in the link simulator at the shipped defaults,
+  five runs each. The callsign is compared without regard to case, as
+  everywhere; a peer whose callsign came back in another case used to be
+  refused as a stranger.
 - A frame marked as carrying an authentication trailer (`FlagAuth`) is
   dropped. This release has no authentication, so it cannot tell such a
   frame's payload from its trailer; it used to act on the frame and hand the
@@ -392,28 +335,6 @@ both ends of a link, as before.
   used to answer every call it heard, and one call every two seconds kept it
   keyed for half the time; so did calling a listening one and hanging up.
   Counted in tests of the link layer. No flag or command changes the figures.
-- A call under the callsign of the station a session is with no longer ends
-  the session by itself. The station asks its peer first, and a peer that is
-  still there says it made no such call. Before, any station could end a
-  session it had never heard with one call. It still can end an idle one if
-  it also keeps the peer from answering; `SECURITY.md` says how. A station that really has
-  restarted, or dropped its side, gets back in one round later: 9.1 to 10.1 s
-  against 2.8 to 3.3 in the link simulator at the shipped defaults, five
-  runs each. The callsign is compared without regard to case, as
-  everywhere; a peer whose callsign came back in another case used to be
-  refused as a stranger.
-- Everything a station transmits is followed by an identification when the
-  nine minutes are up, also when it has no session. The timer used to run only in a
-  session, so a frame repeated with `-digipeat`, or a probe sent or answered,
-  could be a station's last transmission with nothing after it. An
-  identification owed at the end of a session that found the channel busy for
-  five seconds is now tried again every thirty until it goes out, where it
-  used to be dropped, and a station being stopped identifies first if it owes
-  one.
-- A client that reads slowly is still told of every session's end before the
-  next one's beginning. The link layer dropped those notifications like any
-  other when its queue was full, and what the client then went on writing for
-  one station was sent to the next.
 - Data waiting to be sent again when a session closes is not sent in the next
   one, also when that one has the same identifier, which the calling station
   chooses. The count of a peer's repeats, which steps the mode down after two
@@ -449,19 +370,6 @@ both ends of a link, as before.
   in 20 rounds. `docs/CHAT.md` has the commands, the figures, the text
   format on the air and the limits. Not yet run on the cabled rig or on
   the air.
-- `docs/TNC.md` says what a client needs that it did not say, found by
-  writing that program from the document: which commands are answered
-  `OK` or `WRONG` and that the answers come in order (and which queries can
-  answer a bare `WRONG`), that a host need not
-  send `MYCALL`, what `BUFFER 0` does and does not show ("Knowing that data
-  arrived"), that `PENDING` does not say whose call it reports, that a
-  general call is not refused during a session, that the datagram and
-  general-call intervals are separate, the grammar of an age in `HEARD`,
-  that a displaced client's connection is closed and that the client that
-  displaced it is not told of a session it took over, how the refusal of a
-  `CONNECT` is told from the end of a session that came up meanwhile ("Two
-  calls at once"), and which lines have no order between them. No behaviour changed
-  for any of these.
 - Unconnected datagrams: `DATAGRAM ON` / `OFF`, `DATAGRAM <kind> <base64>
   <ref>`, and `DATAGRAM SENT`, `FAILED` and `RX` lines, for a short message
   to every station in range outside any session, which is what a group chat
@@ -500,6 +408,18 @@ both ends of a link, as before.
   not begin with the KISS frame delimiter is closed, so a web page's request
   is not read as a frame. Shown between two stations on the simulated cable,
   with a test's own KISS encoder and decoder standing in for a client.
+- `docs/TNC.md` says what a client needs that it did not say, found by writing
+  that program from the document: which commands are answered `OK` or `WRONG`
+  and that the answers come in order (and which queries can answer a bare
+  `WRONG`), that a host need not send `MYCALL`, what `BUFFER 0` does and does
+  not show ("Knowing that data arrived"), that `PENDING` does not say whose
+  call it reports, that a general call is not refused during a session, that
+  the datagram and general-call intervals are separate, the grammar of an age
+  in `HEARD`, that a displaced client's connection is closed and that the
+  client that displaced it is not told of a session it took over, how the
+  refusal of a `CONNECT` is told from the end of a session that came up
+  meanwhile ("Two calls at once"), and which lines have no order between them.
+  No behaviour changed for any of these.
 - `DISCONNECTED` is written before the `BUFFER 0` that a session's end
   causes. A session that ends takes the count of unacknowledged octets to 0
   with it, and a client reads `BUFFER 0` as "everything I wrote was
@@ -511,25 +431,14 @@ both ends of a link, as before.
   unsolicited `BUFFER 0` waits while a notification is waiting to be
   written. The answer to a `BUFFER` query is still not ordered against
   `DISCONNECTED` (`docs/TNC.md`, "Knowing that data arrived").
-- A BEACON no longer counts as hearing the far station of a session
-  (`docs/SPEC.md` §30.8). A station in a session sends none, so one bearing
-  the peer's callsign says nothing about the session; before, it postponed
-  the 90 seconds or more after which a peer that has gone silent is written
-  off. A station running an earlier build still counts it.
-- The command port closes a connection that speaks HTTP, so a web page's
-  request is no longer obeyed; a command line is capped at 64 KiB; and a new
-  connection takes the port from a working client only once it has sent a
-  command this station knows.
-- It also closes a connection that sends anything but text. A TLS client is
-  not HTTP and used to take the port: the working client was closed, commands
-  hidden in the TLS message were obeyed, and listening went off when the
-  intruder left. A connection that stays silent no longer takes the port over
-  after a minute, one that sends something and no command is closed after
-  one, and at most 16 may wait. A client that sent nothing and waited to be
-  spoken to would now wait for ever; none is known.
-- One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
-  answers `WRONG`, and `ABORT` stops a call or probe in flight or still
-  waiting to start.
+- A client that reads slowly is still told of every session's end before the
+  next one's beginning. The link layer dropped those notifications like any
+  other when its queue was full, and what the client then went on writing for
+  one station was sent to the next.
+- `BUFFER` counts what the modem has read from the data socket as well as what
+  the link layer holds, so it no longer reads 0 in the middle of a write;
+  `sterna connect -send` used to hang up on that 0 and lose the tail of the
+  file.
 - What a client writes for one station is never sent to the next. When a
   session ended with a long write still coming through and another station's
   call was answered at once, the rest of the write was transmitted to that
@@ -541,19 +450,26 @@ both ends of a link, as before.
   layer at its shipped timers, not on the air. Also, a send whose session
   ends no longer waits out its acknowledgement time (up to 16 s at the
   defaults), during which the next session's data stood still.
+- Received data that cannot be delivered to a client ends the session, so the
+  client sees its stream end rather than a stream with a hole in it.
 - Lines a displaced command client had sent and the modem had not begun on are
   dropped. They used to run after the takeover: a `LISTEN OFF`, a `MYCALL` or
   a `CONNECT` from a client that was gone, answered `OK` to the one that had
   replaced it.
-- A client that repeats a refused command, or reconnects in a loop, no longer
-  writes a log line each time: eight lines of a message at once, 32 for an
-  unknown command, and then one a minute.
-- `BUFFER` counts what the modem has read from the data socket as well as what
-  the link layer holds, so it no longer reads 0 in the middle of a write;
-  `sterna connect -send` used to hang up on that 0 and lose the tail of the
-  file.
-- Received data that cannot be delivered to a client ends the session, so the
-  client sees its stream end rather than a stream with a hole in it.
+- The command port closes a connection that speaks HTTP, so a web page's
+  request is no longer obeyed; a command line is capped at 64 KiB; and a new
+  connection takes the port from a working client only once it has sent a
+  command this station knows. It also closes a connection that sends anything
+  but text. A TLS client is not HTTP and used to take the port: the working
+  client was closed, commands hidden in the TLS message were obeyed, and
+  listening went off when the intruder left. A connection that stays silent
+  no longer takes the port over after a minute, one that sends something and
+  no command is closed after one, and at most 16 may wait. A client that sent
+  nothing and waited to be spoken to would now wait for ever; none is
+  known.
+- One call or probe at a time: a `CONNECT` or `PROBE` while one is in flight
+  answers `WRONG`, and `ABORT` stops a call or probe in flight or still
+  waiting to start.
 - When a client goes, probe answering and its budget go back to
   `-answer-probes` and `-probe-budget`, as the callsign already went back to
   `-mycall`, and listening is switched off, as it already was. A departed
@@ -581,11 +497,6 @@ both ends of a link, as before.
   the published command document describes, until `CHAT OFF` or until the
   client goes or is displaced. `docs/TNC.md` has a table of the published
   chat commands and what sterna does with each.
-- `sterna run` whose audio capture ends says so: "the audio capture ended
-  with nobody stopping it: the audio device is no longer delivering samples",
-  with the backend named, and exit status 1, as `sterna rx` already did. It
-  said "arq: receiver stopped". Over a recording (`-audio wav`) it now stops
-  with the file and exit status 0, as `rx` does; that was status 1 too.
 - An entry of `HEARD` ends with the signal-to-noise ratio of the station's
   last frame when there is one: `HEARD <call> <last> <first> <frames>
   [<snr>]`. It is the receiver's newest measurement when the frame was
@@ -602,6 +513,20 @@ both ends of a link, as before.
 - A command the station does not know is logged at the default level, once
   per verb per client, and a failed call logs this station's profile and says
   to check that both ends run the same one.
+- A client that repeats a refused command, or reconnects in a loop, no longer
+  writes a log line each time: eight lines of a message at once, 32 for an
+  unknown command, and then one a minute.
+- When a group's retry budget is spent, the modem's log says where the one
+  last attempt goes: "retry budget spent; one last attempt, at the calling
+  rung" when the ladder was dropped to that rung, and "… at the rung already
+  held" when the mode is pinned or the ladder was already at the calling rung
+  or under it. The line read "one last attempt at the most robust rung" in
+  both cases, and the calling rung is one rung above the most robust mode.
+- `sterna run` whose audio capture ends says so: "the audio capture ended
+  with nobody stopping it: the audio device is no longer delivering samples",
+  with the backend named, and exit status 1, as `sterna rx` already did. It
+  said "arq: receiver stopped". Over a recording (`-audio wav`) it now stops
+  with the file and exit status 0, as `rx` does; that was status 1 too.
 - `sterna connect` waits for the `OK` or `WRONG` answering each command and
   stops on `WRONG`; `-recv` writes each later session to FILE.2, FILE.3 and on
   rather than over the first; and the far station's control characters are
@@ -621,16 +546,136 @@ both ends of a link, as before.
 - `sterna connect -send` no longer reports a file as sent when the session
   drops before the modem has sent a single `BUFFER` about it: it says the
   session dropped before the modem reported any of the bytes acknowledged, and
-  exits with an error. On the air on 2026-12-09, driving VARA FM, a session
+  exits with an error. On the air on 2026-12-09, with `sterna connect` driving
+  the VARA FM modem in place of sterna for a comparison, a session
   that connected and then carried nothing until the modem's own timeout 157
   minutes later ended in "Sent 2000 bytes in 9465.9s (0 bytes/s)", with 0
   bytes at the other station.
-- When a group's retry budget is spent, the modem's log says where the one
-  last attempt goes: "retry budget spent; one last attempt, at the calling
-  rung" when the ladder was dropped to that rung, and "… at the rung already
-  held" when the mode is pinned or the ladder was already at the calling rung
-  or under it. The line read "one last attempt at the most robust rung" in
-  both cases, and the calling rung is one rung above the most robust mode.
+
+#### The receiver
+
+Shown in simulation and on recordings, not on the air, and none of what it
+costs has been measured on a Raspberry Pi. What is left is under
+"Known issues and limitations" below.
+
+- A frame under open-squelch hiss is found when the hiss is in the same
+  look. A frame over a carrier that quiets the hiss sits under the hiss,
+  and the receiver's timing search refused every part of a frame more than
+  6 dB under the loudest sustained level in the audio it was looking at,
+  counting nothing. A keyup handed to the receiver whole with a second of
+  hiss ahead of it lost every frame, and one in periods of 400 ms or a
+  second lost some or all of them; in the 100 ms chunks the capture
+  backends deliver, the last frame of a keyup was lost when the far carrier
+  dropped less than 30 ms after it at a station whose radio does not mute
+  (synthesised at the levels of a recording of 2026-09-28, hiss −30 dBFS
+  and frames −52: 20 of 40 frames at tails up to 28 ms, none from 30 ms,
+  and none at any tail in 256-sample periods). sterna unkeys 30 ms after
+  its last sample, so two sterna stations at their defaults were just
+  outside the last case, and no recording decoded in 100 ms chunks changed.
+  These now decode, a frame that fails under the hiss is counted where it
+  was not, and one recording of 2026-11-05 that gave 8 frames in 400 ms
+  periods gives the 10 it gives in 100 ms chunks. Hiss back on the very
+  sample after a frame ends, at a receiver that learned its floor from the
+  hiss, lost 6 of 40 frames and now loses none. One edge is left: frames
+  20 Hz off and 8 dB under a second of hiss handed over with them in one
+  call (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
+  `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`.
+  The cost is receiver time when nothing decodes. On an Apple M4 Pro the
+  recordings kept for the tests took 9 % longer to decode (233.6 s, now
+  253.8 s), and the longest single 100 ms look went from 21 to 167 ms on 31 s
+  of a foreign waveform and from 3.2 to 4.2 s on a recording of frames
+  under mains hum. Carrier sense is brought up to date when a look ends, so
+  a long look is a late reading. The next entry brought both of those looks
+  down.
+- What one look of the receiver costs is bounded. Audio made of many levels,
+  each a little under the one before, had it read the rest again for one level
+  after another: 72 s of such audio, which anyone on the channel can send,
+  took one look of 8.4 s on an Apple M4 Pro, and carrier sense waits for a
+  look to end. A look now reads at most three times the audio it is given, and
+  that one takes 2.1 s. No recording and no test lost a frame by it. A filter
+  that was run again for each frame start a look tries is now run once, with
+  the same result to the bit: the longest look on a recording of frames under
+  mains hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166
+  to 123 ms. Not measured on a Raspberry Pi.
+- A frame cut off part-way at a station idling in open-squelch hiss is
+  counted. When the far carrier went during a frame and the hiss came back
+  over the rest of it, the header had been read and the frame was counted
+  as undecodable only if the receiver's region then ended, which on an open
+  squelch it does not: ten of ten such frames went uncounted, also after a
+  later keyup had decoded, and all ten were counted when a receive mute
+  followed the hiss. Each is counted once now, when the receiver has moved
+  past it (`TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor` in
+  `phy/ofdm`).
+- A header whose frame never comes no longer deafens the receiver. A header
+  says how long its frame lasts, and the receiver waited for that long before
+  it looked at anything behind it. On an open squelch, or a carrier that
+  stays up, a transmission that broke off after the header of the longest
+  frame there is (4095 octets of BPSK-1/2) cost whatever followed it for 51 s
+  on `anyradio`, 36 s on `dataport` and 18 s on `dataport-wide`; after a frame
+  of 440 octets it was 4.3 and 2.8 s on the first two. With a squelch that
+  closes, such a header held back the frames of the next keyup until it ended,
+  the first by up to 3.7 s. The receiver now listens for the rest of the frame
+  while it waits, and goes on looking for others when it is not there: over
+  135 synthesised scenes every one of 2403 frames came out within 0.1 s of its
+  end, where 2104 came out at all and 1893 within a second. A frame that fades
+  and comes back, or that a stronger station's headers land on, is delivered
+  as before (`TestHeadersLandingOnALongFrameDoNotPutItOut`). A header whose
+  frame never came is counted as undecodable, and logged, once a later frame
+  has been delivered; before, most of those behind an open squelch were not
+  seen at all, so a channel with such headers on it now reports more
+  undecodable frames than it did. Four frames of a recording under mains
+  hum that were lost without a trace are now counted as undecodable. When two
+  stations send at once and a short QPSK-1/2 frame lands on a long BPSK-1/2
+  one, one of the two is delivered as before, but where the short one is 3 dB
+  stronger it is now sometimes the short one (8 of 18 placements) where it
+  was always the long.
+  `TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan` in `phy/ofdm`; not
+  tried on the air, and its cost not measured on a Raspberry Pi.
+- A dip in level inside a frame no longer ends the frame for the receiver. The
+  receiver finds a transmission by its level, and a dip longer than one symbol
+  (21 ms) used to end it there: the part of the frame before the dip was read
+  as a frame cut short and thrown away, also where the frame's own error
+  correction would have carried it across. Once a frame's header has been
+  read, the receiver now goes on through a dip for as long as the rest of the
+  frame is heard, and for 0.43 s past where it was last heard, which is longer
+  than the longest gap a frame survives. Offline, on a simulated path fading
+  three times a second to a hundredth of its level, a call's CONNECT was
+  decoded 183 times in 400 where it was 71, and 199 times where it was 46 when
+  it followed an identification in the same transmission: on that path a frame
+  behind another was cut more often than a lone one. Of seven other fading
+  paths one gained (fading once a second to the same depth: 237 of 400 where
+  it was 190) and six did not change. On a quiet channel every frame tried
+  with 44 ms or more of its body missing was lost, and the most robust modes
+  now come through a gap of up to 0.26 s. A header with nothing behind it does
+  not hold the receiver for the length it states (up to 52 s) but for half a
+  second, and no longer keeps it from following a channel that has become
+  louder. Simulator only; not checked on the air.
+- A frame whose start came in a fade is no longer lost when the rest of it is
+  clear. The receiver read its header as it arrived, but when the whole
+  frame was there it searched for the start again, and refused it for being
+  more than 6 dB under the rest. It now goes back to where it read the header.
+  On eight simulated fading paths a call's CONNECT was decoded 2202 times in
+  3200 alone and 2274 behind an identification, where it was 1822 and 1796
+  before this and the change above. An air recording of a session under mains
+  hum gives seven frames where it gave five. The same search could also take
+  the frequency of another station that followed closely: with the first 20 Hz
+  low and the second 2 to 50 ms behind, 34 of 80 first frames were decoded
+  on `anyradio`, and now all 80. Two such frames that arrive whole in one piece
+  of audio can still be lost to each other.
+- `Undecoded` counts more truthfully. A frame that failed could be counted by
+  each look that came to it (in 126 of 5400 runs over random mixes of frames it
+  read more than were lost, now in none), and one that stopped and was followed
+  closely by another station's was sometimes not counted.
+- A frame 20 Hz off frequency is no longer lost beside something short and
+  loud. The search that removes a carrier offset before timing looked only
+  at audio within 13 dB of the loudest moment in what it was handed, so a
+  radio's receive audio returning as a step ahead of a frame, or the first
+  of the hiss coming back after one, left the offset in. Synthesised with a
+  click 25 dB over the frames and 70 ms ahead of them, anything from none
+  to all of 40 frames were lost at 20 Hz, depending on how the audio was
+  sliced (20 of 40 in 100 ms chunks behind a click of 40 ms), and none on
+  frequency or 10 Hz off; none is lost now
+  (`TestSomethingShortAndLoudBesideAFrameOffFrequency` in `phy/ofdm`).
 
 #### Two stations sending at once
 
@@ -640,9 +685,9 @@ stations in a session at the shipped defaults (a 500 ms TX delay, the
 retries), each handed one frame of data at the same instant on a clear
 channel, so that both key up and neither hears the other
 (`LINK_COLLISION_MEASURE=1 go test -count=1 -run TestCollisionAtShippedDefaults ./internal/link`).
-Each line is the line above with one more change, twenty runs of each taken
-in turn, one at a time, with the machine's load average between 2.5 and 8.1.
-A run in which one station deferred instead of colliding is left out.
+Each line is the line above with one more change, twenty runs of each taken in
+turn, one at a time, with the machine's load average between 2.5 and 8.1. A
+run in which one station deferred instead of colliding is left out.
 
 | | session kept | first retransmissions collided again | both transfers done, median |
 |---|---|---|---|
@@ -665,15 +710,15 @@ took in a run where one station deferred and the session was lost anyway).
   and is discarded as that station's own signal; the data frames are then the
   only way either end can say what it has received.
 - The two ends of a session wait different lengths before a retransmission:
-  one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to
-  2 s. Which end waits longer follows from the session's identifier and a
-  count of the station's transmissions (below), not from who called, and
-  changes from one retransmission to the next. A station does not hear the other key up until
-  that station's TX delay and its own capture latency have passed, about
-  0.7 s, and two draws from 0 to 2 s fall inside that more often than not.
-  Before any one retransmission a station now waits 0.25 s or 1.75 s on
-  average, on a link that is losing frames to noise as well; over attempts
-  and sessions that is the 1 s it was.
+  one up to 0.5 s, the other 1.5 to 2 s, where both drew anywhere from 0 to 2
+  s. Which end waits longer follows from the session's identifier and a count
+  of the station's transmissions (below), not from who called, and changes
+  from one retransmission to the next. A station does not hear the other key
+  up until that station's TX delay and its own capture latency have passed,
+  about 0.7 s, and two draws from 0 to 2 s fall inside that more often than
+  not. Before any one retransmission a station now waits 0.25 s or 1.75 s on
+  average, on a link that is losing frames to noise as well; over attempts and
+  sessions that is the 1 s it was.
 - A station listens through that wait, and for as long as it can then hear a
   transmission arriving, and acts on what it hears before it retransmits. It
   slept through the wait, so a reply that was only late was retransmitted
@@ -803,20 +848,68 @@ open. A session's sender does differ from another's: with data going one
 way, the count that picks the wait is 1 before every first retransmission,
 so one session draws the short wait every time and another the long one.
 
-One frame each way was run again on the final code, with the two changes
-for unequal groups and an identification no longer counted as a frame heard:
-10 of 10 sessions kept, and in one the first retransmissions collided again
-(20.6 s; the others 12.2 to 13.0 s). In that run the station that drew the
-short wait, 0.44 s, was then held 0.7 s by its own carrier sense's slots,
-which the second between the two waits does not cover; the code as it was
-before the identification change had 20 of 20 without it earlier that day. Three frames against one on the final
-code: 10 of 10 kept, none collided again, 12.6 s (11:24 to 11:52 UTC, load
-average 2.2 to 12.2).
+One frame each way was run again on the final code, with the two changes for
+unequal groups and an identification no longer counted as a frame heard: 10 of
+10 sessions kept, and in one the first retransmissions collided again (20.6 s;
+the others 12.2 to 13.0 s). In that run the station that drew the short wait,
+0.44 s, was then held 0.7 s by its own carrier sense's slots, which the second
+between the two waits does not cover; the code as it was before the
+identification change had 20 of 20 without it earlier that day. Three frames
+against one on the final code: 10 of 10 kept, none collided again, 12.6 s
+(11:24 to 11:52 UTC, load average 2.2 to 12.2).
 
 Not measured at all: a collision under noise, two sessions on one channel,
 and any of this over radios.
 
-#### Audio and hardware
+#### Profiles and modes
+
+- With a `-mode` above `QAM16-3/4` and `-adapt` on, each session's data opens
+  at `QAM16-3/4` at both ends and climbs toward the ceiling one clean group at
+  a time, where it used to resume at the rung the station held before the
+  call: the ceiling, unless something had stepped it down. On 2026-11-14, at a
+  `QAM64-3/4` ceiling, one direction decoded none of its QAM64 frames, and
+  every transfer opened there and paid one to three unanswered transmissions
+  for it. At the default `QAM16-3/4` ceiling, or below it, nothing changes.
+  On the air on 2026-12-10, interleaved with the build before it on the same
+  two stations, at a `QAM64-3/4` ceiling: Digirig → AIOC had no unanswered
+  group in 12 transfers, where the build before it had 7 in 4, and 8000 bytes
+  took 49.1 s instead of 94.8 s on the sending client's clock (means); AIOC →
+  Digirig gave back some of what the higher ceiling buys, 2000 bytes taking
+  11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
+  Against the default ceiling the higher one was still slower Digirig → AIOC
+  at 8000 bytes, so the default stays `QAM16-3/4`.
+- A call that opens no session leaves the mode ladder where it found it
+  (with a `-mode` above `QAM16-3/4`, at the `QAM16-3/4` a session opens at).
+  With `-adapt` on, each CONNECT that draws no answer steps the ladder down
+  so that a session opened late starts lower, and a call nobody answered
+  left it at the bottom: at the default `QAM16-3/4` ceiling nothing moves
+  the ladder between sessions, so the next session, with any station,
+  opened at `BPSK-1/2`. In the simulator at the shipped defaults, after one
+  unanswered call, 1024 bytes over a clean path took a median 26.1 s; they
+  now take 3.8 s, as from a station just started (20 transfers each).
+  Over a path with mains hum, 256 bytes took a median 53.1 s and now take
+  23.6 s (delivered by 16 of 19 sessions and by 15 of 17). A call answered
+  after attempts that drew nothing still opens lower, as before. Not tried
+  on the air.
+- The `-profile` help and `docs/HARDWARE.md` no longer say that `dataport` is
+  about 2 dB more sensitive than `anyradio` and `dataport-wide` a further 1 dB.
+  Those figures came from a test harness that scaled its noise against a
+  stream padded with half a second of silence either side of the burst. With
+  the noise set against the burst's own power, in the simulator, the three
+  profiles need the same SNR to within half a decibel when the noise continues
+  between frames, as through an open squelch or a data port; with the noise
+  only around a frame, as through a closed squelch, `anyradio` needs no more
+  than `dataport`, and `dataport-wide` the most, up to 3.5 dB over
+  `anyradio`. No profile's floor has been measured on a radio.
+- The README's `-mode` row gives the measurement behind the `QAM16-3/4`
+  default ceiling as it was re-run four times on 2026-11-05, on the simulated
+  channel and the `dataport` profile: mean goodputs of 835–882 bit/s at the
+  old `QPSK-1/2` ceiling against 1224–1375 bit/s at `QAM16-3/4`, the highest
+  mean of the four ceilings tried in every run. The 592 and 1350 bit/s it
+  quoted before came from a run whose 0 dB point added no noise. The default
+  is unchanged.
+
+#### Audio devices and PTT interfaces
 
 - Linux: with no `-in` or `-out`, sterna takes the one card that looks like a
   radio interface (an AIOC, a Digirig, a USB PnP fob), and refuses, saying
@@ -824,25 +917,25 @@ and any of this over radios.
   other use the same card, and with nothing recognisable attached it falls
   back to the first card that fits, and warns. It used to take the
   lowest-numbered card that would open at 48 kHz and 16 bits.
-- The `-in` and `-out` help says which device an unnamed flag stands for
-  with the default backend of the system it is read on. What leaving one off
-  means was in the README only.
-- A frame 20 Hz off frequency is no longer lost beside something short and
-  loud. The search that removes a carrier offset before timing looked only
-  at audio within 13 dB of the loudest moment in what it was handed, so a
-  radio's receive audio returning as a step ahead of a frame, or the first
-  of the hiss coming back after one, left the offset in. Synthesised with a
-  click 25 dB over the frames and 70 ms ahead of them, anything from none
-  to all of 40 frames were lost at 20 Hz, depending on how the audio was
-  sliced (20 of 40 in 100 ms chunks behind a click of 40 ms), and none on
-  frequency or 10 Hz off; none is lost now
-  (`TestSomethingShortAndLoudBesideAFrameOffFrequency` in `phy/ofdm`).
 - Linux: a named `-in` or `-out` is opened once at startup, so a card held by
   another program, or one that cannot carry the waveform, is refused before
   the PTT device is opened. It used to be found at the first transmission,
   with the radio keyed.
+- The `-in` and `-out` help says which device an unnamed flag stands for
+  with the default backend of the system it is read on. What leaving one off
+  means was in the README only.
 - `rx` no longer opens the PTT device, since opening a serial port can key an
   RTS-keyed interface.
+- Linux: `-ptt cm108:auto` takes a device with vendor id `1209` only when its
+  product id is the AIOC's, `7388`. `1209` is the pid.codes pool, shared by
+  every project that has a product id from it, and any such device with a HID
+  interface was taken for the PTT interface when it was the only candidate:
+  the keying report went to it and the radio was never keyed. C-Media
+  (`0d8c`) and SSS/JMTek (`0c76`) devices are still taken on the vendor id
+  alone. The rule is tested on every system; the search of
+  `/sys/class/hidraw` that uses it runs on Linux only.
+- The `-ptt` help pairs each example with the interface it keys, and a serial
+  port that will not open says whether it is missing, busy or not permitted.
 - Windows: the header and the samples of a transmission being played are
   pinned in memory for as long as the sound driver holds them. The header
   was a variable on the stack of the part of the modem that transmits, and
@@ -852,6 +945,9 @@ and any of this over radios.
   ended, with the transmitter keyed for those two seconds. Found by reading;
   no log shows it happening, and neither the fault nor the fix has been run
   on Windows.
+- Windows: a capture buffer that ran dry is now logged, as an overrun is on
+  every other backend, and serial PTT releases the line that keys the radio
+  first.
 - macOS: playing a transmission through CoreAudio gives up when the output
   has not taken the audio within its own length and two seconds, and the
   send fails with "playback stalled", as it already did on Windows. The wait
@@ -862,119 +958,18 @@ and any of this over radios.
   tested without a sound device, not on one. The `-record` wrapper's own
   goroutine now ends when its capture is stopped, whatever the device under
   it does.
-- Linux: `-ptt cm108:auto` takes a device with vendor id `1209` only when its
-  product id is the AIOC's, `7388`. `1209` is the pid.codes pool, shared by
-  every project that has a product id from it, and any such device with a HID
-  interface was taken for the PTT interface when it was the only candidate:
-  the keying report went to it and the radio was never keyed. C-Media
-  (`0d8c`) and SSS/JMTek (`0c76`) devices are still taken on the vendor id
-  alone. The rule is tested on every system; the search of
-  `/sys/class/hidraw` that uses it runs on Linux only.
-- A frame under open-squelch hiss is found when the hiss is in the same
-  look. A frame over a carrier that quiets the hiss sits under the hiss,
-  and the receiver's timing search refused every part of a frame more than
-  6 dB under the loudest sustained level in the audio it was looking at,
-  counting nothing. A keyup handed to the receiver whole with a second of
-  hiss ahead of it lost every frame, and one in periods of 400 ms or a
-  second lost some or all of them; in the 100 ms chunks the capture
-  backends deliver, the last frame of a keyup was lost when the far carrier
-  dropped less than 30 ms after it at a station whose radio does not mute
-  (synthesised at the levels of a recording of 2026-09-28, hiss −30 dBFS
-  and frames −52: 20 of 40 frames at tails up to 28 ms, none from 30 ms,
-  and none at any tail in 256-sample periods). sterna unkeys 30 ms after
-  its last sample, so two sterna stations at their defaults were just
-  outside the last case, and no recording decoded in 100 ms chunks changed.
-  These now decode, a frame that fails under the hiss is counted where it
-  was not, and one recording of 2026-11-05 that gave 8 frames in 400 ms
-  periods gives the 10 it gives in 100 ms chunks. Hiss back on the very
-  sample after a frame ends, at a receiver that learned its floor from the
-  hiss, lost 6 of 40 frames and now loses none. One edge is left: frames
-  20 Hz off and 8 dB under a second of hiss handed over with them in one
-  call (36 of 40, was 1). `TestAFrameThatSharesALookWithHiss` and
-  `TestAKeyupInARegionThatBeganInHiss` in `phy/ofdm`.
-  The cost is receiver time when nothing decodes. On an Apple M4 Pro the
-  recordings kept for the tests took 9 % longer to decode (233.6 s, now
-  253.8 s), and the longest single 100 ms look went from 21 to 167 ms on 31 s
-  of a foreign waveform and from 3.2 to 4.2 s on a recording of frames
-  under mains hum. Carrier sense is brought up to date when a look ends, so
-  a long look is a late reading. None of this has been measured on a
-  Raspberry Pi.
-- What one look of the receiver costs is bounded. Audio made of many levels,
-  each a little under the one before, had it read the rest again for one
-  level after another: 72 s of such audio, which anyone on the channel can send, took one
-  look of 8.4 s on an Apple M4 Pro, and carrier sense waits for a look to end.
-  A look now reads at most three times the audio it is given, and that one
-  takes 2.1 s. No recording and no test lost a frame by it. A filter that was
-  run again for each frame start a look tries is now run once, with the same
-  result to the bit: the longest look on a recording of frames under mains
-  hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166 to
-  123 ms. Not measured on a Raspberry Pi.
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.
-- A frame cut off part-way at a station idling in open-squelch hiss is
-  counted. When the far carrier went during a frame and the hiss came back
-  over the rest of it, the header had been read and the frame was counted
-  as undecodable only if the receiver's region then ended, which on an open
-  squelch it does not: ten of ten such frames went uncounted, also after a
-  later keyup had decoded, and all ten were counted when a receive mute
-  followed the hiss. Each is counted once now, when the receiver has moved
-  past it (`TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor` in
-  `phy/ofdm`).
-- A header whose frame never comes no longer deafens the receiver. A header
-  says how long its frame lasts, and the receiver waited for that long before
-  it looked at anything behind it. On an open squelch, or a carrier that
-  stays up, a transmission that broke off after the header of the longest
-  frame there is (4095 octets of BPSK-1/2) cost whatever followed it for 51 s
-  on `anyradio`, 36 s on `dataport` and 18 s on `dataport-wide`; after a frame
-  of 440 octets it was 4.3 and 2.8 s on the first two. With a squelch that
-  closes, such a header held back the frames of the next keyup until it ended,
-  the first by up to 3.7 s. The receiver now listens for the rest of the frame
-  while it waits, and goes on looking for others when it is not there: over
-  135 synthesised scenes every one of 2403 frames came out within 0.1 s of its
-  end, where 2104 came out at all and 1893 within a second. A frame that fades
-  and comes back, or that a stronger station's headers land on, is delivered
-  as before (`TestHeadersLandingOnALongFrameDoNotPutItOut`). A header whose
-  frame never came is counted as undecodable, and logged, once a later frame
-  has been delivered; before, most of those behind an open squelch were not
-  seen at all, so a channel with such headers on it now reports more
-  undecodable frames than it did. Four frames of a recording under mains
-  hum that were lost without a trace are now counted as undecodable. When two
-  stations send at once and a short QPSK-1/2 frame lands on a long BPSK-1/2
-  one, one of the two is delivered as before, but where the short one is 3 dB
-  stronger it is now sometimes the short one (8 of 18 placements) where it
-  was always the long.
-  `TestAHeaderWhoseFrameNeverComesDoesNotDeafenTheScan` in `phy/ofdm`; not
-  tried on the air, and its cost not measured on a Raspberry Pi.
-- Windows: a capture buffer that ran dry is now logged, as an overrun is on
-  every other backend, and serial PTT releases the line that keys the radio
-  first.
-- A PTT release that fails is retried on a fresh open of the same device
-  name by the serial backend on Linux and macOS and by Linux's CM108 one, as
-  the Windows serial backend already did. They used to retry on the handle
-  that had died, which cannot reach a device that has come back. On Linux a
-  name that a device attached somewhere else now answers to is not opened.
-  See the known issues for what is still not reached.
-- The report `sterna run -probe` prints has the second direction: beside
-  the far station's converter headroom while it heard the probe, this
-  station's own while the answer arrived. Where the two differ by 8 dB or
-  more it says "LEVELS DIFFER", names the input that ran closer to full
-  scale, and tells the operator to have something turned down only where
-  that input has less headroom than the waveform's 14.5 dB crest factor.
-  The figures are each input's held peak, the loudest thing it heard, so the
-  report cannot say whether a receive gain or the other end's transmit audio
-  is the high one. Both lines belong to the part of the report that is
-  printed only when the answer carried its per-carrier levels. The 8 dB
-  rests on one fault, of 2026-09-03, and neither it nor the wording has been
-  confirmed on the air. The host's `PROBE RESULT` line is unchanged.
-- The `-ptt` help pairs each example with the interface it keys, and a serial
-  port that will not open says whether it is missing, busy or not permitted.
+
+#### The level meter and the probe report
+
 - `sterna levels` centres idle hiss on −25 dBFS, where the meter was designed
   to put it, and a received signal on −15 as before. It centred hiss on −31,
   so an operator who centred the hiss left every signal 6 dB lower than the
   design meant. Its verdict for hiss reads "hiss — key the far station"; it
   read "hiss — signal lands higher", and in recordings of 2026-09-28 the far
-  station's signal read below the hiss at both stations named above. The
+  station's signal read below the hiss at both bench stations. The
   README and step 7 of `docs/FIELD-TEST.md` now say a signal can land below
   the hiss, and that the far station's signal, not the hiss, is the level to
   centre.
@@ -1011,99 +1006,18 @@ and any of this over radios.
   has not been run live with a squelch closed or on a weak path.
 - An `-interval` of zero or less is refused by `sterna levels`, naming it. It
   used to end in a panic.
-- How long after its own transmission a station will discard a frame equal
-  to one it just sent, as its own signal heard back through its receiver,
-  now follows the sound backend: three seconds of captured audio as before,
-  or as much as the backend says its capture path can hold where that is
-  more. Only macOS with `-record` is: 3.8 s, by the count of its buffers.
-  With a stalled reader 3.4 to 3.5 s was measured there on 2026-12-27, past
-  the three seconds, so a frame of the station's own could have reached its
-  session as the far station's. `alsa-exec` and `sox` cannot say what they
-  hold and keep the three seconds.
-
-- A dip in level inside a frame no longer ends the frame for the receiver.
-  The receiver finds a transmission by its level, and a dip longer than one
-  symbol (21 ms) used to end it there: the part of the frame before the dip
-  was read as a frame cut short and thrown away, also where the frame's own
-  error correction would have carried it across. Once a frame's header has
-  been read, the receiver now goes on through a dip for as long as the rest
-  of the frame is heard, and for 0.43 s past where it was last heard, which
-  is longer than the longest gap a frame survives. Offline, on a simulated
-  path fading three times a second to a hundredth of its level, a call's CONNECT was decoded 183 times in 400
-  where it was 71, and 199 times where it was 46 when it followed an
-  identification in the same transmission: on that path a frame behind
-  another was cut more often than a lone one. Of seven other fading paths one
-  gained (fading once a second to the same depth: 237 of 400 where it was
-  190) and six did not change. On a quiet channel every frame tried with
-  44 ms or more of its body missing was lost, and the most robust modes now
-  come through a gap of up to 0.26 s. A header with nothing behind it does not
-  hold the receiver for the length it states (up to 52 s) but for half a
-  second, and no longer keeps it from following a channel that has become
-  louder. Simulator only; not checked on the air.
-- A frame whose start came in a fade is no longer lost when the rest of it is
-  clear. The receiver read its header as it arrived, but when the whole
-  frame was there it searched for the start again, and refused it for being
-  more than 6 dB under the rest. It now goes back to where it read the header.
-  On eight simulated fading paths a call's CONNECT was decoded 2202 times in
-  3200 alone and 2274 behind an identification, where it was 1822 and 1796
-  before this and the change above. An air recording of a session under mains
-  hum gives seven frames where it gave five. The same search could also take
-  the frequency of another station that followed closely: with the first 20 Hz
-  low and the second 2 to 50 ms behind, 34 of 80 first frames were decoded
-  on `anyradio`, and now all 80. Two such frames that arrive whole in one piece
-  of audio can still be lost to each other.
-- `Undecoded` counts more truthfully. A frame that failed could be counted by
-  each look that came to it (in 126 of 5400 runs over random mixes of frames it
-  read more than were lost, now in none), and one that stopped and was followed
-  closely by another station's was sometimes not counted.
-
-#### Profiles and modes
-
-- The `-profile` help and `docs/HARDWARE.md` no longer say that `dataport` is
-  about 2 dB more sensitive than `anyradio` and `dataport-wide` a further 1 dB.
-  Those figures came from a test harness that scaled its noise against a
-  stream padded with half a second of silence either side of the burst. With
-  the noise set against the burst's own power, in the simulator, the three
-  profiles need the same SNR to within half a decibel when the noise continues
-  between frames, as through an open squelch or a data port; with the noise
-  only around a frame, as through a closed squelch, `anyradio` needs no more
-  than `dataport`, and `dataport-wide` the most, up to 3.5 dB over
-  `anyradio`. No profile's floor has been measured on a radio.
-- The README's `-mode` row gives the measurement behind the `QAM16-3/4`
-  default ceiling as it was re-run four times on 2026-11-05, on the simulated
-  channel and the `dataport` profile: mean goodputs of 835–882 bit/s at the
-  old `QPSK-1/2` ceiling against 1224–1375 bit/s at `QAM16-3/4`, the highest
-  mean of the four ceilings tried in every run. The 592 and 1350 bit/s it
-  quoted before came from a run whose 0 dB point added no noise. The default
-  is unchanged.
-- With a `-mode` above `QAM16-3/4` and `-adapt` on, each session's data opens
-  at `QAM16-3/4` at both ends and climbs toward the ceiling one clean group at
-  a time, where it used to resume at the rung the station held before the
-  call: the ceiling, unless something had stepped it down. On 2026-11-14, at a
-  `QAM64-3/4` ceiling, one direction decoded none of its QAM64 frames, and
-  every transfer opened there and paid one to three unanswered transmissions
-  for it. At the default `QAM16-3/4` ceiling, or below it, nothing changes.
-  On the air on 2026-12-10, interleaved with the build before it on the same
-  two stations, at a `QAM64-3/4` ceiling: Digirig → AIOC had no unanswered
-  group in 12 transfers, where the build before it had 7 in 4, and 8000 bytes
-  took 49.1 s instead of 94.8 s on the sending client's clock (means); AIOC →
-  Digirig gave back some of what the higher ceiling buys, 2000 bytes taking
-  11.1 s instead of 6.6 s and 8000 bytes a median 31.4 s instead of 29.2 s.
-  Against the default ceiling the higher one was still slower Digirig → AIOC
-  at 8000 bytes, so the default stays `QAM16-3/4`.
-- A call that opens no session leaves the mode ladder where it found it
-  (with a `-mode` above `QAM16-3/4`, at the `QAM16-3/4` a session opens at).
-  With `-adapt` on, each CONNECT that draws no answer steps the ladder down
-  so that a session opened late starts lower, and a call nobody answered
-  left it at the bottom: at the default `QAM16-3/4` ceiling nothing moves
-  the ladder between sessions, so the next session, with any station,
-  opened at `BPSK-1/2`. In the simulator at the shipped defaults, after one
-  unanswered call, 1024 bytes over a clean path took a median 26.1 s; they
-  now take 3.8 s, as from a station just started (20 transfers each).
-  Over a path with mains hum, 256 bytes took a median 53.1 s and now take
-  23.6 s (delivered by 16 of 19 sessions and by 15 of 17). A call answered
-  after attempts that drew nothing still opens lower, as before. Not tried
-  on the air.
+- The report `sterna run -probe` prints has the second direction: beside
+  the far station's converter headroom while it heard the probe, this
+  station's own while the answer arrived. Where the two differ by 8 dB or
+  more it says "LEVELS DIFFER", names the input that ran closer to full
+  scale, and tells the operator to have something turned down only where
+  that input has less headroom than the waveform's 14.5 dB crest factor.
+  The figures are each input's held peak, the loudest thing it heard, so the
+  report cannot say whether a receive gain or the other end's transmit audio
+  is the high one. Both lines belong to the part of the report that is
+  printed only when the answer carried its per-carrier levels. The 8 dB
+  rests on one fault, of 2026-09-03, and neither it nor the wording has been
+  confirmed on the air. The host's `PROBE RESULT` line is unchanged.
 
 #### Tooling and release
 
@@ -1119,9 +1033,10 @@ and any of this over radios.
   and the release action is pinned by commit.
 - CI has a DCO job: only a commit Sterna Bot both authored and committed
   passes it unsigned, and not in a pull request from a fork; it fails any
-  other with no person's Signed-off-by (a bot's does not count), and CI and the release gate end their logs with every
-  skipped test and its reason. CI, Lint, Licenses and Vulnerabilities run on
-  a pull request and on a push to `main`, and Vulnerabilities weekly.
+  other with no person's Signed-off-by (a bot's does not count), and CI and
+  the release gate end their logs with every skipped test and its reason. CI,
+  Lint, Licenses and Vulnerabilities run on a pull request and on a push to
+  `main`, and Vulnerabilities weekly.
 - `sterna eval` keeps one baseline per profile: `eval/baselines.json` for
   the default profile, as before, and `eval/baselines-PROFILE.json` for any
   other, so `sterna eval -profile dataport -check` now has
@@ -1136,6 +1051,10 @@ and any of this over radios.
 - `sterna version` from a plain `go build` names the commit it was built
   from, as Go guesses it; inside a worktree nested in another checkout the
   guess is the outer checkout's commit, so build with `make` to be sure.
+- `sterna version` ends with the extensions the binary was built with, and
+  `run` logs the same line at startup. The default build has none and prints
+  "extensions: none"; nothing on the air changes
+  (`docs/EXTENSIONS.md`).
 - The `contrib/` harnesses carry no hosts or callsigns of their own: they read
   `~/.config/sterna/bench.env` or the environment, and every station they start
   identifies.
@@ -1158,66 +1077,69 @@ and any of this over radios.
 
 ### Known issues and limitations
 
+#### On the air
+
 - Carrier sense can be transmitted through by a signal sterna cannot decode.
   One that holds over the busy threshold for about three seconds with no
-  sterna frame found in it is taken for a change in the channel's noise, as
-  a receive volume turned up would be, and about two seconds later the
-  channel reads clear with the signal still there. With the squelch open, a
-  signal that arrives about as loud as the hiss it replaces is not seen at
-  all, and a station started while someone is transmitting learns that
-  signal as its quiet. None of this is new in this release and none of it
-  has been seen on the air; the first was shown on the squelch alone and on
-  simulated noise, and could not be measured on a recording from a radio,
-  because none of those replayed holds a long signal louder than the floor (`SECURITY.md`, "Known limitations").
-- Of the clients, only Pat has been tried. It has driven sterna unmodified,
-  end to end over the air: a Winlink message with an attachment, Pat to Pat
-  over two radios, delivered byte-exact. That run is not among this release's
-  measurements above. Winlink Express, BPQ32 and VarAC speak the same dialect
-  and have not been tried against sterna; reports are welcome.
-- `sterna-chat` has not been on the air or on the cabled rig: everything
-  about it was shown on the simulated cable.
-- A quiet session can end by itself, and a session whose far station has
-  vanished may never be ended. Found while measuring idle sessions for
-  `sterna-chat`, in single runs on the simulated cable, and not fixed: the
-  link layer's clock for "no frame from the peer for three identification
-  intervals" starts only at the first frame heard after the handshake, so a
-  session in which nothing is heard after connecting has no limit (still
-  connected 40 minutes after the far station was cut off, where
-  `docs/SPEC.md` §30.8 says 27); the clock is not cleared between sessions,
-  so a session begun long after the last frame heard in an earlier one can
-  be ended at once (with a 30-second identification interval and 100 s
-  between the sessions, 7.7 and 7.8 s after connecting in two runs); and two stations whose identification timers run in step, on
-  radios deaf while they transmit, never hear each other's identification
-  (at a 30-second interval a healthy quiet session was dropped after three
-  intervals). How often the last happens between real stations was not
-  measured. The chat program does not work around these.
+  sterna frame found in it is taken for a change in the channel's noise, as a
+  receive volume turned up would be, and about two seconds later the channel
+  reads clear with the signal still there. With the squelch open, a signal
+  that arrives about as loud as the hiss it replaces is not seen at all, and a
+  station started while someone is transmitting learns that signal as its
+  quiet. None of this is new in this release and none of it has been seen on
+  the air; the first was shown on the squelch alone and on simulated noise,
+  and could not be measured on a recording from a radio, because none of those
+  replayed holds a long signal louder than the floor (`SECURITY.md`, "Known
+  limitations").
+- On the data-port profiles, with no squelch to close, a far station arriving
+  no louder than the hiss reads as a clear channel and this station can key
+  over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
+  close it to operate.
+- Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
+  have not been tried on the air; a relay needs a third station.
+- Two stations in a quiet session whose identification timers run in step,
+  on radios deaf while they transmit, never hear each other's
+  identification: at a 30-second interval a healthy quiet session was dropped
+  after three intervals. That was a single run on the simulated cable, before
+  the change to when the count of a peer's silence starts, and was not
+  repeated after it. How often it happens between real stations was not
+  measured. `sterna-chat` does not work around it; a line typed now and then
+  does.
 - Datagrams have not been on the air: everything about them was shown in
   simulation. Their source is not authenticated, so a datagram can be sent
   under any callsign, and a station can do nothing about how many another
   station sends. A sterna datagram is not decoded by any other modem,
   vardeFM included: only the host lines are shaped to be shared.
-- The KISS port has not been on the air, and no APRS or other KISS program
-  and no browser has been run against it: what is known of it comes from
-  tests that stand in for one. At one frame of 128 octets in 30 seconds,
-  an exchange that needs several frames in quick succession, connected-mode
-  AX.25 included, does not work over it.
-- Which mode BPQ32 and the Winlink CMS record a sterna session under has not
-  been verified, so no gateway should rely on sterna for Winlink traffic, and
-  none may be listed in a Winlink channel list under a VARA mode (`docs/TNC.md`,
-  "What a gateway reports upstream").
-- No panic is recovered, and if sterna dies while it is transmitting (a panic
-  in any goroutine but the one transmitting, `kill -9`, the out-of-memory
-  killer), nothing in it is left to unkey the radio and, depending on the
-  interface, the transmitter can stay keyed: set the radio's own time-out
-  timer, to about two minutes.
+- The `PATH` report's usable-carrier threshold is provisional: a carrier whose
+  median MER sits more than 6 dB below its frame's mid-band is called unusable,
+  a figure derived from two fault cases that has yet to be re-derived over a
+  wider channel grid. The test that would calibrate it is skipped
+  (`internal/path/path.go`).
+
+#### Security
+
+- Version 1 authenticates nothing, so a station that can hear a session can
+  inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
+  "Known limitations").
+- Nothing ties a frame's header to the body behind it, so a forged header on
+  a real body can have the receiver deliver part of that body as a whole
+  frame: a header stating 33 octets on a real body of 64 octets did, on each
+  of the three profiles. The receiver work above did not change it. The frame
+  layer refuses a frame whose own length disagrees with what it was handed,
+  which stops a body that was cut (`SECURITY.md`, "Known limitations").
 - `wire.ValidCallsign` accepts in a callsign the Hangul fillers U+115F,
   U+3164 and U+FFA0; other invisible default-ignorable characters that are
   not format characters, such as the combining grapheme joiner U+034F and the
   variation selectors; and unassigned code points, default-ignorable ones
   included.
-- Version 1 authenticates nothing, so a station that can hear a session can
-  inject data into it or tear it down with a forged disconnect (`SECURITY.md`,
-  "Known limitations").
+
+#### Keying and releasing the transmitter
+
+- No panic is recovered, and if sterna dies while it is transmitting (a panic
+  in any goroutine but the one transmitting, `kill -9`, the out-of-memory
+  killer), nothing in it is left to unkey the radio and, depending on the
+  interface, the transmitter can stay keyed: set the radio's own time-out
+  timer, to about two minutes.
 - An interface that drops off USB while keyed is released, with the station
   carrying on, only if it comes back under the same device name within the
   four attempts, half a second apart, that a failed PTT release gets. One
@@ -1245,10 +1167,95 @@ and any of this over radios.
   With `-ptt rig`, a rigctld that acts on a `T 1` only after it has answered
   the `T 0` that followed on a new connection is not covered (`SECURITY.md`,
   "Known limitations").
-- On the data-port profiles, with no squelch to close, a far station arriving
-  no louder than the hiss reads as a clear channel and this station can key
-  over it (step 11 of `docs/FIELD-TEST.md`); on a radio that has a squelch,
-  close it to operate.
+
+#### The receiver
+
+- A header and what follows it can still hold the receiver. A sender who
+  follows a header with the reference carriers of the body it announces is
+  heard, and keeps the receiver from other stations for as long as he sends
+  them. Under an open squelch a header with nothing behind it still costs one
+  long look when the length it stated has passed: 3.0 s of an Apple M4 Pro on
+  `anyradio` and 2.4 s on `dataport` for the longest frame there is. At most
+  four such headers are remembered at once, but 40 to 200 of them one after
+  another made 6 to 10 looks of over a second, the longest 3.8 s, and up to
+  1.8 times the work of the receiver before. Received audio waits meanwhile
+  and carrier sense reads the channel busy (`docs/SPEC.md` §20.9.2,
+  `SECURITY.md`).
+- Two stations' frames that arrive whole in one piece of audio can be lost to
+  each other, because one look takes one frequency offset for all of it: of
+  900 random mixes with offsets of up to 20 Hz and clocks up to 1800 ppm out,
+  handed over in one call, 1639 of 2281 whole frames were delivered, and
+  2209 in 100 ms chunks.
+- A quiet frame just ahead of a louder one is lost when both reach the
+  receiver whole in one piece. The timing search refuses
+  anything more than 6 dB under the loudest sustained level in the audio it
+  is looking at; the louder frame decodes, the receiver moves on from its
+  end, and the quiet frame is never tried, nor counted. Two frames 50 ms
+  apart: 20 of 40 delivered in one call with the first 7 to 25 dB under the
+  second, 40 of 40 at 3 and 5 dB and at every level in 100 ms chunks. When an
+  earlier piece held the quiet frame's header it is no longer lost (400 ms
+  periods, where it was 20 of 40 too). It has been so since the level test was
+  written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
+  running station is not affected: the capture backends deliver 100 ms at a
+  time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a
+  skip that counts the cells on every run.
+- A whole recording handed to the receiver in one call can lose every frame
+  under open-squelch hiss. A receiver that has heard nothing takes its floor
+  from the quietest audio in its first call. If that call holds the hiss
+  and the carriers that quiet it, the floor is the carriers, and frames
+  under the hiss and less than 13 dB over their carrier are never looked
+  at: 0 of 18 frames in one call, 18 of 18 in every period from 256 samples
+  to one second (synthesised: hiss −30 dBFS, carriers −61, frames −52).
+  This is short of `SPEC.md` §20.9.1 item 5, which names one-shot delivery,
+  and §20.9.2 says so. A running station is not affected: the capture
+  backends deliver 100 ms at a time. A program using `phy/ofdm` on
+  recordings should hand them over 100 ms at a time.
+  `TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` in `phy/ofdm` ends
+  in a skip that counts the cell on every run.
+- When the receiver's noise floor follows a channel that has become louder
+  depends on how the audio is sliced into calls. The floor follows after five
+  seconds of looks with nothing quiet in them, and a header still waiting for
+  the end of its frame starts that count again, which happens or not
+  according to where the looks fall. It changes delivery only for frames
+  under the limit of the receiver's level gate, about 12 to 13 dB over noise
+  that goes on between and under the frames. Synthesised, 144 frames 10 dB
+  over hiss that began after 4 s of silence: on `dataport` all 144 came out
+  in calls of 256 and of 1024 samples and 104 to 107 in the 100 ms calls the
+  capture backends make. It is short of `SPEC.md` §20.9.1 item 5, and no test
+  records it. The floor also moves at a slightly different pace in smaller
+  calls, and much slower in calls of a second.
+- With quieting as shallow as 9 to 11 dB the floor can settle on the quieted
+  carrier instead of the hiss. Synthesised, with silence heard first and
+  frames level with the hiss, `dataport` and `dataport-wide` delivered 50 or
+  51 of 117; at 12 dB of quieting 3 to 5 of 117 were lost, and at 13 dB none.
+  The shallowest quieting on record from the air is 13 dB. This and the entry
+  before it were measured before the change that carries a frame through a
+  dip, and not again after it.
+
+#### Clients and the host interface
+
+- Of the clients, only Pat has been tried. It has driven sterna unmodified,
+  end to end over the air: a Winlink message with an attachment, Pat to Pat
+  over two radios, delivered byte-exact. That run is not among the
+  measurements below. Winlink Express, BPQ32 and VarAC speak the same dialect
+  and have not been tried against sterna; reports are welcome.
+- Which mode BPQ32 and the Winlink CMS record a sterna session under has not
+  been verified, so no gateway should rely on sterna for Winlink traffic, and
+  none may be listed in a Winlink channel list under a VARA mode (`docs/TNC.md`,
+  "What a gateway reports upstream").
+- A station with no client on its data port still answers calls and ends the
+  session at the first data it cannot deliver, so start the client before
+  expecting traffic, or run with `-listen=false`.
+- `sterna-chat` has not been on the air or on the cabled rig: everything
+  about it was shown on the simulated cable.
+- The KISS port has not been on the air, and no APRS or other KISS program
+  and no browser has been run against it: what is known of it comes from
+  tests that stand in for one. At one frame of 128 octets in 30 seconds,
+  an exchange that needs several frames in quick succession, connected-mode
+  AX.25 included, does not work over it.
+
+#### The level meter
+
 - `sterna levels` tells a frame from hiss by the band between 567 and 877 Hz,
   which the default profile leaves empty, and that has been measured on
   speaker audio only, at two stations with one pair of radios. It has not
@@ -1266,6 +1273,17 @@ and any of this over radios.
   reads as its carrier throughout (0 of 515). One false reading is known:
   300 s of a hand-keyed bare carrier (2026-10-06) reads one signal at
   −36 dBFS, held for 11 of 1000 readings.
+- A far station driven so lightly that its frames stand barely apart from
+  the hiss is judged by `sterna levels` only where a frame takes up enough
+  of each of two of the meter's tenth-of-a-second chunks running: about half
+  of a chunk at the least, synthesised. In the recordings of 2026-09-28 the
+  frames peaked at −41 dBFS, 22 dB under the hiss, were 310 ms long and were
+  all judged. Synthesised shorter at those levels, a 180 ms frame was judged
+  at 74 of 100 placements and a 130.5 ms one at 29; the rest read as the
+  carrier alone. And a frame that peaks under −45 dBFS in the band is not
+  judged at any length: those recordings turned down 5 dB, which puts their
+  hiss on the −25 dBFS the meter centres it on, read "hiss down N dB —
+  carrier?" through every frame.
 - A far carrier with nothing on it for longer than five seconds is taken by
   `sterna levels` for a volume turned down. For the rest of it the meter
   reads as it does an idle channel ("hiss — key the far station", on a
@@ -1299,17 +1317,6 @@ and any of this over radios.
   Synthesised, a keyup that began 10 to 100 ms after the meter started was
   learned as idle, and one that began 110 ms after it or later was read as a
   keyup.
-- A far station driven so lightly that its frames stand barely apart from
-  the hiss is judged by `sterna levels` only where a frame takes up enough
-  of each of two of the meter's tenth-of-a-second chunks running: about half
-  of a chunk at the least, synthesised. In the recordings of 2026-09-28 the
-  frames peaked at −41 dBFS, 22 dB under the hiss, were 310 ms long and were
-  all judged. Synthesised shorter at those levels, a 180 ms frame was judged
-  at 74 of 100 placements and a 130.5 ms one at 29; the rest read as the
-  carrier alone. And a frame that peaks under −45 dBFS in the band is not
-  judged at any length: those recordings turned down 5 dB, which puts their
-  hiss on the −25 dBFS the meter centres it on, read "hiss down N dB —
-  carrier?" through every frame.
 - Where a radio mutes its receiver after a far carrier drops, as the Digirig
   bench station's does for under a second, the reading in which the mute
   ends can say "too quiet — squelch?" once when no frame is being held: 1 of
@@ -1332,61 +1339,183 @@ and any of this over radios.
   peaked at −5.6 to −3.3 dBFS, drew "near clipping — back off" in 22 of 40
   readings, where one sample over −6 dBFS used to draw it and did in all 40;
   1.2 dB hotter, every reading drew it.
-- A whole recording handed to the receiver in one call can lose every frame
-  under open-squelch hiss. A receiver that has heard nothing takes its floor
-  from the quietest audio in its first call. If that call holds the hiss
-  and the carriers that quiet it, the floor is the carriers, and frames
-  under the hiss and less than 13 dB over their carrier are never looked
-  at: 0 of 18 frames in one call, 18 of 18 in every period from 256 samples
-  to one second (synthesised: hiss −30 dBFS, carriers −61, frames −52).
-  This is short of `SPEC.md` §20.9.1 item 5, which names one-shot delivery,
-  and §20.9.2 says so. A running station is not affected: the capture
-  backends deliver 100 ms at a time. A program using `phy/ofdm` on
-  recordings should hand them over 100 ms at a time.
-  `TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods` in `phy/ofdm` ends
-  in a skip that counts the cell on every run.
-- A station with no client on its data port still answers calls and ends the
-  session at the first data it cannot deliver, so start the client before
-  expecting traffic, or run with `-listen=false`.
-- A quiet frame just ahead of a louder one is lost when both reach the
-  receiver whole in one piece. The timing search refuses
-  anything more than 6 dB under the loudest sustained level in the audio it
-  is looking at; the louder frame decodes, the receiver moves on from its
-  end, and the quiet frame is never tried, nor counted. Two frames 50 ms
-  apart: 20 of 40 delivered in one call with the first 7 to 25 dB under the
-  second, 40 of 40 at 3 and 5 dB and at every level in 100 ms chunks. When an
-  earlier piece held the quiet frame's header it is no longer lost (400 ms
-  periods, where it was 20 of 40 too). It has been so since the level test was
-  written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
-  running station is not affected: the capture backends deliver 100 ms at a
-  time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a
-  skip that counts the cells on every run.
-- Relaying (`-digipeat`, `CONNECT … VIA …`) and the `dataport-wide` profile
-  have not been tried on the air; a relay needs a third station.
-- The `PATH` report's usable-carrier threshold is provisional: a carrier whose
-  median MER sits more than 6 dB below its frame's mid-band is called unusable,
-  a figure derived from two fault cases that has yet to be re-derived over a
-  wider channel grid. The test that would calibrate it is skipped
-  (`internal/path/path.go`).
+
+#### Platforms, checks and the release
+
+- No Windows machine took part in any of this: the Windows build was
+  vetted and compiled, nothing more. CI runs the suite on a hosted
+  Windows runner as well, on every pull request.
 - The `linux-armv7` binary was built but not run for these measurements, and
   no Raspberry Pi took part.
-- No Windows machine took part in these measurements: the Windows build was
-  vetted and compiled for them, nothing more. CI runs the suite on a hosted
-  Windows runner as well, on every pull request.
-- CI's `dco` job has not yet checked a real Dependabot pull request.
+- A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
+  startup with what it does offer and the `-audio alsa-exec` route to it, but
+  that has been tested only without a sound card, never on such a card.
 - No hosted CI run has taken place yet, so the Windows legs, set to run on
   every pull request, have not run either.
+- CI's `dco` job has not yet checked a real Dependabot pull request.
+- `sterna eval`'s low-SNR columns measure the receiver's energy gate rather
+  than how robust each mode is, because the simulator adds white noise across
+  0-24 kHz while the signal sits in 1.0-2.7 kHz, so it cannot yet show the
+  ladder's low rungs paying off; on the air, frames have decoded at a modem SNR
+  of 7-8 dB.
 - SHA256SUMS is not signed, and signing it is a decision to take before the
   first stable release; the macOS binaries are not signed by Apple or
   notarised; and the release page says what each means for a download.
 - The similarity scan against the major open amateur-radio DSP projects, which
   `AI_POLICY.md` requires before the first public release, has not been run
   yet.
-- `sterna eval`'s low-SNR columns measure the receiver's energy gate rather
-  than how robust each mode is, because the simulator adds white noise across
-  0-24 kHz while the signal sits in 1.0-2.7 kHz, so it cannot yet show the
-  ladder's low rungs paying off; on the air, frames have decoded at a modem SNR
-  of 7-8 dB.
-- A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
-  startup with what it does offer and the `-audio alsa-exec` route to it, but
-  that has been tested only without a sound card, never on such a card.
+
+### How it was checked
+
+**The released code** (commit 88a8de8, 2026-12-29) was checked on one Mac,
+without a radio. **Everything from the air, from the three processors and from
+the stations' hardware is of earlier commits**, on one pair of stations, and
+is dated where it stands: 2026-11-05, 2026-11-14 and, under What changed,
+2026-12-10. The receiver, the link layer and what goes on the air have changed
+since. It is an alpha's evidence.
+
+**Tests.** Counts include subtests.
+
+| platform | commit | Go | run | tests | pass | fail | skip |
+|---|---|---|---|---|---|---|---|
+| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | `-cover`, with the on-air recordings | 2172 | 2136 | 0 | 36 |
+| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | without the recordings, as CI sees it | 2172 | 2109 | 0 | 63 |
+| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-race`, with the recordings | 1021 | 1001 | 0 | 20 |
+| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
+| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | without the recordings | 1021 | 988 | 0 | 33 |
+| Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
+| Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
+
+The suite was not run under the race detector or on Linux for the released
+code. For it, `go vet` for macOS, Linux and Windows is clean, and gofmt over the
+tracked files (`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints
+nothing. None of these runs was on Windows. The skips of the released code are
+sweeps and measurements that run when asked for (26), the three slow contracts
+below, two tests waiting on a maintainer decision, five known faults of the
+receiver that end in a skip with their counts and, without the recordings, the
+27 tests that replay recordings; "What a fresh clone and CI do not run" in
+`docs/TESTING.md` says what the groups are.
+
+The three slow contracts of `internal/link` that otherwise skip passed on the
+released code, run by themselves with `LINK_SOAK=1` on macOS:
+`TestLongFramesSurviveClockWander` in 60.29 s,
+`TestCarrierSenseGiveUpTearsTheSessionDown` in 54.39 s and
+`TestTornDownSessionStopsBeaconing` in 102.98 s. On 2026-11-05 they had taken
+59.15, 49.54 and 102.21 s, in a run of the whole package that passed in
+636.189 s.
+
+**Simulator.** `sterna eval -check` on the released code, 5 seeds and 4 frames
+per point: no regression against either stored baseline, 5 points improved on
+the `anyradio` profile and 1 on `dataport`. Its low-SNR columns are a known
+limit; see above.
+
+**On the air, 2026-11-05**, on commit 87d64b3. Two stations, both on Linux:
+one with an AIOC (PTT `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one
+with a Digirig Mobile (PTT `serial:/dev/ttyUSB0:rts`) on an AMD Ryzen 9 5950X,
+both interfaces behind USB isolators. Each of 26 transfers moved a 2000-byte
+file through ARQ with `contrib/xfer-link.sh`, whose client at both ends is
+`sterna connect`, not Pat: the OFDM waveform, the `anyradio` profile, a 500 ms
+TX delay, and a recording at both ends. A transfer passed only when the
+received file's SHA-256 matched the sent one.
+
+| mode | rate control | AIOC → Digirig | Digirig → AIOC |
+|---|---|---|---|
+| QAM64-3/4 ceiling | adaptive | 5/5: 17, 18, 35, 35, 20 s | 5/5: 38, 41, 41, 53, 44 s |
+| QPSK-1/2 | fixed | 2/2: 42, 41 s | 2/2: 41, 42 s |
+| QAM16-1/2 | fixed | 2/2: 23, 22 s | 2/2: 22, 22 s |
+| QAM16-3/4 | fixed | 2/2: 20, 19 s | 1/2: failed (0 bytes in 59 s), 19 s |
+| QAM64-3/4 | fixed | 0/2: the call never connected (30 s, 30 s) | 0/2: failed (0 bytes in 124 s); the call never connected (29 s) |
+
+21 of the 26 passed. All five failures were a mode pinned above what the
+Digirig → AIOC direction carried that day. In the two fixed QAM64-3/4 runs
+that way, most frames arrived strong but undecodable: 2 of 25 decoded (best
+SNR 25.4 dB, median 24.5) and 0 of 7 (best 25.4, median 25.2). A fixed
+QAM64-3/4 call from the AIOC station failed because the answers come back that
+same way at that mode: the Digirig station decoded all 7 of the AIOC station's
+frames in each run, and the AIOC station 0 of 7 and 1 of 7 of the replies. The
+failed QAM16-3/4 run decoded 7 of its 15 data frames. The adaptive runs lost
+the same QAM64-3/4 frames, 5 or 6 per Digirig → AIOC run, stepped down and
+finished. Every failed run ended cleanly, with "did not answer after 6
+attempts" or a session dropped with its data unacknowledged; nothing was
+delivered wrong.
+
+The channel on 2026-11-05: in every run the receiving modem warned of mains
+hum under the far carrier, at a fundamental of 49.96-50.04 Hz and 15.4-22.3
+dB over the noise, in both directions. The median data SNR of a run was
+24.3-28.0 dB, and the median reply SNR 24.2-26.9 dB.
+
+**On the air again, 2026-11-14.** On a later commit, the same two hosts and
+interfaces and the same harness ran the adaptive transfers at two ceilings,
+two of each in each direction, at 2000 and at 8000 bytes: 16 transfers, 16
+passed. Times are the harness's, from the start of the call, as in the table
+above. The client in these runs hangs up as soon as the last byte is
+acknowledged, where the client of 2026-11-05 waited for its next 3 s check,
+so the same transfer reads up to 3 s longer in the table above.
+
+| ceiling | bytes | AIOC → Digirig | Digirig → AIOC |
+|---|---|---|---|
+| QAM16-3/4, the default | 2000 | 19, 20 s | 20, 21 s |
+| QAM64-3/4 | 2000 | 18, 15 s | 40, 56 s |
+| QAM16-3/4, the default | 8000 | 46, 47 s | 52, 55 s |
+| QAM64-3/4 | 8000 | 36, 37 s | 108, 89 s |
+
+The eight runs at the default ceiling had no group timeout. From the Digirig
+station the four at the QAM64-3/4 ceiling each sent their first data
+transmission at QAM64-3/4 and their second at QAM64-1/2, the last frame of
+each one rung lower, and had one to three group timeouts; the AIOC station
+decoded none of the 25 QAM64 frames sent to it (0 of 10 at QAM64-3/4, 0 of
+15 at QAM64-1/2). From the AIOC station the higher ceiling was the faster
+at 8000 bytes. The adaptive runs of 2026-11-05 above were at the QAM64-3/4
+ceiling, so their Digirig → AIOC times are what that ceiling cost on this
+path while a session's data opened at the ceiling, and not what the default
+does.
+
+**CPU, 2026-11-05**, on commit 87d64b3. `sterna bench -save=false`, five
+repeats per payload size with the fastest kept. Each figure is the worst case
+over payload sizes, in times faster than real time; the modem's own threshold
+is 3x.
+
+| CPU | `anyradio`, slowest mode (QAM256-3/4) | slowest of all profiles (`dataport-wide` QAM256-3/4) | `fsk1200` |
+|---|---|---|---|
+| Apple M4 Pro, 12 CPUs, on AC, macOS | 32.2x | 31.5x | 169.7x |
+| AMD Ryzen 9 5950X, 32 threads, Linux, powersave governor | 27.2x | 26.2x | 94.1x |
+| Intel i5-6360U, 4 threads, on mains, Linux, powersave governor | 15.3x | 11.9x | 40.8x |
+
+No Raspberry Pi was measured for this release.
+
+**Hardware checks, 2026-11-05**, on commit 87d64b3.
+
+- With another sterna holding the AIOC, `sterna rx` naming
+  `plughw:CARD=AllInOneCable` refused at startup with "device or resource busy
+  — another program is using this card", and `sterna levels` with no `-in`
+  named the AIOC as the only radio card and refused rather than pick another.
+- With the Digirig free, `sterna levels` with no `-in` picked it by itself.
+- `sterna tx` on the AIOC station, four modes of 10 frames each: every first
+  and last keyup carried the station's identification, and carrier sense held
+  each first keyup 2-2.5 s while the squelch learned the noise floor.
+
+**To retake them**, from a checkout. The first two lines are the tests, and
+`debug/` has to hold the recordings for the fixture tests to run:
+
+```bash
+go test -count=1 -timeout 60m ./...
+go test -race -count=1 -timeout 30m ./...
+LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
+sterna bench -save=false
+sterna eval -check
+sterna eval -profile dataport -check
+```
+
+and the transfers, between two stations, the receiving one named first:
+
+```bash
+RX_HOST=user@host-b.example TX_HOST=user@host-a.example
+RXCALL=N0CALL TXCALL=N0CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
+```
+
+RXCALL and TXCALL are the receiving and the sending station's own callsigns,
+which go on the air; swap them with the hosts for the other direction. ADAPT=0
+with a fixed mode gives the pinned rows. `xfer-link.sh` takes the rest of a
+bench from `~/.config/sterna/bench.env` or the environment, whose variables
+`contrib/bench.env.example` documents. The on-air recordings the fixture tests
+replay are not published ("Recordings" in `docs/TESTING.md`).

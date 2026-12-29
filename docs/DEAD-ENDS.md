@@ -11,9 +11,10 @@ record of one attempt and the evidence it produced.
 
 **Tried** because the microphone-path profile abandons 375–1031 Hz, where a
 coupling network's group delay near its corner runs past the 20-sample cyclic
-prefix. VARA FM narrow uses 300–3000 Hz over the same physical path and reaches
-12,750 bps, so it evidently tolerates what we do not. The prefix is 1.9% of a
-symbol; doubling or quadrupling it looked cheap for 14 more carriers, +39%.
+prefix. Another FM modem's narrow mode uses 300–3000 Hz over the same physical
+path and reaches 12,750 bps, so it evidently tolerates what we do not. The
+prefix is 1.9% of a symbol; doubling or quadrupling it looked cheap for 14 more
+carriers, +39%.
 
 **Measured** by sweeping `cpLen` from 20 to 192 samples — 1.9% to 15.8%
 overhead — with the `dataport` profile through a microphone path calibrated to
@@ -26,8 +27,8 @@ attenuated to nothing by the high-pass, and no guard interval brings back
 energy that is not there. QPSK-1/2 gets 12/12 at every prefix length, which is
 consistent with lost margin rather than destroyed structure.
 
-**Still open:** how VARA uses the bottom of the band is unexplained, and it is
-worth 40% more payload per symbol: 42 data carriers against 30.
+**Still open:** how that modem uses the bottom of the band is unexplained, and
+it is worth 40% more payload per symbol: 42 data carriers against 30.
 
 ## Software pre-emphasis does not fix a microphone path
 

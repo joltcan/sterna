@@ -319,9 +319,9 @@ Record: goodput at the default and at a larger `-blocks`, then at a larger
 
 - **Is the cyclic prefix too short?** We abandon 375–1031 Hz because a
   microphone path's group delay near its corner exceeds the 20-sample prefix.
-  VARA FM narrow uses 300–3000 Hz over the same physical path and reaches
-  12,750 bps, so it evidently tolerates what we do not. A data port has no such
-  corner, so comparing `dataport` (which uses those low carriers) against
+  Another FM modem's narrow mode uses 300–3000 Hz over the same physical path
+  and reaches 12,750 bps, so it evidently tolerates what we do not. A data port
+  has no such corner, so comparing `dataport` (which uses those low carriers) against
   `anyradio` on a data port isolates the question: if the low carriers work
   fine there, the prefix is the reason we cannot use them on a microphone path.
 - **Does narrow FM cost throughput, and how much?** One handheld run suggested

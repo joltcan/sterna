@@ -381,9 +381,9 @@ SHA-256 matched at the far end (R1, R2).
 - H2: this page, [A rig whose two ends are different interfaces](#a-rig-whose-two-ends-are-different-interfaces), a unit measured on 2026-09-05.
 - H3: this page, [What the interfaces look like to the computer](#what-the-interfaces-look-like-to-the-computer).
 - H4: this page, [Choosing one](#choosing-one).
-- R1: [RELEASE-NOTES.md](RELEASE-NOTES.md), "What has been measured", "On the air" (2026-11-05).
-- R2: [RELEASE-NOTES.md](RELEASE-NOTES.md), "What has been measured", "On the air again, 2026-11-14".
-- R3: [RELEASE-NOTES.md](RELEASE-NOTES.md), "What changed", "Audio and hardware".
+- R1: [RELEASE-NOTES.md](RELEASE-NOTES.md), "How it was checked", "On the air" (2026-11-05).
+- R2: [RELEASE-NOTES.md](RELEASE-NOTES.md), "How it was checked", "On the air again, 2026-11-14".
+- R3: [RELEASE-NOTES.md](RELEASE-NOTES.md), "What changed", "The level meter and the probe report".
 - R4: [RELEASE-NOTES.md](RELEASE-NOTES.md), "Known issues and limitations".
 - S1: [SPEC.md](SPEC.md) §20.1, "Why real-valued audio-rate OFDM".
 - S2: [SPEC.md](SPEC.md) §20.4, "Why `anyradio` starts at 1031 Hz".
