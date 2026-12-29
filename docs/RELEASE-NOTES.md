@@ -47,10 +47,12 @@ has been run; this is from the code and the specification.
 
 `docs/SPEC.md` §1 calls the wire format frozen, by which it means that the
 frame layer (chapter 10) and the invariants of §20.2 change only by the
-maintainer's decision. Two of the changes below are in chapter 10, and were
-made before there was any release: the flag bit (§10.5) and the padding
-(§10.9.2). The rules that hold for every version, §10.1 and §20.2, are as they
-were.
+maintainer's decision. Chapter 10 has changed since those earlier builds,
+before there was any release: among the changes are the flag bit (§10.5) and
+the padding (§10.9.2) below, what a station does with a frame that says it
+carries an authentication trailer (§10.5.2), and what a relay repeats
+(§10.10.4). The rules that hold for every version, §10.1 and §20.2, are as
+they were.
 
 - **A call in the peer's name is a question.** A station in a session that
   hears a call under its peer's callsign answers it with a CONNACK whose
@@ -1241,17 +1243,17 @@ and any of this over radios.
   after 4 s of silence, one a second: in calls of 256 samples `anyradio` and
   `dataport` delivered all 144 and `dataport-wide` 104; in calls of 1024 all
   three delivered 144; in the 100 ms calls the capture backends make,
-  `anyradio` 144, `dataport` 107 and `dataport-wide` 106 (104 to 107 on both
-  over three alignments, on an earlier commit); and in calls of 200 ms 111 to
-  112 on all three. With a frame every 10 s all three delivered 11 of 24, in
-  calls of 256 and 1024 samples and of 100 ms. A receiver that had learned its
-  floor from the hiss delivered none of 238 at that level, on any profile. A
-  carrier that quiets the hiss, as an FM carrier does, takes the frames out of
-  the case: with 3 to 26 dB of quieting every one was delivered. It is short
-  of `SPEC.md` §20.9.1 item 5, and no test records the part an arriving frame
-  has in it. The floor also moves at a slightly different pace in smaller
-  calls, and much slower in calls of a second; two tests in
-  `phy/ofdm/chunkfloor_test.go` give those figures.
+  `anyradio` 144, `dataport` 107 and `dataport-wide` 106 (over three
+  alignments on an earlier commit, 104 to 107 and 106 to 107); and in calls of
+  200 ms 111 to 112 on all three. With a frame every 10 s all three delivered
+  11 of 24, in calls of 256 and 1024 samples and of 100 ms. A receiver that
+  had learned its floor from the hiss delivered none of 238 at that level, on
+  any profile. A carrier that quiets the hiss, as an FM carrier does, takes
+  the frames out of the case: with 3 to 26 dB of quieting every one was
+  delivered. It is short of `SPEC.md` §20.9.1 item 5, and no test records the
+  part an arriving frame has in it. The floor also moves at a slightly
+  different pace in smaller calls, and much slower in calls of a second; two
+  tests in `phy/ofdm/chunkfloor_test.go` give those figures.
 - With quieting as shallow as 9 to 11 dB the floor can settle on the quieted
   carrier instead of the hiss. Synthesised, with silence heard first and
   frames level with the hiss, `dataport` and `dataport-wide` delivered 50 or
@@ -1415,19 +1417,19 @@ since. It is an alpha's evidence.
 | Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
 
 The suite was not run on Linux for the released code. Under the race detector
-`phy/ofdm` took 1042 s on a 12-core Apple M4 Pro, past `go test`'s default
-timeout of ten minutes, and `internal/link` 465 s. For the released code,
-`go vet` for macOS, Linux and Windows is clean, and gofmt over the tracked files
-(`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints nothing. None of
-these runs was on Windows. The skips of the released code in the first two
-rows are sweeps and measurements that run when asked for (26), the three slow
-contracts below, two tests waiting on a maintainer decision, five known faults
-of the receiver that end in a skip with their counts and, without the
-recordings, the 27 tests that replay recordings; "What a fresh clone and CI do
-not run" in `docs/TESTING.md` says what the groups are. Under the race
-detector 21 more skip, 18 in `phy/ofdm`, and 3 in `internal/link` that the
-machine was too slow to run in real time under it; they passed in the plain
-run.
+`phy/ofdm` took 1042 s on a 12-core Apple M4 Pro with other jobs running, past
+`go test`'s default timeout of ten minutes, and `internal/link` 465 s. For the
+released code, `go vet` for macOS, Linux and Windows is clean, and gofmt over
+the tracked files (`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints
+nothing. None of these runs was on Windows. The skips of the released code in
+the first two rows are sweeps and measurements that run when asked for (26),
+the three slow contracts below, two tests waiting on a maintainer decision,
+five known faults of the receiver that end in a skip with their counts and,
+without the recordings, the 27 tests that replay recordings; "What a fresh
+clone and CI do not run" in `docs/TESTING.md` says what the groups are. Under
+the race detector 21 more skip, 18 in `phy/ofdm`, and 3 in `internal/link`
+that the machine was too slow to run in real time under it; they passed in the
+plain run.
 
 The three slow contracts of `internal/link` that otherwise skip passed on the
 released code, run by themselves with `LINK_SOAK=1` on macOS:

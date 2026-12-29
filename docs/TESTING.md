@@ -59,13 +59,13 @@ at real time, through the shipping code paths with no test fences around them.
 go test -race -timeout 30m ./...
 ```
 
-`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is a
-hang detector, and under the race detector `phy/ofdm` alone is past it: it
+`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is
+a hang detector, and under the race detector `phy/ofdm` alone is past it: it
 took 1042 s on a 12-core M4 Pro laptop on 2026-12-29 with the recordings
-present (on 2026-11-05 it took 511 s with none and 522 s at that day's release
-candidate), and a hosted CI runner is slower per core. The default would end the run with a
-panic about a timeout that says nothing about the code. CI and the release gate
-pass the same flag.
+present and other jobs running (on 2026-11-05 it took 511 s with none and
+522 s at that day's release candidate), and a hosted CI runner is slower per
+core. The default would end the run with a panic about a timeout that says nothing
+about the code. CI and the release gate pass the same flag.
 
 **In a hurry**, `-short` skips the tests that build the binary or push minutes
 of audio through a demodulator:
@@ -725,7 +725,7 @@ worse than a red one.
 - **`internal/audio` is 64.5 % covered** (`go test -cover` on darwin/arm64,
   2026-12-29; 36.6 % on 2026-11-05). It is in large part ALSA ioctls,
   CoreAudio and winmm — code that cannot execute without the hardware it
-  drives, and of which only the running system's part is compiled in. What is testable there (the
-  WAV backend, device-name matching, the recorder) is tested.
+  drives, and of which only the running system's part is compiled in. What
+  is testable there (the   WAV backend, device-name matching, the recorder) is tested.
 - **No test keys a transmitter.** Everything above the bench scripts is
   simulated, and the bench rig is two sound cards joined by audio cable.

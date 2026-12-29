@@ -157,7 +157,8 @@ provisional `D_step` of 6 dB. (`contrib/xferlink_test.go` also matches, on the
 - **Workflows:** five. `ci.yml`, `lint.yml`, `vuln.yml` and `licenses.yml`
   run on a pull request, on a push to `main` and when dispatched by hand, and
   `vuln.yml` weekly as well. `release.yml` runs when a `v` tag is pushed, or
-  when it is dispatched by hand on a tag. None of the five has run on GitHub
+  when it is dispatched by hand on a tag. At the snapshot of 2026-11-05 the
+  first four ran only when dispatched by hand. None of the five has run on GitHub
   yet ([RELEASING.md](RELEASING.md#going-public)).
 - **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
   and Windows against Go 1.23, the floor in `go.mod`, and the current Go, and
@@ -245,7 +246,9 @@ run again** for this snapshot. The rest of this section is of 88a8de8.
   they took 1042.2 and 465.4 s, where they had taken 521.5 and 444.1 s on
   2026-11-05. `phy/ofdm` is now past `go test`'s default timeout of ten
   minutes, and past half of the 30 minutes that CI and the release gate pass
-  as `-timeout 30m`.
+  as `-timeout 30m`. An earlier race run of three packages, on a commit whose
+  files are the same (c172e2b), took 913 s for `phy/ofdm`, 226 s for
+  `internal/radio` and 492 s for `internal/link`.
 - Of the 36 skips, 26 are sweeps and measurements that run when asked for, and
   3 are the `LINK_SOAK` contracts below. One waits on the maintainer's decision
   about `D_step`, and one, `TestACallIsNotAnsweredByAnotherStationsConnack`, on
@@ -259,7 +262,7 @@ run again** for this snapshot. The rest of this section is of 88a8de8.
   (`TestBusyLatchClearsAfterOwnTransmission`,
   `TestLongFrameSurvivesTheBenchClockOffset` and
   `TestSustainedTransferSurvivesTheClockOffset`): they passed in the plain run,
-  and the race detector has not seen them on this commit. One of them has two
+  and this race run did not exercise them. One of them has two
   subtests that then do not run, which is why that row counts 2170 tests.
 - Without the recordings 27 more tests skip, all of which read one.
   [TESTING.md](TESTING.md#what-a-fresh-clone-and-ci-do-not-run) says what the
@@ -694,15 +697,16 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    through a pull request the maintainer merges
    ([RELEASING.md](RELEASING.md#before-tagging), step 2). The alpha is not
    tagged.
-2. **The first hosted CI run, Windows included.** That pull request runs
-   `CI`, `Lint`, `Vulnerabilities` and `Licenses` (step 4). It is the first
-   time Windows tests run at all, and the first check of the Windows legs'
-   shell (Git Bash's gawk, the summary file's path, scripts checked out with
-   LF endings through the root `.gitattributes`) and of the skipped-tests list
-   on the summary page. Note how long `phy/ofdm` and `internal/link` take
-   under `-race`, and raise the 30-minute timeout if either is near it:
-   `phy/ofdm` took 1042 s, more than 17 minutes, on a 12-core Apple M4 Pro, and
-   a hosted runner is slower per core. The `dco` job still has to meet a real Dependabot pull request.
+2. **The first hosted CI run, Windows included.** That pull request runs `CI`,
+   `Lint`, `Vulnerabilities` and `Licenses` (step 4). It is the first time
+   Windows tests run at all, and the first check of the Windows legs' shell
+   (Git Bash's gawk, the summary file's path, scripts checked out with LF
+   endings through the root `.gitattributes`) and of the skipped-tests list on
+   the summary page. Note how long `phy/ofdm` and `internal/link` take under
+   `-race`, and raise the 30-minute timeout if either is near it: `phy/ofdm`
+   took 1042 s, more than 17 minutes, on a 12-core Apple M4 Pro with other
+   jobs running, and a hosted runner is slower per core. The `dco` job still
+   has to meet a real Dependabot pull request.
 3. **The local gate under `-race` and the `LINK_SOAK` contracts, on the
    commit to be tagged** (steps 3 and 5). Both passed on 88a8de8, above, the
    contracts run by themselves and not with the whole package.
@@ -732,11 +736,11 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    - What "the wire format is frozen" promises. README, CONTRIBUTING,
      [SPEC.md](SPEC.md) §1 and the text on each release's page say it of the
      frame layer, which changes only by the maintainer's decision. Chapter 10
-     changed on 2026-12-28, before any release: flag bit 0x02 got a meaning
-     (§10.5) and a selective reject's padding became ones (§10.9.2)
-     ([RELEASE-NOTES.md](RELEASE-NOTES.md)). Whether those are accepted, and
-     whether the freeze is to be counted from this release, is not written
-     down in this repository.
+     changed on 2026-12-28, before any release: among other things flag bit
+     0x02 got a meaning (§10.5) and a selective reject's padding became ones
+     (§10.9.2) ([RELEASE-NOTES.md](RELEASE-NOTES.md)). Whether those are
+     accepted, and whether the freeze is to be counted from this release, is
+     not written down in this repository.
    - Whether a general call should be refused during a session, as a datagram
      is, and which form of the `CQFRAME` line to send a host
      ([TNC.md](TNC.md#the-general-call)).

@@ -221,15 +221,16 @@ program and was not repeated here. See the first known limit below.
   Two faults of the same clock that stood here were mended in the modem on
   2026-12-28 ([SPEC.md](SPEC.md) §30.8). The clock used to start only at the
   first frame heard after the handshake, so a session in which nothing was
-  heard after connecting had no time limit (one run: still connected 40
-  minutes after the far station was cut off). It was also not cleared between
-  sessions, so a session begun long after the last frame heard in an earlier
-  one could be ended at the link layer's next look (two runs, with a 30-second
-  identification interval and 100 s between the sessions: ended 7.7 and 7.8 s
-  after connecting, neither station having transmitted). The count now starts
-  where each session opens, so one whose far station has vanished ends after
-  the three intervals: 27 minutes at the default. That is shown in a test of
-  the link layer (`TestTheBackstopCountsFromWhereASessionOpens` in
+  heard after connecting had no time limit (one run, by the step that designed
+  the program: still connected 40 minutes after the far station was cut off).
+  It was also not cleared between sessions, so a session begun long after the
+  last frame heard in an earlier one could be ended at the link layer's next
+  look (two runs, with a 30-second identification interval and 100 s between
+  the sessions: ended 7.7 and 7.8 s after connecting, neither station having
+  transmitted). Both were also read in the code. The count now starts where
+  each session opens, so one whose far station has vanished ends after the
+  three intervals: 27 minutes at the default. That is shown in a test of the
+  link layer (`TestTheBackstopCountsFromWhereASessionOpens` in
   `internal/arq`), not on the air. An older build still has both faults.
 - **A long line can be made to look like two.** The program does not know how
   wide your terminal is. A line that wraps continues at the start of the next

@@ -2415,21 +2415,22 @@ The reference chain, in order, with the reason each stage exists:
    on, figures this project publishes from hardware that was not at hand.
 
    When the floor follows a channel that has become louder depends on the
-   slicing too, and this one a station can meet. The count of about 5 s that
-   lets it follow starts again whenever a look finds a frame still being heard
-   arriving, and whether one does depends on where the looks fall. Measured
-   2026-12-29 with 4 s of silence and then hiss at −35 dBFS that no carrier
-   quiets, and 144 short frames 10 dB over it, one a second: `dataport`
-   delivered 144 in calls of 256 and 1024 samples, 107 in 4800 and 112 in
-   9600; `dataport-wide` 104, 144, 106 and 112; `anyradio` 144, 144, 144 and
-   111. The frames are lost once the floor has followed, because the gate
-   needs about 12 dB over noise that goes on under and between frames, and a
-   receiver that had learned its floor from that hiss delivered 0 of 238 on
-   every profile. So it changes delivery only for frames under that limit.
-   With a carrier that quieted the hiss by 3 to 26 dB, every frame at that
-   level was delivered. In calls longer than 100 ms the count also runs slower
-   than the audio: all-loud audio was followed after 5.1 s in calls of 4800
-   samples, 10.0 s in 9600 and 20.0 s in 19200.
+   slicing too, and here the 100 ms calls of the capture backends are among
+   those that lose frames. The count of about 5 s that lets it follow starts
+   again whenever a look finds a frame still being heard arriving, and whether
+   one does depends on where the looks fall. Measured 2026-12-29 with 4 s of
+   silence and then hiss at −35 dBFS that no carrier quiets, and 144 short
+   frames 10 dB over it, one a second: `dataport` delivered 144 in calls of
+   256 and 1024 samples, 107 in 4800 and 112 in 9600; `dataport-wide` 104,
+   144, 106 and 112; `anyradio` 144, 144, 144 and 111. The frames are lost
+   once the floor has followed, because the gate needs about 12 dB over noise
+   that goes on under and between frames, and a receiver that had learned its
+   floor from that hiss delivered 0 of 238 on every profile. So it changes
+   delivery only for frames under that limit. With a carrier that quieted the
+   hiss by 3 to 26 dB, every frame at that level was delivered. In calls
+   longer than 100 ms the count also runs slower than the audio: all-loud
+   audio was followed after 5.1 s in calls of 4800 samples, 10.0 s in 9600 and
+   20.0 s in 19200.
 
    Apart from the slicing, the floor can settle on a carrier that quiets the
    hiss only a little. In the same scene with frames level with the hiss and a
