@@ -2413,6 +2413,30 @@ The reference chain, in order, with the reason each stage exists:
    changes what a one-call decode costs, and the benchmark's worst-case
    real-time factors fell by up to half on the one machine it was tried
    on, figures this project publishes from hardware that was not at hand.
+
+   When the floor follows a channel that has become louder depends on the
+   slicing too, and this one a station can meet. The count of about 5 s that
+   lets it follow starts again whenever a look finds a frame still being heard
+   arriving, and whether one does depends on where the looks fall. Measured
+   2026-12-29 with 4 s of silence and then hiss at −35 dBFS that no carrier
+   quiets, and 144 short frames 10 dB over it, one a second: `dataport`
+   delivered 144 in calls of 256 and 1024 samples, 107 in 4800 and 112 in
+   9600; `dataport-wide` 104, 144, 106 and 112; `anyradio` 144, 144, 144 and
+   111. The frames are lost once the floor has followed, because the gate
+   needs about 12 dB over noise that goes on under and between frames, and a
+   receiver that had learned its floor from that hiss delivered 0 of 238 on
+   every profile. So it changes delivery only for frames under that limit.
+   With a carrier that quieted the hiss by 3 to 26 dB, every frame at that
+   level was delivered. In calls longer than 100 ms the count also runs slower
+   than the audio: all-loud audio was followed after 5.1 s in calls of 4800
+   samples, 10.0 s in 9600 and 20.0 s in 19200.
+
+   Apart from the slicing, the floor can settle on a carrier that quiets the
+   hiss only a little. In the same scene with frames level with the hiss and a
+   carrier 9 to 11 dB under it, in calls of 4800 samples, `dataport` and
+   `dataport-wide` delivered 50 or 51 of 117; at 12 dB they lost 3 and 5, and
+   at 13 dB none. `anyradio` lost none, and neither did any profile when it had
+   heard the hiss first.
 2. **Bulk CFO removal before timing.** The Schmidl & Cox correlation is
    computed on the analytic signal (Hilbert transform, 511-tap FIR): its
    magnitude is offset-independent, its angle at the peak is the coarse
@@ -2621,6 +2645,17 @@ a defect to be fixed by a larger CRC without measurement: widening the
 per-block CRC costs airtime on every block of every frame, while an
 end-to-end digest costs a few octets per transfer and catches the residual
 wholesale.
+
+> **The residual counts errors, not forgeries.** Nothing in this waveform ties
+> a header to the body behind it: each is checked by itself. A station that
+> sends a header of its own on a real body, naming a shorter length that takes
+> as many blocks, passes the header CRC and every block CRC, and the receiver
+> delivers the payload cut to the length the header states. A header stating 33
+> octets on a real body of 64 octets did so on each of the three profiles
+> (2026-12-29). That meets item 1 of §20.9.1 as written, and it is the frame
+> layer's Length rule (§10.6) that has to refuse the result, so a program that
+> takes payloads from this layer without the frame layer needs a length check
+> of its own.
 
 ## 20.10 Known-answer vectors
 
