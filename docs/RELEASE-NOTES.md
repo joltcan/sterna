@@ -29,9 +29,9 @@ Winlink gateway running VARA FM. Run the same release at both ends of a link.
   2026-12-29 added or changed. That is datagrams, the KISS port,
   `sterna-chat`, the changes that came out of the security review, the way
   two stations that send at once draw apart, and the receiver's handling of
-  fades and of headers whose frame never comes. No figure taken on the air,
-  on a processor or on a station's hardware is of the released code: each is
-  of an earlier commit and carries its date.
+  fades and of headers whose frame never comes. No transfer on the air, no
+  `sterna bench` figure and no check on a station's hardware is of the
+  released code: each is of an earlier commit and carries its date.
 - **Not at all, for this release:** a relayed session on the air,
   `dataport-wide` on the air, a Raspberry Pi, a Windows machine, and any other
   existing client (Winlink Express, BPQ32, VarAC).
@@ -547,10 +547,9 @@ under "What changed on the air" above.
   drops before the modem has sent a single `BUFFER` about it: it says the
   session dropped before the modem reported any of the bytes acknowledged, and
   exits with an error. On the air on 2026-12-09, with `sterna connect` driving
-  the VARA FM modem in place of sterna for a comparison, a session
-  that connected and then carried nothing until the modem's own timeout 157
-  minutes later ended in "Sent 2000 bytes in 9465.9s (0 bytes/s)", with 0
-  bytes at the other station.
+  the VARA FM modem in place of sterna, a session that connected and then
+  carried nothing until the modem's own timeout 157 minutes later ended in
+  "Sent 2000 bytes in 9465.9s (0 bytes/s)", with 0 bytes at the other station.
 
 #### The receiver
 
@@ -1125,8 +1124,9 @@ and any of this over radios.
   a real body can have the receiver deliver part of that body as a whole
   frame: a header stating 33 octets on a real body of 64 octets did, on each
   of the three profiles. The receiver work above did not change it. The frame
-  layer refuses a frame whose own length disagrees with what it was handed,
-  which stops a body that was cut (`SECURITY.md`, "Known limitations").
+  layer above it refuses a frame whose own length disagrees with what it was
+  handed, but the two have not been run together on this (`SECURITY.md`,
+  "Known limitations").
 - `wire.ValidCallsign` accepts in a callsign the Hangul fillers U+115F,
   U+3164 and U+FFA0; other invisible default-ignorable characters that are
   not format characters, such as the combining grapheme joiner U+034F and the
@@ -1368,9 +1368,9 @@ and any of this over radios.
 ### How it was checked
 
 **The released code** (commit 88a8de8, 2026-12-29) was checked on one Mac,
-without a radio. **Everything from the air, from the three processors and from
-the stations' hardware is of earlier commits**, on one pair of stations, and
-is dated where it stands: 2026-11-05, 2026-11-14 and, under What changed,
+without a radio. **Everything from the air, the `sterna bench` figures and the
+hardware checks are of earlier commits**, on one pair of stations, and is
+dated where it stands: 2026-11-05, 2026-11-14 and, under What changed,
 2026-12-10. The receiver, the link layer and what goes on the air have changed
 since. It is an alpha's evidence.
 

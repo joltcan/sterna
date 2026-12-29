@@ -1,18 +1,19 @@
 # Alpha readiness — inventory and vetting
 
-*Retaken 2026-12-29 on commit 88a8de8, for the first alpha
-(`v0.1.0-alpha.1`), now that its code is final. A snapshot, not a plan: what
-exists, what is measured, and what stands between here and a public release.
-The counts, the coverage, the test run and the simulator tables are of that
-commit, on one Mac. **No on-air, processor or hardware figure here is of it.**
-Those were taken on 2026-11-05, on the commit "tnc: keep a departed client's
-callsign until its withdrawn call returns" (87d64b3), and 523 commits other
-than merges have followed, among them changes to the receiver, the link layer
-and what goes on the air ([RELEASE-NOTES.md](RELEASE-NOTES.md)); they are kept
-with their date because nothing newer replaces them. The figures will drift,
-so each comes with the conditions it was taken under and, where the repository
-can retake it, the command that does. It replaces the snapshot of 2026-11-05,
-which is in this file's history with the one of 2026-09-04.*
+*Retaken 2026-12-29 on commit 88a8de8, for the first alpha (`v0.1.0-alpha.1`),
+now that its code is final. A snapshot, not a plan: what exists, what is
+measured, and what stands between here and a public release. The counts, the
+coverage, the test run and the simulator tables are of that commit, on one
+Mac. **No on-air run, no `sterna bench` figure and no check on a station's
+hardware is of it.** Those were taken on 2026-11-05, on the commit "tnc: keep
+a departed client's callsign until its withdrawn call returns" (87d64b3), and
+523 commits other than merges have followed, among them changes to the
+receiver, the link layer and what goes on the air
+([RELEASE-NOTES.md](RELEASE-NOTES.md)); they are kept with their date because
+nothing newer replaces them. The figures will drift, so each comes with the
+conditions it was taken under and, where the repository can retake it, the
+command that does. It replaces the snapshot of 2026-11-05, which is in this
+file's history with the one of 2026-09-04.*
 
 ## The short version
 
@@ -507,9 +508,10 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
 - **A forged header on a real body can deliver a truncated payload.** A
   header stating 33 octets on a real body of 64 octets did, once on each of
   the three profiles, in a scene of the security review. The receiver work of
-  2026-12-28 and 29 did not change it. The frame layer refuses what was cut,
-  because the frame's own length field then disagrees with it; a program that
-  uses `phy/ofdm` without `wire` has no such check
+  2026-12-28 and 29 did not change it. The scene ended at the receiver:
+  the frame layer above it refuses a frame whose own length field disagrees
+  with what it was handed, but the two have not been run together on this, and
+  a program that uses `phy/ofdm` without `wire` has no such check
   ([SECURITY.md](../SECURITY.md)).
 - **Frames 1 to 3 ms apart can cost a batch its last frame or two.** Through
   a flat path, 6 of 100 batches of four full-size BPSK-1/2 frames came out
@@ -537,15 +539,21 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   filter run and demodulation for each frame, five at the most, whose header
   it has read and whose body it has heard. 72 s of audio made to be read that
   often took 2.1 s on an Apple M4 Pro.
+- **The noise floor moves at a slightly different pace in small calls and
+  much slower in long ones.** On a quiet channel it is looked at 14.7 % more
+  often in calls of 256 samples and 8.7 % more in 1024 than in 4800, and it is
+  half-way up an 8 dB rise after 2.75, 3.11 and 3.40 s. In calls of one second
+  the same rise takes 17.0 s. Two tests in `phy/ofdm/chunkfloor_test.go` end
+  in a skip that gives the figures on every run.
+- **Two frames that collide do not always leave the same survivor.** A
+  13-octet QPSK-1/2 frame 3 dB over the body of a 440-octet BPSK-1/2 frame
+  now sometimes comes out in its place, in 8 of 18 placements, where the long
+  one always did.
 - **Two stations' frames that arrive whole in one piece of audio can be lost
   to each other**, because one look takes one frequency offset for all of it.
   Of 900 random mixes with offsets of up to 20 Hz and clocks up to 1800 ppm
   out, handed over in one call, 1639 of 2281 whole frames were delivered, and
   2209 of them in 100 ms chunks.
-- **Two frames that collide do not always leave the same survivor.** A
-  13-octet QPSK-1/2 frame 3 dB over the body of a 440-octet BPSK-1/2 frame
-  now sometimes comes out in its place, in 8 of 18 placements, where the long
-  one always did.
 - **What a call holds decides two losses that a station does not meet.** The
   capture backends deliver 100 ms at a time. A program that hands a whole
   recording to the receiver in one call can lose every frame under
@@ -565,12 +573,6 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   between and under the frames ([HARDWARE.md](HARDWARE.md),
   `phy/ofdm/sensitivity_test.go`). It too is short of §20.9.1 item 5, and no
   test records the part a waiting header has in it.
-- **The noise floor moves at a slightly different pace in small calls and
-  much slower in long ones.** On a quiet channel it is looked at 14.7 % more
-  often in calls of 256 samples and 8.7 % more in 1024 than in 4800, and it is
-  half-way up an 8 dB rise after 2.75, 3.11 and 3.40 s. In calls of one second
-  the same rise takes 17.0 s. Two tests in `phy/ofdm/chunkfloor_test.go` end
-  in a skip that gives the figures on every run.
 - **With quieting as shallow as 9 to 11 dB the floor can settle on the
   quieted carrier** instead of the hiss. With silence heard first and frames
   level with the hiss, `dataport` and `dataport-wide` delivered 50 or 51 of
@@ -683,6 +685,10 @@ licence section and in `SPEC.md` §2, with no `NOTICE` file.
    reporting, check the pinned actions against GitHub, require a pull request
    for `main`, and make `CI`, `Lint` and the DCO check required for it.
 9. **Decisions still open:**
+   - What `D_step` should be, and the open questions of `SPEC.md` Appendix B.
+   - Whether a call should be answered only by the station called
+     ([SPEC.md](SPEC.md) §30.4.2 takes a CONNACK that cites the call from any
+     source).
    - Whether a general call should be refused during a session, as a datagram
      is, and which form of the `CQFRAME` line to send a host
      ([TNC.md](TNC.md#the-general-call)).
@@ -691,9 +697,6 @@ licence section and in `SPEC.md` §2, with no `NOTICE` file.
      after it where the two cannot share one.
    - Whether a release carries `sterna-chat`, and whether the program stays in
      this repository under that name ([CHAT.md](CHAT.md#not-settled)).
-   - Whether a call should be answered only by the station called
-     ([SPEC.md](SPEC.md) §30.4.2 takes a CONNACK that cites the call from any
-     source).
    - Whether a station with no client should refuse calls
      ([TNC.md](TNC.md#the-data-socket)).
    - Whether to accept the improved points of `sterna eval` into the two
@@ -706,4 +709,3 @@ licence section and in `SPEC.md` §2, with no `NOTICE` file.
      to a call still in flight in "tnc: keep a departed client's callsign
      until its withdrawn call returns".
    - Whether to sign `SHA256SUMS`, before the first stable release.
-   - What `D_step` should be, and the open questions of `SPEC.md` Appendix B.
