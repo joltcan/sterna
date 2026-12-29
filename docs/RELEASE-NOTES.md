@@ -899,6 +899,16 @@ and any of this over radios.
   under mains hum. Carrier sense is brought up to date when a look ends, so
   a long look is a late reading. None of this has been measured on a
   Raspberry Pi.
+- What one look of the receiver costs is bounded. Audio made of many levels,
+  each a little under the one before, had it read the rest again for one
+  level after another: 72 s of such audio, which anyone on the channel can send, took one
+  look of 8.4 s on an Apple M4 Pro, and carrier sense waits for a look to end.
+  A look now reads at most three times the audio it is given, and that one
+  takes 2.1 s. No recording and no test lost a frame by it. A filter that was
+  run again for each frame start a look tries is now run once, with the same
+  result to the bit: the longest look on a recording of frames under mains
+  hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166 to
+  123 ms. Not measured on a Raspberry Pi.
 - `-record` stops keeping audio at the most a WAV file can describe, with one
   warning, instead of writing a corrupt file, and a recording that could not
   be written is reported.
@@ -1010,6 +1020,42 @@ and any of this over radios.
   the three seconds, so a frame of the station's own could have reached its
   session as the far station's. `alsa-exec` and `sox` cannot say what they
   hold and keep the three seconds.
+
+- A dip in level inside a frame no longer ends the frame for the receiver.
+  The receiver finds a transmission by its level, and a dip longer than one
+  symbol (21 ms) used to end it there: the part of the frame before the dip
+  was read as a frame cut short and thrown away, also where the frame's own
+  error correction would have carried it across. Once a frame's header has
+  been read, the receiver now goes on through a dip for as long as the rest
+  of the frame is heard, and for 0.43 s past where it was last heard, which
+  is longer than the longest gap a frame survives. Offline, on a simulated
+  path fading three times a second to a hundredth of its level, a call's CONNECT was decoded 183 times in 400
+  where it was 71, and 199 times where it was 46 when it followed an
+  identification in the same transmission: on that path a frame behind
+  another was cut more often than a lone one. Of seven other fading paths one
+  gained (fading once a second to the same depth: 237 of 400 where it was
+  190) and six did not change. On a quiet channel every frame tried with
+  44 ms or more of its body missing was lost, and the most robust modes now
+  come through a gap of up to 0.26 s. A header with nothing behind it does not
+  hold the receiver for the length it states (up to 52 s) but for half a
+  second, and no longer keeps it from following a channel that has become
+  louder. Simulator only; not checked on the air.
+- A frame whose start came in a fade is no longer lost when the rest of it is
+  clear. The receiver read its header as it arrived, but when the whole
+  frame was there it searched for the start again, and refused it for being
+  more than 6 dB under the rest. It now goes back to where it read the header.
+  On eight simulated fading paths a call's CONNECT was decoded 2202 times in
+  3200 alone and 2274 behind an identification, where it was 1822 and 1796
+  before this and the change above. An air recording of a session under mains
+  hum gives seven frames where it gave five. The same search could also take
+  the frequency of another station that followed closely: with the first 20 Hz
+  low and the second 2 to 50 ms behind, 34 of 80 first frames were decoded
+  on `anyradio`, and now all 80. Two such frames that arrive whole in one piece
+  of audio can still be lost to each other.
+- `Undecoded` counts more truthfully. A frame that failed could be counted by
+  each look that came to it (in 126 of 5400 runs over random mixes of frames it
+  read more than were lost, now in none), and one that stopped and was followed
+  closely by another station's was sometimes not counted.
 
 #### Profiles and modes
 
@@ -1303,15 +1349,14 @@ and any of this over radios.
   session at the first data it cannot deliver, so start the client before
   expecting traffic, or run with `-listen=false`.
 - A quiet frame just ahead of a louder one is lost when both reach the
-  receiver in one piece of more than 100 ms. The timing search refuses
+  receiver whole in one piece. The timing search refuses
   anything more than 6 dB under the loudest sustained level in the audio it
   is looking at; the louder frame decodes, the receiver moves on from its
-  end, and the quiet frame is never tried again. It is counted as
-  undecodable when an earlier piece held its header (12 of 12 such losses in
-  400 ms periods), and not counted when both came in one call. Two frames
-  50 ms apart: 20 of 40 delivered in one call and in 400 ms periods with
-  the first 7 to 25 dB under the second, 40 of 40 at 3 and 5 dB and at
-  every level in 100 ms chunks. It has been so since the level test was
+  end, and the quiet frame is never tried, nor counted. Two frames 50 ms
+  apart: 20 of 40 delivered in one call with the first 7 to 25 dB under the
+  second, 40 of 40 at 3 and 5 dB and at every level in 100 ms chunks. When an
+  earlier piece held the quiet frame's header it is no longer lost (400 ms
+  periods, where it was 20 of 40 too). It has been so since the level test was
   written. It is short of `SPEC.md` §20.9.1 item 5, and §20.9.2 says so. A
   running station is not affected: the capture backends deliver 100 ms at a
   time. `TestAQuietFrameAheadOfALouderOneInOneLook` in `phy/ofdm` ends in a
