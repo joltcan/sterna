@@ -2,6 +2,7 @@ package ofdm
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -44,7 +45,9 @@ import (
 //     behind the header is scanned meanwhile, so a wrong verdict costs a
 //     scan and not a frame: a frame that fades for longer than the
 //     listening tolerates and still decodes is still retried at its end.
-//     The one exception is a list that is full; see maxAppointments.
+//     There are two exceptions: a list that is full (maxAppointments), and a
+//     frame decoded from inside the stated span while the scan goes on there
+//     (passAppointments).
 //   - The retry does not speak for the scan. It reads everything since the
 //     look that read the header and tries only the starts that stand out
 //     most in all of it, so when it fails the marker stays where it was and
@@ -76,8 +79,9 @@ type appointment struct {
 //
 // next is the body symbol to read next, recent the timing track pass 1 of
 // demod keeps, buried the count for the block being read, judged the
-// symbols in whole blocks read so far and absent the verdict of the last of
-// those blocks.
+// symbols in whole blocks read so far, absent the verdict of the last of
+// those blocks and lately one bit for each of the last 32 symbols read, the
+// newest lowest, set where the symbol was heard (heardShare).
 type bodyWatch struct {
 	h      []complex128
 	cfo    float64
@@ -87,6 +91,7 @@ type bodyWatch struct {
 	buried int
 	judged int
 	absent bool
+	lately uint32
 }
 
 // bodyBlock is how many body symbols one verdict is taken over, and
@@ -141,14 +146,12 @@ func (r *Rx) addAppointment(a appointment) {
 		}
 	}
 	if len(r.appts) >= maxAppointments {
-		// One has to go: the earliest of those whose body is not heard, or
-		// the earliest of all. Its header was read and its payload will not
-		// be, so it is remembered as a pending failure is.
-		drop := -1
-		for k, b := range r.appts {
-			absent := b.body != nil && b.body.absent
-			was := drop >= 0 && r.appts[drop].body != nil && r.appts[drop].body.absent
-			if drop < 0 || absent && !was || absent == was && b.at < r.appts[drop].at {
+		// One has to go: the one whose body has been heard least of late,
+		// the earliest of equals. Its header was read and its payload will
+		// not be, so it is remembered as a pending failure is.
+		drop := 0
+		for k := range r.appts {
+			if h, d := r.appts[k].heardShare(), r.appts[drop].heardShare(); h < d || h == d && r.appts[k].at < r.appts[drop].at {
 				drop = k
 			}
 		}
@@ -157,6 +160,16 @@ func (r *Rx) addAppointment(a appointment) {
 	}
 	r.appts = append(r.appts, a)
 	r.syncNeed()
+}
+
+// heardShare is the share of a's body heard of late: of the last 32 symbols
+// read, 0.7 s, or of as many as have been read, those not buried. A body none
+// of which has been read counts as heard, as it does for bodyHeard.
+func (a *appointment) heardShare() float64 {
+	if a.body == nil || a.body.next == 0 {
+		return 1
+	}
+	return float64(bits.OnesCount32(a.body.lately)) / float64(min(a.body.next, 32))
 }
 
 // maxAppointments is how many appointments may stand at once.
@@ -171,12 +184,28 @@ func (r *Rx) addAppointment(a appointment) {
 // which the recordings under debug/ show a handful of times in a whole
 // recording. Four leaves room for those beside a frame in a fade.
 //
-// A real frame in a deep fade can be the one that goes when a fifth header is
-// read, and then it is not retried: that takes four other headers standing at
-// once with no frame delivered since. It happened in none of the 195 decodes
-// of the recordings and none of the fade and collision scenes of
-// appointment_test.go (counted 2026-12-28), and only headers sent on purpose
-// are known to bring it about.
+// A fifth puts one out, and that one is not retried, so it has to be one whose
+// frame is not there. A header is read, and its appointment made, just when
+// the frame arriving has been hit: by another station's header landing on it,
+// for one. So the last verdict says nothing, and until 2026-12-29 it was what
+// decided: the earliest that read absent went, and eight headers 4 dB over a
+// 1024-octet BPSK-1/2 frame put the frame itself out in 18 of 18, where the
+// receiver before appointments could stand in numbers delivered it in 18 of
+// 18. The one heard longest ago, in whole blocks, was tried next, and still
+// lost the frame when a header fell in every block of it. What tells them
+// apart is how much has been heard of late (heardShare): of a body that is
+// hit in every block about half, of one that is not there a fifth at the most
+// on average (see bodyBlock). By that rule each of 309 cells of six frames
+// under 0 to 12 such headers delivers what it did before there was a list
+// (TestHeadersLandingOnALongFrameDoNotPutItOut has part of them).
+//
+// Put out all the same would be a frame less than a fifth of whose last 32
+// symbols was heard, with four other headers standing. No code here carries
+// a frame across sixteen lost symbols in a row.
+//
+// A header put out is counted (rememberFailed) even when a frame is then
+// delivered around it, where one still standing would not be: Undecoded can
+// read one for each header past the fourth.
 const maxAppointments = 4
 
 // rememberFailed notes the frame that starts at at as one whose header was
@@ -300,8 +329,12 @@ func (r *Rx) bodyHeard(n int) (through int64, heard bool) {
 // fixed reach would read the rest of such a frame as absent.
 //
 // Buried symbols do not steer the window. Their timing measurement is of
-// noise, and a window led off the grid through a fade would read the frame
-// as absent when it came back.
+// noise, and a window led off the grid through a fade can read the frame as
+// absent when it comes back: after a fade of 16 symbols at 1800 ppm, a block
+// that was there read absent in 11 of 120 scenes with buried symbols steering
+// and in none without (2026-12-29). It is the other way round after 40
+// symbols, where the clock has walked on and a window standing still finds the
+// body later, but no frame survives that fade.
 func (r *Rx) listen(a *appointment, n int) {
 	w := a.body
 	body := int(a.at-r.base) + 4*symLen
@@ -319,9 +352,11 @@ func (r *Rx) listen(a *appointment, n int) {
 			return // the frame's start has left the buffer; the verdict stands
 		}
 		sl, _, _, nv, ok := r.pilotFit(y, w.h, w.next)
+		w.lately <<= 1
 		if !ok || nv >= 1 {
 			w.buried++
 		} else {
+			w.lately |= 1
 			w.recent = append(w.recent, float64(nudge)-sl*fftN/(2*math.Pi))
 			if len(w.recent) > 5 {
 				w.recent = w.recent[1:]

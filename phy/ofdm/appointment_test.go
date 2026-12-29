@@ -919,3 +919,256 @@ func TestAFrameThatBeginsAtADeadHeadersStatedEndIsHeard(t *testing.T) {
 		}
 	}
 }
+
+// lay adds x to air at sample at and returns where it ends.
+func lay(air []int16, at int, x []int16) int {
+	for i, v := range x {
+		air[at+i] += v
+	}
+	return at + len(x)
+}
+
+// A long frame is not given up for the headers that land on it.
+//
+// Another station's header alone, a few decibels stronger, takes four symbols
+// or so out of the body of a frame that is arriving. A rate 1/2 frame carries
+// many of those. Each reads as a fade, so the scan goes on, reads the header
+// and appoints its frame, which never comes; the fifth to stand puts one out
+// (maxAppointments), and that must not be the frame that is there. While the
+// earliest whose last block read absent went, it was: eight headers 4 dB over
+// the frame lost it in 18 of 18, where 92136f4 delivered 18 of 18. The one
+// heard longest ago, counted in blocks, still lost it when a header fell in
+// every block. What goes now is the one least of whose last 32 symbols was
+// heard (heardShare), and over 309 cells of six frames (0 to 12 headers,
+// evenly spread or 5 to 24 symbols apart, 2 to 5 dB over the frame, three
+// profiles) every cell delivers what 92136f4 did (2026-12-29).
+//
+// The second scene has five dead headers go before the frame, so that the
+// list is full when the frame comes: it must get its place, and keep it.
+func TestHeadersLandingOnALongFrameDoNotPutItOut(t *testing.T) {
+	if raceEnabled {
+		t.Skip("a count over three placements on one goroutine; the plain suite runs it")
+	}
+	const hissDB = -35.0
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide} {
+		w, err := NewWaveformProfile("BPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(1024, 7)
+		frame, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead, err := w.Modulate(payload(maxFrameBytes, 99))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead = dead[:rampLen+4*symLen]
+		for _, c := range []struct{ ahead, on, apart int }{
+			{0, 8, 8}, // one in every block of the body
+			{0, 8, 16},
+			{5, 2, 16},
+		} {
+			const trials = 3
+			delivered, most := 0, 0
+			what := fmt.Sprintf("%s, %d dead headers ahead of a 1024-octet frame and %d on it, %d symbols apart", prof.name, c.ahead, c.on, c.apart)
+			for k := 0; k < trials; k++ {
+				rng := rand.New(rand.NewSource(int64(60 + k)))
+				air := append(make([]int16, 4*sampleRate), levelAt(rng, len(frame)+5*sampleRate, hissDB)...)
+				at := 4*sampleRate + 2400 + k*211
+				for j := 0; j < c.ahead; j++ {
+					at = lay(air, at, onCarrier(rng, dead, hissDB+10, -200)) + sampleRate/5
+				}
+				end := lay(air, at, onCarrier(rng, frame, hissDB+10, -200))
+				for j := 0; j < c.on; j++ {
+					lay(air, at+len(frame)/4+j*c.apart*symLen+k*397, onCarrier(rng, dead, hissDB+13, -200))
+				}
+				rx := w.NewRx()
+				var got [][]byte
+				for i := 0; i < len(air); i += 4800 {
+					got = append(got, rx.Process(air[i:min(i+4800, len(air))])...)
+					if i < end {
+						most = max(most, len(rx.appts))
+					}
+				}
+				for _, f := range got {
+					if bytes.Equal(f, p) {
+						delivered++
+					} else {
+						t.Errorf("%s, placement %d: a payload delivered that was not sent", what, k)
+					}
+				}
+			}
+			t.Logf("%s: delivered in %d of %d placements; at most %d appointments stood", what, delivered, trials, most)
+			if delivered != trials {
+				t.Errorf("%s: delivered in %d of %d placements", what, delivered, trials)
+			}
+			if most != maxAppointments {
+				t.Errorf("%s: at most %d appointments stood, so the scene shows nothing about a full list", what, most)
+			}
+		}
+	}
+}
+
+// A long frame close behind a dead header is delivered.
+//
+// One look reads both headers and makes one appointment, for the end that
+// comes first, which is the dead one's. The scan's marker moves past the long
+// frame's start with that look, and only the retry of the dead header reads
+// it again: it must then make the appointment the first look did not
+// (Process). Without that the frame is lost at every setting here.
+func TestALongFrameCloseBehindADeadHeaderIsDelivered(t *testing.T) {
+	const hissDB = -35.0
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide}[:sweep(3)] {
+		w, err := NewWaveformProfile("BPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(1024, 7)
+		frame, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead, err := w.Modulate(payload(100, 99))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead = dead[:rampLen+4*symLen]
+		for _, gapMS := range []int{5, 50} {
+			for _, chunk := range []int{4800, 48000} {
+				rng := rand.New(rand.NewSource(80))
+				air := append(make([]int16, 4*sampleRate), levelAt(rng, len(frame)+5*sampleRate, hissDB)...)
+				at := lay(air, 4*sampleRate+2400, onCarrier(rng, dead, hissDB+10, -200)) + gapMS*sampleRate/1000
+				end := lay(air, at, onCarrier(rng, frame, hissDB+10, -200))
+				ordered, strangers, late := hearScene(w.NewRx(), air, chunk, []sentFrame{{p, end}})
+				what := fmt.Sprintf("%s, a 1024-octet frame %d ms behind a dead header, %d-sample chunks", prof.name, gapMS, chunk)
+				t.Logf("%s: delivered %d of 1, %.2f s after its end", what, ordered, late[0])
+				if ordered != 1 || strangers != 0 {
+					t.Errorf("%s: %d of 1 delivered and %d payloads that were not sent", what, ordered, strangers)
+				}
+			}
+		}
+	}
+}
+
+// A frame that is still arriving does not raise the floor into itself.
+//
+// With no quiet left in the buffer the floor tracker takes a loudness that
+// lasts for a channel that changed (floorDeafAfter), unless it knows better.
+// Before any frame has decoded, an appointment is all it knows: here the
+// receiver has learned a mute, its buffer is dropped as after a transmission
+// of its own, and the first thing in the new one is a long frame. The frame
+// has a fade in it, because the appointment holds the floor whether or not
+// its body is heard.
+func TestAFrameStillArrivingHoldsTheFloor(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort} {
+		w, err := NewWaveformProfile("BPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(2048, 7)
+		frame, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rng := rand.New(rand.NewSource(5))
+		rx := w.NewRx()
+		feed(rx, levelAt(rng, 4*sampleRate, -92), 4800)
+		rx.Reset()
+		before := rx.floor
+		// The carrier is the hiss of the far station's own audio, 20 dB under
+		// the frame and far over the mute.
+		air := onCarrier(rng, frame[rampLen/2:], -25, -45)
+		fade := len(air) / 2
+		copy(air[fade:fade+12*symLen], levelAt(rng, 12*symLen, -45))
+		var got [][]byte
+		most := before
+		for i := 0; i < len(air); i += 4800 {
+			got = append(got, rx.Process(air[i:min(i+4800, len(air))])...)
+			most = max(most, rx.floor)
+		}
+		got = append(got, feed(rx, levelAt(rng, sampleRate, -92), 4800)...)
+		what := fmt.Sprintf("%s, a %.0f s frame with no quiet before it", prof.name, w.FrameDuration(len(p)).Seconds())
+		t.Logf("%s: the floor went from %.1f to at most %.1f dB while it arrived; %d delivered", what, 10*math.Log10(before), 10*math.Log10(most), len(got))
+		if most > 2*before {
+			t.Errorf("%s: the floor rose %.1f dB while it arrived", what, 10*math.Log10(most/before))
+		}
+		if len(got) != 1 || !bytes.Equal(got[0], p) {
+			t.Errorf("%s: %d frames delivered, want the one sent", what, len(got))
+		}
+	}
+}
+
+// One lost symbol in a block does not make a body absent, and a fade does not
+// lead the listening off a body that comes back.
+//
+// Both are about bodyWatch and are read off it, because a wrong verdict costs
+// scans and not frames. A 440-octet BPSK-1/2 frame at 15 dB is replaced by
+// noise in places: for one symbol in every block, where no verdict may read
+// absent, or for the 16 symbols of two whole blocks with the sender's clock
+// 1800 ppm off, where those two may and no other. The seed is one of those
+// where a timing track that buried symbols steer is led off the body on all
+// three profiles; see listen.
+func TestTheListeningTakesALostSymbolAndComesBackAfterAFade(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide}[:sweep(3)] {
+		w, err := NewWaveformProfile("BPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		pcm, err := w.Modulate(payload(440, 5))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsym := w.nSymbolsFor(440)
+		for _, faded := range []bool{false, true} {
+			what := prof.name + ", one symbol lost in every block"
+			lost := func(s int) bool { return s%bodyBlock == 3 }
+			path := channel.Config{SNRdB: 15, Seed: 24}
+			if faded {
+				what = prof.name + ", two blocks lost and the clock 1800 ppm off"
+				lost = func(s int) bool { return s/bodyBlock >= 3 && s/bodyBlock < 5 }
+				path.ClockPPM = 1800
+			}
+			f := append([]int16(nil), pcm...)
+			for s := 0; s < nsym; s++ {
+				if lost(s) {
+					clear(f[rampLen+(4+s)*symLen:][:symLen])
+				}
+			}
+			const lead = 4 * sampleRate
+			air := append(make([]int16, sampleRate), f...)
+			air = append(air, make([]int16, sampleRate)...)
+			air = append(make([]int16, lead), channel.New(path, sampleRate).Apply(air)...)
+			rx := w.NewRx()
+			judged := 0
+			var absent []int
+			for i := 0; i < len(air); i += 256 {
+				rx.Process(air[i:min(i+256, len(air))])
+				if len(rx.appts) != 1 || rx.appts[0].body == nil || rx.appts[0].body.judged == judged {
+					continue
+				}
+				judged = rx.appts[0].body.judged
+				if rx.appts[0].body.absent {
+					absent = append(absent, judged/bodyBlock-1)
+				}
+			}
+			t.Logf("%s: blocks %v of the %d judged read absent", what, absent, judged/bodyBlock)
+			if judged < nsym/2 {
+				t.Errorf("%s: %d of %d symbols judged, too few to show anything", what, judged, nsym)
+			}
+			for _, b := range absent {
+				if !faded || b < 3 || b > 4 {
+					t.Errorf("%s: block %d read absent while its body was arriving", what, b)
+				}
+			}
+			if faded && len(absent) == 0 {
+				t.Errorf("%s: no block read absent, so the scene shows nothing about coming back", what)
+			}
+		}
+	}
+}

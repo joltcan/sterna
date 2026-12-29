@@ -619,7 +619,12 @@ and any of this over radios.
   while it waits, and goes on looking for others when it is not there: over
   135 synthesised scenes every one of 2403 frames came out within 0.1 s of its
   end, where 2104 came out at all and 1893 within a second. A frame that fades
-  and comes back is delivered as before. Four frames of a recording under mains
+  and comes back, or that a stronger station's headers land on, is delivered
+  as before (`TestHeadersLandingOnALongFrameDoNotPutItOut`). A header whose
+  frame never came is counted as undecodable, and logged, once a later frame
+  has been delivered; before, most of those behind an open squelch were not
+  seen at all, so a channel with such headers on it now reports more
+  undecodable frames than it did. Four frames of a recording under mains
   hum that were lost without a trace are now counted as undecodable. When two
   stations send at once and a short QPSK-1/2 frame lands on a long BPSK-1/2
   one, one of the two is delivered as before, but where the short one is 3 dB

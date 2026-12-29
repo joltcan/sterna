@@ -70,7 +70,8 @@ that it exists is not news.
   the whole length it stated: 2.8 s of one processor core on an Apple M4 Pro,
   up to 5.0 s after forty such headers, not measured on a Raspberry Pi, where
   it will be longer. Received audio waits meanwhile, and carrier sense reads
-  late. At most four such headers are remembered at once
+  late. At most four such headers are remembered at once, and forty of them
+  made 5 to 10 looks of over a second
   ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,

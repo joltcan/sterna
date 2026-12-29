@@ -2136,9 +2136,9 @@ The reference chain, in order, with the reason each stage exists:
    appointment is heard, nothing is scanned, as before. While none is, the
    scan goes on behind the header as though it were not there. The
    appointment stands either way and the frame is tried at its stated end,
-   so the verdict decides only whether the audio behind a header is
-   scanned meanwhile, and a frame that fades and comes back is delivered
-   as before: holes of 0 to 16 symbols in frames of four modes and four
+   so, but for the two cases named below, the verdict decides only whether
+   the audio behind a header is scanned meanwhile, and a frame that fades
+   and comes back is delivered as before: holes of 0 to 16 symbols in frames of four modes and four
    lengths on each profile were survived in the same number of placements
    of six, before and after, in all 48 rows (never 16). A keyup's
    appointments end with the keyup, and Reset drops them. The same 135
@@ -2164,9 +2164,17 @@ The reference chain, in order, with the reason each stage exists:
    look (2.8 s for the 52 s of 4095 octets of BPSK-1/2 on `anyradio`, 1.8 s
    on `dataport`, with only hiss behind the header, on an Apple M4 Pro,
    before and after; not measured on a Raspberry Pi). At most four
-   appointments stand at once, so that headers sent one after another cost
-   four such looks and not one each; a fifth takes the place of the oldest
-   whose body is not heard, and that frame is then not retried. And of two
+   appointments stand at once, so that headers sent one after another do
+   not cost such a look each. They cost more than four, because a retry that
+   fails can read another of the headers and make an appointment for it: 40 to
+   200 headers 0.1 s apart and then hiss made 5 to 10 looks of over a second,
+   the longest 4.9 s, and the receiver before this change made 4 or 5. A fifth
+   appointment puts out the one least of whose body was heard over the last
+   32 symbols read, the oldest of equals, and that frame is then not
+   retried. A frame that is there keeps its place: with 0 to 12 headers of a
+   stronger station landing in the body of a 1024-octet BPSK-1/2 frame, 2 to
+   5 dB over it, all 309 cells of six frames delivered what the receiver
+   before this change did. And of two
    frames that collide it is not always the same one that is delivered: a
    frame decoded from inside the stated span of another ends
    that other's appointment. With a 13-octet QPSK-1/2 frame 3 dB over the
