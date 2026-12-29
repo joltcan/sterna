@@ -43,7 +43,14 @@ the same release at both ends of a link, and at any relay between them. None
 of the earlier builds was a release. The waveform is the same and so is the
 layout of a frame, so the two decode each other's frames; what differs is
 what a session's frames say and which of them a station acts on. No mixed pair
-has been run; this is from the code and the specification:
+has been run; this is from the code and the specification.
+
+`docs/SPEC.md` §1 calls the wire format frozen, by which it means that the
+frame layer (chapter 10) and the invariants of §20.2 change only by the
+maintainer's decision. Two of the changes below are in chapter 10, and were
+made before there was any release: the flag bit (§10.5) and the padding
+(§10.9.2). The rules that hold for every version, §10.1 and §20.2, are as they
+were.
 
 - **A call in the peer's name is a question.** A station in a session that
   hears a call under its peer's callsign answers it with a CONNACK whose
@@ -55,8 +62,10 @@ has been run; this is from the code and the specification:
   session or none, so a station of this release does not take it as one, and
   goes on calling (§30.4.2).
 - **A selective reject pads its bitmap with ones.** An earlier build pads it
-  with zeros, which this release reads as frames that arrived, and nothing in
-  the frame lets a station tell (§10.9.2).
+  with zeros. A sender reads the bitmap only as far as the poll the reply
+  answers, so that matters when a reject arrives late or twice, after more
+  frames have been sent: this release then reads the zeros as frames that
+  arrived, and nothing in the frame lets a station tell (§10.9.2).
 - **A session's frames say which end sent them**, in one flag bit that was
   unassigned (0x02). A station drops a session frame that bears its own end's
   mark, and the station that called takes a frame without the bit for its
@@ -1125,8 +1134,9 @@ and any of this over radios.
   frame: a header stating 33 octets on a real body of 64 octets did, on each
   of the three profiles. The receiver work above did not change it. The frame
   layer above it refuses a frame whose own length disagrees with what it was
-  handed, but the two have not been run together on this (`SECURITY.md`,
-  "Known limitations").
+  handed, and did so when the two were run together on 2026-12-29, though no
+  test holds that. A program that uses `phy/ofdm` without `wire` has no such
+  check (`SECURITY.md`, "Known limitations").
 - `wire.ValidCallsign` accepts in a callsign the Hangul fillers U+115F,
   U+3164 and U+FFA0; other invisible default-ignorable characters that are
   not format characters, such as the combining grapheme joiner U+034F and the
@@ -1181,6 +1191,15 @@ and any of this over radios.
   1.8 times the work of the receiver before. Received audio waits meanwhile
   and carrier sense reads the channel busy (`docs/SPEC.md` §20.9.2,
   `SECURITY.md`).
+- Frames 1 to 3 ms apart can cost a batch its last frame or two. Through a
+  flat path 6 of 100 batches of four full-size BPSK-1/2 frames came out short
+  in 100 ms chunks, on `dataport-wide` and `anyradio`, and none at 0 or at
+  10 ms. The receiver's noise floor rises into the last frame. A sterna sender
+  leaves 50 ms by default, so two sterna stations do not meet it, but
+  `docs/SPEC.md` §20.8.8 has a receiver take anything from 0 to 250 ms, so
+  another implementation's frames could. Simulated, on 2026-12-27.
+  `STERNA_SHORTGAP=1` runs `TestShortGapsOnAFlatPathLoseTheLastFrames` in
+  `phy/ofdm`, which is left failing and is off by default.
 - Two stations' frames that arrive whole in one piece of audio can be lost to
   each other, because one look takes one frequency offset for all of it: of
   900 random mixes with offsets of up to 20 Hz and clocks up to 1800 ppm out,
@@ -1214,23 +1233,31 @@ and any of this over radios.
   in a skip that counts the cell on every run.
 - When the receiver's noise floor follows a channel that has become louder
   depends on how the audio is sliced into calls. The floor follows after five
-  seconds of looks with nothing quiet in them, and a header still waiting for
-  the end of its frame starts that count again, which happens or not
-  according to where the looks fall. It changes delivery only for frames
-  under the limit of the receiver's level gate, about 12 to 13 dB over noise
-  that goes on between and under the frames. Synthesised, 144 frames 10 dB
-  over hiss that began after 4 s of silence: on `dataport` all 144 came out
-  in calls of 256 and of 1024 samples and 104 to 107 in the 100 ms calls the
-  capture backends make. It is short of `SPEC.md` §20.9.1 item 5, and no test
-  records it. The floor also moves at a slightly different pace in smaller
-  calls, and much slower in calls of a second.
+  seconds of looks with nothing quiet in them, and a frame that is still being
+  heard arriving starts that count again, which happens or not according to
+  where the looks fall. It changes delivery only for frames under the limit of
+  the receiver's level gate, about 12 to 13 dB over noise that goes on between
+  and under the frames. Synthesised, 144 frames 10 dB over hiss that began
+  after 4 s of silence, one a second: in calls of 256 samples `anyradio` and
+  `dataport` delivered all 144 and `dataport-wide` 104; in calls of 1024 all
+  three delivered 144; in the 100 ms calls the capture backends make,
+  `anyradio` 144, `dataport` 107 and `dataport-wide` 106 (104 to 107 on both
+  over three alignments, on an earlier commit); and in calls of 200 ms 111 to
+  112 on all three. With a frame every 10 s all three delivered 11 of 24, in
+  calls of 256 and 1024 samples and of 100 ms. A receiver that had learned its
+  floor from the hiss delivered none of 238 at that level, on any profile. A
+  carrier that quiets the hiss, as an FM carrier does, takes the frames out of
+  the case: with 3 to 26 dB of quieting every one was delivered. It is short
+  of `SPEC.md` §20.9.1 item 5, and no test records the part an arriving frame
+  has in it. The floor also moves at a slightly different pace in smaller
+  calls, and much slower in calls of a second; two tests in
+  `phy/ofdm/chunkfloor_test.go` give those figures.
 - With quieting as shallow as 9 to 11 dB the floor can settle on the quieted
   carrier instead of the hiss. Synthesised, with silence heard first and
   frames level with the hiss, `dataport` and `dataport-wide` delivered 50 or
-  51 of 117; at 12 dB of quieting 3 to 5 of 117 were lost, and at 13 dB none.
-  The shallowest quieting on record from the air is 13 dB. This and the entry
-  before it were measured before the change that carries a frame through a
-  dip, and not again after it.
+  51 of 117; at 12 dB of quieting 3 and 5 of 117 were lost, and at 13 dB none.
+  `anyradio` lost none, and neither did any profile, from 9 dB up, when the
+  hiss was heard first. The shallowest quieting on record from the air is 13 dB.
 
 #### Clients and the host interface
 
@@ -1380,21 +1407,27 @@ since. It is an alpha's evidence.
 |---|---|---|---|---|---|---|---|
 | macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | `-cover`, with the on-air recordings | 2172 | 2136 | 0 | 36 |
 | macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | without the recordings, as CI sees it | 2172 | 2109 | 0 | 63 |
+| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | `-race`, with the recordings | 2170 | 2113 | 0 | 57 |
 | macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-race`, with the recordings | 1021 | 1001 | 0 | 20 |
 | macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
 | macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | without the recordings | 1021 | 988 | 0 | 33 |
 | Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
 | Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
 
-The suite was not run under the race detector or on Linux for the released
-code. For it, `go vet` for macOS, Linux and Windows is clean, and gofmt over the
-tracked files (`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints
-nothing. None of these runs was on Windows. The skips of the released code are
-sweeps and measurements that run when asked for (26), the three slow contracts
-below, two tests waiting on a maintainer decision, five known faults of the
-receiver that end in a skip with their counts and, without the recordings, the
-27 tests that replay recordings; "What a fresh clone and CI do not run" in
-`docs/TESTING.md` says what the groups are.
+The suite was not run on Linux for the released code. Under the race detector
+`phy/ofdm` took 1042 s on a 12-core Apple M4 Pro, past `go test`'s default
+timeout of ten minutes, and `internal/link` 465 s. For the released code,
+`go vet` for macOS, Linux and Windows is clean, and gofmt over the tracked files
+(`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints nothing. None of
+these runs was on Windows. The skips of the released code in the first two
+rows are sweeps and measurements that run when asked for (26), the three slow
+contracts below, two tests waiting on a maintainer decision, five known faults
+of the receiver that end in a skip with their counts and, without the
+recordings, the 27 tests that replay recordings; "What a fresh clone and CI do
+not run" in `docs/TESTING.md` says what the groups are. Under the race
+detector 21 more skip, 18 in `phy/ofdm`, and 3 in `internal/link` that the
+machine was too slow to run in real time under it; they passed in the plain
+run.
 
 The three slow contracts of `internal/link` that otherwise skip passed on the
 released code, run by themselves with `LINK_SOAK=1` on macOS:
@@ -1402,7 +1435,7 @@ released code, run by themselves with `LINK_SOAK=1` on macOS:
 `TestCarrierSenseGiveUpTearsTheSessionDown` in 54.39 s and
 `TestTornDownSessionStopsBeaconing` in 102.98 s. On 2026-11-05 they had taken
 59.15, 49.54 and 102.21 s, in a run of the whole package that passed in
-636.189 s.
+636.189 s, where no test reported that the variable had not reached it.
 
 **Simulator.** `sterna eval -check` on the released code, 5 seeds and 4 frames
 per point: no regression against either stored baseline, 5 points improved on
@@ -1509,12 +1542,14 @@ sterna eval -profile dataport -check
 and the transfers, between two stations, the receiving one named first:
 
 ```bash
-RX_HOST=user@host-b.example TX_HOST=user@host-a.example
-RXCALL=N0CALL TXCALL=N0CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$RX_HOST" "$TX_HOST" 2000 ofdm QAM64-3/4
+RXCALL=$B_CALL TXCALL=$A_CALL ADAPT=1 TXDELAY=500ms contrib/xfer-link.sh "$B_SSH" "$A_SSH" 2000 ofdm QAM64-3/4
 ```
 
-RXCALL and TXCALL are the receiving and the sending station's own callsigns,
-which go on the air; swap them with the hosts for the other direction. ADAPT=0
+Set `A_SSH` and `B_SSH` to the two hosts and `A_CALL` and `B_CALL` to their own
+callsigns first, as `contrib/bench.env.example` describes. The callsigns go on
+the air, so there is no placeholder in the command: with one of them unset it
+stops before it keys anything. Swap hosts and callsigns for the other
+direction. ADAPT=0
 with a fixed mode gives the pinned rows. `xfer-link.sh` takes the rest of a
 bench from `~/.config/sterna/bench.env` or the environment, whose variables
 `contrib/bench.env.example` documents. The on-air recordings the fixture tests

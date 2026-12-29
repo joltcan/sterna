@@ -77,9 +77,10 @@ the race suite, but a failure there lands on the tag, so find it first.
 
    gofmt runs over the tracked files, as the pre-push hook runs it, and not
    over `.`, where it walks into dot-directories that are no part of the
-   repository. It must print nothing. `phy/ofdm` takes about 500 s of the race run
-   on a fast workstation; `-timeout 30m` matters, because `go test`'s default of
-   ten minutes is a hang detector, not a limit this suite is meant to fit in.
+   repository. It must print nothing. `phy/ofdm` took 1042 s of the race run
+   on a 12-core Apple M4 Pro on 2026-12-29; `-timeout 30m` matters, because
+   `go test`'s default of ten minutes is a hang detector, not a limit this
+   suite is meant to fit in.
    Run it where `debug/` (the recorded on-air evidence the fixture tests read)
    exists: without it those tests skip, silently, and the gate passes on less
    than it looks like.

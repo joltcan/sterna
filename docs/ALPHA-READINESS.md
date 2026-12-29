@@ -20,9 +20,9 @@ file's history with the one of 2026-09-04.*
 There are **no external dependencies** and **no `TODO`, `FIXME`, `XXX` or
 `HACK` markers in non-test code**. Test code outweighs product code: **84,053
 lines of tests against 43,592 of product**. The suite passes on darwin/arm64
-with the on-air recordings present and without them; it was not run under the
-race detector for this snapshot, nor in the Linux container. Windows has been
-vetted and built, but its tests have never run.
+with the on-air recordings present and without them, and under the race
+detector with them; it was not run in the Linux container for this snapshot.
+Windows has been vetted and built, but its tests have never run.
 
 The released code has not been on the air. On
 2026-11-05, on an earlier commit, between two stations, one with an AIOC and
@@ -116,13 +116,17 @@ git ls-files '*.go' | grep -v '_test\.go$' | xargs cat | wc -l ; git ls-files '*
 ```
 
 Coverage is `go test -cover` on darwin/arm64 with Go 1.26.1, with the on-air
-recordings in `debug/` present, each package by its own tests.
+recordings in `debug/` present, each package by its own tests. Paths that
+depend on timing move it a little between runs: a second run the same day read
+95.0 % for `internal/arq` and 95.8 % for `internal/radio`, and the same as the
+table for every other package.
 
 The low figures are explained by what the code is:
 
 - **`internal/audio`** is in large part backend code — ALSA ioctls, CoreAudio,
   winmm — that cannot run without the hardware it drives, and only the
-  backend of the system the tests run on is compiled in.
+  backend of the system the tests run on is compiled in. What can run without
+  it is tested: the WAV backend, device-name matching, the recorder.
 - **`cmd/sterna`** is the command line wired to the packages above.
 - **`contrib`** holds tests of the shell harnesses and of the pre-push hook,
   and no product code.
@@ -224,13 +228,13 @@ Counts include subtests. No run below had a failure.
 |---|---|---|---|---|---|---|
 | darwin/arm64, `-cover`, recordings present, 2026-12-29 | 88a8de8 | 1.26.1 | 2172 | 2136 | 0 | 36 |
 | darwin/arm64, no recordings, as a fresh clone has, 2026-12-29 | 88a8de8 | 1.26.1 | 2172 | 2109 | 0 | 63 |
+| darwin/arm64, `-race`, recordings present, 2026-12-29 | 88a8de8 | 1.26.1 | 2170 | 2113 | 0 | 57 |
 | darwin/arm64, `-race`, recordings present, 2026-11-05 | 87d64b3 | 1.26.1 | 1021 | 1001 | 0 | 20 |
 | linux/arm64 in a Go 1.23 container, recordings present, 2026-11-05 | 87d64b3 | 1.23 | 1031 | 1016 | 0 | 15 |
 | linux/arm64 in a Go 1.23 container, `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors`, 2026-11-05 | 87d64b3 | 1.23 | 805 | 804 | 0 | 1 |
 
-The last three rows were **not retaken**: the race detector and the Linux
-container have not been run for this snapshot. The rest of this section is of
-88a8de8.
+The last three rows are of the earlier commit. The Linux container was **not
+run again** for this snapshot. The rest of this section is of 88a8de8.
 
 - `go build` and `go vet` are clean on darwin, and `go vet` for `GOOS=linux`
   and `GOOS=windows`; `./cmd/sterna` builds with `CGO_ENABLED=0` for
@@ -238,18 +242,28 @@ container have not been run for this snapshot. The rest of this section is of
   tracked files prints nothing.
 - With the recordings present, `phy/ofdm` took 372.5 s and `internal/link`
   469.9 s, on a 12-core Apple M4 Pro with other jobs running. Under `-race`
-  on 2026-11-05 they took 521.5 and 444.1 s, and the suite has grown since, so
-  `go test`'s default timeout of ten minutes is not enough for them; CI and
-  the release gate pass `-timeout 30m`.
+  they took 1042.2 and 465.4 s, where they had taken 521.5 and 444.1 s on
+  2026-11-05. `phy/ofdm` is now past `go test`'s default timeout of ten
+  minutes, and past half of the 30 minutes that CI and the release gate pass
+  as `-timeout 30m`.
 - Of the 36 skips, 26 are sweeps and measurements that run when asked for, and
   3 are the `LINK_SOAK` contracts below. One waits on the maintainer's decision
   about `D_step`, and one, `TestACallIsNotAnsweredByAnotherStationsConnack`, on
   whether a call should take an answer from a station other than the one
   called. The other 5, in `phy/ofdm`, are known faults of the receiver that
   end in a skip with their counts, so that a run shows them.
+- Under `-race` 21 more tests skip. 18 are in `phy/ofdm`, most of them counts
+  over many alignments on one goroutine, which the plain run makes. The other
+  3, in `internal/link`, skip because the machine under the detector could not
+  decode a frame fast enough to keep up with the simulated cable
+  (`TestBusyLatchClearsAfterOwnTransmission`,
+  `TestLongFrameSurvivesTheBenchClockOffset` and
+  `TestSustainedTransferSurvivesTheClockOffset`): they passed in the plain run,
+  and the race detector has not seen them on this commit. One of them has two
+  subtests that then do not run, which is why that row counts 2170 tests.
 - Without the recordings 27 more tests skip, all of which read one.
   [TESTING.md](TESTING.md#what-a-fresh-clone-and-ci-do-not-run) says what the
-  groups are; its counts are of 2026-11-14.
+  groups are.
 - The three `LINK_SOAK` contracts in `internal/link` passed, run by
   themselves with `LINK_SOAK=1`, without `-race`:
   `TestLongFramesSurviveClockWander` took 60.29 s,
@@ -508,10 +522,11 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
 - **A forged header on a real body can deliver a truncated payload.** A
   header stating 33 octets on a real body of 64 octets did, once on each of
   the three profiles, in a scene of the security review. The receiver work of
-  2026-12-28 and 29 did not change it. The scene ended at the receiver:
-  the frame layer above it refuses a frame whose own length field disagrees
-  with what it was handed, but the two have not been run together on this, and
-  a program that uses `phy/ofdm` without `wire` has no such check
+  2026-12-28 and 29 did not change it. The frame layer above it refuses a
+  frame whose own length field disagrees with what it was handed, and did so
+  when the two were run together on 2026-12-29 (headers stating 33, 40 and 63
+  octets on a data frame of 64, on each profile); no test in the repository
+  holds that. A program that uses `phy/ofdm` without `wire` has no such check
   ([SECURITY.md](../SECURITY.md)).
 - **Frames 1 to 3 ms apart can cost a batch its last frame or two.** Through
   a flat path, 6 of 100 batches of four full-size BPSK-1/2 frames came out
@@ -561,27 +576,48 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   a quiet frame more than 6 dB under a louder one that follows it (20 of 40).
   Both are short of [SPEC.md](SPEC.md) §20.9.1 item 5, and §20.9.2 says so.
 - **When the noise floor follows a louder channel depends on how the audio is
-  sliced into calls.** This is the floor the receiver's level gate stands on.
-  It follows after five seconds of looks with nothing quiet in them, and a
-  waiting appointment, which is a header still waiting for its frame's stated
-  end, sets that count back to zero. Whether one is waiting when a look comes
-  depends on the slicing. Frames 10 dB over synthesised hiss that began after
-  4 s of silence, 144 of them: `dataport` delivered 144 in calls of 256 and
-  1024 samples and 104 to 107 in calls of 4800 (100 ms), and `anyradio` all
-  144 in each, because its floor never followed. It changes delivery only for
-  frames under the gate's limit, about 12 to 13 dB over noise that goes on
-  between and under the frames ([HARDWARE.md](HARDWARE.md),
-  `phy/ofdm/sensitivity_test.go`). It too is short of §20.9.1 item 5, and no
-  test records the part a waiting header has in it.
+  sliced into calls**, and on where the ends of frames fall against the looks.
+  This is the floor the receiver's level gate stands on. It follows after five
+  seconds of looks with nothing quiet in them, and a frame that is still
+  arriving sets that count back to zero: one whose header has been read and
+  whose body is heard, or was so within the last half second. Whether a look
+  finds one depends on the slicing. Of 144 frames, one a second, 10 dB over
+  synthesised hiss that began after 4 s of silence, the released code
+  delivered:
+
+  | samples a call | `anyradio` | `dataport` | `dataport-wide` |
+  |---|---|---|---|
+  | 256 | 144 | 144 | 104 |
+  | 1024 | 144 | 144 | 144 |
+  | 4800 (100 ms) | 144 | 107 | 106 |
+  | 9600 | 111 | 112 | 112 |
+
+  Where all 144 came out the floor had not followed the hiss in the 150 s of
+  the scene, and where fewer did, it had. That is timing and not the profile:
+  with a frame every 10 s all three delivered 11 of 24, in calls of 256, 1024
+  and 4800 samples alike. The counts move by a few frames with the alignment
+  (on the commit before the receiver join, de8c7c5, `dataport` gave 104 to 107
+  in calls of 4800 over three alignments), and that the arriving frame is the
+  cause was shown there, by taking its part out: every cell then lost frames.
+  It changes delivery only for frames under the gate's limit, about 12 to 13 dB
+  over noise that goes on between and under the frames
+  ([HARDWARE.md](HARDWARE.md), `phy/ofdm/sensitivity_test.go`). A receiver that
+  had learned its floor from the hiss, in calls of 4800, delivered 0 of 238 at
+  10 dB on every profile. An FM carrier quiets the hiss instead of adding to
+  it, and with that in the scene, by 3 to 26 dB, every frame at 10 dB was
+  delivered on every profile, whether silence or hiss was heard first. It too
+  is short of §20.9.1 item 5, and no test records the part an arriving frame
+  has in it.
 - **With quieting as shallow as 9 to 11 dB the floor can settle on the
   quieted carrier** instead of the hiss. With silence heard first and frames
   level with the hiss, `dataport` and `dataport-wide` delivered 50 or 51 of
-  117; at 12 dB of quieting 3 to 5 of 117 were lost, and at 13 dB none. A
-  receiver that had learned its floor from the hiss delivered 119 of 119 at
-  9 dB. The shallowest quieting recorded from the air in the code's comments
-  is 13 dB. The cause was traced in one case only, `dataport` at 9 dB. This
-  and the entry on when the floor follows were measured on the commit before
-  the receiver join (de8c7c5), and not again after it.
+  117; at 12 dB of quieting 3 and 5 of 117 were lost, and at 13 dB none.
+  `anyradio` lost none. A receiver that had learned its floor from the hiss
+  delivered 119 of 119 on every profile at each step from 9 to 14 dB. The
+  shallowest quieting recorded from the air in the code's comments is 13 dB.
+  The counts are of the released code; the cause was traced in one case only,
+  `dataport` at 9 dB, on the commit before the receiver join (de8c7c5). This
+  scene and the one in the entry before it are not in the repository.
 
 ### The transmitter and the release
 
@@ -648,8 +684,10 @@ hardware check needs one; see
 
 Every open item is the maintainer's, and none of those is done by an
 automated session. Two that stood here are settled: the name is sterna, and it
-is kept; and the copyright holder is The Sterna authors, named in the README's
-licence section and in `SPEC.md` §2, with no `NOTICE` file.
+is kept (the repository, the module path, the binary and the macOS bundle
+identifier already carry it); and the copyright holder is The Sterna authors,
+named in the README's licence section and in `SPEC.md` §2. `LICENSE` is the
+Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
 
 1. **Get the alpha's commits onto `main`.** They are authored and committed
    by Sterna Bot, carry no `Signed-off-by` and need none: they reach `main`
@@ -662,10 +700,12 @@ licence section and in `SPEC.md` §2, with no `NOTICE` file.
    shell (Git Bash's gawk, the summary file's path, scripts checked out with
    LF endings through the root `.gitattributes`) and of the skipped-tests list
    on the summary page. Note how long `phy/ofdm` and `internal/link` take
-   under `-race`, and raise the 30-minute timeout if either is near it. The
-   `dco` job still has to meet a real Dependabot pull request.
+   under `-race`, and raise the 30-minute timeout if either is near it:
+   `phy/ofdm` took 1042 s, more than 17 minutes, on a 12-core Apple M4 Pro, and
+   a hosted runner is slower per core. The `dco` job still has to meet a real Dependabot pull request.
 3. **The local gate under `-race` and the `LINK_SOAK` contracts, on the
-   commit to be tagged** (steps 3 and 5).
+   commit to be tagged** (steps 3 and 5). Both passed on 88a8de8, above, the
+   contracts run by themselves and not with the whole package.
 4. **The dry run of `release.yml`** on a throwaway tag, while the repository
    is still private. The workflow has never run, so its publish path — the
    artifact download, the archives, the checksums and the release action — is
@@ -689,6 +729,14 @@ licence section and in `SPEC.md` §2, with no `NOTICE` file.
    - Whether a call should be answered only by the station called
      ([SPEC.md](SPEC.md) §30.4.2 takes a CONNACK that cites the call from any
      source).
+   - What "the wire format is frozen" promises. README, CONTRIBUTING,
+     [SPEC.md](SPEC.md) §1 and the text on each release's page say it of the
+     frame layer, which changes only by the maintainer's decision. Chapter 10
+     changed on 2026-12-28, before any release: flag bit 0x02 got a meaning
+     (§10.5) and a selective reject's padding became ones (§10.9.2)
+     ([RELEASE-NOTES.md](RELEASE-NOTES.md)). Whether those are accepted, and
+     whether the freeze is to be counted from this release, is not written
+     down in this repository.
    - Whether a general call should be refused during a session, as a datagram
      is, and which form of the `CQFRAME` line to send a host
      ([TNC.md](TNC.md#the-general-call)).
