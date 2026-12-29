@@ -53,8 +53,11 @@ func TestAStaircaseOfLevelsIsNotReadForEveryStep(t *testing.T) {
 	if most < 2*burst {
 		t.Errorf("the longest look read %d samples of a burst of %d; the scene does not send it under a level and shows nothing", most, burst)
 	}
-	// The region has a margin of six symbols at the most about the burst.
-	if limit := (1 + descentPasses) * (burst + 8*symLen); most > limit {
+	// The region has a margin of six symbols at the most about the burst. The
+	// three is written out and not taken from descentPasses: it is what SPEC
+	// 20.9.2 and SECURITY.md state, and a limit that moved with the constant
+	// would pass whatever the constant said.
+	if limit := 3 * (burst + 8*symLen); most > limit {
 		t.Errorf("the longest look read %d samples, want %d at the most", most, limit)
 	}
 }

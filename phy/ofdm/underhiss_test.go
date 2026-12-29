@@ -321,31 +321,30 @@ func TestADeadFrameUnderTheHissIsCountedOnce(t *testing.T) {
 // The look under a region's level is taken only when nothing decodes at
 // that level. When something does, the scan moves to the end of the frame
 // that decoded, and a frame ahead of it that the level test refused is
-// behind the scan. Traced 2026-12-28 on a 9 dB pair handed over in one
+// behind the scan, unless an earlier look read its header. Traced 2026-12-28 on a 9 dB pair handed over in one
 // call: the region held -19.8 dBFS for a preamble, acquisition offered the
 // louder frame's start and one false start behind it, the louder frame
 // decoded, and the next region began past both frames; in 100 ms chunks
 // the quiet frame was decoded, at its own level, before the louder one had
-// arrived. In one call no counter moves, because nothing was tried. In
-// 400 ms periods the look before had read the quiet frame's header and made
-// an appointment for it, which the louder frame overtakes, and since
-// 2026-12-28 that is counted (passAppointments): the 6 frames lost of 12 at
-// 9 dB and at 25 dB read 6 failures, where they read 0.
+// arrived. In one call no counter moves, because nothing was tried.
 //
 // Measured over twenty alignments, two frames 50 ms apart on one carrier,
 // no hiss, the floor from a mute: 20 of 40 delivered in one call and in
 // 400 ms periods with the first frame 7, 9, 15 or 25 dB under the second,
 // 40 of 40 at 3 and 5 dB (the level test refuses from 6), and 40 of 40 at
-// every level in 100 ms chunks. The same at 657e444, before the receiver
+// every level in 100 ms chunks. In 400 ms periods the look before had read
+// the quiet frame's header, and since 2026-12-29 the frame is then tried
+// where that was, ahead of the louder one (tryKnown): 12 of 12 here at each
+// level. In one call there is no look before. The same at 657e444, before the receiver
 // looked under a region's level at all, so the fault is as old as the
 // level test; a louder frame ahead of a quieter one is not affected (20 of
-// 20 every way). It is short of SPEC 20.9.1 item 5 for periods over
-// 100 ms, which no capture backend delivers, and SPEC 20.9.2 says so. A
+// 20 every way). It is short of SPEC 20.9.1 item 5 for periods long
+// enough to bring a frame and the next at once, which no capture backend delivers, and SPEC 20.9.2 says so. A
 // receiver that takes a long call 100 ms at a time delivers 40 of 40 in
 // all eighteen cells (tried on a scratch copy, not adopted; see the test
 // of the one-call cell in chunkfloor_test.go for why).
 //
-// The 100 ms cells are asserted. The others end in a skip that counts
+// The 100 and 400 ms cells are asserted. The others end in a skip that counts
 // them, and fail if they ever deliver a frame they did not when measured,
 // so that whoever removes the fault is told to tighten this.
 func TestAQuietFrameAheadOfALouderOneInOneLook(t *testing.T) {
@@ -386,11 +385,11 @@ func TestAQuietFrameAheadOfALouderOneInOneLook(t *testing.T) {
 			t.Logf("%s: %d of %d frames, %d failures counted", what, delivered, sent, counted)
 			switch {
 			case delivered == sent && out == sent:
-				if under > 6 && chunk != 4800 {
+				if under > 6 && chunk == oneCall {
 					t.Errorf("%s: every frame delivered, where the quiet one was lost when this was measured; "+
 						"if the fault is gone, assert this cell and take it out of SPEC 20.9.2 and the known issues", what)
 				}
-			case under > 6 && chunk != 4800 && out == delivered:
+			case under > 6 && chunk == oneCall && out == delivered:
 				known += fmt.Sprintf("; %s, %d of %d with %d failures counted", what, delivered, sent, counted)
 			default:
 				t.Errorf("%s: %d of %d frames in order, %d delivered", what, delivered, sent, out)

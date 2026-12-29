@@ -69,16 +69,17 @@ import (
 // open squelch, the appointment still stands to its end, and the retry then
 // reads the whole stated length in one call.
 type appointment struct {
-	at   int64 // absolute start of the frame
-	from int64 // absolute start of the look that read its header
-	need int64 // absolute end the header states
+	at   int64   // absolute start of the frame
+	from int64   // absolute start of the look that read its header
+	need int64   // absolute end the header states
+	cfo  float64 // carrier offset in Hz the look that read its header took out
 	body *bodyWatch
 	held bool // the newest audio is quiet the gate would have closed on without this frame; see holdGate
 }
 
 // bodyWatch listens for the body of a frame that has an appointment, with
-// what the look that read the header measured: the channel estimate h, the
-// carrier offset cfo that look took out, and nsym, the body's length.
+// what the look that read the header measured: the channel estimate h, and
+// nsym, the body's length.
 //
 // next is the body symbol to read next, recent the timing track pass 1 of
 // demod keeps, buried the count for the block being read, judged the
@@ -90,7 +91,6 @@ type appointment struct {
 // bodyBuried were buried (holdEnd).
 type bodyWatch struct {
 	h      []complex128
-	cfo    float64
 	nsym   int
 	next   int
 	recent []float64
@@ -131,6 +131,7 @@ func (r *Rx) appoint(lo int) {
 		at:   r.needAt,
 		from: r.base + int64(lo),
 		need: r.base + int64(lo+r.needRel),
+		cfo:  r.needCFO,
 		body: r.needBody,
 	})
 }
@@ -323,14 +324,24 @@ const bodyHole = 12 + bodyBlock
 // and the gate closes there after all, from where the quiet began: a frame of
 // another transmission that began inside the hold is then the start of a
 // region of its own and not the tail of the lost one. Quiet with the body
-// heard behind it stays bridged. That goes by what is heard and not by where
+// heard behind it stays bridged. Behind it means for six symbols: one buried
+// symbol is allowed for and another can read clear by chance, so the point a
+// body was last heard at can lie past a quiet of 50 ms it never came back
+// from, and the next station's frame was then bridged to the lost one for good
+// (2026-12-29: 3 of 16 placements of a frame that stopped after two body
+// symbols, and 251 of 9216 frames in a sweep of such scenes that a gate with
+// no hold delivered). A body that is back is known by eight symbols, of which
+// at most those two were in the quiet. That goes by what is heard and not by where
 // the audio was cut into calls. While the quiet reaches the end of what has
 // arrived the frame is marked held, for rememberHeld.
 //
 // A frame has an appointment, and so a hold, from the first look that reads
 // its header. When that look is at a region the dip has closed already, it
 // is reopen that makes it.
-func (r *Rx) holdGate(on []bool, step int) {
+//
+// It returns the block behind each quiet it bridged: where the gate would
+// have opened again.
+func (r *Rx) holdGate(on []bool, step int) (behind []int) {
 	n := len(r.buf)
 	for x := range r.appts {
 		a := &r.appts[x]
@@ -349,16 +360,107 @@ func (r *Rx) holdGate(on []bool, step int) {
 			for j < len(on) && !on[j] {
 				j++
 			}
-			if over && j > to {
-				break // the body was last heard before or in this quiet
+			if over && j > to-(bodyBlock-2)*symLen/step {
+				break // the body has not been heard behind this quiet
 			}
 			for k := i; k < min(j, to); k++ {
 				on[k] = true
 			}
 			a.held = j >= len(on)
+			if j <= to {
+				behind = append(behind, j)
+			}
 			i = j
 		}
 	}
+	return behind
+}
+
+// tryKnown tries the appointed frames that lie whole in the look on offer,
+// buf[lo:hi], start no later than upTo and have had no verdict in it, each
+// where its header was read and at the carrier offset it was read at. Like
+// decodeSpan it reports the index behind the frame that decodes.
+//
+// A look finds its frames by searching, and it takes one carrier offset for
+// all the audio it holds, from the sync symbol that stands out most
+// (precorrectCFO). That can be another station's. A whole frame at -20 Hz,
+// 12 ms ahead of one on frequency, had 4.8 Hz taken out of it at its stated
+// end and was not found; its appointment was spent and the scan behind it,
+// so nothing tried it again. It hung on whether the period that brought the
+// frame's end brought the next sync symbol too: such a frame was lost in 50
+// and 100 ms periods and not in 21 ms ones (2026-12-29, and the same before
+// there was a hold; TestTheNextStationsOffsetDoesNotCostTheFrameBeforeIt).
+//
+// The appointment has both numbers, so there is nothing to search for. A
+// frame the search does come to is tried as it always was. One whose body was
+// not heard to its end is not there, and is not tried: the retry of a header
+// alone costs what it did.
+func (r *Rx) tryKnown(lo, hi, upTo int) ([]byte, int) {
+	for {
+		var a *appointment
+		look := func(b *appointment) {
+			at := int(b.at - r.base)
+			same := func(f int64) bool { return f > b.at-symLen && f < b.at+symLen }
+			if at < lo || at > upTo || b.need > r.base+int64(hi) || a != nil && a.at <= b.at ||
+				slices.ContainsFunc(r.lookTried, same) || slices.ContainsFunc(r.lookKnown, same) ||
+				r.holdEnd(b, hi) < b.need {
+				return
+			}
+			a = b
+		}
+		if r.retried != nil {
+			look(r.retried)
+		}
+		for i := range r.appts {
+			look(&r.appts[i])
+		}
+		if a == nil {
+			return nil, 0
+		}
+		r.lookKnown = append(r.lookKnown, a.at)
+		if p, end := r.demodKnown(*a, hi); p != nil {
+			return p, end
+		}
+	}
+}
+
+// demodKnown is tryKnown's try at one frame.
+func (r *Rx) demodKnown(a appointment, hi int) ([]byte, int) {
+	// From a symbol ahead of it, for the filter's edge, to as far behind its
+	// stated end as a slow sender's clock can put its last window: 1800 ppm
+	// over 52 s is 4.4 symbols.
+	from := max(0, int(a.at-r.base)-symLen)
+	x := r.buf[from:min(hi, int(a.need-r.base)+8*symLen)]
+	if math.Abs(a.cfo) > cfoDeadband {
+		x = derotate(x, hilbertAligned(x), -a.cfo)
+	}
+	needRel, needBody := r.needRel, r.needBody
+	r.needRel = 0
+	r.hdrRead, r.notYet, r.refBuried = false, false, false
+	r.attemptAt = a.at
+	r.cutsRead = false
+	p := r.demod(x, int(a.at-r.base)-from, a.cfo)
+	if p == nil && r.hum.last != nil {
+		p = r.humRetry(x, a.cfo)
+	}
+	if r.needRel > 0 {
+		// Its last window is still to come. It is appointed here, because
+		// Process takes one frame from a look and this one may bring another.
+		again := a
+		again.need, again.body = r.base+int64(from+r.needRel), nil
+		r.addAppointment(again)
+		r.reached = true
+	}
+	r.needRel, r.needBody = needRel, needBody
+	if r.hdrRead && !r.notYet {
+		r.lookTried = append(r.lookTried, a.at)
+	}
+	r.noteAttempt(a.at, p != nil)
+	if p == nil {
+		return nil, 0
+	}
+	r.cfoHz = a.cfo
+	return p, from + r.frameEndRel
 }
 
 // heardTo is where the scan goes on behind the frame just decoded, whose
@@ -410,18 +512,19 @@ func (r *Rx) rememberHeld() {
 // Process then asks for the region again. If the frame's hold makes it
 // longer, the frame is judged on what the longer one holds; if not, the
 // frame is cut and is counted, without a second look at the same audio. A
-// frame whose retry has been offered (spent) or that has failed once
-// (failedAt) is not noted: the gate held for it to its end already, and a
-// region reopened for it again would be offered for ever.
+// frame whose retry has been offered or refused (spent) is not noted: the gate
+// held for it to its end already, and a region reopened for it again would be
+// offered for ever. That is enough to end it, because an appointment ends in a
+// retry, which spends it, or in a settled look, which consumes the region.
 func (r *Rx) reopen(length int, h []complex128, cfo float64, nsym int) bool {
 	at := r.attemptAt
 	same := func(f int64) bool { return f > at-symLen && f < at+symLen }
-	if slices.ContainsFunc(r.spent, same) || slices.ContainsFunc(r.failedAt, same) {
+	if slices.ContainsFunc(r.spent, same) {
 		return false
 	}
 	if !slices.ContainsFunc(r.cuts, func(a appointment) bool { return same(a.at) }) {
-		r.cuts = append(r.cuts, appointment{at: at, from: at, need: at + int64(length),
-			body: &bodyWatch{h: append([]complex128(nil), h...), cfo: cfo, nsym: nsym}})
+		r.cuts = append(r.cuts, appointment{at: at, from: at, need: at + int64(length), cfo: cfo,
+			body: &bodyWatch{h: append([]complex128(nil), h...), nsym: nsym}})
 	}
 	return true
 }
@@ -448,7 +551,14 @@ func (r *Rx) dueAppointment(arrived int64) int {
 // exists to show, so it is remembered as any pending failure is and counted
 // once when the scan passes it (countPassed); while the scan stopped at an
 // appointment it was dropped without a trace. The delivered frame's own, and
-// any read inside its span, go without a count.
+// any read inside its span, go without a count, and so does one the look on
+// hand has given its verdict on (lookTried), which counted it.
+//
+// A settled look that decodes nothing passes the frames of its region the same
+// way (consumeRegion). It need not have come to them: with another station
+// behind a frame that stopped, the look took that station's carrier offset, did
+// not find the first one's header again, and the frame was dropped uncounted
+// (2026-12-29).
 //
 // That is also the price of scanning behind an appointment: a frame
 // delivered from inside the stated span of an appointed frame ends that
@@ -459,7 +569,8 @@ func (r *Rx) passAppointments(at, end int64) {
 		if a.at >= end {
 			return false
 		}
-		if a.at <= at-symLen {
+		judged := slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > a.at-symLen && f < a.at+symLen })
+		if a.at <= at-symLen && !judged {
 			r.rememberFailed(a.at)
 		}
 		return true
@@ -534,7 +645,7 @@ func (r *Rx) listen(a *appointment, n int) {
 		if p+symLen > n {
 			return // not all here yet
 		}
-		y := r.fftShifted(r.buf[:n], p, w.cfo)
+		y := r.fftShifted(r.buf[:n], p, a.cfo)
 		if y == nil {
 			return // the frame's start has left the buffer; the verdict stands
 		}
@@ -552,7 +663,13 @@ func (r *Rx) listen(a *appointment, n int) {
 		w.next++
 		// Before eight symbols have been read the header stands in for the
 		// ones missing: it was read, so it was there.
-		if last := w.lately | ^uint32(0)<<w.next; bits.OnesCount32(^last&(1<<bodyBlock-1)) < bodyBuried {
+		//
+		// Unheard for longer than a frame survives is lost, and stays so:
+		// this may be reading a minute of audio at once, and among the
+		// symbols of whatever came after there are eight that read clear.
+		// Until 2026-12-29 any eight brought the body back, and in one call a
+		// frame cut after 8 symbols was "heard" at its 1885th.
+		if last := w.lately | ^uint32(0)<<w.next; bits.OnesCount32(^last&(1<<bodyBlock-1)) < bodyBuried && w.next-w.heard <= bodyHole {
 			w.heard = w.next
 		}
 		if w.next%bodyBlock == 0 {
