@@ -67,11 +67,11 @@ that it exists is not news.
   receiver hearing other stations (until 2026-12-28 it did, for as long as it
   said). A header followed by the reference carriers of the body it announces
   does, for as long as they are sent. A header alone still costs one look over
-  the whole length it stated: 2.8 s of one processor core on an Apple M4 Pro,
-  up to 5.0 s after forty such headers, not measured on a Raspberry Pi, where
+  the whole length it stated: up to 4.0 s of one processor core on an Apple M4
+  Pro, up to 5.2 s after a run of such headers, not measured on a Raspberry Pi, where
   it will be longer. Received audio waits meanwhile, and carrier sense reads
-  late. At most four such headers are remembered at once, and forty of them
-  made 5 to 10 looks of over a second
+  late. At most four such headers are remembered at once, and a run
+  of 40 to 200 made 5 to 10 looks of over a second
   ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,

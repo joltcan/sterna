@@ -193,15 +193,19 @@ func (a *appointment) heardShare() float64 {
 // receiver before appointments could stand in numbers delivered it in 18 of
 // 18. The one heard longest ago, in whole blocks, was tried next, and still
 // lost the frame when a header fell in every block of it. What tells them
-// apart is how much has been heard of late (heardShare): of a body that is
-// hit in every block about half, of one that is not there a fifth at the most
-// on average (see bodyBlock). By that rule each of 309 cells of six frames
-// under 0 to 12 such headers delivers what it did before there was a list
-// (TestHeadersLandingOnALongFrameDoNotPutItOut has part of them).
+// apart is how much has been heard of late (heardShare): a body that is hit
+// in every block is still clear between the hits, and one that is not there
+// reads clear in a fifth of its symbols at the most, on average (see
+// bodyBlock). By that rule each of 309 cells of six frames under 0 to 12 such
+// headers delivers what it did before there was a list, in 100 ms chunks, and
+// so do the 192 of them at 2 and 4 dB in 256-sample periods and in periods of
+// a second (TestHeadersLandingOnALongFrameDoNotPutItOut has part of them).
 //
-// Put out all the same would be a frame less than a fifth of whose last 32
-// symbols was heard, with four other headers standing. No code here carries
-// a frame across sixteen lost symbols in a row.
+// The bodies are compared up to date: a scan listens to every one before it
+// reads the header that makes the fifth, and a retry gives up its own place
+// before it takes another. It is a comparison and no more, so a frame heard
+// less of late than each of the other three is put out though it is there.
+// No scene here has shown that.
 //
 // A header put out is counted (rememberFailed) even when a frame is then
 // delivered around it, where one still standing would not be: Undecoded can
