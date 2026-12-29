@@ -57,15 +57,16 @@ import (
 // at different places against the fade and draw different noise. phy/ofdm
 // TestBurstPair, which keeps it in one place and sends it behind the
 // identification and behind silence of the identification's length, found
-// none to speak of on seven of the eight fading paths (1709 and 1701 of
-// 2800); on the eighth (3 Hz to a depth of 0.99: 70 against 37 here, 71
-// against 46 there) the receiver's gate was ending the burst at the fade's
-// null inside the frame, more often behind another frame. With that
-// corrected (ofdm holdGate, 2026-12-28) this table reads alone 3757 of 6000
-// and behind an identification 3674: the fading paths 2023 and 1952, that
-// cell 177 and 197, the others 1734 and 1722 as before. What still makes
-// 2023 against 1952 here, where the paired table reads 1939 against 1947,
-// has not been found.
+// none on seven of the eight fading paths (1751 and 1750 of 2800); on the
+// eighth (3 Hz to a depth of 0.99: 70 against 37 here, 71 against 46 there)
+// the receiver's gate was ending the burst at the fade's null inside the
+// frame, more often behind another frame. Measured on the receiver of
+// 2026-12-29, before and after that was corrected (ofdm holdGate), this
+// table reads alone 3641 and 3799 of 6000 and behind an identification 3514
+// and 3722: the fading paths 1906 and 2064, and 1792 and 2000, that cell 70
+// and 177, and 37 and 197; the others alike before and after, 1735 and 1722.
+// What still makes 2064 against 2000 here, where the paired table reads 1981
+// against 1996, has not been found.
 //
 // A cell is the receiver's own stream decoder (Rx.Process), not a station's:
 // no squelch, no carrier sense, no turnaround. Those are in the other file.

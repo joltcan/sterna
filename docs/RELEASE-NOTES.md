@@ -1034,8 +1034,8 @@ and any of this over radios.
   identification in the same transmission: on that path a frame behind
   another was cut more often than a lone one. Of seven other fading paths one
   gained (fading once a second to the same depth: 237 of 400 where it was
-  190) and six did not change. On a quiet channel every simulated frame with
-  42 ms or more of its body missing was lost, and the most robust modes now
+  190) and six did not change. On a quiet channel every frame tried with
+  44 ms or more of its body missing was lost, and the most robust modes now
   come through a gap of up to 0.26 s. A header with nothing behind it does not
   hold the receiver for the length it states (up to 52 s) but for half a
   second, and no longer keeps it from following a channel that has become

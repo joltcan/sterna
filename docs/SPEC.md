@@ -2297,20 +2297,23 @@ The reference chain, in order, with the reason each stage exists:
    50 ms behind an identification (2026-12-29): on a path fading at 3 Hz to a
    hundredth of its level 71 and 46 were decoded with no hold and 183 and 199
    with it; at 1 Hz to the same depth 190 and 190, and 237 and 237; the other
-   six are unchanged. With no hold, the frame behind another was cut more
-   often on the first of those paths (138 of the 220 tried at their start,
-   against 87 of 194), with the tracked floor a little higher behind a frame
-   (median rms 31 against 30); with the floor pinned the two were cut alike
-   (108 of 220, 94 of 190). Frames of 440 octets at rate 1/2 and 1024 at rate
-   3/4 with part of the body cut down to a floor of −92, −60 or −40 dBFS,
-   sixteen placements a cell on three profiles: a cut of 2 symbols lost every
-   one before, and now rate 1/2 is delivered in all 16 with up to 12 symbols
-   cut and rate 3/4 with up to 8. A header for 4095 octets with 4 or 23
-   symbols of a body behind it leaves the gate open for about half a second
-   after the carrier has gone, and a frame that starts inside the span it
-   stated is delivered at its own end. Of the 195 decodes above one changed:
-   an air recording of 2026-09-25 on `anyradio` gives three of its frames
-   where it gave one, in 100 ms chunks.
+   six are unchanged. The branch that found this counted the cuts
+   (2026-12-28): with no hold, the frame behind another was cut more often on
+   the first of those paths (138 of the 220 tried at their start, against 87
+   of 194), with the tracked floor a little higher behind a frame (median rms
+   31 against 30); with the floor pinned the two were cut alike (108 of 220,
+   94 of 190).
+
+   Frames of 440 octets at rate 1/2 and 1024 at rate 3/4 with part of the
+   body cut down to a floor of −92, −60 or −40 dBFS, sixteen placements a
+   cell on three profiles: a cut of 2 symbols lost every one before, and now
+   rate 1/2 is delivered in all 16 with up to 12 symbols cut and rate 3/4
+   with up to 8. A header for 4095 octets with 4 or 23 symbols of a body
+   behind it leaves the gate open for about half a second after the carrier
+   has gone, and a frame that starts inside the span it stated is delivered
+   at its own end. Of the 195 decodes above one changed: an air recording of
+   2026-09-25 on `anyradio` gives three of its frames where it gave one, in
+   100 ms chunks.
 
    What this leaves. A sender who follows a header with audio that carries
    the body's pilots is heard, and holds the scan for as long as he sends
@@ -4123,21 +4126,20 @@ identification travelled with.
 > decoded 3466 times in 6000 and one sent alone 3599, the difference on
 > the eight fading paths (1744 against 1865 of 3200) and none on the
 > other seven (1722 against 1734 of 2800). That table put the lone
-> CONNECT at another place against the fade. Measured again (2026-12-28)
-> with the CONNECT in the same place both ways, behind the identification
-> and behind silence of its length, seven of the eight fading paths
-> showed none to speak of (1701 against 1709 of 2800; the largest, at
-> 20 Hz, 197 against 209 of 400 and 799 against 806 of 1600), and the
-> eighth, a fade at 3 Hz to a hundredth of the level, 46 against 71 of
-> 400. That one was the reference receiver ending a burst at a fade's
-> null inside a frame, on that path more often behind another frame
-> (§20.9.2 item 1); with that corrected the eight paths read 1996 behind
-> an identification and 1981 behind silence (2026-12-29). Held in place, sharing costs
-> the CONNECT nothing that was measured. The first table, which does not
-> hold the place, still reads 1952 against 2023 on those paths after the
-> correction, and what makes that difference has not been found. Those
-> figures were taken with every
-> CONNECT of the call at the calling rung. As the reference calls (§30.4.1: from its default
+> CONNECT at another place against the fade. Measured again with the CONNECT
+> in the same place both ways, behind the identification and behind silence
+> of its length (2026-12-28, repeated on the reference receiver of
+> 2026-12-29), seven of the eight fading paths show none (1750 against 1751
+> of 2800), and the eighth, a fade at 3 Hz to a hundredth of the level, 46
+> against 71 of 400. That one was the reference receiver ending a burst at a
+> fade's null inside a frame, on that path more often behind another frame
+> (§20.9.2 item 1); with that corrected the eight paths read 1996 behind an
+> identification and 1981 behind silence. Held in place, sharing costs the
+> CONNECT nothing that was measured. The first table, which does not hold the
+> place, reads 2000 against 2064 on those paths with the correction (1792
+> against 1906 without), and what makes that difference has not been found.
+> Those figures were taken with every CONNECT of the call at the calling
+> rung. As the reference calls (§30.4.1: from its default
 > ceiling the fifth and sixth CONNECT at the most robust mode, and the
 > closing identification with them), measured again the same way
 > (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of
