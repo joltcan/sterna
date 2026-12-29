@@ -199,7 +199,7 @@ that it exists is not news.
   does, for as long as they are sent. Under a closed squelch a header alone
   keeps the receiver from closing that transmission for half a second. Under
   an open one it still costs one look over the whole length it stated: up to
-  3.2 s of one processor core on an Apple M4 Pro, up to 3.8 s after a run of
+  3.0 s of one processor core on an Apple M4 Pro, up to 3.8 s after a run of
   such headers, not measured on a Raspberry Pi, where it will be longer. Received
   audio waits meanwhile, and carrier sense reads late: a reading that has
   grown old counts as a busy channel, so the station waits rather than

@@ -65,8 +65,11 @@ import (
 // table reads alone 3641 and 3799 of 6000 and behind an identification 3514
 // and 3722: the fading paths 1906 and 2064, and 1792 and 2000, that cell 70
 // and 177, and 37 and 197; the others alike before and after, 1735 and 1722.
-// What still makes 2064 against 2000 here, where the paired table reads 1981
-// against 1996, has not been found.
+// The rest was the receiver too: at a frame's stated end it searched for the
+// frame again, and refused a start that had come in a fade. With such a frame
+// tried where its header was read (ofdm tryKnown, 2026-12-29) this table reads
+// alone 3971 of 6000 and behind an identification 3997: the fading paths 2235
+// and 2274, the others 1736 and 1723. The paired table reads 2202 and 2274.
 //
 // A cell is the receiver's own stream decoder (Rx.Process), not a station's:
 // no squelch, no carrier sense, no turnaround. Those are in the other file.

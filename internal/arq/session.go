@@ -1377,11 +1377,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 				// same place both ways (phy/ofdm TestBurstPair, 2026-12-28 and
 				// again 2026-12-29) seven of those paths show none (1750 against
 				// 1751 of 2800), and the eighth was the receiver's gate cutting a
-				// frame at a fade's null, since corrected (ofdm holdGate): 1996 of
-				// 3200 behind an identification against 1981 behind silence of its
-				// length. The first table, which does not hold the place, reads
-				// 2000 against 2064 there with that corrected, and what makes that
-				// difference has not been found.
+				// frame at a fade's null, since corrected (ofdm holdGate). With
+				// that, and a frame whose start came in a fade tried where its
+				// header was read (ofdm tryKnown), it is 2274 of 3200 behind an
+				// identification against 2202 behind silence of its length, and
+				// the first table, which does not hold the place, reads 2274
+				// against 2235 there.
 				//
 				// Those were taken with every CONNECT at QPSK-1/2. As the
 				// call goes, its fifth and sixth at BPSK-1/2 and this

@@ -2357,24 +2357,25 @@ The reference chain, in order, with the reason each stage exists:
    the body's pilots is heard, and holds the scan for as long as he sends
    them. A header whose frame never came still stands to its stated end
    when nothing decodes behind it under an open squelch, and the one retry
-   then reads the whole stated length in one look (3.2 s for the 52 s of
+   then reads the whole stated length in one look (3.0 s for the 52 s of
    4095 octets of BPSK-1/2 on `anyradio`, 2.4 s on `dataport`, with 30 s
-   more hiss than that behind the header, on an Apple M4 Pro; 3.7 and 2.5 s
+   more hiss than that behind the header, on an Apple M4 Pro; 3.5 and 2.4 s
    until 2026-12-29; not measured on a Raspberry Pi). At most four
    appointments stand at once, so that headers sent one after another do
    not cost such a look each. They cost more than four, because a retry that
    fails can read another of the headers and make an appointment for it: 40
    to 200 headers 0.1 s apart and then hiss made 6 to 10 looks of over a
    second, the longest 3.8 s, and the receiver that waited on every header
-   made 4 or 5, the longest 5.2 s. In all it is up to 1.7 times the work (40
-   headers on `dataport`: 24 s for 70 s of audio, and 14 s then). A fifth
+   made 4 or 5, the longest 5.2 s. In all it is up to 1.8 times the work (40
+   headers on `dataport`: 25 s for 70 s of audio, and 14 s then). A fifth
    appointment puts out the one least of whose body was heard over the last
    32 symbols read, the oldest of equals, and that frame is then not
    retried. A frame that is there keeps its place: with 0 to 12 headers of a
    stronger station landing in the body of a 1024-octet BPSK-1/2 frame, 2 to
    5 dB over it, all 309 cells of six frames delivered in 100 ms chunks what
    the receiver before this change did, and so did the 192 cells at 2 and
-   4 dB in 256-sample periods and in periods of a second. And of two
+   4 dB in 256-sample periods and in periods of a second. (Since 2026-12-29
+   six of those 309 cells deliver one or two of their six frames more.) And of two
    frames that collide it is not always the same one that is delivered: a
    frame decoded from inside the stated span of another ends
    that other's appointment. With a 13-octet QPSK-1/2 frame 3 dB over the
@@ -2458,7 +2459,10 @@ The reference chain, in order, with the reason each stage exists:
    second of audio each time. A look that finds no header is therefore at
    most six runs of it over at most 75 s of audio, by that figure about 4 s
    there; not measured on a Raspberry Pi. Demodulating what the header check lets
-   through, at most four starts a pass, comes on top. Over the recordings
+   through, at most four starts a pass, comes on top, and so does trying a
+   frame where its header was read (stage 1): one more run and one more
+   demodulation over that frame's own length, for each of the five there can
+   be at most in one look and only for one heard to its end. Over the recordings
    and the receiver's own tests a look had read at the most 0.95 of its
    audio again when it found a frame this way (159 looks).
    The lines overlap (−3 dB to be looked at alone, −6 dB to be refused) so
@@ -4176,8 +4180,8 @@ identification travelled with.
 > a fade tried again where its header was read, the eight paths read 2274
 > behind an identification and 2202 behind silence. Held in place, sharing
 > costs the CONNECT nothing that was measured. The first table, which does not hold the
-> place, reads 2000 against 2064 on those paths with the correction (1792
-> against 1906 without), and what makes that difference has not been found.
+> place, reads 2274 against 2235 on those paths with both (1792 against
+> 1906 with neither).
 > Those figures were taken with every CONNECT of the call at the calling
 > rung. As the reference calls (§30.4.1: from its default
 > ceiling the fifth and sixth CONNECT at the most robust mode, and the

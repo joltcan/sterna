@@ -1028,8 +1028,8 @@ and any of this over radios.
   error correction would have carried it across. Once a frame's header has
   been read, the receiver now goes on through a dip for as long as the rest
   of the frame is heard, and for 0.43 s past where it was last heard, which
-  is longer than the longest gap a frame survives. Offline, on a simulated path fading three times a second to a
-  hundredth of its level, a call's CONNECT was decoded 183 times in 400
+  is longer than the longest gap a frame survives. Offline, on a simulated
+  path fading three times a second to a hundredth of its level, a call's CONNECT was decoded 183 times in 400
   where it was 71, and 199 times where it was 46 when it followed an
   identification in the same transmission: on that path a frame behind
   another was cut more often than a lone one. Of seven other fading paths one
