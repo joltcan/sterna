@@ -2174,15 +2174,18 @@ The reference chain, in order, with the reason each stage exists:
    and so is a quiet run that short still open at the end of the audio
    received so far: until more arrives it cannot be told from a dip, and a
    burst ended on one is ended by where the buffer happens to end, which
-   §20.9.1 item 5 forbids. Frames are decoded out of a burst as each
-   completes, at the end its header states (§20.8.8), without waiting for
-   the burst to end. Regions longer than any legal transmission (75 s
+   §20.9.1 item 5 forbids. A longer dip does not end a burst either while it
+   is inside a frame whose header has been read and whose body is still
+   arriving; "Holding the gate for a frame", below, says how long. Frames are
+   decoded out of a burst as each completes, at the end its header states
+   (§20.8.8), without waiting for the burst to end. Regions longer than any
+   legal transmission (75 s
    completed, 90 s still arriving) are released unread. A buffer with no
    below-threshold block for about 5 s of audio (50 scans of 100 ms) is
    taken as a channel whose floor stepped up — a squelch opening onto hiss —
    and the floor follows it. Not while a frame whose header has been read is
-   still arriving, though, nor after a decoded frame until quiet follows it,
-   for at most 90 s from the first such frame. A batch with no silence
+   still heard arriving, though, nor after a decoded frame until quiet
+   follows it, for at most 90 s from the first such frame. A batch with no silence
    between its bursts is continuous energy, and until 2026-10-06 the
    reference receiver counted it: at 100 ms chunks, five seconds past a
    batch's first decoded frame it read the rest as a louder channel, lifted
@@ -2263,12 +2266,46 @@ The reference chain, in order, with the reason each stage exists:
    whose headers had been read, and which the retry never reached, are now
    counted undecodable (`Undecoded` 1, now 5) where nothing showed them.
 
+   **Holding the gate for a frame.** Under a closed squelch a fade can take a
+   frame's level under the gate. Until 2026-12-28 a dip longer than a symbol
+   ended the burst there: the part of the frame before it was demodulated as
+   a truncated frame and consumed, and a frame whose code would have carried
+   it across the dip was lost. The header states where the frame ends, but a
+   gate held to that end is held by a header with nothing behind it too, for
+   up to 52 s. So the gate is held for as long as the frame can still decode:
+   while its body is heard, and for 20 symbols (0.43 s) past where it was
+   last heard, and never beyond its stated end. The 20 are the longest hole a
+   frame survives, 12 symbols at rate 1/2 (8 at rate 3/4, and never 16), and
+   the eight symbols it takes to know that the body is back. Heard means that
+   of the last eight symbols at most one was buried. A frame whose header is
+   first read when the dip has already closed the region is given its hold
+   then, and the region is judged again if that makes it longer.
+
+   Offline, 400 CONNECTs at QPSK-1/2 on each of eight fading paths, alone and
+   50 ms behind an identification (2026-12-29): on a path fading at 3 Hz to a
+   hundredth of its level 71 and 46 were decoded with no hold and 183 and 199
+   with it; at 1 Hz to the same depth 190 and 190, and 237 and 237; the other
+   six are unchanged. With no hold, the frame behind another was cut more
+   often on the first of those paths (138 of the 220 tried at their start,
+   against 87 of 194), with the tracked floor a little higher behind a frame
+   (median rms 31 against 30); with the floor pinned the two were cut alike
+   (108 of 220, 94 of 190). Frames of 440 octets at rate 1/2 and 1024 at rate
+   3/4 with part of the body cut down to a floor of −92, −60 or −40 dBFS,
+   sixteen placements a cell on three profiles: a cut of 2 symbols lost every
+   one before, and now rate 1/2 is delivered in all 16 with up to 12 symbols
+   cut and rate 3/4 with up to 8. A header for 4095 octets with 4 or 23
+   symbols of a body behind it leaves the gate open for about half a second
+   after the carrier has gone, and a frame that starts inside the span it
+   stated is delivered at its own end. Of the 195 decodes above one changed:
+   an air recording of 2026-09-25 on `anyradio` gives three of its frames
+   where it gave one, in 100 ms chunks.
+
    What this leaves. A sender who follows a header with audio that carries
    the body's pilots is heard, and holds the scan for as long as he sends
    them. A header whose frame never came still stands to its stated end
-   when nothing decodes behind it: the floor's all-loud count below is
-   held that long, and the one retry reads the whole stated length in one
-   look (3.6 to 4.0 s for the 52 s of 4095 octets of BPSK-1/2 on `anyradio`,
+   when nothing decodes behind it under an open squelch, and the one retry
+   then reads the whole stated length in one look (3.6 to 4.0 s for the
+   52 s of 4095 octets of BPSK-1/2 on `anyradio`,
    2.5 s on `dataport`, with 30 s more hiss than that behind the header, on an
    Apple M4 Pro, before and after; not measured on a Raspberry Pi). At most four
    appointments stand at once, so that headers sent one after another do
@@ -4055,14 +4092,27 @@ identification travelled with.
 > its own it is 7 transmissions, 2.55 s, and 30.9 s. Shared,
 > the identification is on the air whenever the last CONNECT is; alone,
 > it is one more wait for a clear channel, attempted and not waited on.
-> What sharing costs is that one CONNECT's chance of being decoded.
-> Offline, at the calling rung over fifteen marginal simulated paths, a
-> CONNECT behind an identification in the same transmission was decoded
-> 3466 times in 6000 and one sent alone 3599; the eight fading paths
-> carry the difference (1744 against 1865 of 3200) and the other seven
-> show none (1722 against 1734 of 2800). It is the sixth attempt of six
-> that pays it. Those figures were taken with every CONNECT of the call at
-> the calling rung. As the reference calls (§30.4.1: from its default
+> Sharing was first read as costing that one CONNECT's chance of being
+> decoded: offline, at the calling rung over fifteen marginal simulated
+> paths, a CONNECT behind an identification in the same transmission was
+> decoded 3466 times in 6000 and one sent alone 3599, the difference on
+> the eight fading paths (1744 against 1865 of 3200) and none on the
+> other seven (1722 against 1734 of 2800). That table put the lone
+> CONNECT at another place against the fade. Measured again (2026-12-28)
+> with the CONNECT in the same place both ways, behind the identification
+> and behind silence of its length, seven of the eight fading paths
+> showed none to speak of (1701 against 1709 of 2800; the largest, at
+> 20 Hz, 197 against 209 of 400 and 799 against 806 of 1600), and the
+> eighth, a fade at 3 Hz to a hundredth of the level, 46 against 71 of
+> 400. That one was the reference receiver ending a burst at a fade's
+> null inside a frame, on that path more often behind another frame
+> (§20.9.2 item 1); with that corrected the eight paths read 1996 behind
+> an identification and 1981 behind silence (2026-12-29). Held in place, sharing costs
+> the CONNECT nothing that was measured. The first table, which does not
+> hold the place, still reads 1952 against 2023 on those paths after the
+> correction, and what makes that difference has not been found. Those
+> figures were taken with every
+> CONNECT of the call at the calling rung. As the reference calls (§30.4.1: from its default
 > ceiling the fifth and sixth CONNECT at the most robust mode, and the
 > closing identification with them), measured again the same way
 > (2026-12-28, 20 calls each): sharing, 6 transmissions, 3.19 s of

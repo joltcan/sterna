@@ -1011,6 +1011,26 @@ and any of this over radios.
   session as the far station's. `alsa-exec` and `sox` cannot say what they
   hold and keep the three seconds.
 
+- A dip in level inside a frame no longer ends the frame for the receiver.
+  The receiver finds a transmission by its level, and a dip longer than one
+  symbol (21 ms) used to end it there: the part of the frame before the dip
+  was read as a frame cut short and thrown away, also where the frame's own
+  error correction would have carried it across. Once a frame's header has
+  been read, the receiver now goes on through a dip for as long as the rest
+  of the frame is heard, and for 0.43 s past where it was last heard, which
+  is longer than the longest gap a frame survives. Offline, on a simulated path fading three times a second to a
+  hundredth of its level, a call's CONNECT was decoded 183 times in 400
+  where it was 71, and 199 times where it was 46 when it followed an
+  identification in the same transmission: on that path a frame behind
+  another was cut more often than a lone one. Of seven other fading paths one
+  gained (fading once a second to the same depth: 237 of 400 where it was
+  190) and six did not change. On a quiet channel every simulated frame with
+  42 ms or more of its body missing was lost, and the most robust modes now
+  come through a gap of up to 0.26 s. A header with nothing behind it does not
+  hold the receiver for the length it states (up to 52 s) but for half a
+  second, and no longer keeps it from following a channel that has become
+  louder. Simulator only; not checked on the air.
+
 #### Profiles and modes
 
 - The `-profile` help and `docs/HARDWARE.md` no longer say that `dataport` is

@@ -1369,11 +1369,19 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 				// shipped defaults). And this way the identification is on
 				// the air whenever the last CONNECT is, where a transmission
 				// of its own is one more wait for a clear channel that may
-				// not come. The price is that one CONNECT's chance: offline
-				// over fifteen marginal paths a CONNECT behind an
-				// identification was decoded 3466 times in 6000 against 3599
-				// alone, the difference all on the eight fading paths (1744
-				// against 1865 of 3200).
+				// not come. It was first read as costing that one CONNECT's
+				// chance: offline over fifteen marginal paths a CONNECT behind
+				// an identification was decoded 3466 times in 6000 against
+				// 3599 alone, the difference all on the eight fading paths
+				// (1744 against 1865 of 3200). With the CONNECT held in the
+				// same place both ways (phy/ofdm TestBurstPair, 2026-12-28)
+				// seven of those paths show none to speak of (1701 against
+				// 1709 of 2800), and the eighth was the receiver's gate
+				// cutting a frame at a fade's null, since corrected (ofdm
+				// holdGate): 1996 behind an identification against 1981
+				// behind silence of its length (2026-12-29). The first table, which does
+				// not hold the place, still reads 1952 against 2023 there,
+				// and what makes that difference has not been found.
 				//
 				// Those were taken with every CONNECT at QPSK-1/2. As the
 				// call goes, its fifth and sixth at BPSK-1/2 and this

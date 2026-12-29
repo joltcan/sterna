@@ -48,6 +48,9 @@ import (
 //     There are two exceptions: a list that is full (maxAppointments), and a
 //     frame decoded from inside the stated span while the scan goes on there
 //     (passAppointments).
+//   - The gate and the floor are held for the frame by the same listening,
+//     but with patience: until its body has gone unheard for as long as no
+//     frame survives, and no further than its stated end. See holdEnd.
 //   - The retry does not speak for the scan. It reads everything since the
 //     look that read the header and tries only the starts that stand out
 //     most in all of it, so when it fails the marker stays where it was and
@@ -55,22 +58,22 @@ import (
 //
 // An appointment ends when its retry is offered (nextBurst), when a frame is
 // delivered past its start (passAppointments), when the scan has moved past
-// its frame (Process), when it is one too many (maxAppointments) and at
+// its frame (dropPassed), when it is one too many (maxAppointments) and at
 // Reset.
 //
 // What this does not mend. A sender who follows a header with audio that
 // carries the body's pilots is heard, and holds the scan to the stated end as
 // before; that is a transmission of the stated length in every way the
 // receiver can tell without decoding it, and it occupies the channel for
-// that long anyway. And when nothing decodes behind a dead header, the
-// appointment still stands to its end: the floor's all-loud count is held
-// that long (trackFloor) and the retry then reads the whole stated length
-// in one call.
+// that long anyway. And when nothing decodes behind a dead header under an
+// open squelch, the appointment still stands to its end, and the retry then
+// reads the whole stated length in one call.
 type appointment struct {
 	at   int64 // absolute start of the frame
 	from int64 // absolute start of the look that read its header
 	need int64 // absolute end the header states
 	body *bodyWatch
+	held bool // the newest audio is quiet the gate would have closed on without this frame; see holdGate
 }
 
 // bodyWatch listens for the body of a frame that has an appointment, with
@@ -81,7 +84,10 @@ type appointment struct {
 // demod keeps, buried the count for the block being read, judged the
 // symbols in whole blocks read so far, absent the verdict of the last of
 // those blocks and lately one bit for each of the last 32 symbols read, the
-// newest lowest, set where the symbol was heard (heardShare).
+// newest lowest, set where the symbol was heard (heardShare). heard is the
+// body symbol up to which the frame is known to have been there: the end of
+// the last eight symbols, wherever they began, of which fewer than
+// bodyBuried were buried (holdEnd).
 type bodyWatch struct {
 	h      []complex128
 	cfo    float64
@@ -92,6 +98,7 @@ type bodyWatch struct {
 	judged int
 	absent bool
 	lately uint32
+	heard  int
 }
 
 // bodyBlock is how many body symbols one verdict is taken over, and
@@ -156,6 +163,7 @@ func (r *Rx) addAppointment(a appointment) {
 			}
 		}
 		r.rememberFailed(r.appts[drop].at)
+		r.spent = append(r.spent, r.appts[drop].at)
 		r.appts = slices.Delete(r.appts, drop, drop+1)
 	}
 	r.appts = append(r.appts, a)
@@ -232,15 +240,146 @@ func (r *Rx) syncNeed() {
 	}
 }
 
-// awaiting reports whether the stated end of some appointed frame is still
-// ahead of the audio that has arrived.
-func (r *Rx) awaiting(arrived int64) bool {
-	for _, a := range r.appts {
-		if a.need > arrived {
+// awaiting reports whether some appointed frame is still arriving in
+// buf[:n]: its stated end is ahead, and its body has been heard as lately as
+// a frame that can still decode is.
+func (r *Rx) awaiting(n int) bool {
+	arrived := r.base + int64(n)
+	for i := range r.appts {
+		if a := &r.appts[i]; a.need > arrived && r.holdEnd(a, n) > arrived {
 			return true
 		}
 	}
 	return false
+}
+
+// holdEnd is the absolute sample up to which a's frame, listened to in
+// buf[:n], holds the gate and the floor: its stated end while its body is
+// heard, and bodyHole symbols past where it was last heard otherwise. An
+// appointment with no body to listen for waits for a last window and holds
+// to its end.
+//
+// The scan does not wait like this (bodyHeard): a scan taken too early costs
+// time and finds nothing, where a gate closed too early loses the frame and
+// a floor let go too early can.
+func (r *Rx) holdEnd(a *appointment, n int) int64 {
+	if a.body == nil {
+		return a.need
+	}
+	r.listen(a, n)
+	return min(a.need, a.at+int64((preambleSyms+a.body.heard+bodyHole)*symLen))
+}
+
+// bodyHole is how many symbols a body may go unheard before its frame no
+// longer holds the gate or the floor: 20, 0.43 s.
+//
+// It is the longest hole a frame survives, and the time it takes to be heard
+// again behind one. Frames were measured with N symbols of the body taken
+// out (2026-12-28, 48 rows of mode, length and profile; 2026-12-29 at every
+// offset to the blocks over three floors): rate 1/2 survives 12, rate 3/4
+// 8, and none 16. A body that comes back is known by eight symbols of which
+// one may be buried, so behind a hole of 12 it has gone 18 unheard when it
+// is, and up to one more while that symbol arrives.
+//
+// Longer buys nothing: a frame that was away for longer does not decode.
+// And it bounds what a header alone can take. One stating 52 s with nothing
+// behind it holds the gate for 24 symbols from its frame's start.
+const bodyHole = 12 + bodyBlock
+
+// holdGate keeps the energy gate from ending a burst at a dip inside a frame
+// whose header has been read: on is the gate's mask over the buffer in
+// blocks of step samples, and quiet inside the span an appointed frame holds
+// (holdEnd) is set as part of the burst.
+//
+// The gate itself bridges a dip no longer than a symbol (closeGap in
+// nextBurst). Under a closed squelch a longer one ended the region there,
+// the part before it was demodulated as a truncated frame, failed and was
+// consumed, and the rest of the frame arrived as a burst with no sync
+// symbol: a frame whose code would have carried it across the dip was lost
+// to the gate. Measured offline on a path fading at 3 Hz to a hundredth of
+// its level, 400 CONNECTs at QPSK-1/2 (2026-12-28 and again 2026-12-29):
+// alone 71 decoded and 50 ms behind an identification 46, and with the gate
+// held 183 and 199. A 440-octet frame with two or more symbols of its body
+// cut down to the floor was lost at every one of 16 placements and is
+// delivered at all 16 with up to 12 (TestADipNoLongerThanAFrameSurvivesIsBridged).
+//
+// Held to the stated end whatever was heard, which is how this was first
+// written (3104f80), a header with nothing behind it kept the region open for
+// up to 52 s, and with it everything a region that never settles costs.
+// Listening is what tells the two apart, and it is not the level that is
+// listened to: a frame 10 dB down can be under the gate and still read.
+//
+// Quiet that outlasts the hold is not part of the burst, from where it
+// began, as a dip longer than closeGap never was. Quiet that reaches the end
+// of what has arrived inside the hold is bridged until more is known, as
+// there; the frame is marked held meanwhile, for rememberHeld.
+//
+// A frame has an appointment, and so a hold, from the first look that reads
+// its header. When that look is at a region the dip has closed already, it
+// is reopen that makes it.
+func (r *Rx) holdGate(on []bool, step int) {
+	n := len(r.buf)
+	for x := range r.appts {
+		a := &r.appts[x]
+		a.held = false
+		end := r.holdEnd(a, n)
+		from, to := max(0, int(a.at-r.base)/step), min(len(on), int(end-r.base+int64(step)-1)/step)
+		for i := from; i < to; i++ {
+			if on[i] {
+				continue
+			}
+			j := i
+			for j < len(on) && !on[j] {
+				j++
+			}
+			if j > to && end < a.need {
+				break // it outlasts the hold: the gate closes where the quiet began
+			}
+			for k := i; k < min(j, to); k++ {
+				on[k] = true
+			}
+			a.held = j >= len(on)
+			i = j
+		}
+	}
+}
+
+// rememberHeld remembers, as frames whose header was read and whose payload
+// never came, the frames that alone keep the gate open now. Reset calls it:
+// without the hold the gate would have closed behind such a frame and a
+// settled look have counted it. A frame still arriving when the station keys
+// is not a failure and is not counted.
+func (r *Rx) rememberHeld() {
+	for _, a := range r.appts {
+		if a.held {
+			r.rememberFailed(a.at)
+		}
+	}
+}
+
+// reopen notes the frame a settled look is trying, length samples long by its
+// header, as one that runs past the end of its region, for Process to make
+// an appointment for: the gate may have closed the region on a dip inside
+// it, before any look had read its header. It reports false when that has
+// been ruled out, and the frame is then a truncated one.
+//
+// Process then asks for the region again. If the frame's hold makes it
+// longer, the frame is judged on what the longer one holds; if not, the
+// frame is cut and is counted, without a second look at the same audio. A
+// frame whose retry has been offered (spent) or that has failed once
+// (failedAt) is not noted: the gate held for it to its end already, and a
+// region reopened for it again would be offered for ever.
+func (r *Rx) reopen(length int, h []complex128, cfo float64, nsym int) bool {
+	at := r.attemptAt
+	same := func(f int64) bool { return f > at-symLen && f < at+symLen }
+	if slices.ContainsFunc(r.spent, same) || slices.ContainsFunc(r.failedAt, same) {
+		return false
+	}
+	if !slices.ContainsFunc(r.cuts, func(a appointment) bool { return same(a.at) }) {
+		r.cuts = append(r.cuts, appointment{at: at, from: at, need: at + int64(length),
+			body: &bodyWatch{h: append([]complex128(nil), h...), cfo: cfo, nsym: nsym}})
+	}
+	return true
 }
 
 // dueAppointment returns the index of the appointment whose stated end has
@@ -367,6 +506,11 @@ func (r *Rx) listen(a *appointment, n int) {
 			}
 		}
 		w.next++
+		// Before eight symbols have been read the header stands in for the
+		// ones missing: it was read, so it was there.
+		if last := w.lately | ^uint32(0)<<w.next; bits.OnesCount32(^last&(1<<bodyBlock-1)) < bodyBuried {
+			w.heard = w.next
+		}
 		if w.next%bodyBlock == 0 {
 			w.absent = w.buried >= bodyBuried
 			w.buried = 0
