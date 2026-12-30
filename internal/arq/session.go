@@ -2297,9 +2297,10 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 }
 
 // maxSpan is the most frames sendChunks is handed at a time: a quarter of the
-// number space. Every number it compares is one of theirs or an
-// acknowledgement of one, and two such numbers have to be less than half the
-// space apart to be ordered at all (seqLE).
+// number space. The numbers of its frames are compared with the highest one
+// transmitted, and have to be less than half the space from it to be ordered at
+// all (seqLE). It bounds the message's own numbers and not the age of an
+// acknowledgement, which confirmThrough does.
 const maxSpan = 1 << 14
 
 // sendNumbered moves pre-numbered chunks across the link, maxSpan of them at a
@@ -2959,13 +2960,8 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 	s.mu.Lock()
 	ack, ok := s.peerAck, s.peerAckSet
 	s.mu.Unlock()
-	if !ok {
+	if !ok || !s.confirmThrough(ack, first, confirmed) {
 		return false
-	}
-	for i := range confirmed {
-		if !confirmed[i] && seqLE(first+uint16(i), ack) { //nolint:gosec // bounded by the slice
-			confirmed[i] = true
-		}
 	}
 	// Answered only when *this group* is complete, which is why the group's
 	// indices are passed rather than the whole message being inspected.
@@ -2979,6 +2975,41 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 	for _, i := range idx {
 		if !confirmed[i] {
 			return false
+		}
+	}
+	return true
+}
+
+// confirmThrough marks the chunks a cumulative Ack covers, and reports whether
+// it can be read at all: an Ack above txSent confirms nothing.
+//
+// Only chunks that have been transmitted are compared with it. An Ack is
+// accepted up to 32767 behind txSent, and a chunk still waiting its turn is
+// above txSent, so the two can be more than half the number space apart, and
+// seqLE then reads the chunk as covered. That took no long message: with twelve
+// frames to send from 40001, an Ack of 7237 heard during the first group
+// confirmed the frames from 40006 on, and Send reported delivered what had
+// never gone out. A chunk at or below txSent is no further above the Ack than
+// txSent is, and no further below it than its part is long (maxSpan), so what is
+// compared here is always in range.
+//
+// The Ack is checked here although both receive paths have done so
+// (acksUnsent): a remembered one can have been judged before the group in hand
+// was counted as sent, and be a group's length too old since.
+func (s *Session) confirmThrough(ack, first uint16, confirmed []bool) bool {
+	s.mu.Lock()
+	sent := s.txSent
+	s.mu.Unlock()
+	if !seqLE(ack, sent) {
+		return false
+	}
+	for i := range confirmed {
+		seq := first + uint16(i) //nolint:gosec // bounded by the slice
+		if !seqLE(seq, sent) {
+			break // this chunk and all after it are not sent yet
+		}
+		if seqLE(seq, ack) {
+			confirmed[i] = true
 		}
 	}
 	return true
@@ -3017,20 +3048,13 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 // everything this reply was asked about.
 //
 // The Ack itself is checked against txSent: one above it acknowledges a frame
-// never sent, and the frame is not acted on at all (acksUnsent).
+// never sent, and the frame is not acted on at all (acksUnsent). Nor is one in
+// range compared with frames not sent yet: see confirmThrough.
 func (s *Session) applyAck(f *wire.Frame, first, poll uint16, confirmed []bool) {
-	s.mu.Lock()
-	sent := s.txSent
-	s.mu.Unlock()
-	if !seqLE(f.Ack, sent) {
+	if !s.confirmThrough(f.Ack, first, confirmed) {
 		// Not reachable through awaitAny, which has dropped such a frame.
 		// Checked again because everything below takes it as given.
 		return
-	}
-	for i := range confirmed {
-		if seqLE(first+uint16(i), f.Ack) { //nolint:gosec // bounded by the slice
-			confirmed[i] = true
-		}
 	}
 	if f.Type != wire.TypeSREJ || !seqLE(f.Ack, poll) {
 		return

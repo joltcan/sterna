@@ -3509,11 +3509,22 @@ their own:
 - **Frames numbered and not yet sent.** Host data is numbered before it is
   transmitted (§30.5.2), and one submission can be longer than half the
   number space. An acknowledgement MUST NOT be compared with the numbers of
-  frames that have not been transmitted: one of the first group compares as
-  at or after frames more than 32768 above it, which would then be reported
-  delivered without having been sent. The reference sends a submission in
-  parts of at most 16384 frames, each confirmed in full before the next
-  begins.
+  frames that have not been transmitted: it compares as at or after frames
+  more than 32768 above it, which would then be reported delivered without
+  having been sent. In a long submission an Ack of the first group is that
+  far from the last frames. In a short one an old Ack is: §30.5.4 accepts
+  one up to 32767 behind the highest number transmitted, and frames waiting
+  their turn are above that number. The reference compares an Ack only with
+  frames at or below the highest number transmitted. For that number to be
+  in range of every frame of a submission, it sends one in parts of at most
+  16384 frames, each confirmed in full before the next begins.
+
+> **Why the second case matters in a short submission:** the reference used
+> to compare an Ack with every frame of the part in hand. With frames 40001
+> to 40012 to send, an old acknowledgement of frame 7237 played back during
+> the first group confirmed 40006 to 40012, and the host was told they were
+> delivered when they had not been sent. No path is known by which a
+> conforming station's own frame arrives that late; a recording of one does.
 
 ### 30.5.2 Chunking and payload limits
 
@@ -3656,8 +3667,13 @@ the reference does. A frame whose Ack is above that number:
 - draws no transmission, and MUST NOT by itself end the session, however many
   arrive.
 
-An Ack at or below the number is conforming whatever its age: a stale
-acknowledgement confirms nothing new and is otherwise acted on as before.
+An Ack at or below the number is conforming whatever its age: compared only
+with frames that have been transmitted (§30.5.1), a stale acknowledgement
+confirms nothing new, and it is otherwise acted on as before. One that is
+32768 to 65535 frames behind compares as above the number and is ignored
+with those that are. From 65536 on the numbers have wrapped, and an old Ack
+can name a frame now outstanding; nothing in this version tells it from a
+new one.
 The rule covers the frames whose Ack is read. NAK and MODE carry the field
 too (§10.8.2) and are ignored without effect whatever it says (§30.13); the
 frames of a teardown are addressed frames and carry no Ack (§10.8.1), so
@@ -5685,7 +5701,7 @@ Data transfer, both roles:
     compared only in serial-number (half-space) arithmetic (§10.9,
     §30.5.1). That arithmetic orders only numbers less than 32768 apart:
     never compare an acknowledgement with the number of a frame you have
-    not transmitted, however long the submission (§30.5.1). A
+    not transmitted, however short the submission (§30.5.1). A
     retransmission is never renumbered (§30.5.7).
 17. Ack is cumulative and **inclusive**: everything up to and including
     Ack has arrived (§10.9, §30.5.4). Keep the highest DATA sequence

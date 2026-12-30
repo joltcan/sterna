@@ -274,8 +274,13 @@ under "What changed on the air" above.
   reproduced between two stations in a test, where the far client held 5
   frames of 12.
 - A lost group is no longer reported delivered on the strength of an
-  acknowledgement more than 32768 frames old, nor the end of a single write
-  longer than that before it is sent; both shown in tests of the link layer.
+  acknowledgement the station had remembered from more than 32768 frames
+  earlier, nor the end of a single write longer than that before it is sent.
+  And an old acknowledgement played back while a message is being sent no
+  longer confirms the part of it that has not gone out. All three shown in
+  tests of the link layer. One played back after 65536 frames in the same
+  direction, when the numbers have come round, can still be taken for a new
+  one (`docs/SPEC.md` §30.5.4).
 - A reply that confirms nothing no longer keeps a transfer going. A far end
   that answered every group with "nothing received" had it sent again at
   once, without end: the send never failed and the station went on

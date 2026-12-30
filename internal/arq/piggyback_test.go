@@ -166,6 +166,7 @@ func TestKnowledgeOfWhatArrivedNeverGoesBackwards(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(7)
 	for _, ack := range []uint16{3, 7, 5, 6, 2} {
 		s.notePeerAck(ack)
 	}
@@ -183,6 +184,7 @@ func TestAPartialAcknowledgementDoesNotFinishTheGroup(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(3)
 	s.notePeerAck(1) // frames 0 and 1 of 0..3
 	confirmed := make([]bool, 4)
 	if s.foldPeerAck(0, seqRange(4), confirmed) {
@@ -210,6 +212,7 @@ func TestAGroupIsAnsweredWhenTheGroupIsDoneNotTheWholeMessage(t *testing.T) {
 	// 4-11 are still waiting their turn.
 	confirmed := make([]bool, 12)
 	group := []int{0, 1, 2, 3}
+	s.noteSent(3)
 	s.notePeerAck(3)
 
 	if !s.foldPeerAck(0, group, confirmed) {
@@ -228,6 +231,7 @@ func TestAGroupIsAnsweredWhenTheGroupIsDoneNotTheWholeMessage(t *testing.T) {
 	}
 
 	// And the group after it is not answered by the same acknowledgement.
+	s.noteSent(7)
 	if s.foldPeerAck(0, []int{4, 5, 6, 7}, confirmed) {
 		t.Error("the next group was answered by an acknowledgement that predates it")
 	}
@@ -240,6 +244,7 @@ func TestSilenceIsNotAnAcknowledgementOfFrameZero(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(3)
 	confirmed := make([]bool, 4)
 	if s.foldPeerAck(0, seqRange(4), confirmed) || confirmed[0] {
 		t.Error("frame 0 was confirmed by a peer that has not acknowledged anything")
