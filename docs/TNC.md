@@ -721,6 +721,10 @@ number and that the command sends only kind 2 are sterna's choices where the pro
 as recorded, gave none. A modem without datagrams answers `WRONG` to
 `DATAGRAM ON`, sterna before this included, so a host can probe for them.
 
+Since that reading, on 28 December 2026, a level on the send line and a level
+field on `DATAGRAM RX` were proposed in the same issue, not yet decided there.
+Sterna has neither: a datagram goes out at the calling rung.
+
 ### Accepted but not acted on
 
 These are accepted with `OK` so clients initialise cleanly, and are listed here
