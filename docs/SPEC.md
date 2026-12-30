@@ -3496,6 +3496,25 @@ unacknowledged sequence numbers far below 32768 so the comparison
 cannot invert; any practical window satisfies this by orders of
 magnitude.
 
+The comparison is right only for two numbers less than 32768 apart, and
+nothing in the numbers shows when they are not. A window bounds the frames
+outstanding, not what else a station compares, so two cases need a rule of
+their own:
+
+- **A number kept for later.** A station MUST NOT compare a stored
+  sequence number with the current ones after they may have moved 32768 or
+  more since it was stored. The contiguous delivery point and the highest
+  number transmitted move with the session and stay in range; a remembered
+  Ack does not (§30.5.4).
+- **Frames numbered and not yet sent.** Host data is numbered before it is
+  transmitted (§30.5.2), and one submission can be longer than half the
+  number space. An acknowledgement MUST NOT be compared with the numbers of
+  frames that have not been transmitted: one of the first group compares as
+  at or after frames more than 32768 above it, which would then be reported
+  delivered without having been sent. The reference sends a submission in
+  parts of at most 16384 frames, each confirmed in full before the next
+  begins.
+
 ### 30.5.2 Chunking and payload limits
 
 The sender splits host data into chunks of at most its payload limit
@@ -3587,12 +3606,29 @@ frame states what its sender has received by then, not what it had received
 when the frame was first sent (§30.5.7).
 
 The reference now consumes the piggybacked Ack: it records the highest peer
-Ack seen on a DATA frame and, when a group's own ACK is lost, confirms the
-group from it rather than retransmitting blind. Senders MUST populate it;
-receivers MAY use it. On a link whose acknowledgements arrive it is an optimisation;
-after two stations have sent data over each other it is what ends the
+Ack seen on a DATA frame since the group in hand began and, when a group's
+own ACK is lost, confirms the group from it rather than retransmitting
+blind. Senders MUST populate it; receivers MAY use it. On a link whose
+acknowledgements arrive it is an optimisation; after two stations have sent data over each other it is what ends the
 exchange (§30.5.7). A receiver that does use it is bound by the rule below,
 as it is for ACK and SREJ.
+
+**A remembered Ack MUST NOT outlive its use.** A station that remembers the
+piggybacked Ack MUST forget it before its own sequence numbers have moved
+32768 past it. The reference forgets it whenever it begins a new group (not
+at a retransmission of the same one), and at every session boundary. That
+gives nothing up: an Ack heard earlier is no higher than the reply that ended
+the group before, since a receiver's delivery point only moves forward, and
+what that reply confirmed is not in the new group.
+
+> **Why:** a station that sent data early in a session and has only received
+> since has not renewed its Ack, and the other station's numbers go on. More
+> than 32768 frames later the comparison of §30.5.1 reads the old Ack as
+> *ahead*. The reference kept it for the session. A group lost whole, with no
+> reply, was then confirmed by an Ack that predated it and reported to the
+> host as delivered. At exactly 32768 the fault was the reverse: the genuine
+> Ack of the new frame was taken for the older of the two and dropped, and
+> the session was lost with the frame delivered.
 
 **An acknowledgement of a frame that was never transmitted is a protocol
 violation, and the frame carrying it MUST be ignored.** A station MUST keep
@@ -5647,15 +5683,19 @@ Data transfer, both roles:
 
 16. Sequence numbers start at 1 per direction, are 16-bit, wrap, and are
     compared only in serial-number (half-space) arithmetic (§10.9,
-    §30.5.1). A retransmission is never renumbered (§30.5.7).
+    §30.5.1). That arithmetic orders only numbers less than 32768 apart:
+    never compare an acknowledgement with the number of a frame you have
+    not transmitted, however long the submission (§30.5.1). A
+    retransmission is never renumbered (§30.5.7).
 17. Ack is cumulative and **inclusive**: everything up to and including
     Ack has arrived (§10.9, §30.5.4). Keep the highest DATA sequence
     number you have actually transmitted in the session, and ignore
     whole — no frame confirmed, no reply to a poll taken from it, nothing
     remembered, the session left up — any ACK or SREJ whose Ack is
     serially above it. If you use the Ack piggybacked on DATA, the same
-    for a DATA frame, its payload undelivered and its poll unanswered
-    (§30.5.4).
+    for a DATA frame, its payload undelivered and its poll unanswered,
+    and forget a remembered one before your own numbers have moved 32768
+    past it, at each new group most simply (§30.5.4).
 18. SREJ: bitmap starts at Ack+1, bit k = sequence Ack+1+k, octet k/8
     bit k%8 **LSB-first**, set = missing, clear = received; pad the last
     octet with **ones**, so that no bit is clear for a frame you do not
@@ -5930,10 +5970,11 @@ buffer at eight windows (32 frames at the default window), drops a frame beyond
 that for retransmission, and clears it at every session boundary.
 
 **Q18 — Piggybacked Ack (§30.5.4). Closed.** The reference now consumes it:
-it tracks the highest peer Ack seen and confirms a group from it when the
-group's own ACK is lost. Still MUST-populate / MAY-consume — it is an
-optimisation. A consumer MUST ignore a DATA frame whose Ack cites a sequence
-number it has not transmitted, as it must an ACK or a SREJ (§30.5.4).
+it tracks the highest peer Ack seen since the group began and confirms the
+group from it when the group's own ACK is lost. Still MUST-populate /
+MAY-consume — it is an optimisation. A consumer MUST ignore a DATA frame whose Ack
+cites a sequence number it has not transmitted, as it must an ACK or a SREJ,
+and forget a remembered Ack before it is out of range (§30.5.4).
 
 **Q25 — Degenerate CONNECTs (§30.4.3). Closed.** Both are now refused before
 the accepting path: a Session-0 CONNECT with a CONNACK bearing

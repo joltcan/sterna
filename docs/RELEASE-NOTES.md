@@ -273,6 +273,9 @@ under "What changed on the air" above.
   particular frames to be lost, and has not been seen on the air; it was
   reproduced between two stations in a test, where the far client held 5
   frames of 12.
+- A lost group is no longer reported delivered on the strength of an
+  acknowledgement more than 32768 frames old, nor the end of a single write
+  longer than that before it is sent; both shown in tests of the link layer.
 - A reply that confirms nothing no longer keeps a transfer going. A far end
   that answered every group with "nothing received" had it sent again at
   once, without end: the send never failed and the station went on
@@ -1035,7 +1038,7 @@ and any of this over radios.
   CoreAudio backend, for macOS 13 and later, and the release fails if one does
   not link CoreAudio. They used to be the `sox` fallback, which cannot capture
   from an AIOC.
-- Releases are built and tested with the newest Go, the race suite has 30
+- Releases are built and tested with the newest Go, the race suite has 60
   minutes, and a tag with a suffix such as `-alpha.1` publishes a pre-release.
 - The archives carry AI_POLICY.md, CONTRIBUTING.md, SECURITY.md and the Go
   licence, and are assembled deterministically; SHA256SUMS lists each bare
@@ -1534,7 +1537,7 @@ No Raspberry Pi was measured for this release.
 
 ```bash
 go test -count=1 -timeout 60m ./...
-go test -race -count=1 -timeout 30m ./...
+go test -race -count=1 -timeout 60m ./...
 LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
 sterna bench -save=false
 sterna eval -check

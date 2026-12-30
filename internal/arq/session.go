@@ -400,6 +400,10 @@ type Session struct {
 	// It must be cleared with the sequence numbers it refers to. A value
 	// carried into a new session would acknowledge frames that session has
 	// not sent, and the transfer would finish believing itself complete.
+	//
+	// And it is kept for one group only (forgetPeerAck): the numbers move on
+	// while a value nobody renews stands still, and past half the number
+	// space the comparison reads it as ahead.
 	peerAck    uint16
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
@@ -2258,7 +2262,7 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	sess := sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 
-	if err := s.sendChunks(ctx, chunks, first); err != nil {
+	if err := s.sendNumbered(ctx, chunks, first); err != nil {
 		// The sequence numbers above are burned: they were reserved before
 		// the first transmission (a retransmission must never be renumbered),
 		// and some of them may already be on the air. A session that carries
@@ -2292,8 +2296,36 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	return nil
 }
 
-// sendChunks moves pre-numbered chunks across the link. Any error out of it
-// leaves the sequence space damaged; sendData above owns that consequence.
+// maxSpan is the most frames sendChunks is handed at a time: a quarter of the
+// number space. Every number it compares is one of theirs or an
+// acknowledgement of one, and two such numbers have to be less than half the
+// space apart to be ordered at all (seqLE).
+const maxSpan = 1 << 14
+
+// sendNumbered moves pre-numbered chunks across the link, maxSpan of them at a
+// time, each part confirmed in full before the next begins.
+//
+// The numbers of a message longer than half the number space cannot be told
+// apart by comparing them. Handed over whole, the first acknowledgement of such
+// a message, of its frame 4 say, read as covering frames 32773 to 65540 as well,
+// none of which had been sent; they were then never sent, and Send reported the
+// message delivered. The host interface hands over 4096 octets at most and
+// cannot get there; a caller of Send can.
+func (s *Session) sendNumbered(ctx context.Context, chunks [][]byte, first uint16) error {
+	for len(chunks) > 0 {
+		n := min(maxSpan, len(chunks))
+		if err := s.sendChunks(ctx, chunks[:n], first); err != nil {
+			return err
+		}
+		chunks = chunks[n:]
+		first += uint16(n) //nolint:gosec // maxSpan fits
+	}
+	return nil
+}
+
+// sendChunks moves pre-numbered chunks, maxSpan at most, across the link. Any
+// error out of it leaves the sequence space damaged; sendData above owns that
+// consequence.
 func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16) error {
 	window := max(1, s.cfg.Window)
 	confirmed := make([]bool, len(chunks))
@@ -2314,6 +2346,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 	s.mu.Unlock()
 
 	for base < len(chunks) {
+		// What the far end's data acknowledged before this group says
+		// nothing about it: see forgetPeerAck.
+		s.forgetPeerAck()
 		// Everything still outstanding inside the window, oldest first. A
 		// chunk already confirmed out of order is not sent again — that is
 		// what makes this selective repeat rather than go-back-N, and on a
@@ -2877,8 +2912,8 @@ func (s *Session) routedPathOverhead() int {
 //
 // Keeping only the highest is also why a value from a station that is not
 // conforming must never get this far. One that acknowledges frames not yet
-// sent would sit here until transmission caught up with it and confirm them
-// then, so both receive paths drop such a frame before it is dispatched
+// sent would stand above every genuine one, and could confirm frames nobody has
+// acknowledged, so both receive paths drop such a frame before it is dispatched
 // (acksUnsent).
 func (s *Session) notePeerAck(ack uint16) {
 	s.mu.Lock()
@@ -2886,6 +2921,31 @@ func (s *Session) notePeerAck(ack uint16) {
 	if !s.peerAckSet || seqLE(s.peerAck, ack) {
 		s.peerAck, s.peerAckSet = ack, true
 	}
+}
+
+// forgetPeerAck drops the remembered acknowledgement. Every group begins with
+// it, so what foldPeerAck reads arrived while the group in hand was waited for,
+// and is at most that group's span from the numbers it is compared with.
+//
+// Kept for the session, as it was, the value did not age. A far end that sent
+// data early and then only received left its Ack standing while this station's
+// numbers went by, and more than half the number space later seqLE read it as
+// ahead: a group lost whole, with no reply, was confirmed by it and reported
+// delivered. At exactly half, the fault was the mirror of that, and a genuine
+// newer Ack was refused as the older of the two.
+//
+// Nothing is lost by it. When a group begins, every reply taken before it has
+// been acted on, and a piggybacked Ack heard before the last of them is no
+// higher than that reply's; the frames both cover are confirmed and are not in
+// the group. Between messages there is nothing outstanding for one to confirm.
+// (A far end's frames overtaking each other on the way is the exception, and
+// costs one repeat.) It is dropped rather than compared with the group's first
+// number and kept if above it, because that comparison would need the same care
+// as the one this is for.
+func (s *Session) forgetPeerAck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peerAck, s.peerAckSet = 0, false
 }
 
 // foldPeerAck marks everything the far end's piggybacked acknowledgement
@@ -3265,7 +3325,10 @@ func (s *Session) acksUnsent(f *wire.Frame) bool {
 }
 
 // seqLE compares sequence numbers that wrap, so a session may run past 65535
-// frames without the comparison inverting.
+// frames without the comparison inverting. It is right only for two numbers less
+// than half the number space, 32768, apart, which it cannot check: a number
+// kept to be compared later has to be renewed or dropped before the others have
+// moved that far.
 func seqLE(a, b uint16) bool { return int16(b-a) >= 0 } //nolint:gosec // wraparound is the point
 
 // await waits for a specific frame type, processing anything else that arrives.
