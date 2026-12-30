@@ -56,10 +56,10 @@ where it earns its keep: that harness runs two complete stations concurrently,
 at real time, through the shipping code paths with no test fences around them.
 
 ```bash
-go test -race -timeout 30m ./...
+go test -race -timeout 60m ./...
 ```
 
-`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is
+`-timeout 60m` is not decoration. `go test` defaults to ten minutes, which is
 a hang detector, and under the race detector `phy/ofdm` alone is past it: it
 took 1042 s on a 12-core M4 Pro laptop on 2026-12-29 with the recordings
 present and other jobs running (on 2026-11-05 it took 511 s with none and
@@ -183,7 +183,7 @@ ten times and Windows at twice the Linux rate and the free minutes are few.
 `lint.yml`, `licenses.yml` and
 `vuln.yml` have the same triggers, and `vuln.yml` also runs weekly.
 
-It builds, vets and runs `go test -race -timeout 30m` on Linux, macOS and
+It builds, vets and runs `go test -race -timeout 60m` on Linux, macOS and
 Windows against both Go 1.23 (the floor in `go.mod`) and current, runs
 `phy/ofdm` once more on Linux without the race detector (the counts over many
 alignments that skip under it, the frames under open-squelch hiss among them,

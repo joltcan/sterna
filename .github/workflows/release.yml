@@ -54,18 +54,18 @@ jobs:
       - run: go vet ./...
       # A tag that fails its own tests should never become a release.
       #
-      # -timeout 30m: go test's default of 10 minutes is a hang detector, and
-      # phy/ofdm alone took 494-522 s under -race on a 12-core Apple M4 Pro
-      # laptop (522 s on 2026-11-05, the latest measurement). A hosted runner
-      # has fewer and slower cores, so the default would turn a slow runner
-      # into a failed release.
+      # -timeout 60m: go test's default of 10 minutes is a hang detector, and
+      # phy/ofdm alone took 1042 s under -race on a 12-core Apple M4 Pro laptop
+      # on 2026-12-29, with the recordings present and other jobs running
+      # (docs/ALPHA-READINESS.md). A hosted runner has fewer and slower cores,
+      # so the default would turn a slow runner into a failed release.
       #
       # Through the script that runs go test with -v and lists the skipped
       # tests and their reasons at the end of the log, so a tag's log says what
       # the gate did not run (a runner has no recordings). Its exit status is
       # go test's; nothing is filtered out. See ci.yml.
       - name: go test -race
-        run: bash .github/scripts/go-test.sh -race -count=1 -timeout 30m ./...
+        run: bash .github/scripts/go-test.sh -race -count=1 -timeout 60m ./...
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
