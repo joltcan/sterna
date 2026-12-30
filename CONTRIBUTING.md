@@ -114,7 +114,7 @@ the Lint workflow run it. `gofmt -l .` also walks into dot-directories, which
 repository.
 
 `-timeout 30m` because `go test` gives up after ten minutes by default, and the
-race build of `phy/ofdm` alone takes most of that on a fast machine
+race build of `phy/ofdm` alone takes longer than that on a fast machine
 ([docs/TESTING.md](docs/TESTING.md) says more).
 
 There are no external dependencies and it should stay that way: the project

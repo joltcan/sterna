@@ -59,13 +59,13 @@ at real time, through the shipping code paths with no test fences around them.
 go test -race -timeout 30m ./...
 ```
 
-`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is a
-hang detector, and under the race detector `phy/ofdm` alone is close to it: it
-took 511 s on a 12-core M4 Pro laptop with no recordings present (2026-11-05),
-522 s at the alpha release candidate the same day, and a hosted CI runner is
-slower per core. The default would end the run with a
-panic about a timeout that says nothing about the code. CI and the release gate
-pass the same flag.
+`-timeout 30m` is not decoration. `go test` defaults to ten minutes, which is
+a hang detector, and under the race detector `phy/ofdm` alone is past it: it
+took 1042 s on a 12-core M4 Pro laptop on 2026-12-29 with the recordings
+present and other jobs running (on 2026-11-05 it took 511 s with none and
+522 s at that day's release candidate), and a hosted CI runner is slower per
+core. The default would end the run with a panic about a timeout that says nothing
+about the code. CI and the release gate pass the same flag.
 
 **In a hurry**, `-short` skips the tests that build the binary or push minutes
 of audio through a demodulator:
@@ -88,6 +88,7 @@ variable so a normal run never pays for them.
 |---|---|
 | `LINK_COLLISION_MEASURE` | not a sweep but a measurement, in `internal/link`: two stations at the shipped defaults sending at the same instant, one line a run (`TestCollisionAtShippedDefaults` has the fields; `LINK_COLLISION_TXDELAY` changes the TX delay, `LINK_COLLISION_STAGGER` releases one station's send that much after the other's, `LINK_COLLISION_TXDELAY_B` changes one station's TX delay alone, `LINK_COLLISION_CHUNKS_A` makes one station's send that many frames to the other's one and `LINK_COLLISION_LOGDIR` keeps each run's station log) |
 | `STERNA_ADAPT_SWEEP` | rate adaptation across SNR, in `internal/link` |
+| `STERNA_BURSTPAIR` | how often a frame is decoded behind another frame of the same transmission against the same frame behind silence, on fading paths, in `phy/ofdm`. The value names the fades, `hz:depth,hz:depth` (`3:0.99,1:0.9`); `STERNA_BURSTPAIR_CHUNK`, `_SEEDS` and `_SNR` change the samples a chunk, the number of seeds and the noise (`TestBurstPair` has the details; minutes) |
 | `STERNA_CALIBRATE` | microphone-path levels, in `phy/ofdm` |
 | `STERNA_CALLRUNG_AB`, `_CAL` | a call, in `internal/link`. `_AB=1` makes one call between two stations at the shipped defaults and moves a short transfer, in real time, and prints one JSON line: the rung of every frame of the call, whether and when it connected, what the answering station decoded and sent, and the transfer (`callrung_ab_test.go` has the paths and scenarios; run it one process at a time, from the two trees being compared). `_CAL=points`, `humseeds` or `share` prints an offline table of how often a CONNECT is decoded at the two bottom rungs, alone and behind an identification, and `_CAL=cliff` the same under noise from -6 dB down to where nothing decodes, on both profiles (`callrung_cal_test.go` has the tables of 2026-12-27 and 2026-12-28). `STERNA_CALLRUNG_SNR_BACK` gives the `_AB` noise path a different noise on the way back |
 | `STERNA_CEILING_SWEEP` | the highest mode a given channel will carry |
@@ -233,11 +234,11 @@ or, for the bare lines without their reasons,
 `go test -v ./... 2>&1 | grep -- '--- SKIP'`.
 
 On a clone with no recordings, no `-short` and no environment variables,
-39 of the 1070 tests skip, subtests counted (measured 2026-11-14 on
-darwin/arm64):
+63 of the 2172 tests skip, subtests counted (measured 2026-12-29 on
+darwin/arm64; it was 39 of 1070 on 2026-11-14):
 
-- **The capture tests: 23** (6 in `internal/radio`, 11 in `phy/ofdm`, 5 in
-  `cmd/sterna`, 1 in `internal/hum`). Every test that reads a recording skips
+- **The capture tests: 27** (7 in `cmd/sterna`, 1 in `internal/hum`, 7 in
+  `internal/radio`, 12 in `phy/ofdm`). Every test that reads a recording skips
   when it is absent, with the reason `recording not in this checkout`. They
   are the on-air regressions: the 2026-09-25 scan losses, carrier sense at
   hiss level, a foreign profile's header being named, the held-peak level,
@@ -246,20 +247,28 @@ darwin/arm64):
   that sits on a DC offset. See [Recordings](#recordings).
   `TestHumMeterOnRecordings` skips when it finds none of its six; it used to
   pass having read nothing.
-- **The opt-in ones: 15** (11 in `internal/link`, 4 in `phy/ofdm`): the
-  sweeps in the table above, and the `LINK_SOAK` contracts, which are
-  assertions and not measurements.
-- **One that is skipped unconditionally**: `TestDStepCalibration` in
-  `internal/path`, waiting on a maintainer decision about the provisional
-  `D_step` (see the comment on it and in `path.go`).
+- **The opt-in ones: 29** (1 in `cmd/sterna`, 1 in `internal/audio`, 1 in
+  `internal/hum`, 16 in `internal/link`, 3 in `internal/radio`, 7 in
+  `phy/ofdm`): 26 sweeps and measurements, those in the table above and a few
+  that read a recording or a device named in a variable their skip gives, and
+  the 3 `LINK_SOAK` contracts, which are assertions and not measurements.
+- **Two that wait on a maintainer decision**: `TestDStepCalibration` in
+  `internal/path`, about the provisional `D_step` (see the comment on it and
+  in `path.go`), and `TestACallIsNotAnsweredByAnotherStationsConnack` in
+  `internal/arq`, about whether a call should take an answer from a station
+  other than the one called.
+- **Five known faults of the receiver**, in `phy/ofdm`: four tests that run and
+  end in a skip giving their counts when the fault shows, and the one behind
+  `STERNA_SHORTGAP`.
 
 Beyond those:
 
-- **Under `-race`**, a few measurements whose bar is a count over a whole
-  sample skip (the excision tests, the inter-frame gap, two clock-wander
-  recordings, and the frames under hiss or beside a click in
-  `underhiss_test.go`, `settledhiss_test.go` and `cfolevel_test.go`), and `sweep(n)` in `phy/ofdm` runs only the first two of a
-  sweep's cases. The detector has nothing to find in code that starts no
+- **Under `-race`**, measurements whose bar is a count over a whole
+  sample skip, 18 in `phy/ofdm` on 2026-12-29 (among them the excision tests,
+  the inter-frame gap, two clock-wander recordings, and the frames under hiss
+  or beside a click in `underhiss_test.go`, `settledhiss_test.go` and
+  `cfolevel_test.go`), and `sweep(n)` in `phy/ofdm` runs only the first two of
+  a sweep's cases. The detector has nothing to find in code that starts no
   goroutines, so the repeats bought it nothing; the plain run still does every
   case. The tests that do run concurrently run whole.
 - **On a machine too slow for real time.** `internal/link` runs two stations
@@ -713,9 +722,10 @@ worse than a red one.
   frames have decoded on the air at a modem SNR of 7–8 dB. A seamless sample
   excision, `channel.ExcisionsPerMinute`, is modelled and has the right
   signature, but never accounted for the old loss.
-- **`internal/audio` is 36.6 % covered** (`go test -cover`, 2026-11-05) and
-  will stay low. It is mostly ALSA ioctls, CoreAudio and winmm — code that
-  cannot execute without the hardware it drives. What is testable there (the
-  WAV backend, device-name matching, the recorder) is tested.
+- **`internal/audio` is 64.5 % covered** (`go test -cover` on darwin/arm64,
+  2026-12-29; 36.6 % on 2026-11-05). It is in large part ALSA ioctls,
+  CoreAudio and winmm — code that cannot execute without the hardware it
+  drives, and of which only the running system's part is compiled in. What
+  is testable there (the   WAV backend, device-name matching, the recorder) is tested.
 - **No test keys a transmitter.** Everything above the bench scripts is
   simulated, and the bench rig is two sound cards joined by audio cable.

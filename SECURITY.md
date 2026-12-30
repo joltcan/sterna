@@ -209,6 +209,19 @@ that it exists is not news.
   which for 72 s made to be read that often took 2.1 s, and 8.4 s before
   there was a bound; frames it has read the headers of and heard, five at the
   most, are each read once more ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
+- **A forged header can pass off part of a body as a whole frame.** A frame's
+  header and each 32-octet block of its body carry checks of their own, and no
+  check on the air covers the whole ([docs/SPEC.md](docs/SPEC.md) §20.8.9). A
+  station that transmits a header of its own on a real body can have the
+  receiver deliver a truncated payload: a header stating 33 octets on a real
+  body of 64 octets did, once on each of the three profiles, in a scene of the
+  security review run on this release's receiver. The frame layer above it must
+  refuse a frame whose own length field disagrees with the number of octets it
+  was handed (§10.6), and the reference does: with the two run together on
+  2026-12-29, a data frame of 64 octets under headers stating 33, 40 and 63 was
+  delivered cut short by the receiver and refused by `wire.Decode` every time,
+  on each profile. No test in the repository holds that. A program that uses
+  `phy/ofdm` without `wire` has no such check.
 - **The transmit guard lives inside the process.** If sterna dies while
   keyed — a panic in any goroutine but the one transmitting, a `kill -9`,
   the out-of-memory killer, or Ctrl-\ (SIGQUIT), which sterna does not

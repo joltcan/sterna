@@ -206,26 +206,32 @@ program and was not repeated here. See the first known limit below.
 
 ## Known limits
 
-- **A quiet session can end by itself, and one whose far station has
-  vanished may never be noticed.** These are faults in the modem's link
-  layer that the measurements above turned up, not behaviours of the
-  program, and the program does not work around them. The clock that should
-  end a session after three identification intervals of silence starts only
-  at the first frame heard *after* the handshake, so a session in which
-  nothing is heard after connecting has no time limit (one run: still
-  connected 40 minutes after the far station was cut off). The clock is not
-  cleared between sessions, so a session begun long after the last frame
-  heard in an earlier one can be ended at the link layer's next look (two
-  runs, with a 30-second identification interval and 100 s between the
-  sessions: ended 7.7 and 7.8 s after connecting, neither station having
-  transmitted). And two stations whose identification timers run in step,
-  on radios that cannot hear while they transmit, never hear each other's
-  identification (one run at a 30-second interval: a healthy quiet session
-  dropped after three intervals). The first and the third are single runs
-  by the step that designed the program and were not repeated here; the
-  first two were read in the code. None was run at the default nine-minute
-  interval, where the same arithmetic gives 27 minutes. Until they are
-  fixed, a line typed now and then keeps the clock fed.
+- **A quiet session between two healthy stations can end by itself.** The
+  modem ends a session when it has heard nothing from the far station for
+  three identification intervals. Two stations whose identification timers
+  run in step, on radios that cannot hear while they transmit, never hear
+  each other's identification, so a session in which nobody types can be
+  dropped then. This is in the modem's link layer and not a behaviour of the
+  program, and the program does not work around it. It was seen in one run at
+  a 30-second interval, made by the step that designed the program, before
+  the change described next, and has not been repeated since. It was not run
+  at the default nine-minute interval, where the same arithmetic gives 27
+  minutes. A line typed now and then keeps the clock fed.
+
+  Two faults of the same clock that stood here were mended in the modem on
+  2026-12-28 ([SPEC.md](SPEC.md) §30.8). The clock used to start only at the
+  first frame heard after the handshake, so a session in which nothing was
+  heard after connecting had no time limit (one run, by the step that designed
+  the program: still connected 40 minutes after the far station was cut off).
+  It was also not cleared between sessions, so a session begun long after the
+  last frame heard in an earlier one could be ended at the link layer's next
+  look (two runs, with a 30-second identification interval and 100 s between
+  the sessions: ended 7.7 and 7.8 s after connecting, neither station having
+  transmitted). Both were also read in the code. The count now starts where
+  each session opens, so one whose far station has vanished ends after the
+  three intervals: 27 minutes at the default. That is shown in a test of the
+  link layer (`TestTheBackstopCountsFromWhereASessionOpens` in
+  `internal/arq`), not on the air. An older build still has both faults.
 - **A long line can be made to look like two.** The program does not know how
   wide your terminal is. A line that wraps continues at the start of the next
   row, and the far station can choose words that look like a line of the
