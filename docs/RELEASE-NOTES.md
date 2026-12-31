@@ -616,10 +616,12 @@ costs has been measured on a Raspberry Pi. What is left is under
   the same result to the bit: the longest look on a recording of frames under
   mains hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166
   to 123 ms. One call can make several looks, and those at one burst that
-  delivers nothing are bounded together, at about three times the burst and
-  30 s more: without that, audio made for it kept one 100 ms call busy for 5.9 s, now
-  1.5 s (`TestARegionIsNotGoneBackIntoForEveryHeader` in `phy/ofdm`). Not
-  measured on a Raspberry Pi.
+  delivers nothing, or at one part of it that settles by itself, are bounded
+  together, at about three times that audio and 30 s more (a look at a burst
+  still arriving comes on top; [SPEC.md](SPEC.md) §20.9.2): without that,
+  audio made for it kept one 100 ms call busy for 5.9 s, now 1.5 s
+  (`TestARegionIsNotGoneBackIntoForEveryHeader` in `phy/ofdm`). Not measured
+  on a Raspberry Pi.
 - A frame cut off part-way at a station idling in open-squelch hiss is
   counted. When the far carrier went during a frame and the hiss came back
   over the rest of it, the header had been read and the frame was counted

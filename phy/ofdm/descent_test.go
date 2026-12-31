@@ -310,6 +310,54 @@ func TestALookAtAnArrivingBurstMayUseTheThirtySeconds(t *testing.T) {
 	}
 }
 
+// And they are given it again for the next burst. A count that never began
+// anew would leave a receiver on a busy channel without the 30 s for good, and
+// only the frames lost under louder audio would say so. It begins anew when
+// the scan has passed the audio it was taken for, and when a frame decodes.
+func TestTheThirtySecondsComeBackForTheNextBurst(t *testing.T) {
+	w, err := NewWaveformProfile("QPSK-1/2", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(maxFrameBlocks)
+	air := levelAt(rand.New(rand.NewSource(1)), 2*sampleRate, -60)
+	quiet := int64(len(air))
+
+	// Two bursts that are no frames. The 30 s went on audio that ends with the
+	// first, so the look at the second has the scan past it.
+	rx := w.NewRx()
+	rx.ahead, rx.aheadTo = goBackFree, quiet+sampleRate
+	for i := 0; i < 2; i++ {
+		burst := levelAt(rand.New(rand.NewSource(int64(2+i))), sampleRate, -20)
+		before := rx.readTotal
+		if got := rx.Process(append(append(append([]int16(nil), air...), burst...), air...)); len(got) != 0 || rx.readTotal == before {
+			t.Fatalf("burst %d: %d frames delivered and %d samples read, want none and some", i, len(got), rx.readTotal-before)
+		}
+		if i == 0 && rx.ahead != goBackFree {
+			t.Errorf("%.1f s counted as taken while the scan stood in that audio, want 30 s", float64(rx.ahead)/sampleRate)
+		}
+	}
+	if rx.ahead != 0 {
+		t.Errorf("%.1f s still counted as taken after the scan has passed that audio", float64(rx.ahead)/sampleRate)
+	}
+
+	// A frame inside the audio the 30 s went on.
+	want := payload(200, 1)
+	frame, err := w.Modulate(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx = w.NewRx()
+	rx.ahead, rx.aheadTo = goBackFree, quiet+int64(60*sampleRate)
+	got := rx.Process(append(append(append([]int16(nil), air...), frame...), air...))
+	if len(got) != 1 || !bytes.Equal(got[0], want) {
+		t.Fatalf("%d frames delivered, want the one sent", len(got))
+	}
+	if rx.aheadTo != 0 {
+		t.Error("the 30 s stay used up after a frame has decoded")
+	}
+}
+
 // The other way back is on the same account: a region that a cut frame's
 // header would make longer is not asked for again when the account is empty.
 //

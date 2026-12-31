@@ -560,9 +560,10 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   it has read and whose body it has heard. 72 s of audio made to be read that
   often took 2.1 s on an Apple M4 Pro. One call to the receiver can make
   several looks, and carrier sense is brought up to date when the call
-  returns: looks at one burst that delivers nothing read about three times that
-  burst and 30 s more at the most between them. The longest 100 ms call made
-  that way took 2.3 s.
+  returns: looks at one burst that delivers nothing, or at one part of it that
+  settles by itself, read about three times that audio and 30 s more at the
+  most between them, and a look at a burst still arriving comes on top, with
+  30 s of its own. The longest 100 ms call made that way took 2.3 s.
 - **The noise floor moves at a slightly different pace in small calls and
   much slower in long ones.** On a quiet channel it is looked at 14.7 % more
   often in calls of 256 samples and 8.7 % more in 1024 than in 4800, and it is

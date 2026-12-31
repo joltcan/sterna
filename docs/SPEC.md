@@ -2389,14 +2389,19 @@ The reference chain, in order, with the reason each stage exists:
    One look of that kind can so read more than three times its own audio; the
    bound is on all of them together. The two calls read it 3.0 times and
    take 1.5 s each. The longest of 48 scenes made to use the 30 s up took
-   2.3 s in 100 ms chunks and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
-   still arriving may follow in the same call and is not charged to the
-   account; it reads the audio once more, and under its own level what the
-   three times have left. Beyond that all such looks at one burst have 30 s
-   between them, or every call that ends in one would be given them again.
+   2.3 s in 100 ms chunks and 3.0 s in one call, and 4.9 and 9.6 s before.
+   The account is for a burst, or for each part of one that settles by itself:
+   a call that holds several can read that much more for each. A look at a
+   burst that is still arriving may follow in the same call and is not charged
+   to the account; it reads the audio once more, and under its own level what
+   the three times have left. Beyond that all such looks have 30 s between
+   them, until the scan has passed that audio or a frame decodes, or every
+   call that ends in one would be given them again.
    When the account is empty
    the region is consumed whole, and a frame behind a cut one can be lost
-   with it: that is silence, not a wrong frame. None of the 1200 mixes above
+   with it; and when the looks at an arriving burst have used their 30 s up, a
+   whole frame under louder audio can be passed over, which the settled look
+   behind them does not always find. Both are silence, not a wrong frame. None of the 1200 mixes above
    lost one by it; without the 30 s one whole frame was. Nor did any of 2000
    mixes of cut frames, whole frames at another carrier offset and hiss louder
    than both, 2984 whole frames in each of three slicings, against a receiver
