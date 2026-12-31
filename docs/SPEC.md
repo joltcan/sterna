@@ -3662,9 +3662,9 @@ The reference now consumes the piggybacked Ack: it records the highest peer
 Ack seen on a DATA frame since the group in hand began and, when a group's
 own ACK is lost, confirms the group from it rather than retransmitting
 blind. Senders MUST populate it; receivers MAY use it. On a link whose
-acknowledgements arrive it is an optimisation; after two stations have sent data over each other it is what ends the
-exchange (§30.5.7). A receiver that does use it is bound by the rule below,
-as it is for ACK and SREJ.
+acknowledgements arrive it is an optimisation; after two stations have sent
+data over each other it is what ends the exchange (§30.5.7). A receiver that
+does use it is bound by the rule below, as it is for ACK and SREJ.
 
 **A remembered Ack MUST NOT outlive its use.** A station that remembers the
 piggybacked Ack MUST forget it before its own sequence numbers have moved

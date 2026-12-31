@@ -2925,8 +2925,9 @@ func (s *Session) notePeerAck(ack uint16) {
 }
 
 // forgetPeerAck drops the remembered acknowledgement. Every group begins with
-// it, so what foldPeerAck reads arrived while the group in hand was waited for,
-// and is at most that group's span from the numbers it is compared with.
+// it, so what foldPeerAck reads arrived while the group in hand was waited for.
+// (How old an Ack that arrives then can still be, when it is an old frame
+// played back, is confirmThrough's to deal with.)
 //
 // Kept for the session, as it was, the value did not age. A far end that sent
 // data early and then only received left its Ack standing while this station's
@@ -2994,8 +2995,11 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 // compared here is always in range.
 //
 // The Ack is checked here although both receive paths have done so
-// (acksUnsent): a remembered one can have been judged before the group in hand
-// was counted as sent, and be a group's length too old since.
+// (acksUnsent). Nothing reaches this check today: a remembered Ack is dropped
+// when a group begins (forgetPeerAck), and none is heard between that and the
+// group being counted as sent. It is here so that the range above does not rest
+// on that order: one judged before the numbers moved could be a group's length
+// too old.
 func (s *Session) confirmThrough(ack, first uint16, confirmed []bool) bool {
 	s.mu.Lock()
 	sent := s.txSent

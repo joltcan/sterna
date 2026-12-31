@@ -60,10 +60,10 @@ func TestAnOldAckConfirmsNoFrameThatWasNotSent(t *testing.T) {
 	}
 }
 
-// The remembered Ack is judged when it is heard, and the numbers can move after
-// that: a frame heard between the end of one group and the start of the next is
-// judged against the old one. One that was as old as can be accepted is then out
-// of range of the frames just sent.
+// The remembered Ack is judged when it is heard, and again when it is used. A
+// session drops it before the numbers move (forgetPeerAck), so the second check
+// is a safeguard and this test calls the parts by hand: an Ack as old as can be
+// accepted, and then a group counted as sent, is out of range of that group.
 func TestARememberedAckIsJudgedAgainWhenItIsUsed(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
