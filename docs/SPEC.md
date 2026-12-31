@@ -2383,14 +2383,18 @@ The reference chain, in order, with the reason each stage exists:
    all of it 14.6 times: 5.9 and 7.4 s of an Apple M4 Pro. So the looks at
    one stretch of audio now share one account: together they read at most
    about three times the audio, which is what stage 3 lets one look read, and
-   30 s more. The two calls read it 3.0 times and take 1.5 s each. The
+   30 s more, which the look that goes back may use for its own stage 3 too. The two calls read it 3.0 times and take 1.5 s each. The
    longest of 48 scenes made to use the 30 s up took 2.3 s in 100 ms chunks
    and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
    still arriving may follow in the same call and is not charged to the
    account; it reads the audio once more. When the account is empty
    the region is consumed whole, and a frame behind a cut one can be lost
    with it: that is silence, not a wrong frame. None of the 1200 mixes above
-   lost one by it; without the 30 s one whole frame was.
+   lost one by it; without the 30 s one whole frame was. Nor did any of 2000
+   mixes of cut frames, whole frames at another carrier offset and hiss louder
+   than both, 2984 whole frames in each of three slicings, against a receiver
+   without the account; with the 30 s kept from stage 3, 55 of them were in one
+   call and 2 in calls of one second.
 
    The account is for audio that delivers nothing, and it is closed when a
    frame decodes: a region that holds several frames is looked at once more

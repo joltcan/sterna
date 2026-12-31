@@ -140,6 +140,7 @@ type Rx struct {
 	lookHdrFail []int64 // and in hdrFail; see takeBack
 	read        int     // samples this look has read, its region and the stretches under its level
 	readMax     int     // and how many it may; see descentPasses
+	readFree    int     // and how many more, when it goes back over audio already read; see goBackFree
 	judgedTo    int64   // absolute end of the audio settled looks have read and delivered nothing from,
 	judged      int     // samples they have read since the scan stood clear of it,
 	judgedMax   int     // and how many they may; see mayGoBack
@@ -1871,7 +1872,7 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 // with the region itself, against readMax. A look at audio that settled looks
 // have read already goes on their account (mayGoBack).
 func (r *Rx) allowReading(lo, hi int) {
-	r.read, r.readMax = hi-lo, (1+descentPasses)*(hi-lo)
+	r.read, r.readMax, r.readFree = hi-lo, (1+descentPasses)*(hi-lo), 0
 	end := r.base + int64(hi)
 	if !r.pendingScan {
 		end = r.regionEnd // hi has a margin behind it, and the next region may begin in that
@@ -1879,6 +1880,7 @@ func (r *Rx) allowReading(lo, hi int) {
 	if r.base+int64(lo) < r.judgedTo {
 		r.read += r.judged
 		r.readMax = r.judgedMax + (1+descentPasses)*int(max(0, end-r.judgedTo))
+		r.readFree = goBackFree // beside readMax and not in it, or every look would add 30 s to the account
 	}
 	if !r.pendingScan {
 		r.judgedTo = max(r.judgedTo, end)
@@ -1912,7 +1914,10 @@ func (r *Rx) mayGoBack(n int) bool {
 // the audio: 30 s, a third of a second's work on an Apple M4 Pro.
 //
 // The descent may use all of the three, and a frame behind a cut one still has
-// to be found. In 1200 random mixes of five whole, cut and dipped frames, each
+// to be found. The look that goes back may use it for its own descent too
+// (readFree), because such a frame can lie under hiss that is louder: with only
+// the way back paid for, 55 of 2984 whole frames that lay so were lost in one
+// call, and nearly all of the 30 s was left. In 1200 random mixes of five whole, cut and dipped frames, each
 // in three slicings, the scan asked to go back 1067 times; without this 69 of
 // them were refused, for want of 1.85 s at the most, and one whole frame was
 // lost, in one call (2026-12-31).
@@ -2105,7 +2110,7 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// the one in precorrectCFO and the one in syncCandidates, are relative
 	// to the loudest thing in the audio they are handed.
 	for _, q := range quieterSpans(heard) {
-		if r.read+q[1]-q[0] > r.readMax {
+		if r.read+q[1]-q[0] > r.readMax+r.readFree {
 			continue
 		}
 		r.read += q[1] - q[0]

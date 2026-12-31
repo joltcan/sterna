@@ -6,6 +6,8 @@ import (
 	"math/cmplx"
 	"math/rand"
 	"testing"
+
+	"github.com/joltcan/sterna/channel"
 )
 
 // What one look reads is bounded, whatever audio it is handed: the region it
@@ -262,6 +264,97 @@ func TestARegionIsNotReopenedOnAnEmptyAccount(t *testing.T) {
 			if got := rx.Process(second); len(got) != 1 || !bytes.Equal(got[0], p) {
 				t.Errorf("%s, account empty %v: %d frames delivered of the one behind it", prof.name, empty, len(got))
 			}
+		}
+	}
+}
+
+// A frame that decodes closes the account: what is behind it is not charged
+// for what was read ahead of it.
+//
+// The account is emptied by hand over the whole of the audio, which holds a
+// frame and then one with three symbols of its body cut out. The second is
+// delivered only by going back (the test above), so it comes out only if the
+// first one closed the account.
+func TestAFrameThatDecodesClosesTheAccount(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide} {
+		w, err := NewWaveformProfile("QPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		whole, behind := payload(400, 1), payload(400, 2)
+		air := levelAt(rand.New(rand.NewSource(2)), sampleRate, -60)
+		for _, p := range [][]byte{whole, behind} {
+			frame, err := w.Modulate(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(p, behind) {
+				at := rampLen + (preambleSyms+4)*symLen
+				copy(frame[at:at+3*symLen], levelAt(rand.New(rand.NewSource(3)), 3*symLen, -60))
+			}
+			air = append(append(air, frame...), levelAt(rand.New(rand.NewSource(4)), sampleRate, -60)...)
+		}
+		rx := w.NewRx()
+		rx.judgedTo, rx.judged = int64(len(air)), 100*len(air)
+		got := rx.Process(air)
+		if len(got) != 2 || !bytes.Equal(got[0], whole) || !bytes.Equal(got[1], behind) {
+			t.Errorf("%s: %d frames delivered, want the whole one and the cut one behind it", prof.name, len(got))
+		}
+	}
+}
+
+// The look that goes back may use the 30 s for its own descent, and not only
+// for the way back: the frame it goes back for can lie under louder hiss.
+//
+// A frame that stops short, a whole one at another carrier offset, and hiss
+// behind them, all in one call. The hiss sets the level the look begins at, so
+// the whole frame is found only in the stretch under it. With the 30 s kept
+// for the way back alone, 31 of 600 random scenes of this shape lost the whole
+// frame and none does now (2026-12-31); these are three of them.
+func TestAFrameUnderHissIsFoundOnTheWayBack(t *testing.T) {
+	for _, tc := range []struct {
+		prof              *Profile
+		cut, whole, gapMs int     // octets, octets, and the quiet between the two
+		keep, hz          float64 // how much of the first is sent, and half the offset between them
+		hiss              [2]float64
+	}{
+		{AnyRadio, 450, 350, 80, 0.85, 20, [2]float64{-44, -36}},
+		{DataPort, 500, 250, 50, 0.85, 40, [2]float64{-44, -40}},
+		{DataPortWide, 350, 350, 50, 0.65, 20, [2]float64{-44, -40}},
+	} {
+		w, err := NewWaveformProfile("QPSK-1/2", tc.prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		rng := rand.New(rand.NewSource(1))
+		frame := func(p []byte, keep, hz float64) []int16 {
+			f, err := w.Modulate(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f = onCarrier(rng, f[:int(keep*float64(len(f)))], -48, -200)
+			f = channel.New(channel.Config{NoNoise: true, Seed: 1, FreqOffsetHz: hz}, sampleRate).Apply(f)
+			out := levelAt(rng, len(f), -85)
+			for i, v := range f {
+				out[i] += v
+			}
+			return out
+		}
+		whole := payload(tc.whole, 2)
+		air := levelAt(rng, 3*sampleRate, -85)
+		air = append(air, frame(payload(tc.cut, 1), tc.keep, tc.hz)...)
+		air = append(air, levelAt(rng, tc.gapMs*sampleRate/1000, -85)...)
+		air = append(air, frame(whole, 1, -tc.hz)...)
+		for _, db := range tc.hiss {
+			air = append(air, levelAt(rng, sampleRate/10, db)...)
+		}
+		air = append(air, levelAt(rng, 2*sampleRate, -85)...)
+
+		rx := w.NewRx()
+		if got := rx.Process(air); len(got) != 1 || !bytes.Equal(got[0], whole) || rx.Undecoded() != 1 {
+			t.Errorf("%s: %d frames delivered and Undecoded %d, want the whole one, and the short one counted", tc.prof.name, len(got), rx.Undecoded())
 		}
 	}
 }
