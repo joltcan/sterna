@@ -1,7 +1,9 @@
 package ofdm
 
 import (
+	"bytes"
 	"math"
+	"math/cmplx"
 	"math/rand"
 	"testing"
 )
@@ -59,5 +61,207 @@ func TestAStaircaseOfLevelsIsNotReadForEveryStep(t *testing.T) {
 	// would pass whatever the constant said.
 	if limit := 3 * (burst + 8*symLen); most > limit {
 		t.Errorf("the longest look read %d samples, want %d at the most", most, limit)
+	}
+}
+
+// Nor may the looks one call makes add up to more. A settled region that
+// delivers nothing is gone back into, at the first quiet that only a hold
+// bridged, and behind that can be another header whose hold does the same.
+//
+// The audio was made for it (review of 2026-12-30). Six headers for 4095
+// octets, at three carrier offsets in turn, each with fourteen symbols behind
+// it and two of quiet. The symbols carry nothing but pilots, laid so that the
+// headers before go on reading as heard: that keeps the quiet bridged, and
+// each region that is gone back into runs to the end again. Behind them is the
+// staircase of the test above, so that every look also uses up its descent.
+// With nothing to stop it one 100 ms call read the burst 11.4 times over; with
+// a tail of 45 s that took 5.9 s of an Apple M4 Pro.
+//
+// Three times the burst and 30 s, written out as in the test above, is what
+// SPEC 20.9.2 and SECURITY.md state.
+func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
+	const headers, relay, dip, seg = 6, 14, 2, preambleSyms + 14 + 2
+	const steps, tail = 19, 20
+	prof := AnyRadio
+	rng := rand.New(rand.NewSource(4))
+	noise := func(n int, rms float64) []int16 {
+		out := make([]int16, n)
+		for i := range out {
+			out[i] = int16(max(-32768, min(32767, rng.NormFloat64()*rms)))
+		}
+		return out
+	}
+	w, err := NewWaveformProfile("BPSK-1/2", prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetPayloadBlocks(maxFrameBlocks)
+	long, err := w.Modulate(payload(4095, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := long[:rampLen+preambleSyms*symLen]
+
+	// pilots lays one symbol's pilots so that each body symbol in idx is read
+	// in it as well as can be: the best of some random mixtures of their own.
+	pilots := func(idx []int) []complex128 {
+		best, bestV := make([]complex128, prof.nCar), -1.0
+		for try := 0; try < 3000; try++ {
+			c := make([]complex128, prof.nCar)
+			for _, s := range idx {
+				ph := cmplx.Rect(1, rng.Float64()*2*math.Pi)
+				for i := range c {
+					if prof.isPilot[i] {
+						c[i] += ph * complex(pilotVal(i, s), 0)
+					}
+				}
+			}
+			var e, n float64
+			for i, v := range c {
+				if prof.isPilot[i] {
+					e += real(v)*real(v) + imag(v)*imag(v)
+					n++
+				}
+			}
+			worst := 1.0
+			for _, s := range idx {
+				var g complex128
+				for i, v := range c {
+					if prof.isPilot[i] {
+						g += v * complex(pilotVal(i, s), 0)
+					}
+				}
+				worst = min(worst, (real(g)*real(g)+imag(g)*imag(g))/e/n)
+			}
+			if worst > bestV {
+				best, bestV = c, worst
+			}
+		}
+		return best
+	}
+	peak := 0.0
+	for _, v := range w.symbolTime(prof.refFD, clipThreshold(1)) {
+		peak = max(peak, math.Abs(v))
+	}
+	sum := make([]float64, (headers*seg+2)*symLen)
+	for c, hz := range []float64{-40, 0, 40} {
+		x := make([]float64, len(sum))
+		for k := 0; k < headers; k++ {
+			at := k * seg * symLen
+			if k%3 == c {
+				for i, v := range header {
+					x[at+i] += float64(v)
+				}
+			}
+			for m := 0; m < relay; m++ {
+				var idx []int // of the headers so far at this offset, half in each half
+				for q := c; q <= k; q += 3 {
+					if q/3%2 == m*2/relay {
+						idx = append(idx, (k-q)*seg+m)
+					}
+				}
+				if len(idx) == 0 {
+					continue
+				}
+				fd := make([]complex128, fftN)
+				for i, v := range pilots(idx) {
+					fd[prof.carLo+i] = 3 * v
+				}
+				for i, v := range w.symbolTime(fd, 1e9) {
+					x[at+(preambleSyms+m)*symLen+i] += v * txPeak / peak * 0.56
+				}
+			}
+		}
+		if hz != 0 {
+			x = derotate(x, hilbertAligned(x), hz)
+		}
+		for i, v := range x {
+			sum[i] += v
+		}
+	}
+	air := noise(2*sampleRate, 3)
+	quiet := len(air)
+	for _, v := range sum[:(headers*seg-dip)*symLen] {
+		air = append(air, int16(max(-32000, min(32000, v+rng.NormFloat64()*3))))
+	}
+	for k := 0; k < steps; k++ {
+		n := 6 * symLen
+		if k == steps-1 {
+			n = tail * sampleRate
+		}
+		air = append(air, noise(n, 20000*math.Pow(10, -3.2*float64(k)/20))...)
+	}
+	burst := len(air) - quiet
+	air = append(air, noise(3*sampleRate, 3)...)
+
+	for _, chunk := range []int{4800, len(air)} {
+		q, err := NewWaveformProfile("QPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rx := q.NewRx()
+		most := 0
+		for i := 0; i < len(air); i += chunk {
+			before := rx.readTotal
+			if got := rx.Process(air[i:min(len(air), i+chunk)]); len(got) != 0 {
+				t.Fatalf("chunk %d: %d frames delivered, and none was sent whole", chunk, len(got))
+			}
+			most = max(most, rx.readTotal-before)
+		}
+		t.Logf("chunk %d: the longest call read %.1f times the burst; %d headers counted", chunk, float64(most)/float64(burst), rx.Undecoded())
+		if most <= 3*(burst+8*symLen) {
+			t.Errorf("chunk %d: the longest call read %d samples of a burst of %d; it went back over none of it and the scene shows nothing", chunk, most, burst)
+		}
+		if limit := 3*(burst+8*symLen) + 30*sampleRate; most > limit {
+			t.Errorf("chunk %d: the longest call read %d samples, want %d at the most", chunk, most, limit)
+		}
+	}
+}
+
+// The other way back is on the same account: a region that a cut frame's
+// header would make longer is not asked for again when the account is empty.
+//
+// A frame with three symbols of its body cut out, handed over in one call, is
+// delivered by going back: the first look has only the part ahead of the cut.
+// With the account empty it is not, it is counted once, and the frame after
+// it is delivered. The account is emptied by hand, because no scene has been
+// found that comes to this limit by the reopening alone.
+func TestARegionIsNotReopenedOnAnEmptyAccount(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide} {
+		w, err := NewWaveformProfile("QPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(400, 1)
+		frame, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quiet := func(seconds float64) []int16 {
+			return levelAt(rand.New(rand.NewSource(2)), int(seconds*sampleRate), -60)
+		}
+		cut := append([]int16(nil), frame...)
+		at := rampLen + (preambleSyms+4)*symLen
+		copy(cut[at:at+3*symLen], quiet(1))
+		first := append(append(quiet(1), cut...), quiet(1)...)
+		second := append(append([]int16(nil), frame...), quiet(1)...)
+
+		for _, empty := range []bool{false, true} {
+			rx := w.NewRx()
+			if empty {
+				rx.judgedTo, rx.judged = int64(len(first)), 100*len(first)
+			}
+			want := 1
+			if empty {
+				want = 0
+			}
+			if got := len(rx.Process(first)); got != want || rx.Undecoded() != 1-want {
+				t.Errorf("%s, account empty %v: %d frames delivered and Undecoded %d, want %d and %d", prof.name, empty, got, rx.Undecoded(), want, 1-want)
+			}
+			if got := rx.Process(second); len(got) != 1 || !bytes.Equal(got[0], p) {
+				t.Errorf("%s, account empty %v: %d frames delivered of the one behind it", prof.name, empty, len(got))
+			}
+		}
 	}
 }

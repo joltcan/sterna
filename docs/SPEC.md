@@ -2345,7 +2345,19 @@ The reference chain, in order, with the reason each stage exists:
    look has counted of frames the scan has not passed is taken back when they
    will be looked at again. In 1800 random mixes, each sliced three ways,
    `Undecoded` read more than the frames lost in 126 of 5400 runs before and
-   in none now.
+   in none after. Of 1200 other mixes sliced the same way it read one more
+   than the frames lost in two of 3600 runs, both of one scene (2026-12-31).
+
+   A damaged frame can also be lost that a receiver without some of this
+   delivered. Those 1200 mixes (2026-12-31) were compared frame by frame with
+   the receivers this one was made from. In 100 ms chunks, in chunks of a
+   random length and in one call it delivers 2950, 2950 and 2178 of 3018
+   whole frames, where they delivered at the most 2757, 2829 and 2177, and
+   1450, 1451 and 1093 of 2982 damaged ones, where they delivered at the most
+   1344, 1391 and 1079. No whole frame that one of them delivered is lost.
+   Three damaged ones are, one of them in 100 ms chunks: 518 octets of
+   QAM16-1/2 cut short, in a scene where a whole frame both had lost is now
+   delivered.
 
    Frames of 440 octets at rate 1/2 and 1024 at rate 3/4 with part of the
    body cut down to a floor of −92, −60 or −40 dBFS, sixteen placements a
@@ -2358,6 +2370,32 @@ The reference chain, in order, with the reason each stage exists:
    recordings on `anyradio` in 100 ms chunks: one of 2026-09-25 gives three of
    its frames where it gave one, and the session under mains hum seven where
    it gave five.
+
+   **How often one call reads the same audio.** The scan goes back over a
+   settled region that delivered nothing in two cases named above: to the
+   start of a region that a cut frame's header makes longer, and to the first
+   quiet that only a hold bridged. Both happen inside one call to the
+   receiver, and what is behind can hold another header that does the same.
+   Until 2026-12-31 nothing bounded that. Under a closed squelch, six headers
+   at three carrier offsets, each kept heard over the dips behind it by
+   pilots laid for it, and then 45 s of the staircase of levels of stage 3
+   had one 100 ms call read the burst 11.7 times over, and a call that held
+   all of it 14.6 times: 5.9 and 7.4 s of an Apple M4 Pro. So the looks at
+   one stretch of audio now share one account: together they read at most
+   about three times the audio, which is what stage 3 lets one look read, and
+   30 s more. The two calls read it 3.0 times and take 1.5 s each. The
+   longest of 48 scenes made to use the 30 s up took 2.3 s in 100 ms chunks
+   and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
+   still arriving may follow in the same call and is not charged to the
+   account; it reads the audio once more. When the account is empty
+   the region is consumed whole, and a frame behind a cut one can be lost
+   with it: that is silence, not a wrong frame. None of the 1200 mixes above
+   lost one by it; without the 30 s one whole frame was.
+
+   The account is for audio that delivers nothing, and it is closed when a
+   frame decodes: a region that holds several frames is looked at once more
+   for each, over what is left of it. Handed over in one call that is many
+   looks in a row; in 100 ms chunks a frame is delivered as it arrives.
 
    What this leaves. A sender who follows a header with audio that carries
    the body's pilots is heard, and holds the scan for as long as he sends

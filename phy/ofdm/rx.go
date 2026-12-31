@@ -140,6 +140,10 @@ type Rx struct {
 	lookHdrFail []int64 // and in hdrFail; see takeBack
 	read        int     // samples this look has read, its region and the stretches under its level
 	readMax     int     // and how many it may; see descentPasses
+	judgedTo    int64   // absolute end of the audio settled looks have read and delivered nothing from,
+	judged      int     // samples they have read since the scan stood clear of it,
+	judgedMax   int     // and how many they may; see mayGoBack
+	readTotal   int     // samples read by all looks so far, for the tests
 	needRel     int
 	needAt      int64
 	needCFO     float64
@@ -283,6 +287,7 @@ func (r *Rx) Reset() {
 	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
 	r.soundedAt = r.soundedAt[:0]
 	r.hum.tried = r.hum.tried[:0]
+	r.judgedTo = 0
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
@@ -694,7 +699,13 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			r.dropPassed()
 			continue
 		}
-		if len(r.cuts) > 0 {
+		if len(r.cuts) > 0 && !r.mayGoBack(hi-lo) {
+			// The region would have to be read once more, and has been read
+			// as often as it may be. The frames are cut, and are counted.
+			for _, a := range r.cuts {
+				r.rememberFailed(a.at)
+			}
+		} else if len(r.cuts) > 0 {
 			// Nothing decoded, but a header in the region says its frame runs
 			// past the quiet that closed it, and the gate had not been told.
 			// Now it is, and the region is asked for again: a frame in a fade
@@ -777,9 +788,11 @@ func (r *Rx) dropPassed() {
 // it can be another station's frame, on another carrier offset, and a look
 // takes one offset for all it holds (precorrectCFO). Scene 229 of the
 // 2026-12-29 review: a frame that stopped 7 symbols short, and 50 ms behind it
-// one 35 Hz away that was lost with it in calls of 200 ms or more.
+// one 35 Hz away that was lost with it in calls of 200 ms or more. How much
+// may be looked at again that way is bounded (mayGoBack), and past the bound
+// the region is consumed whole.
 func (r *Rx) consumeRegion(hi int) {
-	if held := int(r.heldNext - r.base); r.heldNext > 0 && held > r.done && held < hi {
+	if held := int(r.heldNext - r.base); r.heldNext > 0 && held > r.done && held < hi && r.mayGoBack(hi-held) {
 		r.done = held
 	} else if next := min(hi, r.settledNext); next > r.done {
 		r.done = next
@@ -1838,13 +1851,72 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.lookKnown = r.lookKnown[:0]
 	r.lookLost, r.lookHdrFail = r.lookLost[:0], r.lookHdrFail[:0]
 	r.cuts = r.cuts[:0]
-	r.read, r.readMax = hi-lo, (1+descentPasses)*(hi-lo)
+	r.allowReading(lo, hi)
+	before := r.read - (hi - lo)
 	p, at := r.decodeSpan(lo, lo, hi, hi)
+	r.readTotal += r.read - before
 	if p == nil {
-		return r.tryKnown(lo, hi, hi)
+		p, at = r.tryKnown(lo, hi, hi)
+	}
+	if !r.pendingScan {
+		r.judged, r.judgedMax = r.read, r.readMax
+		if p != nil {
+			r.judgedTo = 0
+		}
 	}
 	return p, at
 }
+
+// allowReading sets what the look at buf[lo:hi] may read: read, which starts
+// with the region itself, against readMax. A look at audio that settled looks
+// have read already goes on their account (mayGoBack).
+func (r *Rx) allowReading(lo, hi int) {
+	r.read, r.readMax = hi-lo, (1+descentPasses)*(hi-lo)
+	end := r.base + int64(hi)
+	if !r.pendingScan {
+		end = r.regionEnd // hi has a margin behind it, and the next region may begin in that
+	}
+	if r.base+int64(lo) < r.judgedTo {
+		r.read += r.judged
+		r.readMax = r.judgedMax + (1+descentPasses)*int(max(0, end-r.judgedTo))
+	}
+	if !r.pendingScan {
+		r.judgedTo = max(r.judgedTo, end)
+	}
+}
+
+// mayGoBack reports whether the scan may go back over n samples that settled
+// looks have read and delivered nothing from.
+//
+// There are two ways back: to the first quiet that only a hold bridged
+// (consumeRegion), and to the start of a region that a cut frame's header
+// makes longer (Process, reopen). Both happen inside one call, and what is
+// behind can hold another header that does the same again. With no bound the
+// audio decided how often: six headers at three carrier offsets, each kept
+// heard over the dips behind it by pilots laid for it, and 45 s of the
+// staircase of descentPasses had one 100 ms call read nearly all of it four
+// times over, each time with the descent. That call took 5.9 s of an Apple M4
+// Pro, and carrier sense is not brought up to date until a call returns.
+//
+// So the looks share one account. All that settled looks read of a stretch of
+// audio they deliver nothing from is what one look at it may (descentPasses),
+// and goBackFree more. It is an account of the audio and not of the call, so
+// that it does not hang on where the audio was cut into calls, and it is
+// closed when a frame decodes: every frame of a batch in one region is
+// another look at the rest of it, as before.
+func (r *Rx) mayGoBack(n int) bool {
+	return r.judged+n <= r.judgedMax+goBackFree
+}
+
+// goBackFree is how much audio may be read again that way beyond three times
+// the audio: 30 s, a third of a second's work on an Apple M4 Pro.
+//
+// The descent may use all of the three, and a frame behind a cut one still has
+// to be found. In 1200 random mixes of five whole, cut and dipped frames, each
+// in three slicings, the scan asked to go back 1067 times; without this 69 of
+// them were refused, for want of 1.85 s at the most, and one whole frame was
+// lost, in one call (2026-12-31).
+const goBackFree = 30 * sampleRate
 
 // decodeSpan is decodeBurst over buf[lo:hi], which is the region
 // buf[origin:end] or a quieter stretch of it (see quieterSpans). needRel is
