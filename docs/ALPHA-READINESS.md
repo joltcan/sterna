@@ -1,19 +1,20 @@
 # Alpha readiness — inventory and vetting
 
-*Retaken 2026-12-29 on commit 88a8de8, for the first alpha (`v0.1.0-alpha.1`),
-now that its code is final. A snapshot, not a plan: what exists, what is
-measured, and what stands between here and a public release. The counts, the
-coverage, the test run and the simulator tables are of that commit, on one
-Mac. **No on-air run, no `sterna bench` figure and no check on a station's
-hardware is of it.** Those were taken on 2026-11-05, on the commit "tnc: keep
-a departed client's callsign until its withdrawn call returns" (87d64b3), and
-523 commits other than merges have followed, among them changes to the
-receiver, the link layer and what goes on the air
-([RELEASE-NOTES.md](RELEASE-NOTES.md)); they are kept with their date because
-nothing newer replaces them. The figures will drift, so each comes with the
-conditions it was taken under and, where the repository can retake it, the
-command that does. It replaces the snapshot of 2026-11-05, which is in this
-file's history with the one of 2026-09-04.*
+*Retaken 2026-12-29 on commit 88a8de8, for the first alpha (`v0.1.0-alpha.1`).
+**The code has changed since**, on 2026-12-30 and 31: which acknowledgements
+the link layer believes (`internal/arq`), and how often the receiver reads the
+same audio (`phy/ofdm`). A snapshot, not a plan: what exists, what is measured,
+and what stands between here and a public release. The counts, the coverage,
+the test run and the simulator tables are of that commit, on one Mac. **No
+on-air run, no `sterna bench` figure and no check on a station's hardware is of
+it.** Those were taken on 2026-11-05, on the commit "tnc: keep a departed
+client's callsign until its withdrawn call returns" (87d64b3), and 523 commits
+other than merges lie between the two, among them changes to the receiver, the
+link layer and what goes on the air ([RELEASE-NOTES.md](RELEASE-NOTES.md));
+they are kept with their date because nothing newer replaces them. The figures
+will drift, so each comes with the conditions it was taken under and, where the
+repository can retake it, the command that does. It replaces the snapshot of
+2026-11-05, which is in this file's history with the one of 2026-09-04.*
 
 ## The short version
 
@@ -30,7 +31,7 @@ one with a Digirig Mobile, **21 of 26 ARQ transfers of a 2000-byte file
 passed**, including all ten with the adaptive mode ladder on. All five
 failures were a mode pinned above what one direction carried that day. Each
 ended cleanly, and nothing was delivered wrong. Everything added or changed
-from 2026-12-27 to 2026-12-29 (datagrams, the KISS port, `sterna-chat`, the
+from 2026-12-27 to 2026-12-31 (datagrams, the KISS port, `sterna-chat`, the
 security review's changes, the receiver's handling of fades and of headers
 whose frame never comes) has been shown in simulation, in tests with stand-ins
 and on kept recordings only.
@@ -553,13 +554,14 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   the work of the receiver before ([SPEC.md](SPEC.md) §20.9.2). Received audio
   waits meanwhile and carrier sense reads the channel busy
   ([SECURITY.md](../SECURITY.md)).
-- **One look can cost up to three times the audio it is given**, and one more
+- **One look can cost up to three times the audio it is given**, more when it
+  goes back over audio already read, as below, and one more
   filter run and demodulation for each frame, five at the most, whose header
   it has read and whose body it has heard. 72 s of audio made to be read that
   often took 2.1 s on an Apple M4 Pro. One call to the receiver can make
   several looks, and carrier sense is brought up to date when the call
-  returns: looks at audio that delivers nothing read about three times that
-  audio and 30 s more at the most between them. The longest 100 ms call made
+  returns: looks at one burst that delivers nothing read about three times that
+  burst and 30 s more at the most between them. The longest 100 ms call made
   that way took 2.3 s.
 - **The noise floor moves at a slightly different pace in small calls and
   much slower in long ones.** On a quiet channel it is looked at 14.7 % more
@@ -589,8 +591,7 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   arriving sets that count back to zero: one whose header has been read and
   whose body is heard, or was so within the last half second. Whether a look
   finds one depends on the slicing. Of 144 frames, one a second, 10 dB over
-  synthesised hiss that began after 4 s of silence, the released code
-  delivered:
+  synthesised hiss that began after 4 s of silence, 88a8de8 delivered:
 
   | samples a call | `anyradio` | `dataport` | `dataport-wide` |
   |---|---|---|---|
@@ -622,7 +623,7 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   `anyradio` lost none. A receiver that had learned its floor from the hiss
   delivered 119 of 119 on every profile at each step from 9 to 14 dB. The
   shallowest quieting recorded from the air in the code's comments is 13 dB.
-  The counts are of the released code; the cause was traced in one case only,
+  The counts are of 88a8de8; the cause was traced in one case only,
   `dataport` at 9 dB, on the commit before the receiver join (de8c7c5). This
   scene and the one in the entry before it are not in the repository.
 
@@ -713,7 +714,8 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    has to meet a real Dependabot pull request.
 3. **The local gate under `-race` and the `LINK_SOAK` contracts, on the
    commit to be tagged** (steps 3 and 5). Both passed on 88a8de8, above, the
-   contracts run by themselves and not with the whole package.
+   contracts run by themselves and not with the whole package. The link layer
+   and the receiver have changed since.
 4. **The dry run of `release.yml`** on a throwaway tag, while the repository
    is still private. The workflow has never run, so its publish path — the
    artifact download, the archives, the checksums and the release action — is

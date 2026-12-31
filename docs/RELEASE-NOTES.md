@@ -26,7 +26,7 @@ Winlink gateway running VARA FM. Run the same release at both ends of a link.
   on the air are Pat, which carried a Winlink message from Pat to Pat, and
   the built-in `sterna connect`.
 - **In simulation and in tests only:** everything the work of 2026-12-27 to
-  2026-12-29 added or changed. That is datagrams, the KISS port,
+  2026-12-31 added or changed. That is datagrams, the KISS port,
   `sterna-chat`, the changes that came out of the security review, the way
   two stations that send at once draw apart, and the receiver's handling of
   fades and of headers whose frame never comes. No transfer on the air, no
@@ -609,13 +609,13 @@ costs has been measured on a Raspberry Pi. What is left is under
   each a little under the one before, had it read the rest again for one level
   after another: 72 s of such audio, which anyone on the channel can send,
   took one look of 8.4 s on an Apple M4 Pro, and carrier sense waits for a
-  look to end. A look now reads at most three times the audio it is given, and
-  that one takes 2.1 s. No recording and no test lost a frame by it. A filter
+  look to end. A look now reads at most three times the audio it is given,
+  unless it goes back over audio already read (below), and the 72 s take 2.1 s. No recording and no test lost a frame by it. A filter
   that was run again for each frame start a look tries is now run once, with
   the same result to the bit: the longest look on a recording of frames under
   mains hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166
-  to 123 ms. One call can make several looks, and those at audio that delivers
-  nothing are bounded together, at about three times the audio and 30 s more:
+  to 123 ms. One call can make several looks, and those at one burst that
+  delivers nothing are bounded together, at about three times the burst and 30 s more:
   without that, audio made for it kept one 100 ms call busy for 5.9 s, now
   1.5 s (`TestARegionIsNotGoneBackIntoForEveryHeader` in `phy/ofdm`). Not
   measured on a Raspberry Pi.
@@ -870,14 +870,14 @@ open. A session's sender does differ from another's: with data going one
 way, the count that picks the wait is 1 before every first retransmission,
 so one session draws the short wait every time and another the long one.
 
-One frame each way was run again on the final code, with the two changes for
+One frame each way was run again that day, on the code with the two changes for
 unequal groups and an identification no longer counted as a frame heard: 10 of
 10 sessions kept, and in one the first retransmissions collided again (20.6 s;
 the others 12.2 to 13.0 s). In that run the station that drew the short wait,
 0.44 s, was then held 0.7 s by its own carrier sense's slots, which the second
 between the two waits does not cover; the code as it was before the
 identification change had 20 of 20 without it earlier that day. Three frames
-against one on the final code: 10 of 10 kept, none collided again, 12.6 s
+against one on that same code: 10 of 10 kept, none collided again, 12.6 s
 (11:24 to 11:52 UTC, load average 2.2 to 12.2).
 
 Not measured at all: a collision under noise, two sessions on one channel,
@@ -1411,12 +1411,15 @@ and any of this over radios.
 
 ### How it was checked
 
-**The released code** (commit 88a8de8, 2026-12-29) was checked on one Mac,
-without a radio. **Everything from the air, the `sterna bench` figures and the
-hardware checks are of earlier commits**, on one pair of stations, and is
-dated where it stands: 2026-11-05, 2026-11-14 and, under What changed,
-2026-12-10. The receiver, the link layer and what goes on the air have changed
-since. It is an alpha's evidence.
+**Commit 88a8de8** (2026-12-29) was checked on one Mac, without a radio. **The
+released code has changed since then.** The fixes of 2026-12-30 and 31 are
+under What changed: which acknowledgements the link layer believes, and how
+often the receiver reads the same audio. The counts, the race run, the slow
+contracts and the simulator's figures below are from before them. **Everything
+from the air, the `sterna bench` figures and the hardware checks are of earlier
+commits**, on one pair of stations, and is dated where it stands: 2026-11-05,
+2026-11-14 and, under What changed, 2026-12-10. The receiver, the link layer
+and what goes on the air have changed since. It is an alpha's evidence.
 
 **Tests.** Counts include subtests.
 
@@ -1431,12 +1434,12 @@ since. It is an alpha's evidence.
 | Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
 | Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
 
-The suite was not run on Linux for the released code. Under the race detector
+The suite was not run on Linux for 88a8de8. Under the race detector
 `phy/ofdm` took 1042 s on a 12-core Apple M4 Pro with other jobs running, past
-`go test`'s default timeout of ten minutes, and `internal/link` 465 s. For the
-released code, `go vet` for macOS, Linux and Windows is clean, and gofmt over
+`go test`'s default timeout of ten minutes, and `internal/link` 465 s. For
+88a8de8, `go vet` for macOS, Linux and Windows is clean, and gofmt over
 the tracked files (`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints
-nothing. None of these runs was on Windows. The skips of the released code in
+nothing. None of these runs was on Windows. The skips of 88a8de8 in
 the first two rows are sweeps and measurements that run when asked for (26),
 the three slow contracts below, two tests waiting on a maintainer decision,
 five known faults of the receiver that end in a skip with their counts and,
@@ -1446,15 +1449,15 @@ the race detector 21 more skip, 18 in `phy/ofdm`, and 3 in `internal/link`
 that the machine was too slow to run in real time under it; they passed in the
 plain run.
 
-The three slow contracts of `internal/link` that otherwise skip passed on the
-released code, run by themselves with `LINK_SOAK=1` on macOS:
+The three slow contracts of `internal/link` that otherwise skip passed on
+88a8de8, run by themselves with `LINK_SOAK=1` on macOS:
 `TestLongFramesSurviveClockWander` in 60.29 s,
 `TestCarrierSenseGiveUpTearsTheSessionDown` in 54.39 s and
 `TestTornDownSessionStopsBeaconing` in 102.98 s. On 2026-11-05 they had taken
 59.15, 49.54 and 102.21 s, in a run of the whole package that passed in
 636.189 s, where no test reported that the variable had not reached it.
 
-**Simulator.** `sterna eval -check` on the released code, 5 seeds and 4 frames
+**Simulator.** `sterna eval -check` on 88a8de8, 5 seeds and 4 frames
 per point: no regression against either stored baseline, 5 points improved on
 the `anyradio` profile and 1 on `dataport`. Its low-SNR columns are a known
 limit; see above.
