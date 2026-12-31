@@ -305,8 +305,8 @@ and none is done by a session.
   with `[bot]` in its name or address, and Sterna Bot's, and it fails a commit
   that still carries one next to a person's, because no published commit
   carries a tool's sign-off. That includes Dependabot's own
-  (`Signed-off-by: dependabot[bot] <support@github.com>`, as on commit
-  `a1351ba`), so a Dependabot pull request fails the job until the maintainer
+  (`Signed-off-by: dependabot[bot] <support@github.com>`, which it puts on
+  every commit), so a Dependabot pull request fails the job until the maintainer
   has re-signed its commits **with the bot's line taken off**. A plain
   `git commit --amend --no-edit -s` would leave Dependabot's line beside the
   maintainer's. On the pull request's branch:
