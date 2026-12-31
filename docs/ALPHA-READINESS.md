@@ -556,7 +556,11 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
 - **One look can cost up to three times the audio it is given**, and one more
   filter run and demodulation for each frame, five at the most, whose header
   it has read and whose body it has heard. 72 s of audio made to be read that
-  often took 2.1 s on an Apple M4 Pro.
+  often took 2.1 s on an Apple M4 Pro. One call to the receiver can make
+  several looks, and carrier sense is brought up to date when the call
+  returns: looks at audio that delivers nothing read about three times that
+  audio and 30 s more at the most between them. The longest 100 ms call made
+  that way took 2.3 s.
 - **The noise floor moves at a slightly different pace in small calls and
   much slower in long ones.** On a quiet channel it is looked at 14.7 % more
   often in calls of 256 samples and 8.7 % more in 1024 than in 4800, and it is

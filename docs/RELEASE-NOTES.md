@@ -606,7 +606,11 @@ costs has been measured on a Raspberry Pi. What is left is under
   that was run again for each frame start a look tries is now run once, with
   the same result to the bit: the longest look on a recording of frames under
   mains hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166
-  to 123 ms. Not measured on a Raspberry Pi.
+  to 123 ms. One call can make several looks, and those at audio that delivers
+  nothing are bounded together, at about three times the audio and 30 s more:
+  without that, audio made for it kept one 100 ms call busy for 5.9 s, now
+  1.5 s (`TestARegionIsNotGoneBackIntoForEveryHeader` in `phy/ofdm`). Not
+  measured on a Raspberry Pi.
 - A frame cut off part-way at a station idling in open-squelch hiss is
   counted. When the far carrier went during a frame and the hiss came back
   over the rest of it, the header had been read and the frame was counted
@@ -1190,8 +1194,11 @@ and any of this over radios.
   `anyradio` and 2.4 s on `dataport` for the longest frame there is. At most
   four such headers are remembered at once, but 40 to 200 of them one after
   another made 6 to 10 looks of over a second, the longest 3.8 s, and up to
-  1.8 times the work of the receiver before. Received audio waits meanwhile
-  and carrier sense reads the channel busy (`docs/SPEC.md` §20.9.2,
+  1.8 times the work of the receiver before. Those are single looks, and one
+  call to the receiver can make several in a row. Under a closed squelch,
+  headers whose sender keeps their frames heard over short gaps made one
+  100 ms call last 2.3 s. Received audio waits until the call returns, and
+  carrier sense reads the channel busy (`docs/SPEC.md` §20.9.2,
   `SECURITY.md`).
 - Frames 1 to 3 ms apart can cost a batch its last frame or two. Through a
   flat path 6 of 100 batches of four full-size BPSK-1/2 frames came out short
