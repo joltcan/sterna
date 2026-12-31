@@ -66,25 +66,13 @@ func TestAStaircaseOfLevelsIsNotReadForEveryStep(t *testing.T) {
 	}
 }
 
-// Nor may the looks one call makes add up to more. A settled region that
-// delivers nothing is gone back into, at the first quiet that only a hold
-// bridged, and behind that can be another header whose hold does the same.
-//
-// The audio was made for it (review of 2026-12-30). Six headers for 4095
-// octets, at three carrier offsets in turn, each with fourteen symbols behind
-// it and two of quiet. The symbols carry nothing but pilots, laid so that the
-// headers before go on reading as heard: that keeps the quiet bridged, and
-// each region that is gone back into runs to the end again. Behind them is the
-// staircase of the test above, so that every look also uses up its descent.
-// With nothing to stop it one 100 ms call read the burst 11.4 times over; with
-// a tail of 45 s that took 5.9 s of an Apple M4 Pro.
-//
-// Three times the burst and 30 s, written out as in the test above, is what
-// SPEC 20.9.2 and SECURITY.md state.
-func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
+// relayedHeaders is the scene of the test below: six headers, the k-th for
+// stated(k) octets, whose frames are kept heard, and a staircase that ends in
+// tail seconds. The burst is air[quiet:quiet+burst].
+func relayedHeaders(t *testing.T, prof *Profile, stated func(k int) int, tail int) (air []int16, quiet, burst int) {
+	t.Helper()
 	const headers, relay, dip, seg = 6, 14, 2, preambleSyms + 14 + 2
-	const steps, tail = 19, 20
-	prof := AnyRadio
+	const steps = 19
 	rng := rand.New(rand.NewSource(4))
 	noise := func(n int, rms float64) []int16 {
 		out := make([]int16, n)
@@ -98,12 +86,6 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.SetPayloadBlocks(maxFrameBlocks)
-	long, err := w.Modulate(payload(4095, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := long[:rampLen+preambleSyms*symLen]
-
 	// pilots lays one symbol's pilots so that each body symbol in idx is read
 	// in it as well as can be: the best of some random mixtures of their own.
 	pilots := func(idx []int) []complex128 {
@@ -151,7 +133,11 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 		for k := 0; k < headers; k++ {
 			at := k * seg * symLen
 			if k%3 == c {
-				for i, v := range header {
+				frame, err := w.Modulate(payload(stated(k), 1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, v := range frame[:rampLen+preambleSyms*symLen] {
 					x[at+i] += float64(v)
 				}
 			}
@@ -181,8 +167,8 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 			sum[i] += v
 		}
 	}
-	air := noise(2*sampleRate, 3)
-	quiet := len(air)
+	air = noise(2*sampleRate, 3)
+	quiet = len(air)
 	for _, v := range sum[:(headers*seg-dip)*symLen] {
 		air = append(air, int16(max(-32000, min(32000, v+rng.NormFloat64()*3))))
 	}
@@ -193,9 +179,28 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 		}
 		air = append(air, noise(n, 20000*math.Pow(10, -3.2*float64(k)/20))...)
 	}
-	burst := len(air) - quiet
-	air = append(air, noise(3*sampleRate, 3)...)
+	burst = len(air) - quiet
+	return append(air, noise(3*sampleRate, 3)...), quiet, burst
+}
 
+// Nor may the looks one call makes add up to more. A settled region that
+// delivers nothing is gone back into, at the first quiet that only a hold
+// bridged, and behind that can be another header whose hold does the same.
+//
+// The audio was made for it (review of 2026-12-30). Six headers for 4095
+// octets, at three carrier offsets in turn, each with fourteen symbols behind
+// it and two of quiet. The symbols carry nothing but pilots, laid so that the
+// headers before go on reading as heard: that keeps the quiet bridged, and
+// each region that is gone back into runs to the end again. Behind them is the
+// staircase of the test above, so that every look also uses up its descent.
+// With nothing to stop it one 100 ms call read the burst 11.4 times over; with
+// a tail of 45 s that took 5.9 s of an Apple M4 Pro.
+//
+// Three times the burst and 30 s, written out as in the test above, is what
+// SPEC 20.9.2 and SECURITY.md state.
+func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
+	prof := AnyRadio
+	air, _, burst := relayedHeaders(t, prof, func(int) int { return 4095 }, 20)
 	for _, chunk := range []int{4800, len(air)} {
 		q, err := NewWaveformProfile("QPSK-1/2", prof)
 		if err != nil {
@@ -217,6 +222,91 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 		if limit := 3*(burst+8*symLen) + 30*sampleRate; most > limit {
 			t.Errorf("chunk %d: the longest call read %d samples, want %d at the most", chunk, most, limit)
 		}
+	}
+}
+
+// The 30 s is given once to the looks at a burst that is still arriving, and
+// not again to each of them. The settled looks' account does not count what
+// they read.
+//
+// The same scene with headers for 300 to 1000 octets, whose frames end one
+// after another while the staircase arrives in calls of one second: settled
+// looks have been over its start by then, and each call ends in a look that
+// begins there. With the 30 s for each of those looks the calls read 136 s
+// beyond three times the burst as it stood, and 24 s now (2026-12-31).
+func TestTheThirtySecondsAreGivenOnceToAnArrivingBurst(t *testing.T) {
+	air, quiet, burst := relayedHeaders(t, AnyRadio, func(k int) int { return 300 + 140*k }, 12)
+	w, err := NewWaveformProfile("QPSK-1/2", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx := w.NewRx()
+	beyond := 0
+	for i, n := 0, quiet+3*sampleRate; i < len(air); i, n = i+n, sampleRate {
+		end := min(len(air), i+n)
+		before := rx.readTotal
+		if got := rx.Process(air[i:end]); len(got) != 0 {
+			t.Fatalf("%d frames delivered, and none was sent whole", len(got))
+		}
+		here := rx.readTotal - before
+		t.Logf("call to %.1f s: read %.1f s", float64(end)/sampleRate, float64(here)/sampleRate)
+		beyond += max(0, here-3*(min(end-quiet, burst)+8*symLen))
+	}
+	t.Logf("%.1f s read, %.1f s of it beyond three times the burst", float64(rx.readTotal)/sampleRate, float64(beyond)/sampleRate)
+	if beyond > 30*sampleRate {
+		t.Errorf("the calls read %.1f s beyond three times the burst as it stood, want 30 s at the most between them", float64(beyond)/sampleRate)
+	}
+}
+
+// But they are given it. A settled look behind one of them does not find
+// every frame it does, and refused the 30 s, two of 2000 random scenes lost a
+// frame in calls of one second (2026-12-31). This is one of the two: hiss
+// and three frames that lose their ends, of which the second still decodes.
+func TestALookAtAnArrivingBurstMayUseTheThirtySeconds(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	air := levelAt(rng, 8*sampleRate, -85)
+	copy(air[144000:], levelAt(rng, 3504, -28))
+	copy(air[147504:], levelAt(rng, 6864, -32))
+	second := payload(333, 2)
+	for _, f := range []struct {
+		at   int
+		mode string
+		p    []byte
+		keep float64
+	}{
+		{154368, "BPSK-1/2", payload(162, 1), 0.57},
+		{184542, "QPSK-1/2", second, 0.89},
+		{226853, "QPSK-1/2", payload(269, 3), 0.93},
+	} {
+		w, err := NewWaveformProfile(f.mode, DataPortWide)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		x, err := w.Modulate(f.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x = onCarrier(rng, x[:int(f.keep*float64(len(x)))], -48, -200)
+		x = channel.New(channel.Config{NoNoise: true, Seed: 1, FreqOffsetHz: 40}, sampleRate).Apply(x)
+		for i, v := range x {
+			air[f.at+i] += v
+		}
+	}
+	w, err := NewWaveformProfile("QPSK-1/2", DataPortWide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rx, heard := w.NewRx(), 0
+	for i := 0; i < len(air); i += sampleRate {
+		for _, p := range rx.Process(air[i:min(len(air), i+sampleRate)]) {
+			if bytes.Equal(p, second) {
+				heard++
+			}
+		}
+	}
+	if heard != 1 {
+		t.Errorf("the second frame was delivered %d times, want once", heard)
 	}
 }
 

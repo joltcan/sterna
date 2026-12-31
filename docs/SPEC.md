@@ -2385,11 +2385,16 @@ The reference chain, in order, with the reason each stage exists:
    all of it 14.6 times: 5.9 and 7.4 s of an Apple M4 Pro. So the looks at
    one stretch of audio now share one account: together they read at most
    about three times the audio, which is what stage 3 lets one look read, and
-   30 s more, which the look that goes back may use for its own stage 3 too. The two calls read it 3.0 times and take 1.5 s each. The
-   longest of 48 scenes made to use the 30 s up took 2.3 s in 100 ms chunks
+   30 s more, which the look that goes back may use for its own stage 3 too.
+   One look of that kind can so read more than three times its own audio; the
+   bound is on all of them together. The two calls read it 3.0 times and
+   take 1.5 s each. The longest of 48 scenes made to use the 30 s up took 2.3 s in 100 ms chunks
    and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
    still arriving may follow in the same call and is not charged to the
-   account; it reads the audio once more. When the account is empty
+   account; it reads the audio once more, and under its own level what the
+   three times have left. Beyond that all such looks at one burst have 30 s
+   between them, or every call that ends in one would be given them again.
+   When the account is empty
    the region is consumed whole, and a frame behind a cut one can be lost
    with it: that is silence, not a wrong frame. None of the 1200 mixes above
    lost one by it; without the 30 s one whole frame was. Nor did any of 2000
@@ -2524,8 +2529,9 @@ The reference chain, in order, with the reason each stage exists:
    still arriving, each stretch of it 3 dB or more under that level is put
    through stages 2 to 9 by itself, provided it is long enough for a frame;
    and so on down, until the look has read again twice the length of the
-   audio it began with. A stretch longer than what is left of that is passed
-   over. Without the bound (until 2026-12-29) audio that steps down 3.2 dB
+   audio it began with, or, where it goes back over audio already read, until
+   the account of stage 1 is used up. A stretch longer than what is left of
+   that is passed over. Without the bound (until 2026-12-29) audio that steps down 3.2 dB
    at a time and then holds its lowest level was read again for one level
    after another, none of it a frame: 72 s of it in one look of 8.4 s on an
    Apple M4 Pro, now 2.1 s. The cost of a pass is nearly all stage 2's filter, which is
@@ -2533,7 +2539,8 @@ The reference chain, in order, with the reason each stage exists:
    starts, for the offsets of stage 5: some 9 ms of that machine for each
    second of audio each time. A look that finds no header is therefore at
    most six runs of it over at most 75 s of audio, by that figure about 4 s
-   there; not measured on a Raspberry Pi. Demodulating what the header check lets
+   there, and the 30 s of stage 1 on top when it goes back; not measured on a
+   Raspberry Pi. Demodulating what the header check lets
    through, at most four starts a pass, comes on top, and so does trying a
    frame where its header was read (stage 1): one more run and one more
    demodulation over that frame's own length, for each of the five there can

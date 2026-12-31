@@ -144,6 +144,8 @@ type Rx struct {
 	judgedTo    int64   // absolute end of the audio settled looks have read and delivered nothing from,
 	judged      int     // samples they have read since the scan stood clear of it,
 	judgedMax   int     // and how many they may; see mayGoBack
+	aheadTo     int64   // absolute end of the audio of the last look at an arriving burst that took of goBackFree,
+	ahead       int     // and what such looks have taken of it since the scan stood clear of that; see allowReading
 	readTotal   int     // samples read by all looks so far, for the tests
 	needRel     int
 	needAt      int64
@@ -288,7 +290,7 @@ func (r *Rx) Reset() {
 	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
 	r.soundedAt = r.soundedAt[:0]
 	r.hum.tried = r.hum.tried[:0]
-	r.judgedTo = 0
+	r.judgedTo, r.aheadTo = 0, 0
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
@@ -1853,7 +1855,7 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.lookLost, r.lookHdrFail = r.lookLost[:0], r.lookHdrFail[:0]
 	r.cuts = r.cuts[:0]
 	r.allowReading(lo, hi)
-	before := r.read - (hi - lo)
+	before, offered := r.read-(hi-lo), max(r.read, r.readMax)
 	p, at := r.decodeSpan(lo, lo, hi, hi)
 	r.readTotal += r.read - before
 	if p == nil {
@@ -1861,7 +1863,13 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	}
 	if !r.pendingScan {
 		r.judged, r.judgedMax = r.read, r.readMax
-		if p != nil {
+	} else if n := r.read - offered; n > 0 {
+		r.ahead += n
+		r.aheadTo = r.base + int64(hi)
+	}
+	if p != nil {
+		r.aheadTo = 0
+		if !r.pendingScan {
 			r.judgedTo = 0
 		}
 	}
@@ -1871,8 +1879,21 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 // allowReading sets what the look at buf[lo:hi] may read: read, which starts
 // with the region itself, against readMax. A look at audio that settled looks
 // have read already goes on their account (mayGoBack).
+//
+// A look at a burst that is still arriving is not charged to that account, so
+// what it takes of goBackFree is counted by itself, once until the scan has
+// passed the burst or a frame decodes. Each call can end in such a look, and
+// each had the 30 s again until 2026-12-31: calls of one second read 136 s so
+// (TestTheThirtySecondsAreGivenOnceToAnArrivingBurst). The settled looks'
+// account cannot count it, for each short region that settles at the front of
+// the burst begins a new one. Nor is such a look refused the 30 s: a settled
+// one behind it does not find every frame it does, and two of 2000 random
+// scenes lost one in calls of one second.
 func (r *Rx) allowReading(lo, hi int) {
 	r.read, r.readMax, r.readFree = hi-lo, (1+descentPasses)*(hi-lo), 0
+	if r.base+int64(r.done) >= r.aheadTo {
+		r.ahead = 0
+	}
 	end := r.base + int64(hi)
 	if !r.pendingScan {
 		end = r.regionEnd // hi has a margin behind it, and the next region may begin in that
@@ -1881,6 +1902,9 @@ func (r *Rx) allowReading(lo, hi int) {
 		r.read += r.judged
 		r.readMax = r.judgedMax + (1+descentPasses)*int(max(0, end-r.judgedTo))
 		r.readFree = goBackFree // beside readMax and not in it, or every look would add 30 s to the account
+		if r.pendingScan {
+			r.readFree -= r.ahead
+		}
 	}
 	if !r.pendingScan {
 		r.judgedTo = max(r.judgedTo, end)
@@ -2124,7 +2148,9 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 // descentPasses is how much audio one look may read again on its way down
 // through the stretches under its own level, in lengths of the region it was
 // offered. With the pass over the region itself, a look reads no more than
-// three times the audio in it, whatever that audio is.
+// three times the audio in it, whatever that audio is. One that goes back over
+// audio already read has what is left of that audio's account instead, and
+// that can be more (allowReading).
 //
 // Without a bound the audio decides, and audio can be made for it. A burst
 // that steps down 3.2 dB at a time, eighteen times, and then holds its lowest

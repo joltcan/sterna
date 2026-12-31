@@ -205,18 +205,23 @@ that it exists is not news.
   grown old counts as a busy channel, so the station waits rather than
   transmits. At most four such headers are remembered at once, and a run of 40
   to 200 made 6 to 10 looks of over a second. Audio need not hold a header to
-  cost a long look: a look reads at most three times the audio it is given,
+  cost a long look: a look reads at most three times the audio it is given
+  (one that goes back over audio already read can read more, below),
   which for 72 s made to be read that often took 2.1 s, and 8.4 s before
   there was a bound; frames it has read the headers of and heard, five at the
   most, are each read once more. These are figures for one look, and one call
   to the receiver can make several in a row; carrier sense is brought up to
   date only when the call returns. Under a closed squelch, headers whose
   sender keeps their frames heard over short gaps can have the receiver go
-  back over the same audio. All its looks at audio that delivers nothing
-  together read about three times that audio and 30 s more at the most. The
-  longest 100 ms call made that way took 2.3 s, and 4.9 s before that bound;
-  another scene took 5.9 s before it and takes 1.5 s now. A program that
-  hands over a whole recording in one call got 3.0 s, and 9.6 s before
+  back over the same audio. All its looks at one burst that delivers nothing
+  together read about three times that burst and 30 s more at the most, and a
+  look at a burst still arriving, one in a call, comes on top, for which there
+  are 30 s more, once a burst. Each burst, or part of one that settles by
+  itself, has its own allowance, so a call that holds several can read that
+  much more for each. The longest 100 ms call made that way took 2.3 s, and
+  4.9 s before that bound; another scene took 5.9 s before it and takes 1.5 s
+  now. A program that hands over a whole recording in one call got 3.0 s, and
+  9.6 s before
   ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **A forged header can pass off part of a body as a whole frame.** A frame's
   header and each 32-octet block of its body carry checks of their own, and no
