@@ -105,7 +105,7 @@ detector, golangci-lint and the cross-builds.
 ```bash
 git ls-files -z -- '*.go' | xargs -0 gofmt -l    # must print nothing
 go vet ./...
-go test -race -timeout 30m ./...
+go test -race -timeout 60m ./...
 ```
 
 gofmt is run over the tracked files, as the pre-push hook, `make check` and
@@ -113,7 +113,7 @@ the Lint workflow run it. `gofmt -l .` also walks into dot-directories, which
 `go vet` and `go test` skip, and so reports files that are no part of the
 repository.
 
-`-timeout 30m` because `go test` gives up after ten minutes by default, and the
+`-timeout 60m` because `go test` gives up after ten minutes by default, and the
 race build of `phy/ofdm` alone takes longer than that on a fast machine
 ([docs/TESTING.md](docs/TESTING.md) says more).
 

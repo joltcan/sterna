@@ -72,13 +72,13 @@ the race suite, but a failure there lands on the tag, so find it first.
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
-   git ls-files -z -- '*.go' | xargs -0 gofmt -l && go vet ./... && go test -race -count=1 -timeout 30m ./...
+   git ls-files -z -- '*.go' | xargs -0 gofmt -l && go vet ./... && go test -race -count=1 -timeout 60m ./...
    ```
 
    gofmt runs over the tracked files, as the pre-push hook runs it, and not
    over `.`, where it walks into dot-directories that are no part of the
    repository. It must print nothing. `phy/ofdm` took 1042 s of the race run
-   on a 12-core Apple M4 Pro on 2026-12-29; `-timeout 30m` matters, because
+   on a 12-core Apple M4 Pro on 2026-12-29; `-timeout 60m` matters, because
    `go test`'s default of ten minutes is a hang detector, not a limit this
    suite is meant to fit in.
    Run it where `debug/` (the recorded on-air evidence the fixture tests read)
@@ -88,7 +88,7 @@ the race suite, but a failure there lands on the tag, so find it first.
 4. **The hosted checks.** `CI`, `Lint`, `Vulnerabilities` and `Licenses` run
    on the pull request, and again on the push to `main` that merging it makes.
    See that all four passed on the commit to be tagged, or dispatch them on it
-   from the Actions tab. The `-timeout 30m` on the race suite was set from a
+   from the Actions tab. The `-timeout 60m` on the race suite was set from a
    workstation's measurements, not a hosted runner's, so on the first run note
    how long `phy/ofdm` and `internal/link` take under `-race`, and raise the
    timeout in `ci.yml` and `release.yml` if either is anywhere near it.
@@ -165,7 +165,7 @@ git tag -s v0.1.0-alpha.1 -m "first alpha" ; git push origin v0.1.0-alpha.1
 
 The workflow then:
 
-1. runs `go vet` and `go test -race -count=1 -timeout 30m ./...` on the newest
+1. runs `go vet` and `go test -race -count=1 -timeout 60m ./...` on the newest
    Go (not on the 1.23 that `go.mod` declares as the floor: that one no longer
    gets security fixes, and a release carries the standard library it was built
    with);

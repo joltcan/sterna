@@ -160,7 +160,7 @@ provisional `D_step` of 6 dB. (`contrib/xferlink_test.go` also matches, on the
   when it is dispatched by hand on a tag. At the snapshot of 2026-11-05 the
   first four ran only when dispatched by hand. None of the five has run on GitHub
   yet ([RELEASING.md](RELEASING.md#going-public)).
-- **CI:** builds, vets and runs `go test -race -timeout 30m` on Linux, macOS
+- **CI:** builds, vets and runs `go test -race -timeout 60m` on Linux, macOS
   and Windows against Go 1.23, the floor in `go.mod`, and the current Go, and
   runs `phy/ofdm` once more on Linux without the race detector, because the
   tests whose bar is a count over many alignments skip under it. The run ends
@@ -245,10 +245,10 @@ run again** for this snapshot. The rest of this section is of 88a8de8.
   469.9 s, on a 12-core Apple M4 Pro with other jobs running. Under `-race`
   they took 1042.2 and 465.4 s, where they had taken 521.5 and 444.1 s on
   2026-11-05. `phy/ofdm` is now past `go test`'s default timeout of ten
-  minutes, and past half of the 30 minutes that CI and the release gate pass
-  as `-timeout 30m`. An earlier race run of three packages, on a commit whose
-  files are the same (c172e2b), took 913 s for `phy/ofdm`, 226 s for
-  `internal/radio` and 492 s for `internal/link`.
+  minutes, and was past half of the 30 minutes that CI and the release gate
+  then allowed; both have passed `-timeout 60m` since. An earlier race run of
+  three packages, on a commit whose files are the same (c172e2b), took 913 s
+  for `phy/ofdm`, 226 s for `internal/radio` and 492 s for `internal/link`.
 - Of the 36 skips, 26 are sweeps and measurements that run when asked for, and
   3 are the `LINK_SOAK` contracts below. One waits on the maintainer's decision
   about `D_step`, and one, `TestACallIsNotAnsweredByAnotherStationsConnack`, on
@@ -280,7 +280,7 @@ that has `debug/`, and once more from one that does not:
 
 ```bash
 git ls-files -z -- '*.go' | xargs -0 gofmt -l
-go vet ./... && go test -race -count=1 -timeout 30m ./...
+go vet ./... && go test -race -count=1 -timeout 60m ./...
 bash .github/scripts/go-test.sh ./...
 GOOS=linux go vet ./... ; GOOS=windows go vet ./...
 LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
@@ -670,7 +670,7 @@ cat go.mod
 git ls-files -z -- '*.go' | xargs -0 gofmt -l
 go vet ./... ; GOOS=linux go vet ./... ; GOOS=windows go vet ./...
 go test -count=1 -timeout 60m -cover ./...
-go test -race -count=1 -timeout 30m ./...
+go test -race -count=1 -timeout 60m ./...
 LINK_SOAK=1 go test -count=1 -timeout 30m -v ./internal/link/
 sterna bench -save=false
 sterna eval -check
@@ -703,7 +703,7 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    (Git Bash's gawk, the summary file's path, scripts checked out with LF
    endings through the root `.gitattributes`) and of the skipped-tests list on
    the summary page. Note how long `phy/ofdm` and `internal/link` take under
-   `-race`, and raise the 30-minute timeout if either is near it: `phy/ofdm`
+   `-race`, and raise the 60-minute timeout if either is near it: `phy/ofdm`
    took 1042 s, more than 17 minutes, on a 12-core Apple M4 Pro with other
    jobs running, and a hosted runner is slower per core. The `dco` job still
    has to meet a real Dependabot pull request.
