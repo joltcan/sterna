@@ -1,6 +1,7 @@
 package ofdm
 
 import (
+	"bytes"
 	"math"
 	"math/cmplx"
 	"math/rand"
@@ -213,6 +214,54 @@ func TestARegionIsNotGoneBackIntoForEveryHeader(t *testing.T) {
 		}
 		if limit := 3*(burst+8*symLen) + 30*sampleRate; most > limit {
 			t.Errorf("chunk %d: the longest call read %d samples, want %d at the most", chunk, most, limit)
+		}
+	}
+}
+
+// The other way back is on the same account: a region that a cut frame's
+// header would make longer is not asked for again when the account is empty.
+//
+// A frame with three symbols of its body cut out, handed over in one call, is
+// delivered by going back: the first look has only the part ahead of the cut.
+// With the account empty it is not, it is counted once, and the frame after
+// it is delivered. The account is emptied by hand, because no scene has been
+// found that comes to this limit by the reopening alone.
+func TestARegionIsNotReopenedOnAnEmptyAccount(t *testing.T) {
+	for _, prof := range []*Profile{AnyRadio, DataPort, DataPortWide} {
+		w, err := NewWaveformProfile("QPSK-1/2", prof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetPayloadBlocks(maxFrameBlocks)
+		p := payload(400, 1)
+		frame, err := w.Modulate(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quiet := func(seconds float64) []int16 {
+			return levelAt(rand.New(rand.NewSource(2)), int(seconds*sampleRate), -60)
+		}
+		cut := append([]int16(nil), frame...)
+		at := rampLen + (preambleSyms+4)*symLen
+		copy(cut[at:at+3*symLen], quiet(1))
+		first := append(append(quiet(1), cut...), quiet(1)...)
+		second := append(append([]int16(nil), frame...), quiet(1)...)
+
+		for _, empty := range []bool{false, true} {
+			rx := w.NewRx()
+			if empty {
+				rx.judgedTo, rx.judged = int64(len(first)), 100*len(first)
+			}
+			want := 1
+			if empty {
+				want = 0
+			}
+			if got := len(rx.Process(first)); got != want || rx.Undecoded() != 1-want {
+				t.Errorf("%s, account empty %v: %d frames delivered and Undecoded %d, want %d and %d", prof.name, empty, got, rx.Undecoded(), want, 1-want)
+			}
+			if got := rx.Process(second); len(got) != 1 || !bytes.Equal(got[0], p) {
+				t.Errorf("%s, account empty %v: %d frames delivered of the one behind it", prof.name, empty, len(got))
+			}
 		}
 	}
 }
