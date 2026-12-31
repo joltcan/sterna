@@ -2388,8 +2388,8 @@ The reference chain, in order, with the reason each stage exists:
    30 s more, which the look that goes back may use for its own stage 3 too.
    One look of that kind can so read more than three times its own audio; the
    bound is on all of them together. The two calls read it 3.0 times and
-   take 1.5 s each. The longest of 48 scenes made to use the 30 s up took 2.3 s in 100 ms chunks
-   and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
+   take 1.5 s each. The longest of 48 scenes made to use the 30 s up took
+   2.3 s in 100 ms chunks and 3.0 s in one call, and 4.9 and 9.6 s before. A look at a burst that is
    still arriving may follow in the same call and is not charged to the
    account; it reads the audio once more, and under its own level what the
    three times have left. Beyond that all such looks at one burst have 30 s

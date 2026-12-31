@@ -610,13 +610,14 @@ costs has been measured on a Raspberry Pi. What is left is under
   after another: 72 s of such audio, which anyone on the channel can send,
   took one look of 8.4 s on an Apple M4 Pro, and carrier sense waits for a
   look to end. A look now reads at most three times the audio it is given,
-  unless it goes back over audio already read (below), and the 72 s take 2.1 s. No recording and no test lost a frame by it. A filter
+  unless it goes back over audio already read (below), and the 72 s take
+  2.1 s. No recording and no test lost a frame by it. A filter
   that was run again for each frame start a look tries is now run once, with
   the same result to the bit: the longest look on a recording of frames under
   mains hum went from 4.1 to 1.9 s, and on 31 s of a foreign waveform from 166
   to 123 ms. One call can make several looks, and those at one burst that
-  delivers nothing are bounded together, at about three times the burst and 30 s more:
-  without that, audio made for it kept one 100 ms call busy for 5.9 s, now
+  delivers nothing are bounded together, at about three times the burst and
+  30 s more: without that, audio made for it kept one 100 ms call busy for 5.9 s, now
   1.5 s (`TestARegionIsNotGoneBackIntoForEveryHeader` in `phy/ofdm`). Not
   measured on a Raspberry Pi.
 - A frame cut off part-way at a station idling in open-squelch hiss is

@@ -221,8 +221,7 @@ that it exists is not news.
   much more for each. The longest 100 ms call made that way took 2.3 s, and
   4.9 s before that bound; another scene took 5.9 s before it and takes 1.5 s
   now. A program that hands over a whole recording in one call got 3.0 s, and
-  9.6 s before
-  ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
+  9.6 s before ([docs/SPEC.md](docs/SPEC.md) §20.9.2).
 - **A forged header can pass off part of a body as a whole frame.** A frame's
   header and each 32-octet block of its body carry checks of their own, and no
   check on the air covers the whole ([docs/SPEC.md](docs/SPEC.md) §20.8.9). A
