@@ -45,14 +45,14 @@ layout of a frame, so the two decode each other's frames; what differs is
 what a session's frames say and which of them a station acts on. No mixed pair
 has been run; this is from the code and the specification.
 
-`docs/SPEC.md` §1 calls the wire format frozen, by which it means that the
-frame layer (chapter 10) and the invariants of §20.2 change only by the
-maintainer's decision. Chapter 10 has changed since those earlier builds,
-before there was any release: among the changes are the flag bit (§10.5) and
-the padding (§10.9.2) below, what a station does with a frame that says it
-carries an authentication trailer (§10.5.2), and what a relay repeats
-(§10.10.4). The rules that hold for every version, §10.1 and §20.2, are as
-they were.
+`docs/SPEC.md` §1 calls the wire format frozen from the first tagged release
+on, by which it means that from then the frame layer (chapter 10) and the
+invariants of §20.2 change only by the maintainer's decision. Chapter 10 has
+changed since those earlier builds, before there was any release: among the
+changes are the flag bit (§10.5) and the padding (§10.9.2) below, what a
+station does with a frame that says it carries an authentication trailer
+(§10.5.2), and what a relay repeats (§10.10.4). The rules that hold for every
+version, §10.1 and §20.2, are as they were.
 
 - **A call in the peer's name is a question.** A station in a session that
   hears a call under its peer's callsign answers it with a CONNACK whose

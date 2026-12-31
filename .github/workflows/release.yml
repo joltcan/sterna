@@ -294,9 +294,9 @@ jobs:
           body: |
             **This is an alpha.** It is for trying the modem and reporting what
             you find, not yet for traffic anyone depends on. The wire format is
-            frozen: the frame layer (chapter 10 of `docs/SPEC.md`) and the
-            frozen invariants of its section 20.2 change only by the
-            maintainer's decision. The rest is not: the remainder of the
+            frozen from the first tagged release on: the frame layer (chapter
+            10 of `docs/SPEC.md`) and the frozen invariants of its section 20.2
+            change only by the maintainer's decision. The rest is not: the remainder of the
             protocol (`docs/SPEC.md` is a draft, and until it is published for
             review the code is what defines it), the host interface, the
             command-line flags and the Go API of `wire` and `phy` may all change

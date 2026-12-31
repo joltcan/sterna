@@ -737,14 +737,6 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    - Whether a call should be answered only by the station called
      ([SPEC.md](SPEC.md) §30.4.2 takes a CONNACK that cites the call from any
      source).
-   - What "the wire format is frozen" promises. README, CONTRIBUTING,
-     [SPEC.md](SPEC.md) §1 and the text on each release's page say it of the
-     frame layer, which changes only by the maintainer's decision. Chapter 10
-     changed on 2026-12-28, before any release: among other things flag bit
-     0x02 got a meaning (§10.5) and a selective reject's padding became ones
-     (§10.9.2) ([RELEASE-NOTES.md](RELEASE-NOTES.md)). Whether those are
-     accepted, and whether the freeze is to be counted from this release, is
-     not written down in this repository.
    - Whether a general call should be refused during a session, as a datagram
      is, and which form of the `CQFRAME` line to send a host
      ([TNC.md](TNC.md#the-general-call)).

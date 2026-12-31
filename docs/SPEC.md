@@ -10,9 +10,11 @@ This document is a **draft**. It ships in the reference implementation's
 source tree but has not yet been published for general review as a
 specification in its own right, and its text may be reorganised freely.
 The protocol it describes, however, is not equally fluid: the **wire
-format is frozen** — the frame layer of chapter 10 and the frozen
-invariants of §20.2 change only by decision of the maintainer, never by
-editorial revision of this document.
+format is frozen from the first tagged release on** — from then the frame
+layer of chapter 10 and the frozen invariants of §20.2 change only by
+decision of the maintainer, never by editorial revision of this document.
+Chapter 10 did change before there was a release, and nothing is promised
+to a build older than that.
 
 **While this document is a draft, the reference implementation is
 normative.** This document describes the sterna reference implementation
