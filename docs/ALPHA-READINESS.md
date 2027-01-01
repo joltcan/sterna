@@ -23,7 +23,7 @@ There are **no external dependencies** and **no `TODO`, `FIXME`, `XXX` or
 lines of tests against 43,592 of product**. The suite passes on darwin/arm64
 with the on-air recordings present and without them, and under the race
 detector with them; it was not run in the Linux container for this snapshot.
-Windows has been vetted and built, but its tests have never run.
+On Windows this code has been vetted and built, but its tests have not run.
 
 The released code has not been on the air. On
 2026-11-05, on an earlier commit, between two stations, one with an AIOC and
@@ -273,8 +273,10 @@ run again** for this snapshot. The rest of this section is of 98cadca.
   `TestLongFramesSurviveClockWander` took 60.29 s,
   `TestCarrierSenseGiveUpTearsTheSessionDown` 54.39 s and
   `TestTornDownSessionStopsBeaconing` 102.98 s.
-- **Windows tests have never run.** There is no Windows machine on the bench;
-  Windows has had `go vet` and a build, nothing more.
+- **The tests have not run on Windows since August.** There is no Windows
+  machine on the bench. The suite as it was then passed on GitHub's Windows
+  runners under `-race`, last on 2026-08-07; since that day Windows has had
+  `go vet` and a build, nothing more.
 
 Retake with the local gate in [RELEASING.md](RELEASING.md), from a checkout
 that has `debug/`, and once more from one that does not:
@@ -703,9 +705,10 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    through a pull request the maintainer merges
    ([RELEASING.md](RELEASING.md#before-tagging), step 2). The alpha is not
    tagged.
-2. **The first hosted CI run, Windows included.** That pull request runs `CI`,
-   `Lint`, `Vulnerabilities` and `Licenses` (step 4). It is the first time
-   Windows tests run at all, and the first check of the Windows legs' shell
+2. **The first hosted CI run since 2026-08-07, Windows included.** That pull
+   request runs `CI`, `Lint`, `Vulnerabilities` and `Licenses` (step 4), which
+   have all changed since then. It is the first time this code's tests run on
+   Windows, and the first check of the Windows legs' shell
    (Git Bash's gawk, the summary file's path, scripts checked out with LF
    endings through the root `.gitattributes`) and of the skipped-tests list on
    the summary page. Note how long `phy/ofdm` and `internal/link` take under

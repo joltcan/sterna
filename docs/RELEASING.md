@@ -353,10 +353,12 @@ and none is done by a session.
   Nothing verifies the release tag's signature, though the tag is made with
   `git tag -s`: a `git verify-tag` step needs the maintainer's public key in
   the repository, which is the maintainer's to add.
-- **The workflows have never run on GitHub.** They were written and changed
-  while the repository was private and its workflows manual-only, and what
-  is known of them is from reading and from parsing the YAML. The first run
-  of each is a test of the workflow, not of the code.
+- **The workflows as they are now have never run on GitHub.** The four check
+  workflows last ran on 2026-08-07, and passed; `release.yml` has never run.
+  They were changed after that, while the repository was private and its
+  workflows manual-only, and what is known of the changes is from reading and
+  from parsing the YAML. The first run of each is a test of the workflow, not
+  of the code.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

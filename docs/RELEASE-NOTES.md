@@ -1397,8 +1397,8 @@ and any of this over radios.
 - A named ALSA card that cannot do S16_LE at 48 kHz is meant to be refused at
   startup with what it does offer and the `-audio alsa-exec` route to it, but
   that has been tested only without a sound card, never on such a card.
-- No hosted CI run has taken place yet, so the Windows legs, set to run on
-  every pull request, have not run either.
+- No hosted CI run has taken place since 2026-08-07, when much less code was
+  there to test, so this code's tests have not run on Windows.
 - CI's `dco` job has not yet checked a real Dependabot pull request.
 - `sterna eval`'s low-SNR columns measure the receiver's energy gate rather
   than how robust each mode is, because the simulator adds white noise across
