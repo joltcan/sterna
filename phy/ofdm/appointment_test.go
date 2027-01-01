@@ -321,7 +321,7 @@ func TestAHeaderLeftBehindByAKeyupDoesNotDelayTheNext(t *testing.T) {
 
 // fadeCases are the fades TestALongFrameThroughAFadeIsDeliveredAsOftenAsBefore
 // puts in a frame's body: the length of each hole in symbols, and how many of
-// its six placements the frame was delivered in at 92136f4, before the scan
+// its six placements the frame was delivered in at cfa4e67, before the scan
 // went on behind an appointment, on anyradio, dataport and dataport-wide
 // (measured 2026-12-28, the same seeds).
 var fadeCases = []struct {
@@ -348,7 +348,7 @@ var fadeCases = []struct {
 //
 // Each frame stands 10 dB over open-squelch hiss and has its holes cut down
 // to the hiss, one hole or two in the one frame, at six placements, and a
-// short frame follows it. The count per case is held to what 92136f4
+// short frame follows it. The count per case is held to what cfa4e67
 // delivered on the same seeds; a count over it is reported, not failed.
 // Measured both ways on eight cases, these four and holes of 8 and of 6 and
 // 6 symbols in the BPSK-1/2 frame and of 8 and of 4 and 4 in the QAM16-3/4
@@ -445,7 +445,7 @@ func TestALongFrameThroughAFadeIsDeliveredAsOftenAsBefore(t *testing.T) {
 // last block heard (bodyHeard), and a frame delivered clears the marker as
 // before. Four 200-octet QPSK-1/2 frames at each gap, over open-squelch hiss
 // and on a carrier out of the mute, in 256-sample periods and 100 ms chunks,
-// three seeds a cell: every cell delivers what 92136f4 delivered, which is
+// three seeds a cell: every cell delivers what cfa4e67 delivered, which is
 // every frame, and each frame within 0.3 s of its end. Measured both ways
 // with gaps of 3, 5, 10 and 22 ms and five seeds: 20 of 20 in each of the 48
 // cells, before and after.
@@ -641,7 +641,7 @@ func rmsDBFS(x []int16) float64 {
 //
 // Two stations at once: a 13-octet QPSK-1/2 frame laid over the body of a
 // 440-octet BPSK-1/2 frame at six placements. Frames delivered of six, long
-// then short, at 92136f4 and now, on anyradio, dataport and dataport-wide
+// then short, at cfa4e67 and now, on anyradio, dataport and dataport-wide
 // (2026-12-28):
 //
 //	short frame level with the long   6 0, 6 0   6 0, 6 0   6 0, 6 0
@@ -797,7 +797,7 @@ func TestLongestCallOverTheRecordings(t *testing.T) {
 // before the scan, and an appointment is made for it; the housekeeping that
 // drops the appointments the scan has passed must not take it for one of
 // those (Process). With no allowance there, 3 of these 45 frames were lost on
-// anyradio, and none at 92136f4 (2026-12-28).
+// anyradio, and none at cfa4e67 (2026-12-28).
 //
 // Three 440-octet BPSK-1/2 frames at +1800 ppm, 0 to 11.7 ms between the end
 // of one and the start of the next, under the path's own noise.
@@ -850,7 +850,7 @@ func TestAFrameCloseBehindOneFromAFastClockIsNotDropped(t *testing.T) {
 // the newest audio follows it (Process). While the retry did mark it, over
 // 31 placements 12.5 ms apart, 1 was lost on each profile with three frames
 // that cannot decode in between, 3 and 5 with six, and none with nothing in
-// between, at 92136f4 and with the scan going on behind the header alike
+// between, at cfa4e67 and with the scan going on behind the header alike
 // (2026-12-28). None of the 186 is lost now; every other one is held here.
 //
 // The header is of a 440-octet BPSK-1/2 frame cut off four symbols into its
@@ -936,12 +936,12 @@ func lay(air []int16, at int, x []int16) int {
 // and appoints its frame, which never comes; the fifth to stand puts one out
 // (maxAppointments), and that must not be the frame that is there. While the
 // earliest whose last block read absent went, it was: eight headers 4 dB over
-// the frame lost it in 18 of 18, where 92136f4 delivered 18 of 18. The one
+// the frame lost it in 18 of 18, where cfa4e67 delivered 18 of 18. The one
 // heard longest ago, counted in blocks, still lost it when a header fell in
 // every block. What goes now is the one least of whose last 32 symbols was
 // heard (heardShare), and over 309 cells of six frames (0 to 12 headers,
 // evenly spread or 5 to 24 symbols apart, 2 to 5 dB over the frame, three
-// profiles) every cell delivers what 92136f4 did (2026-12-29).
+// profiles) every cell delivers what cfa4e67 did (2026-12-29).
 //
 // The second scene has five dead headers go before the frame, so that the
 // list is full when the frame comes: it must get its place, and keep it.

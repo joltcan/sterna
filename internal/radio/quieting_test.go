@@ -257,7 +257,7 @@ func TestADepartureIsAdoptedAfterThirtySecondsOffTheFloor(t *testing.T) {
 
 // A receive volume turned up is followed in the three seconds of
 // squelchRebaseline, counted from the threshold. Counted from 12 dB, as in
-// 03637a1, the hiss read busy until the reservoir rolled over: replayed with
+// 3ebcaca, the hiss read busy until the reservoir rolled over: replayed with
 // the volume up 9 dB, a median 53.0 s per recording at birch and 51.5 s at
 // alder; this way 4.8 s at both, and the same at 7 dB.
 func TestAVolumeTurnedUpIsFollowed(t *testing.T) {

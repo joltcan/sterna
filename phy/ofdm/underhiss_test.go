@@ -335,7 +335,7 @@ func TestADeadFrameUnderTheHissIsCountedOnce(t *testing.T) {
 // every level in 100 ms chunks. In 400 ms periods the look before had read
 // the quiet frame's header, and since 2026-12-29 the frame is then tried
 // where that was, ahead of the louder one (tryKnown): 12 of 12 here at each
-// level. In one call there is no look before. The same at 657e444, before the receiver
+// level. In one call there is no look before. The same at 1f51d61, before the receiver
 // looked under a region's level at all, so the fault is as old as the
 // level test; a louder frame ahead of a quieter one is not affected (20 of
 // 20 every way). It is short of SPEC 20.9.1 item 5 for periods long

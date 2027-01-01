@@ -34,7 +34,7 @@ func soakOnly(t *testing.T, why string) {
 // send — while both stations beaconed identification into the dead link every
 // nine minutes for two hours. On a radio that keys a transmitter indefinitely.
 //
-// The teardown fix landed in c80d0ef with unit tests that fake the Send
+// The teardown fix landed in e135c86 with unit tests that fake the Send
 // failure. This is the first test that produces the real one: loud
 // interference at A's receiver wedges its own carrier sense, so
 // waitForClearChannel genuinely exhausts and the failure arrives through the

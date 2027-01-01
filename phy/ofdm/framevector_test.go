@@ -18,7 +18,7 @@ import (
 // every round trip then still passes. What caught such a change was the
 // recordings under debug/, which CI and a fresh clone do not have: the
 // header's seed changed at both ends passed all seven packages without them
-// (audit of 2026-12-27; at 14845bc one count in
+// (audit of 2026-12-27; at 05108a3 one count in
 // TestAFrameThatSharesALookWithHiss moves from 12 to 11 and fails, by the
 // chance of an edge, and the race build skips it). phy is the layer written
 // so that somebody else can implement it.
@@ -42,7 +42,7 @@ import (
 // round trip (review of 2026-12-28).
 //
 // They are the specification's and not merely this code's. The header and
-// data strings were first printed by this code at 14845bc; the review of
+// data strings were first printed by this code at 05108a3; the review of
 // 2026-12-28 derived all six again from the text of SPEC 20.5, 20.6, 20.8.1,
 // 20.8.2 and 20.8.4 and found them equal. The reference and pilot strings
 // were derived from the text of SPEC 20.4.2, 20.5 and 20.8.3 by a script

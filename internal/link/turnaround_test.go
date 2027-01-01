@@ -238,7 +238,7 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // Before and after, on this test as it stands (Retries 4, 20 ms TXDelay and
 // slot), 150 runs of each taken in turn one at a time on 2026-12-28, 00:24
 // to 01:49 UTC, load average 3.4 to 15.4, the "before" build being this
-// tree at 873d590:
+// tree at 52c9459:
 //
 //	before  148 passed, 0 failed, 2 skipped (no collision). Retries that
 //	        collided again: 48 of 196. Both transfers done in 11.3 s

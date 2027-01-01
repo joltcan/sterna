@@ -22,7 +22,7 @@ import (
 // nothing behind it was looked at until the appointment was met, and the
 // scan that came then had lost what the buffer no longer held.
 //
-// Measured by the audit of 2026-12-27 and again at 14845bc, on the scene
+// Measured by the audit of 2026-12-27 and again at 05108a3, on the scene
 // below run for 60 s (a cut 128-block header at 4.05 s, thirteen QPSK-1/2
 // frames of forty octets every 4 s from 6 s, 100 ms chunks): without the cut
 // header each frame is delivered 0.4 s after it starts; with it the frames
@@ -30,7 +30,7 @@ import (
 // never did. An acknowledgement 30 s late is a transfer that has already
 // timed out. A frame of the default size is about a second, so an honest
 // cut cost about that; the long wait needed SetPayloadBlocks at the sender,
-// a header sent on purpose, or the chance pass. On this scene at 92136f4: 5
+// a header sent on purpose, or the chance pass. On this scene at cfa4e67: 5
 // of 5 without the cut header and 0 of 5 behind it.
 //
 // TestAFrameCutOffByReturningHissIsCountedOnceAndNotWaitedFor is the case

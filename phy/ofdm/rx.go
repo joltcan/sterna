@@ -564,7 +564,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			// either decoder: the anchor is the region's energy start as
 			// seen from r.done, and consuming a decoded frame moves r.done,
 			// so a fused batch counts once per frame. Measured on a
-			// synthetic four-frame QAM16-3/4 group: 5ecb747 counts 4,
+			// synthetic four-frame QAM16-3/4 group: 8a33d5c counts 4,
 			// streaming counts 5. What the anchor fixes is the RETRY
 			// inflation, which was unbounded; the per-frame count is
 			// pre-existing and bounded by the batch. Anchoring instead to
@@ -819,7 +819,7 @@ func (r *Rx) consumeRegion(hi int) {
 // undecodable ones when a cut frame behind it had the region reopened, and when
 // a quieter frame ahead of it decoded (2026-12-29: in 5400 runs over random
 // mixes Undecoded read more than the frames that were lost in 126 on
-// de8c7c5). It is all inside one call, so nobody reads the counters between.
+// 8403a87). It is all inside one call, so nobody reads the counters between.
 func (r *Rx) takeBack(from int64) (headerFails int) {
 	r.lookLost = slices.DeleteFunc(r.lookLost, func(at int64) bool {
 		if at < from {
@@ -2107,14 +2107,14 @@ func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
 	// scan to its end, and the quiet one is behind the scan, untried and not
 	// counted, unless an earlier look had read its header (tryKnown). Two
 	// frames 50 ms apart handed over in one call: 20 of 40 with the first 7
-	// to 25 dB under the second, at 657e444 and now; 40 of 40 in 100 ms
+	// to 25 dB under the second, at 1f51d61 and now; 40 of 40 in 100 ms
 	// chunks, where the quiet frame decodes before the louder has arrived
 	// (TestAQuietFrameAheadOfALouderOneInOneLook; SPEC 20.9.2).
 	//
 	// What the descent costs is time in a look that decodes nothing, once
 	// more over the audio for each level it goes down. Measured 2026-12-28
 	// on an Apple M4 Pro at a load average of 4 to 5, one tree at a time,
-	// 657e444 (no descent) then this: the 252 decodes of the recordings
+	// 1f51d61 (no descent) then this: the 252 decodes of the recordings
 	// under debug/ 233.6 s then 253.8 s, and the longest single call in
 	// 100 ms chunks 21 then 167 ms on 2048.wav (31 s of a foreign waveform,
 	// anyradio; seven spans in that look, the deepest two levels under its
@@ -2812,7 +2812,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// a healthy receiver report the one signature Undecoded exists to name:
 	// headers decoding while payloads do not, which is the mic-path failure.
 	//
-	// Measured on the six recorded on-air captures, HEAD against 5ecb747:
+	// Measured on the six recorded on-air captures, HEAD against 8a33d5c:
 	// every single unit of Undecoded's increase was one of these speculative
 	// attempts (2, 2 and 3 across the three sessions that moved), while the
 	// settled-region count was identical to the old decoder's on every

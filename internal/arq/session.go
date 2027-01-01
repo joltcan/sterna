@@ -1598,7 +1598,7 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 // For a call that evidence is its own unanswered CONNECTs: four of them walk
 // the shipped QAM16-3/4 ceiling to the bottom (rater.silence), so the fifth
 // and sixth attempts go at BPSK-1/2, and those two are worth keeping. Sending
-// all six at QPSK-1/2 was built (7c015ec) and reverted on measurement,
+// all six at QPSK-1/2 was built (2e5270c) and reverted on measurement,
 // 2026-12-28. Where noise is what ends a CONNECT, BPSK-1/2 holds 2 to 3 dB
 // longer: offline, of 200 through the simulated narrow-FM path, 72 against 49
 // at -9 dB, 40 against 4 at -10 dB, 9 against 0 at -11 dB (internal/link,

@@ -20,7 +20,7 @@ import (
 // frame cut by Reset anywhere short of its end was delivered when the rest
 // arrived, in silence and in hiss, and the only tests that failed were two
 // about the pace of the noise floor (audit of 2026-12-27, and again at
-// 14845bc). TestAFrameSoonAfterResetInEndlessHissIsFound asks the opposite
+// 05108a3). TestAFrameSoonAfterResetInEndlessHissIsFound asks the opposite
 // question: that a frame after Reset is found.
 //
 // Each scene is run without the Reset first and must deliver the frame, or

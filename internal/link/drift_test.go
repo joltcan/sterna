@@ -19,7 +19,7 @@ func longFrames(_ *radio.Config, _ *arq.Config, w *ofdm.Waveform) {
 }
 
 // T8a. The bench host's converter runs a steady 1000 ppm fast, and until
-// 32d8965 that killed every long frame outright: the per-symbol timing
+// 29f101e that killed every long frame outright: the per-symbol timing
 // measurements wrapped past the pilot alias and the closed loop had nothing
 // true to follow. This runs the whole thing — long frame out, acknowledgement
 // back — through two stacks whose crystals differ by that much.

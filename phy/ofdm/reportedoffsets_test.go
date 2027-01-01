@@ -18,7 +18,7 @@ import (
 // wrong way round sends them to the wrong station. Either sign could be
 // turned, at the accessors and in the sounding, with every test in the
 // package passing and the recordings present (audit of 2026-12-27; again at
-// 14845bc).
+// 05108a3).
 //
 // The convention is written on phy.Sounding's two fields, which had no
 // comment at all, so that somebody implementing phy could not know which

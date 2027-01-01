@@ -1058,7 +1058,7 @@ const (
 	gaugeIdeal = -15.0
 	// hissTarget is where the gauge centres idle hiss until a signal has been
 	// heard: ten decibels under gaugeIdeal, where the meter was designed to
-	// put it ("hiss at -25, a signal at -15", a40d0e6). It was designed on a
+	// put it ("hiss at -25, a signal at -15", e31682d). It was designed on a
 	// radio where a signal arrived above the hiss it replaced, and an
 	// operator there who had set the hiss on the signal's own target saw
 	// signals peak at -0.7 dBFS.
@@ -1075,7 +1075,7 @@ const (
 	// start, not where to stop: the verdict for hiss sends the operator on to
 	// a signal, and the signal's own reading is the one that decides.
 	//
-	// From a40d0e6 until 2026-11-05 this read gaugeIdeal - signalOverHiss,
+	// From e31682d until 2026-11-05 this read gaugeIdeal - signalOverHiss,
 	// which is -31, though the commit that wrote it, its own comment and the
 	// test covering it all aimed hiss at -25. signalOverHiss is a detection
 	// threshold against an RMS floor, not where a signal lands against the

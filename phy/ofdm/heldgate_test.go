@@ -134,7 +134,7 @@ func truncatedThenShort(t *testing.T) (short []byte, pcm []int16, longStart, lon
 // than a frame survives, the gate. It is delivered, once, and the truncated
 // frame is counted, once.
 //
-// Held to the stated end, as the gate first was (3104f80), the short frame
+// Held to the stated end, as the gate first was (1e2b65f), the short frame
 // came out 0.17 s after its own end in 256- and 1024-sample chunks and
 // 0.25 s after it in 100 ms ones, when the stated end had come.
 func TestAFrameInsideATruncatedFramesSpanIsDeliveredWhenItEnds(t *testing.T) {
@@ -188,7 +188,7 @@ func TestATruncatedFrameIsCountedAcrossAReset(t *testing.T) {
 // frame is delivered wherever the dip falls against the blocks its body is
 // listened to in, and in one call as in 100 ms chunks. That is what the
 // frame's code does with the same holes under open-squelch hiss, where the
-// gate has no part in it. At de8c7c5 each dip of two symbols or more lost
+// gate has no part in it. At 8403a87 each dip of two symbols or more lost
 // it: 0 of 16 in every cell of the longer table this is a part of.
 //
 // A dip of twenty symbols, which no frame survives, is one undecodable
@@ -394,7 +394,7 @@ func mixedScene(t *testing.T, seed int64) (prof *Profile, air []int16, whole, da
 // it is reached only by the descent under that region's level.
 //
 // Three of these scenes each lost a whole frame to the hold as it was first
-// joined to the appointments, where de8c7c5 delivered it (2026-12-29, 750
+// joined to the appointments, where 8403a87 delivered it (2026-12-29, 750
 // scenes in 100 ms chunks and in one call). In scene 163 the look stopped at
 // the header of the frame that had stopped, read once more, and never got
 // under it (waitedFor). In scene 4 the hold bridged the silence behind the
@@ -486,7 +486,7 @@ func TestAHeaderAloneDoesNotHoldTheGate(t *testing.T) {
 // channel has stepped 47 dB up for good: the floor follows it as soon as it
 // does with no such header, to within the fade the frame is allowed. Held to
 // the stated end it came after 56.6 s on anyradio and 41.8 s on dataport, 5.0
-// without the header (measured at de8c7c5).
+// without the header (measured at 8403a87).
 func TestAHeaderAloneDoesNotHoldTheFloor(t *testing.T) {
 	for _, prof := range []*Profile{AnyRadio, DataPort} {
 		w, err := NewWaveformProfile("BPSK-1/2", prof)
@@ -815,7 +815,7 @@ func TestAFrameBehindAHeldOneIsFoundWhenTheHoldRunsOut(t *testing.T) {
 // looks fall. In these scenes one look counted a frame and another came to it
 // again: the region was reopened for a cut frame behind it, or a quieter frame
 // ahead of it decoded in the same look (takeBack). Over 1800 mixes, each sliced
-// three ways, it was over in 126 cells at de8c7c5 and is in none.
+// three ways, it was over in 126 cells at 8403a87 and is in none.
 func TestALostFrameIsCountedOnceHoweverManyLooksComeToIt(t *testing.T) {
 	for _, seed := range []int64{54, 628, 664, 734}[:sweep(4)] {
 		prof, air, whole, damaged := mixedScene(t, seed)
@@ -924,7 +924,7 @@ func stationMix(t *testing.T, seed int64) (prof *Profile, air []int16, whole, da
 // Scenes of several stations that each lose a whole frame, or miscount a lost
 // one, when one rule of the receiver is taken out; which is named beside it.
 // They are picked out of 900 such mixes (2026-12-29), where in 100 ms chunks
-// 2209 of the 2281 whole frames are delivered, and at de8c7c5 2061. undecoded
+// 2209 of the 2281 whole frames are delivered, and at 8403a87 2061. undecoded
 // is what the receiver counted then, never more than the frames lost.
 func TestStationsCloseTogetherAreHeardAndCounted(t *testing.T) {
 	const oneCall = 0

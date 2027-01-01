@@ -31,15 +31,15 @@ Stage 1 calls no hook, changes nothing on the air and adds no public API.
 Everything past stage 1 is a proposal, and every wire-level item is marked
 **SPEC PROPOSAL** because [SPEC.md](SPEC.md) does not yet say it.
 
-This document was checked against the source at commit `cd80660`, and the
-corrections of a later review were confirmed at `bdf8a02`; no Go source under
+This document was checked against the source at commit `f8c7d6a`, and the
+corrections of a later review were confirmed at `185871a`; no Go source under
 `cmd/`, `internal/`, `phy/` or `wire/` differs between the two. Stages 0 and 1
-were then written on top of `bdf8a02`: `internal/ext` is new, and
+were then written on top of `185871a`: `internal/ext` is new, and
 `routedPathOverhead` in `internal/arq` and the `version` command in
 `cmd/sterna` changed as those stages say. What this document says about the
 rest of the link layer was read before that and was not read again after it,
 except for the parts that the requirements on an authentication extension rest
-on: those were read again at `88a8de8`.
+on: those were read again at `98cadca`.
 Function names are cited instead of line numbers so the references survive
 edits. What was checked, and what was not, is listed
 [at the end](#what-this-was-checked-against).
@@ -1160,7 +1160,7 @@ What this does not show:
 0. **A fix that came first, on its own. Done.** A routed session reserved two
    octets too few per data frame: `routedPathOverhead` counted the path
    extension's type, length and value but not the two-octet size of the
-   extension block that precedes it. A scratch test at `cd80660` built a
+   extension block that precedes it. A scratch test at `f8c7d6a` built a
    full-size routed data frame two octets over the modem's capacity, which
    the modem refuses to send. The test of the time,
    `TestChunkLimitReservesTheRoutedPath`, compared `chunkLimit` against the
@@ -1324,7 +1324,7 @@ What this does not show:
 
 ## What this was checked against
 
-Read in the source at `cd80660`:
+Read in the source at `f8c7d6a`:
 
 - `FlagAuth` is defined and accepted by the codec, and the extension numbers
   and the two authentication reasons exist (`wire/frame.go`). No link-layer
@@ -1367,7 +1367,7 @@ Read in the source at `cd80660`:
   the last line, `extensions: none`.
 - How `BUFFER` is computed (`buffered` in the host interface).
 
-Read in the source at `88a8de8`, for the requirements on an authentication
+Read in the source at `98cadca`, for the requirements on an authentication
 extension:
 
 - SPEC §10.5, §10.8 to §10.12, §30.2 to §30.4, §30.5.1, §30.5.4 to §30.5.7,

@@ -338,7 +338,7 @@ func (d depthDevice) CaptureBacklog() (time.Duration, bool) { return d.depth, d.
 
 // The gate is the device's own depth where the device knows it.
 //
-// internal/audio has reported its depth since 23ce2d7 and nothing read it:
+// internal/audio has reported its depth since c2999c0 and nothing read it:
 // every station gated on the three-second worst case, so a transmission of
 // two seconds on ALSA, whose pipeline cannot hold more than 1.7 s, was thrown
 // away as inconclusive, and one of 3.5 s through a recorder on CoreAudio,

@@ -1477,7 +1477,7 @@ type deafWatch struct {
 //
 // Decoded means decoded THIS tick. The count handed in is the station's
 // running total, and reading it as "anything decoded" disarmed the warning
-// for good at the first frame a station ever heard, from 542f1ad on.
+// for good at the first frame a station ever heard, from 27d7b0c on.
 //
 // A tick counts only if something is shown to have ARRIVED: a header found
 // and failed, a region the departure gate alone took (a carrier quieting the

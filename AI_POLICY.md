@@ -65,7 +65,7 @@ matters to you, the commit author tells you which commits were an agent's, and
 [the last section](#contributing-without-touching-ai-assisted-code) describes
 how to contribute without relying on any of them.
 
-The bot identity holds from commit `a911167` on; the history before it is
+The bot identity holds from commit `a47c7f7` on; the history before it is
 described [below](#history-of-commit-attribution).
 
 There is one limitation we state rather than paper over: a model's output is
@@ -81,7 +81,7 @@ The rules above were not always the practice, and the history shows it.
 Before the `Sterna Bot` identity existed, commits an agent made were authored
 under the maintainer's name. Many of them carry an `Assisted-by:` trailer, but
 on a commit from that period its absence does not mean no agent was involved.
-From commit `a911167` (author-dated 2026-09-28) onwards, every commit an agent
+From commit `a47c7f7` (author-dated 2026-09-28) onwards, every commit an agent
 makes is authored as `Sterna Bot`; none before it is. Every commit published
 up to 2026-10-06 carries the maintainer's `Signed-off-by`. Sterna Bot's commits
 published after 2026-12-27 carry none and arrive by pull request, as

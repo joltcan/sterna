@@ -1,6 +1,6 @@
 # Alpha readiness — inventory and vetting
 
-*Retaken 2026-12-29 on commit 88a8de8, for the first alpha (`v0.1.0-alpha.1`).
+*Retaken 2026-12-29 on commit 98cadca, for the first alpha (`v0.1.0-alpha.1`).
 **The code has changed since**, on 2026-12-30 and 31: which acknowledgements
 the link layer believes (`internal/arq`), and how often the receiver reads the
 same audio (`phy/ofdm`). A snapshot, not a plan: what exists, what is measured,
@@ -8,7 +8,7 @@ and what stands between here and a public release. The counts, the coverage,
 the test run and the simulator tables are of that commit, on one Mac. **No
 on-air run, no `sterna bench` figure and no check on a station's hardware is of
 it.** Those were taken on 2026-11-05, on the commit "tnc: keep a departed
-client's callsign until its withdrawn call returns" (87d64b3), and 523 commits
+client's callsign until its withdrawn call returns" (4c06c8b), and 523 commits
 other than merges lie between the two, among them changes to the receiver, the
 link layer and what goes on the air ([RELEASE-NOTES.md](RELEASE-NOTES.md));
 they are kept with their date because nothing newer replaces them. The figures
@@ -228,15 +228,15 @@ Counts include subtests. No run below had a failure.
 
 | run | commit | Go | tests | pass | fail | skip |
 |---|---|---|---|---|---|---|
-| darwin/arm64, `-cover`, recordings present, 2026-12-29 | 88a8de8 | 1.26.1 | 2172 | 2136 | 0 | 36 |
-| darwin/arm64, no recordings, as a fresh clone has, 2026-12-29 | 88a8de8 | 1.26.1 | 2172 | 2109 | 0 | 63 |
-| darwin/arm64, `-race`, recordings present, 2026-12-29 | 88a8de8 | 1.26.1 | 2170 | 2113 | 0 | 57 |
-| darwin/arm64, `-race`, recordings present, 2026-11-05 | 87d64b3 | 1.26.1 | 1021 | 1001 | 0 | 20 |
-| linux/arm64 in a Go 1.23 container, recordings present, 2026-11-05 | 87d64b3 | 1.23 | 1031 | 1016 | 0 | 15 |
-| linux/arm64 in a Go 1.23 container, `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors`, 2026-11-05 | 87d64b3 | 1.23 | 805 | 804 | 0 | 1 |
+| darwin/arm64, `-cover`, recordings present, 2026-12-29 | 98cadca | 1.26.1 | 2172 | 2136 | 0 | 36 |
+| darwin/arm64, no recordings, as a fresh clone has, 2026-12-29 | 98cadca | 1.26.1 | 2172 | 2109 | 0 | 63 |
+| darwin/arm64, `-race`, recordings present, 2026-12-29 | 98cadca | 1.26.1 | 2170 | 2113 | 0 | 57 |
+| darwin/arm64, `-race`, recordings present, 2026-11-05 | 4c06c8b | 1.26.1 | 1021 | 1001 | 0 | 20 |
+| linux/arm64 in a Go 1.23 container, recordings present, 2026-11-05 | 4c06c8b | 1.23 | 1031 | 1016 | 0 | 15 |
+| linux/arm64 in a Go 1.23 container, `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors`, 2026-11-05 | 4c06c8b | 1.23 | 805 | 804 | 0 | 1 |
 
 The last three rows are of the earlier commit. The Linux container was **not
-run again** for this snapshot. The rest of this section is of 88a8de8.
+run again** for this snapshot. The rest of this section is of 98cadca.
 
 - `go build` and `go vet` are clean on darwin, and `go vet` for `GOOS=linux`
   and `GOOS=windows`; `./cmd/sterna` builds with `CGO_ENABLED=0` for
@@ -248,7 +248,7 @@ run again** for this snapshot. The rest of this section is of 88a8de8.
   2026-11-05. `phy/ofdm` is now past `go test`'s default timeout of ten
   minutes, and was past half of the 30 minutes that CI and the release gate
   then allowed; both have passed `-timeout 60m` since. An earlier race run of
-  three packages, on a commit whose files are the same (c172e2b), took 913 s
+  three packages, on a commit whose files are the same (4493cb8), took 913 s
   for `phy/ofdm`, 226 s for `internal/radio` and 492 s for `internal/link`.
 - Of the 36 skips, 26 are sweeps and measurements that run when asked for, and
   3 are the `LINK_SOAK` contracts below. One waits on the maintainer's decision
@@ -312,7 +312,7 @@ sterna bench -save=false -waveform ofdm -profile dataport-wide
 
 ### The simulator
 
-`sterna eval -check` on 2026-12-29, on 88a8de8, 5 seeds and 4 frames per
+`sterna eval -check` on 2026-12-29, on 98cadca, 5 seeds and 4 frames per
 point: the median seed's fraction of frames delivered. Nothing regressed
 against either stored baseline. 5 points improved on `anyradio` and 1 on
 `dataport`; the baselines were left as they are.
@@ -592,7 +592,7 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   arriving sets that count back to zero: one whose header has been read and
   whose body is heard, or was so within the last half second. Whether a look
   finds one depends on the slicing. Of 144 frames, one a second, 10 dB over
-  synthesised hiss that began after 4 s of silence, 88a8de8 delivered:
+  synthesised hiss that began after 4 s of silence, 98cadca delivered:
 
   | samples a call | `anyradio` | `dataport` | `dataport-wide` |
   |---|---|---|---|
@@ -605,7 +605,7 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   the scene, and where fewer did, it had. That is timing and not the profile:
   with a frame every 10 s all three delivered 11 of 24, in calls of 256, 1024
   and 4800 samples alike. The counts move by a few frames with the alignment
-  (on the commit before the receiver join, de8c7c5, `dataport` gave 104 to 107
+  (on the commit before the receiver join, 8403a87, `dataport` gave 104 to 107
   in calls of 4800 over three alignments), and that the arriving frame is the
   cause was shown there, by taking its part out: every cell then lost frames.
   It changes delivery only for frames under the gate's limit, about 12 to 13 dB
@@ -624,8 +624,8 @@ looked for on the air, and none of the costs measured on a Raspberry Pi.
   `anyradio` lost none. A receiver that had learned its floor from the hiss
   delivered 119 of 119 on every profile at each step from 9 to 14 dB. The
   shallowest quieting recorded from the air in the code's comments is 13 dB.
-  The counts are of 88a8de8; the cause was traced in one case only,
-  `dataport` at 9 dB, on the commit before the receiver join (de8c7c5). This
+  The counts are of 98cadca; the cause was traced in one case only,
+  `dataport` at 9 dB, on the commit before the receiver join (8403a87). This
   scene and the one in the entry before it are not in the repository.
 
 ### The transmitter and the release
@@ -714,7 +714,7 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    jobs running, and a hosted runner is slower per core. The `dco` job still
    has to meet a real Dependabot pull request.
 3. **The local gate under `-race` and the `LINK_SOAK` contracts, on the
-   commit to be tagged** (steps 3 and 5). Both passed on 88a8de8, above, the
+   commit to be tagged** (steps 3 and 5). Both passed on 98cadca, above, the
    contracts run by themselves and not with the whole package. The link layer
    and the receiver have changed since.
 4. **The dry run of `release.yml`** on a throwaway tag, while the repository

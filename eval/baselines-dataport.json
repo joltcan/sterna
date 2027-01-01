@@ -2,7 +2,7 @@
   "when": "2026-12-27T17:20:02Z",
   "profile": "dataport",
   "seeds": 5,
-  "note": "first dataport baseline, at 8bc3679 plus the per-profile baseline file",
+  "note": "first dataport baseline, at 2caeaea plus the per-profile baseline file",
   "points": [
     {
       "mode": "BPSK-1/2",

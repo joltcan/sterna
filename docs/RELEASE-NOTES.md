@@ -786,7 +786,7 @@ difference again. With one station at 900 ms and the other at the shipped
 
 | | session kept | first retransmissions collided again | both transfers done, median (range) |
 |---|---|---|---|
-| before any of this (873d590) | 0 of 19 | 17 of 19 | none finished |
+| before any of this (52c9459) | 0 of 19 | 17 of 19 | none finished |
 | the first four changes | 20 of 20 | 5 of 20 | 13.6 s (13.2 to 33.0) |
 | all of it, as released | 19 of 19 | 6 of 19 | 14.1 s (13.2 to 22.6) |
 
@@ -808,7 +808,7 @@ frame times out in the same second. Twenty runs of each, taken in turn on
 
 | | session kept | first retransmissions collided again | both transfers done, median (range) |
 |---|---|---|---|
-| before any of this (873d590) | 19 of 20 | 6 of 20 | 17.8 s (12.9 to 43.1) |
+| before any of this (52c9459) | 19 of 20 | 6 of 20 | 17.8 s (12.9 to 43.1) |
 | the four changes above | 18 of 20 | 12 of 20 | 19.6 s (12.1 to 42.1) |
 | and the choice of end counted from the last frame heard | 20 of 20 | 7 of 20 | 13.9 s (12.2 to 29.2) |
 | and no retransmission onto the answer to a selective reject | 20 of 20 | 0 of 20 | 12.6 s (11.9 to 15.1) |
@@ -850,7 +850,7 @@ is not fixed.
 A link that only loses frames to noise was measured for what this costs it
 on 2026-12-28: a 2048-octet transfer one way at -3 dB from the `QAM16-3/4`
 ceiling (`TestAdaptFallsBackAndStillDelivers`), each run once before any of
-this (873d590) and once as released, one at a time.
+this (52c9459) and once as released, one at a time.
 
 | | before | as released | pairs faster, slower |
 |---|---|---|---|
@@ -1414,7 +1414,7 @@ and any of this over radios.
 
 ### How it was checked
 
-**Commit 88a8de8** (2026-12-29) was checked on one Mac, without a radio. **The
+**Commit 98cadca** (2026-12-29) was checked on one Mac, without a radio. **The
 released code has changed since then.** The fixes of 2026-12-30 and 31 are
 under What changed: which acknowledgements the link layer believes, and how
 often the receiver reads the same audio. The counts, the race run, the slow
@@ -1428,21 +1428,21 @@ and what goes on the air have changed since. It is an alpha's evidence.
 
 | platform | commit | Go | run | tests | pass | fail | skip |
 |---|---|---|---|---|---|---|---|
-| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | `-cover`, with the on-air recordings | 2172 | 2136 | 0 | 36 |
-| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | without the recordings, as CI sees it | 2172 | 2109 | 0 | 63 |
-| macOS, arm64 | 88a8de8, 2026-12-29 | 1.26.1 | `-race`, with the recordings | 2170 | 2113 | 0 | 57 |
-| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-race`, with the recordings | 1021 | 1001 | 0 | 20 |
-| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
-| macOS, arm64 | 87d64b3, 2026-11-05 | 1.26.1 | without the recordings | 1021 | 988 | 0 | 33 |
-| Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
-| Linux, arm64, in a container | 87d64b3, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
+| macOS, arm64 | 98cadca, 2026-12-29 | 1.26.1 | `-cover`, with the on-air recordings | 2172 | 2136 | 0 | 36 |
+| macOS, arm64 | 98cadca, 2026-12-29 | 1.26.1 | without the recordings, as CI sees it | 2172 | 2109 | 0 | 63 |
+| macOS, arm64 | 98cadca, 2026-12-29 | 1.26.1 | `-race`, with the recordings | 2170 | 2113 | 0 | 57 |
+| macOS, arm64 | 4c06c8b, 2026-11-05 | 1.26.1 | `-race`, with the recordings | 1021 | 1001 | 0 | 20 |
+| macOS, arm64 | 4c06c8b, 2026-11-05 | 1.26.1 | `-cover`, with the recordings | 1021 | 1006 | 0 | 15 |
+| macOS, arm64 | 4c06c8b, 2026-11-05 | 1.26.1 | without the recordings | 1021 | 988 | 0 | 33 |
+| Linux, arm64, in a container | 4c06c8b, 2026-11-05 | 1.23 | with the recordings | 1031 | 1016 | 0 | 15 |
+| Linux, arm64, in a container | 4c06c8b, 2026-11-05 | 1.23 | `-race`, every package but `phy/ofdm`, `internal/link`, `internal/hum`, `internal/bench` and `vectors` | 805 | 804 | 0 | 1 |
 
-The suite was not run on Linux for 88a8de8. Under the race detector
+The suite was not run on Linux for 98cadca. Under the race detector
 `phy/ofdm` took 1042 s on a 12-core Apple M4 Pro with other jobs running, past
 `go test`'s default timeout of ten minutes, and `internal/link` 465 s. For
-88a8de8, `go vet` for macOS, Linux and Windows is clean, and gofmt over
+98cadca, `go vet` for macOS, Linux and Windows is clean, and gofmt over
 the tracked files (`git ls-files -z -- '*.go' | xargs -0 gofmt -l`) prints
-nothing. None of these runs was on Windows. The skips of 88a8de8 in
+nothing. None of these runs was on Windows. The skips of 98cadca in
 the first two rows are sweeps and measurements that run when asked for (26),
 the three slow contracts below, two tests waiting on a maintainer decision,
 five known faults of the receiver that end in a skip with their counts and,
@@ -1453,19 +1453,19 @@ that the machine was too slow to run in real time under it; they passed in the
 plain run.
 
 The three slow contracts of `internal/link` that otherwise skip passed on
-88a8de8, run by themselves with `LINK_SOAK=1` on macOS:
+98cadca, run by themselves with `LINK_SOAK=1` on macOS:
 `TestLongFramesSurviveClockWander` in 60.29 s,
 `TestCarrierSenseGiveUpTearsTheSessionDown` in 54.39 s and
 `TestTornDownSessionStopsBeaconing` in 102.98 s. On 2026-11-05 they had taken
 59.15, 49.54 and 102.21 s, in a run of the whole package that passed in
 636.189 s, where no test reported that the variable had not reached it.
 
-**Simulator.** `sterna eval -check` on 88a8de8, 5 seeds and 4 frames
+**Simulator.** `sterna eval -check` on 98cadca, 5 seeds and 4 frames
 per point: no regression against either stored baseline, 5 points improved on
 the `anyradio` profile and 1 on `dataport`. Its low-SNR columns are a known
 limit; see above.
 
-**On the air, 2026-11-05**, on commit 87d64b3. Two stations, both on Linux:
+**On the air, 2026-11-05**, on commit 4c06c8b. Two stations, both on Linux:
 one with an AIOC (PTT `serial:/dev/ttyACM0:dtr-rts`) on an Intel i5-6360U, one
 with a Digirig Mobile (PTT `serial:/dev/ttyUSB0:rts`) on an AMD Ryzen 9 5950X,
 both interfaces behind USB isolators. Each of 26 transfers moved a 2000-byte
@@ -1526,7 +1526,7 @@ ceiling, so their Digirig → AIOC times are what that ceiling cost on this
 path while a session's data opened at the ceiling, and not what the default
 does.
 
-**CPU, 2026-11-05**, on commit 87d64b3. `sterna bench -save=false`, five
+**CPU, 2026-11-05**, on commit 4c06c8b. `sterna bench -save=false`, five
 repeats per payload size with the fastest kept. Each figure is the worst case
 over payload sizes, in times faster than real time; the modem's own threshold
 is 3x.
@@ -1539,7 +1539,7 @@ is 3x.
 
 No Raspberry Pi was measured for this release.
 
-**Hardware checks, 2026-11-05**, on commit 87d64b3.
+**Hardware checks, 2026-11-05**, on commit 4c06c8b.
 
 - With another sterna holding the AIOC, `sterna rx` naming
   `plughw:CARD=AllInOneCable` refused at startup with "device or resource busy

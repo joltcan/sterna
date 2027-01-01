@@ -53,7 +53,7 @@ snrs() {
 # 9.9-16.5 dB, which is why the lines sit at 9 and 12 with a gap between.
 # Nothing decoded at all gives no SNR to read, and happened both ways: a
 # weakened path on 2026-09-28, and on 2026-09-25 a receiver that never
-# scanned the replies (fixed in 8bb2c11). Only the recording tells them apart.
+# scanned the replies (fixed in 2b47239). Only the recording tells them apart.
 report() { # label sender-log receiver-log
   local s h f best med pct
   s=$(sent "$2"); h=$(heard "$3"); f=$(failed "$3")
@@ -91,7 +91,7 @@ timeouts=$(grep -c 'msg="no acknowledgement; retransmitting"' "$TX")
 srej=$(grep 'msg="frame received"' "$TX" | grep -c 'type=SREJ')
 # A call's attempts are the sender's keyups before the first CONNACK arrived,
 # less a first keyup that was the identification on its own. Builds before
-# 2381a42 sent the ID as a keyup of its own just ahead of the CONNECT, as a
+# de39ce1 sent the ID as a keyup of its own just ahead of the CONNECT, as a
 # routed call still does. Such a keyup is followed by the CONNECT without
 # waiting for an answer, while a real retry comes only after the caller has
 # waited out its acknowledgement timeout (4 s by default). So a first keyup

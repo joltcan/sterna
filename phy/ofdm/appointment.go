@@ -313,7 +313,7 @@ const bodyHole = 12 + bodyBlock
 // delivered at all 16 with up to 12 (TestADipNoLongerThanAFrameSurvivesIsBridged).
 //
 // Held to the stated end whatever was heard, which is how this was first
-// written (3104f80), a header with nothing behind it kept the region open for
+// written (1e2b65f), a header with nothing behind it kept the region open for
 // up to 52 s, and with it everything a region that never settles costs.
 // Listening is what tells the two apart, and it is not the level that is
 // listened to: a frame 10 dB down can be under the gate and still read.

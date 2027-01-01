@@ -5882,7 +5882,7 @@ mentions this range, but `Handling()` classifies everything below 0xC0 as
 reject-and-report and the encoder refuses to emit it. Spec'd as
 reserved-reject. Confirm the intent and update the code commentary.
 
-**Q2 — Cumulative-ack wording (§10.9). Closed** (bca7914). The doc comment
+**Q2 — Cumulative-ack wording (§10.9). Closed** (d8b858a). The doc comment
 in `wire/frame.go` said Ack "acknowledges everything below it", while
 `internal/arq/session.go` (`applyAck`) implements and documents
 *inclusive* — up to and including Ack, with the SREJ bitmap starting at
@@ -5898,17 +5898,17 @@ does with such a frame is no longer open. It drops the frame whole
 (§10.5.2); the reference used to act on it and deliver the trailer as
 payload.
 
-**Q4 — MaxPDU on receive (§10.2). Closed** (bca7914). `Encode` enforced
+**Q4 — MaxPDU on receive (§10.2). Closed** (d8b858a). `Encode` enforced
 8192 and no receive-path code checked it, though the constant's comment
 states receiver-facing intent ("a rejection rather than an allocation").
 `Decode` now rejects a frame longer than MaxPDU before any field is
 copied out, so the receiver rule of §10.2 is the code's.
 
-**Q5 — Encoder would emit FlagReserved (§10.5). Closed** (33c031a).
+**Q5 — Encoder would emit FlagReserved (§10.5). Closed** (e1b81ce).
 `knownFlags` includes 0x10, so `Encode` emitted it while `Decode` rejected
 it. `Encode` now refuses it too, and §10.5 says so.
 
-**Q6 — Minor tidy-ups (§10.1, §10.10.3). Partly closed** (33c031a). The
+**Q6 — Minor tidy-ups (§10.1, §10.10.3). Partly closed** (e1b81ce). The
 wire package doc said "Four fields" for the invariant prefix but listed
 three fields (four octets); it now reads "Three fields, four octets".
 Extension 0x83's optional-form base 0x03 is still absent from the
@@ -5966,12 +5966,12 @@ comments in `ofdm.go`/`profile.go` say 2343.75/2343.8 Hz (one extra
 spacing). The spec sidesteps by stating carrier-centre ranges and
 defining the band as centres ± half a spacing. Pick one convention.
 
-**Q8 — Stale wide-profile comment (§20.4.2). Closed** (ee06259). The
+**Q8 — Stale wide-profile comment (§20.4.2). Closed** (7742dca). The
 `pilotStride` comment in `ofdm.go` claimed "16 pilots and 90 data" for the
 wide profile, from before the move from carHi 113; it now gives the 15
 pilots and 84 data cells that `wideCarHi = 106` makes.
 
-**Q9 — Stale receive-chain comment (§20.9.2). Closed** (33c031a). The
+**Q9 — Stale receive-chain comment (§20.9.2). Closed** (e1b81ce). The
 order-of-operations header in `rx.go` listed an "envelope/AM" step and
 referenced `am.go`, which no longer exists and had no counterpart in
 `decodeBurst`; the step is gone from the list. The receive chain of
@@ -5987,12 +5987,12 @@ up to 4095 octets (128 blocks, the last part-used) via an octet ceiling — the
 same 4095 the header expresses and the receiver accepts — so the asymmetry is
 gone.
 
-**Q12 — txPeak = 13000 (§20.8.7). Closed** (55a8b69). Per its own comment
+**Q12 — txPeak = 13000 (§20.8.7). Closed** (9ba4393). Per its own comment
 a simulator-headroom artifact (≈ −8 dBFS); the comment now records it as
 confirmed to be exactly that and not a safety limit. Recorded as the
 reference value, non-normative.
 
-**Q13 — Batch gap (§20.8.8). Closed.** Fused-batch decoding (467609f)
+**Q13 — Batch gap (§20.8.8). Closed.** Fused-batch decoding (e0b69f8)
 made the gap pure airtime: TestFramesInOneKeyUpNeedAlmostNoGap decodes
 all four frames of a keyed transmission, in order, at every gap from
 250 ms down to none, at three modes spanning the ladder. The sender

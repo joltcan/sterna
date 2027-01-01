@@ -16,7 +16,7 @@ import (
 
 // run whose capture dies must not exit 0.
 //
-// rx was made to say so in 951ea7f, and that commit's message says run needed
+// rx was made to say so in e82580f, and that commit's message says run needed
 // no change because the session already returns an error on the same closed
 // channel. Nobody had checked it on the binary, which is where a service
 // manager or a harness reads it. This does: the sox backend
