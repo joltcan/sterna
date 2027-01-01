@@ -1409,8 +1409,8 @@ and any of this over radios.
   first stable release; the macOS binaries are not signed by Apple or
   notarised; and the release page says what each means for a download.
 - The similarity scan against other open modem projects, recorded in
-  `AI_POLICY.md`, finds copied or transliterated text. It cannot find a method
-  that was read elsewhere and written afresh.
+  `AI_POLICY.md`, looks for copied or transliterated text. It cannot find a
+  method that was read elsewhere and written afresh.
 
 ### How it was checked
 

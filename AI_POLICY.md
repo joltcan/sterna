@@ -130,38 +130,40 @@ projects:
 | aicodix code | `e6cfc5b` | 88 |
 | aicodix dsp | `8246c5b` | 51 |
 | aicodix modem | `a4a8b57` | 8 |
-| ardopcf | `e27af04` | 89 |
+| ardopcf | `e27af04` | 90 |
 | codec2 | `19e36ba` | 201 |
-| Dire Wolf | `eda1383` | 199 |
-| fldigi | `61b97f4` | 484 |
-| Mercury, with the FreeDV and codec2 parts it carries | `ac33f64` | 652 |
-| VardeFM | `93d69a4` | 77 |
+| Dire Wolf | `eda1383` | 215 |
+| fldigi | `61b97f4` | 735 |
+| Mercury, with the FreeDV and codec2 parts it carries | `ac33f64` | 741 |
+| VardeFM | `93d69a4` | 79 |
 | VaraHuffmanNet | `1e04dd2` | 13 |
 
 The scan compares across programming languages. It looks for runs of ten
-identifiers and numbers in the same order, ignoring case and underscores;
-runs of six numbers; and runs of eight words in comments and strings.
+identifiers and numbers in the same order, ignoring case, underscores and the
+languages' own keywords and types; runs of six numbers; and runs of eight
+words in comments and strings.
 
 **It found no copied code.** What it did find:
 
-- Identifiers and numbers: three places, all plain counting (0, 1, 2 and on)
-  in tests.
+- Identifiers and numbers: three places, all runs of consecutive numbers in
+  tests.
 - Words: three lists of Go standard library imports, the pangram about the
   quick brown fox, and one line of comment that states the sign convention of
   a soft bit in nearly the same words as VardeFM's. The functions under the
   two comments work differently.
-- Numbers: nearly all are runs of small, ordinary values. Two are published
-  algorithms written the usual way: the constants of the splitmix64 random
-  generator, also in Mercury's tests, and the bit-by-bit loop of
-  CRC-16/CCITT-FALSE, also in VardeFM.
+- Numbers: nearly all are runs of small, ordinary values. Three are published
+  and written the usual way: the constants of the splitmix64 random generator,
+  also in Mercury's tests; the bit-by-bit loop of CRC-16/CCITT-FALSE, also in
+  VardeFM; and the four framing octets of KISS, also in fldigi.
 
-As a check of the scan itself, functions from the ten projects were rewritten
-mechanically into another syntax and scanned: it found 225 of 228.
+As a check of the scan itself, a sample of functions of twelve lines or more
+from the ten projects was rewritten mechanically into another syntax and
+scanned: it found 186 of 188.
 
 **What it cannot see:** a function rewritten with new names, or a method read
-in another project and written afresh. A clean result says that no text was
-copied or transliterated from these ten; it says nothing about projects that
-are not in the table.
+in another project and written afresh. A clean result says that the scan found
+no copied or transliterated text in the files it read; it says nothing about
+projects that are not in the table.
 
 ## Contributions from others
 
