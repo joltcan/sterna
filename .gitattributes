@@ -1,3 +1,10 @@
+# Every text file is checked out with LF, on Windows too. Tests read the
+# documents and compare the generator's output with the specification's vectors
+# line by line, and a carriage return at the end of a heading hides the whole
+# section from them (the hosted Windows run of 2027-01-01). Git decides which
+# files are text.
+* text=auto eol=lf
+
 # Shell scripts are run by bash on every runner, the Windows ones included, and
 # Git for Windows checks files out with CRLF line endings by default
 # (core.autocrlf=true). Bash reads the carriage return as part of the command:

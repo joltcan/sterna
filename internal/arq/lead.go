@@ -126,7 +126,10 @@ func (s *Session) restoreLead() {
 // for it was handled to the moment ours was off the air.
 func (s *Session) replied(since time.Time) {
 	s.mu.Lock()
-	s.lead.replySpan = time.Since(since)
+	// Never zero, which repeatIsEvidence takes for no reply yet: the clock on
+	// Windows can read the same twice across a reply that took no time. One
+	// over a radio always takes some; a test's need not.
+	s.lead.replySpan = max(time.Since(since), 1)
 	s.mu.Unlock()
 }
 
