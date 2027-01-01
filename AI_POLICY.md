@@ -100,8 +100,9 @@ code would be a serious problem, not a cosmetic one.
 Accordingly:
 
 - Similarity scanning against the major open amateur-radio DSP projects is
-  required before the first public release, and its results will be recorded
-  here. **It has not been run yet.**
+  required before the first public release, and its results are recorded
+  here. It was run on 2027-01-01; see
+  [the result](#the-similarity-scan) below.
 - The waveform was designed before it was implemented, in a written RFC that
   drew on published literature and on study of open implementations, chiefly
   aicodix's permissively licensed modem for receiver techniques. The RFC is
@@ -118,6 +119,49 @@ Accordingly:
 
 We do not describe this project or its specification as "clean-room". It is not
 one, and the term has a specific legal meaning this process does not meet.
+
+### The similarity scan
+
+Run on 2027-01-01 over the 480 source files of this repository, against ten
+projects:
+
+| Project | Commit | Source files read |
+|---|---|---|
+| aicodix code | `e6cfc5b` | 88 |
+| aicodix dsp | `8246c5b` | 51 |
+| aicodix modem | `a4a8b57` | 8 |
+| ardopcf | `e27af04` | 89 |
+| codec2 | `19e36ba` | 201 |
+| Dire Wolf | `eda1383` | 199 |
+| fldigi | `61b97f4` | 484 |
+| Mercury, with the FreeDV and codec2 parts it carries | `ac33f64` | 652 |
+| VardeFM | `93d69a4` | 77 |
+| VaraHuffmanNet | `1e04dd2` | 13 |
+
+The scan compares across programming languages. It looks for runs of ten
+identifiers and numbers in the same order, ignoring case and underscores;
+runs of six numbers; and runs of eight words in comments and strings.
+
+**It found no copied code.** What it did find:
+
+- Identifiers and numbers: three places, all plain counting (0, 1, 2 and on)
+  in tests.
+- Words: three lists of Go standard library imports, the pangram about the
+  quick brown fox, and one line of comment that states the sign convention of
+  a soft bit in nearly the same words as VardeFM's. The functions under the
+  two comments work differently.
+- Numbers: nearly all are runs of small, ordinary values. Two are published
+  algorithms written the usual way: the constants of the splitmix64 random
+  generator, also in Mercury's tests, and the bit-by-bit loop of
+  CRC-16/CCITT-FALSE, also in VardeFM.
+
+As a check of the scan itself, functions from the ten projects were rewritten
+mechanically into another syntax and scanned: it found 225 of 228.
+
+**What it cannot see:** a function rewritten with new names, or a method read
+in another project and written afresh. A clean result says that no text was
+copied or transliterated from these ten; it says nothing about projects that
+are not in the table.
 
 ## Contributions from others
 

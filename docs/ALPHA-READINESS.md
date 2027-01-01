@@ -203,7 +203,7 @@ The ten blockers, and where each stands:
 | `sterna tx` and `ptt-test` transmitted with no identification, and the harnesses keyed radios with `tx` (three findings) | `tx` requires `-mycall` and identifies in its first and last keyups and at least every nine minutes; every harness gives it a callsign. `ptt-test` still keys a bare carrier with no identification, and tells the operator to put the radio on a dummy load |
 | `ptt-test` had no signal handling, so Ctrl-C while keyed never unkeyed | it catches signals before it opens PTT, and every wait ends in an unkey, through the same guard as `run` and `tx`; `-hold` is bounded at 60 s |
 | The periodic identification could not fire during one long host write | once the interval has lapsed, a data group or a reply to one goes out with the identification ahead of it |
-| `AI_POLICY.md` promised similarity-scan results that did not exist (two findings) | it now says the scan is required before a public release and has not been run; running it is still open |
+| `AI_POLICY.md` promised similarity-scan results that did not exist (two findings) | the scan was run on 2027-01-01 and its result is in `AI_POLICY.md` |
 
 Unused code was removed in the same rounds, public API included:
 `ofdm.PAPR`, `ofdm.Rx.ClockPPMCoarse` and `wire.ErrCriticalExtension` are
@@ -726,15 +726,16 @@ Apache-2.0 text as published and names nobody, and there is no `NOTICE` file.
    ([FIELD-TEST.md](FIELD-TEST.md)). Whether the alpha waits for it is the
    maintainer's to say.
 6. **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
-   before the first public release. It has not been run.
+   before the first public release. Done on 2027-01-01; no copied code was
+   found, and the result is recorded there with what such a scan cannot see.
 7. **What BPQ32 and the Winlink CMS record a sterna session as.** Unverified;
    until it has been checked, no gateway should rely on sterna for Winlink
    traffic, and none may be listed under a VARA mode
    ([TNC.md](TNC.md#what-a-gateway-reports-upstream)).
 8. **The rest of the going-public list** in
    [RELEASING.md](RELEASING.md#going-public): switch on private vulnerability
-   reporting, check the pinned actions against GitHub, require a pull request
-   for `main`, and make `CI`, `Lint` and the DCO check required for it.
+   reporting, require a pull request for `main`, and make `CI`, `Lint` and the
+   DCO check required for it.
 9. **Decisions still open:**
    - What `D_step` should be, and the open questions of `SPEC.md` Appendix B.
    - Whether a call should be answered only by the station called
