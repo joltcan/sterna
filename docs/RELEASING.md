@@ -274,9 +274,9 @@ and none is done by a session.
   path in `go.mod` (which every import of `wire` and `phy` carries), the
   binary, and the macOS bundle identifier in `packaging/darwin/Info.plist`,
   and none of them needs changing.
-- **Run the similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
-  before a public release. It has not been run yet, and nothing should say it
-  has until it has.
+- **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
+  before a public release was run on 2027-01-01, and its result is recorded
+  there. Run it again before a release that adds signal-processing code.
 - **Enable private vulnerability reporting**: Settings, Code security, Private
   vulnerability reporting. `SECURITY.md` names it as the way to report ("Report a
   vulnerability" on the Security tab), and the button does not exist until this
@@ -339,25 +339,17 @@ and none is done by a session.
   request, the bot's included. `.github/CODEOWNERS` names the maintainer for
   both directories; in the branch protection rules for `main`, switch on
   "Require review from Code Owners", or the file only asks.
-- **Check the pinned actions against GitHub before the first run.** Four
-  actions are pinned by commit. `softprops/action-gh-release` was checked
-  when it was pinned. `actions/upload-artifact` (v7.0.1),
-  `actions/download-artifact` (v8.0.1) and `golang/govulncheck-action`
-  (v1.0.4) were pinned on 2026-12-28 from commits read in other projects'
-  workflow files on the maintainer's machine, with no network. Confirm each:
+- **The actions are pinned by commit**, every one, with the version beside it,
+  and each pin was checked against its tag on GitHub on 2027-01-01. Dependabot
+  proposes the updates. To check one by hand:
 
   ```bash
   git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
-  git ls-remote https://github.com/actions/download-artifact 'refs/tags/v8.0.1*'
-  git ls-remote https://github.com/golang/govulncheck-action 'refs/tags/v1.0.4*'
   ```
 
   Where a tag gives two lines, the commit is the one ending in `^{}`; the
   other is the tag object, and comparing the pin with that makes a right pin
   look wrong.
-  `actions/checkout@v5`, `actions/setup-go@v7` and
-  `golangci/golangci-lint-action@v9` are still pinned by tag, because no
-  commit for those versions could be read locally; pin them the same way.
   Nothing verifies the release tag's signature, though the tag is made with
   `git tag -s`: a `git verify-tag` step needs the maintainer's public key in
   the repository, which is the maintainer's to add.

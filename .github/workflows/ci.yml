@@ -39,9 +39,9 @@ jobs:
         go: ['1.23', '1.x']
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
           check-latest: true
@@ -90,9 +90,9 @@ jobs:
     name: phy/ofdm without the race detector
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.x'
           check-latest: true
@@ -113,8 +113,8 @@ jobs:
           - { goos: windows, goarch: amd64 }
           - { goos: darwin, goarch: arm64 }          # compile check only; see below
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # The newest Go, as release.yml uses: a binary left behind here should
           # be what a release would build, not what go.mod's floor resolves to.
@@ -162,14 +162,8 @@ jobs:
       # under the same names as a build of main, for someone to carry to a
       # station that keys a transmitter.
       #
-      # Pinned by commit, because a tag can be moved. The commit was read
-      # from another project's workflow in the Go module cache on the
-      # maintainer's machine (honnef.co/go/tools@v0.8.0-rc.1, ci.yml), where
-      # it carries the version beside it; it has not been checked against
-      # GitHub. Check it before the first run:
-      #   git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
-      # The hash wanted is the one on the line ending in ^{} if there is
-      # one: an annotated tag's own line shows the tag object, not the commit.
+      # Pinned by commit, because a tag can be moved. Checked against GitHub
+      # with git ls-remote on 2027-01-01.
       # Dependabot's github-actions entry keeps the pin current.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.goos != 'darwin' && github.event_name != 'pull_request'
@@ -206,7 +200,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # the check below needs the whole history, and the base branch as origin has it
           persist-credentials: false

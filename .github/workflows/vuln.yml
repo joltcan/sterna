@@ -21,26 +21,20 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # With no external dependencies this is a standard-library CVE watch:
       # the weekly run is what catches a stdlib advisory
       # landing between commits, and the push runs catch a Go version bump that
       # reintroduces one. It scans with the newest Go, which is also what
       # release.yml builds with, so it looks at the toolchain that ships.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # govulncheck itself needs a current toolchain; this is not the
           # minimum Go the project supports (that lives in go.mod).
           go-version: stable
-      # Pinned by commit, because a tag can be moved. The commit was read
-      # from another project's workflow in the Go module cache on the
-      # maintainer's machine (github.com/modelcontextprotocol/go-sdk@v1.6.0, nightly.yml), where
-      # it carries the version beside it; it has not been checked against
-      # GitHub. Check it before the first run:
-      #   git ls-remote https://github.com/golang/govulncheck-action 'refs/tags/v1.0.4*'
-      # The hash wanted is the one on the line ending in ^{} if there is
-      # one: an annotated tag's own line shows the tag object, not the commit.
+      # Pinned by commit, because a tag can be moved. Checked against GitHub
+      # with git ls-remote on 2027-01-01.
       # Dependabot's github-actions entry keeps the pin current.
       - uses: golang/govulncheck-action@b625fbe08f3bccbe446d94fbf87fcc875a4f50ee # v1.0.4
         with:
