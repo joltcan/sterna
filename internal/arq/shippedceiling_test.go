@@ -14,7 +14,7 @@ import (
 // moves. Above a QAM16-3/4 ceiling a session opens at QAM16-3/4 and climbs
 // (rater.begin); at it, every frame must go where it went before that existed,
 // first session and every later one. These traces were recorded on the tree
-// before the change (b0e0543) with STERNA_GOLDEN_PRINT=1 and are compared
+// before the change (ba4b235) with STERNA_GOLDEN_PRINT=1 and are compared
 // frame by frame.
 
 // chunkByRung is the fake's preferred frame per rung, in bytes. QAM16-3/4 and
@@ -217,7 +217,7 @@ func shippedCases() []shippedCase {
 	}
 }
 
-// shippedGolden is each case's trace on b0e0543.
+// shippedGolden is each case's trace on ba4b235.
 var shippedGolden = map[string]string{
 	"2000 B clean": "1:QAM16-3/4 2:QAM16-3/4 3:QAM16-3/4 4:QAM16-1/2p | 5:QAM16-3/4p",
 	"8000 B, every fifth first copy at the ceiling lost":     "1:QAM16-3/4 2:QAM16-3/4 3:QAM16-3/4 4:QAM16-1/2p | 1:QAM16-1/2/1 5:QAM16-3/4 6:QAM16-3/4 7:QAM16-1/2p | 6:QAM16-1/2/1 8:QAM16-3/4 9:QAM16-3/4 10:QAM16-1/2p | 11:QAM16-3/4 12:QAM16-3/4 13:QAM16-3/4 14:QAM16-1/2p | 11:QAM16-1/2/1 15:QAM16-1/2 16:QAM16-1/2 17:QPSK-3/4p | 18:QAM16-1/2 19:QAM16-1/2p",
@@ -226,11 +226,11 @@ var shippedGolden = map[string]string{
 }
 
 func TestAtTheShippedCeilingNoFrameMoves(t *testing.T) {
-	print := os.Getenv("STERNA_GOLDEN_PRINT") == "1"
+	printGolden := os.Getenv("STERNA_GOLDEN_PRINT") == "1"
 	for _, c := range shippedCases() {
 		t.Run(c.name, func(t *testing.T) {
 			got := c.run(t)
-			if print {
+			if printGolden {
 				t.Logf("GOLDEN %q: %q,", c.name, got)
 				return
 			}

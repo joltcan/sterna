@@ -569,21 +569,40 @@ const (
 	// shallowest and by 22 to 31 in the rest.
 	quietRatio = 2.0
 	// shapeStep is how far over the idle channel's shape a chunk's has to be
-	// to be a modem's signal: 4x in power, 6 dB, the ratio carrier sense
-	// uses on the same band the other way up (squelchBandRatio). In those
-	// recordings the chunks of idle hiss ran 3.8 to 7.3 dB, medians 5.2 to
-	// 5.6, and what a carrier left of the hiss had medians of 4.2 to 5.8.
-	// Chunks that were all frame ran 15.2 to 18.9 dB from a far station
+	// to be a modem's signal: 2x in power, 3 dB. In five recordings of the
+	// two bench stations the chunks of idle hiss ran 3.8 to 7.3 dB, medians
+	// 5.2 to 5.6, so the highest stood 2.1 dB over the median of its
+	// recording, and what a carrier left of the hiss had medians of 4.2 to
+	// 5.8. Chunks that were all frame ran 15.2 to 18.9 dB from a far station
 	// driven as usual, and 13.1 to 13.8 from one driven lightly on
-	// 2026-09-28. The chunks of those weak frames that the meter made out
-	// ran 11.8 to 13.8, the lowest of them 58 ms of frame and the gap before
-	// it: 6.1 to 8.1 dB over the idle shape, the thinnest the meter has made
-	// out. Thinner has been seen, and is not made out. On
-	// 2026-11-02, with mains hum on the path into the Digirig station, the
-	// chunks of two transfers that stood at their frames' level ran 7.1 to
-	// 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: all 540 read as the
-	// carrier or as hiss, and eleven of those frames decoded.
-	shapeStep = 4.0
+	// 2026-09-28.
+	//
+	// It was 4x, 6 dB, the ratio carrier sense uses on the same band the
+	// other way up (squelchBandRatio), until a path was measured that left
+	// less. On 2026-11-02, with mains hum on the path into the Digirig
+	// station, the chunks of two transfers that stood at their frames' level
+	// ran 7.1 to 9.8 dB, 1.5 to 4.2 over an idle shape of 5.6: at 6 dB all
+	// 540 read as the carrier or as hiss, and eleven of those frames decoded.
+	// Replayed over the 398 recordings kept on 2026-12-27 and the 62 in
+	// debug/, at 3 dB against 6:
+	//   - those two transfers read 133 and 87 of their 499 and 564 readings
+	//     as a signal where they read none, and a third of that day 133
+	//     where it read 14;
+	//   - no recording lost a signal reading, and the six seconds each of
+	//     the 398 starts with, idle hiss in nearly all, gained one only in
+	//     four cuts that begin inside a transmission;
+	//   - 39 recordings of a far carrier keyed with nothing on it read no
+	//     signal either way. One recording did gain a signal that is not a
+	//     frame: 300 s of a carrier keyed by hand on 2026-10-06 read one, at
+	//     -36 dBFS, held for 11 of its 1000 readings;
+	//   - the others that gained are transmissions the meter had read as
+	//     their carrier: two transfers and six keyups on the dataport
+	//     profile, two VARA FM calls and a CONNACK of 2026-09-26.
+	// At 4 dB the two transfers still read as their carrier, and at 2 dB two
+	// of the 39 bare carriers read as a signal. Not everything is made out
+	// at 3 dB either: a fourth transfer of 2026-11-02 still reads as carrier
+	// throughout.
+	shapeStep = 2.0
 	// signalChunks is how many chunks running have to look like a signal
 	// before one is. A pop, a thump and a keying edge are each one chunk. The
 	// shortest frame of the default profile is six symbols, 130.5 ms, and
@@ -735,6 +754,38 @@ func (c *idleChannel) observe(rms, held, plain, shape float64) (chunkKind, float
 	// to this meter: it names the carrier and no more. On 2026-11-05 the
 	// frames stood well clear at both stations: -27.3 to -29.9 at birch, and
 	// -21.7 to -22.9 on alder's meter.
+	//
+	// How often that happens was measured on 2026-12-27 (TestLevelsReplay):
+	// each of the 398 kept recordings read again with its gain moved to put
+	// the idle hiss on hissTarget. Three lose every signal reading, all of
+	// that one lightly driven path: the two captures of 2026-09-28 and a
+	// CONNACK of 2026-09-26, whose lowest frames peak 19 to 23 dB under the
+	// hiss reading. In debug/ the two FSK captures of August do as well, 27
+	// and 31 dB under. Every other recording keeps signal readings.
+	//
+	// Two ways out were tried on the same recordings, while shapeStep was
+	// still 6 dB, and neither is taken. A lower absolute bar, -55, brings
+	// back what the bar is there against: as recorded, 15 recordings gained
+	// signal readings where they had none, 13 of them a station's capture
+	// of its own bare carrier. A bar that follows the hiss instead, a chunk
+	// with a frame's shape counting down to 13 or 16 dB under the idle RMS
+	// where the idle channel is hiss, changes no signal reading of the 398
+	// as recorded and gives the captures of 2026-09-28 back once centred
+	// (at 20 dB two recordings of a bare carrier read as a signal). But the
+	// verdict for a signal under -45 dBFS is "turn up N dB", and on those
+	// recordings it said "-46 dBFS — turn up 31 dB" over hiss already
+	// centred on -25: advice that would put the hiss through the
+	// converter's rail, where the meter now names the carrier and no more.
+	// What it should say of a far station that drives lightly is a decision
+	// about the verdict, not about the bar, and until it is made the bar
+	// stays.
+	//
+	// The figures in that paragraph cannot be had from the tree. Both
+	// candidates were temporary settings that were taken out again, and
+	// they were measured at the 6 dB shape step, which is 3 dB since.
+	// TestLevelsReplay measures the bar as it is and neither candidate.
+	// Before either is taken up, or its figures leaned on, it is to be
+	// built again and measured at the step the meter has.
 	cand := dbfsOf(held) > signalFloorDBFS && (over || shaped)
 	if cand {
 		c.run++
@@ -1007,7 +1058,7 @@ const (
 	gaugeIdeal = -15.0
 	// hissTarget is where the gauge centres idle hiss until a signal has been
 	// heard: ten decibels under gaugeIdeal, where the meter was designed to
-	// put it ("hiss at -25, a signal at -15", a40d0e6). It was designed on a
+	// put it ("hiss at -25, a signal at -15", e31682d). It was designed on a
 	// radio where a signal arrived above the hiss it replaced, and an
 	// operator there who had set the hiss on the signal's own target saw
 	// signals peak at -0.7 dBFS.
@@ -1024,7 +1075,7 @@ const (
 	// start, not where to stop: the verdict for hiss sends the operator on to
 	// a signal, and the signal's own reading is the one that decides.
 	//
-	// From a40d0e6 until 2026-11-05 this read gaugeIdeal - signalOverHiss,
+	// From e31682d until 2026-11-05 this read gaugeIdeal - signalOverHiss,
 	// which is -31, though the commit that wrote it, its own comment and the
 	// test covering it all aimed hiss at -25. signalOverHiss is a detection
 	// threshold against an RMS floor, not where a signal lands against the

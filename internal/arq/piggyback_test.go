@@ -133,6 +133,7 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 			s.mu.Unlock()
 		}},
 		{"being called", func() {
+			peerSilent(s)
 			s.dispatch(context.Background(), &wire.Frame{
 				Type: wire.TypeConnect, Src: "W1AW", Dst: "N0CALL", Session: 7})
 		}},
@@ -155,8 +156,9 @@ func TestAnAcknowledgementFromTheLastSessionCannotConfirmThisOne(t *testing.T) {
 	}
 }
 
-// Cumulative acknowledgements only ever go stale, never wrong, so the highest
-// one heard is the truth. Frames can be reordered by a retransmission arriving
+// A conforming station's cumulative acknowledgements only ever go stale, never
+// wrong, so the highest one heard is the truth (one that is ahead of what was
+// sent never gets this far: ackahead_test.go). Frames can be reordered by a retransmission arriving
 // after the frame that replaced it, and taking the last one heard rather than
 // the highest would walk the sender's knowledge backwards and resend what is
 // known to have arrived.
@@ -164,6 +166,7 @@ func TestKnowledgeOfWhatArrivedNeverGoesBackwards(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(7)
 	for _, ack := range []uint16{3, 7, 5, 6, 2} {
 		s.notePeerAck(ack)
 	}
@@ -181,6 +184,7 @@ func TestAPartialAcknowledgementDoesNotFinishTheGroup(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(3)
 	s.notePeerAck(1) // frames 0 and 1 of 0..3
 	confirmed := make([]bool, 4)
 	if s.foldPeerAck(0, seqRange(4), confirmed) {
@@ -208,6 +212,7 @@ func TestAGroupIsAnsweredWhenTheGroupIsDoneNotTheWholeMessage(t *testing.T) {
 	// 4-11 are still waiting their turn.
 	confirmed := make([]bool, 12)
 	group := []int{0, 1, 2, 3}
+	s.noteSent(3)
 	s.notePeerAck(3)
 
 	if !s.foldPeerAck(0, group, confirmed) {
@@ -226,6 +231,7 @@ func TestAGroupIsAnsweredWhenTheGroupIsDoneNotTheWholeMessage(t *testing.T) {
 	}
 
 	// And the group after it is not answered by the same acknowledgement.
+	s.noteSent(7)
 	if s.foldPeerAck(0, []int{4, 5, 6, 7}, confirmed) {
 		t.Error("the next group was answered by an acknowledgement that predates it")
 	}
@@ -238,6 +244,7 @@ func TestSilenceIsNotAnAcknowledgementOfFrameZero(t *testing.T) {
 	ea, _, _ := newPair()
 	s := newSessionPiggyback(t, "N0CALL", ea)
 
+	s.noteSent(3)
 	confirmed := make([]bool, 4)
 	if s.foldPeerAck(0, seqRange(4), confirmed) || confirmed[0] {
 		t.Error("frame 0 was confirmed by a peer that has not acknowledged anything")
@@ -277,4 +284,79 @@ func newStationPiggyback(t *testing.T, call string, tx Transceiver, listen bool)
 	}
 	sess.SetListen(listen)
 	return runStation(t, sess)
+}
+
+// A retransmission says what this station holds now, not what it held when
+// the group was first sent.
+//
+// The group was encoded once and the same bytes repeated, so a frame of the
+// far end's that arrived between two attempts was acknowledged by a reply
+// only. After a collision that reply is the frame that does not arrive (the
+// two ends acknowledge at the same moment, and the acknowledgement that is
+// heard equals the one just sent and is discarded as an echo), and each end
+// went on repeating an acknowledgement from before the collision until its
+// retry budget ran out with both payloads delivered: internal/link
+// TestCollisionAtShippedDefaults.
+func TestARetransmissionCarriesTheCurrentAcknowledgement(t *testing.T) {
+	ea, eb, _ := newPair()
+	caller := newStationPiggyback(t, "N0CALL", ea, false)
+	// Nobody runs the far end: it is this test, reading what the caller
+	// transmits and answering by hand.
+	go func() { _ = caller.sess.Connect("W1AW") }()
+	var session uint32
+	for session == 0 {
+		select {
+		case raw := <-eb.inbox:
+			if f, err := wire.Decode(raw); err == nil && f.Type == wire.TypeConnect {
+				session = f.Session
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no CONNECT")
+		}
+	}
+	ack, err := (&wire.Frame{Type: wire.TypeConnAck, Session: session, Src: "W1AW", Dst: "N0CALL"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ea.inbox <- ack
+	caller.await(t, EventConnected, 2*time.Second)
+
+	go func() { _ = caller.sess.Send([]byte("one frame")) }()
+	data := func() *wire.Frame {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case raw := <-eb.inbox:
+				if f, err := wire.Decode(raw); err == nil && f.Type == wire.TypeData {
+					return f
+				}
+			case <-deadline:
+				t.Fatal("the caller stopped sending its data")
+			}
+		}
+	}
+	first := data()
+	if first.Ack != 0 {
+		t.Fatalf("the first attempt acknowledges %d before anything was received", first.Ack)
+	}
+	// The far end's own data arrives while the caller waits for its
+	// acknowledgement, which never comes.
+	// Marked as the answering end's, which the far end is here.
+	theirs, err := (&wire.Frame{Type: wire.TypeData, Session: session, Seq: 1,
+		Flags: wire.FlagPoll | wire.FlagAnswerer, Payload: []byte("theirs")}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ea.inbox <- theirs
+	caller.await(t, EventData, 2*time.Second)
+
+	again := data()
+	if again.Seq != first.Seq {
+		t.Fatalf("the retransmission is numbered %d, the first attempt %d", again.Seq, first.Seq)
+	}
+	if again.Ack != 1 {
+		t.Errorf("the retransmission acknowledges %d with frame 1 received and delivered: "+
+			"it repeats what the first attempt said", again.Ack)
+	}
 }

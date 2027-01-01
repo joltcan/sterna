@@ -10,24 +10,22 @@ import (
 
 // fakeKeyer records what reached the transmitter.
 type fakeKeyer struct {
-	mu       sync.Mutex
-	keys     int
-	unkeys   int
-	keyErr   error
-	unkeyErr error
+	mu     sync.Mutex
+	keys   int
+	unkeys int
 }
 
 func (f *fakeKeyer) Key() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys++
-	return f.keyErr
+	return nil
 }
 func (f *fakeKeyer) Unkey() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.unkeys++
-	return f.unkeyErr
+	return nil
 }
 func (f *fakeKeyer) Close() error   { return nil }
 func (f *fakeKeyer) String() string { return "fake" }

@@ -52,8 +52,9 @@ func convEncode(info []uint8) []uint8 {
 	return out
 }
 
-// puncture34 keeps 4 of every 6 mother-code bits (X0 Y0 Y1 X2).
-// keepMask indexes into the mother stream modulo 6.
+// keep34 is the rate-3/4 puncturing pattern: puncture keeps 4 of every 6
+// mother-code bits (X0 Y0 Y1 X2). It is indexed by position in the mother
+// stream modulo 6.
 var keep34 = [6]bool{true, true, false, true, true, false}
 
 func puncture(coded []uint8, rate34 bool) []uint8 {
@@ -109,7 +110,11 @@ func init() {
 // information bits. Zero-terminated: starts and ends in state 0.
 func viterbi(llr []float64) []uint8 {
 	n := len(llr) / 2
-	if n == 0 {
+	// Fewer steps than the tail hold no information bit, and the slice at
+	// the end would be cut at a negative length. No caller sends so few
+	// (a block and a header are each of one fixed length), so this is for
+	// the caller that one day does: FuzzDecodeBlock found the panic.
+	if n <= tail {
 		return nil
 	}
 	const inf = -1e30

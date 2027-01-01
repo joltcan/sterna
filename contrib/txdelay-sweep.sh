@@ -39,11 +39,6 @@
 #   60-byte frame:         500 ms in 1494 ms                         -- 67%
 #
 # Dropping 500 ms to 150 ms is worth about +44% of throughput on full frames.
-# So the default is worth measuring rather than guessing, and it has been a
-# guess: the flag ships 500 ms sized for "a receiver in battery-save asleep
-# until its next wake", while docs/FIELD-TEST.md's first precondition is that
-# battery save is OFF on every radio. The library default alongside it is
-# 150 ms. Three numbers, no measurement.
 #
 # WHAT FAILURE LOOKS LIKE, and why this must be measured rather than reasoned
 # about: too little TXDelay takes the front off the burst, and the
@@ -106,9 +101,8 @@ case $N in
   ''|*[!0-9]*) die "frames wants a number, not '$N'" ;;
 esac
 [ "$N" -ge 1 ] || die "frames must be at least 1"
-# Frames scored per cell: all of them. tx puts its identification behind the
-# test frame, so none of the N is sheltered from the clipped front.
-K=$N
+# Every one of the N frames is scored. tx puts its identification behind the
+# test frame, so none of them is sheltered from the clipped front.
 ROUNDS=${4:-3}
 MODE=${5:-QAM16-3/4}
 PROFILE=${PROFILE:-anyradio}
@@ -126,6 +120,10 @@ DEV_TX=${DEV_TX:-$DEV}
 DEV_RX=${DEV_RX:-$DEV}
 PTT_TX=${PTT_TX:-$PTT}
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 # Descending, so the first value tried in each round is the safe one. A round
 # that fails at 500 ms is a broken link, not a TXDelay finding.
 DELAYS=${DELAYS:-"500ms 300ms 200ms 150ms 100ms"}
@@ -134,7 +132,7 @@ TEXT=${TEXT:-$(printf 'x%.0s' $(seq 1 60))}
 for h in "$TX_HOST" "$RX_HOST"; do
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" true 2>/dev/null || die "$h unreachable"
   ssh "$h" "$BIN version" >/dev/null 2>&1 || die "$h has no working $BIN"
-  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+  ssh "$h" "$MODEM_PROCS; modem_running" \
     && die "$h already has sterna running; it holds the sound card"
 done
 # Same build at both ends, by checksum: the version string embeds a local-time
@@ -149,7 +147,16 @@ echo "delays: $DELAYS"
 echo "$TX_HOST transmits as $TXCALL"
 echo
 
-RXLOG=/tmp/txdelay-rx.log
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+RXDIR=$(ssh "$RX_HOST" 'mktemp -d /tmp/sterna-txdelay.XXXXXX')
+[ -n "$RXDIR" ] || die "$RX_HOST: mktemp could not make a directory under /tmp for this run's logs"
+RXLOG=$RXDIR/rx.log
 rx_start() {
   ssh "$RX_HOST" "setsid nohup $BIN rx -v -waveform ofdm -mode '$MODE' -profile $PROFILE \
       -ptt none -in $DEV_RX > $RXLOG 2>&1 < /dev/null & echo started" >/dev/null
@@ -171,13 +178,13 @@ rx_start() {
 rx_count() { ssh "$RX_HOST" "awk '/msg=frame /{n++} END{print n+0}' $RXLOG 2>/dev/null || echo 0"; }
 # Stop the receiver: SIGINT it and wait for it to exit, so that its shutdown
 # has run and the sound card is free before the next cell, rather than
-# sleeping for a guess. Exact names (-x), both of them, since BIN may be the
-# service's sterna-ab; -f would match the ssh command line carrying it. The
+# sleeping for a guess. By exact name, every name it can have (see
+# modem-procs.sh); -f would match the ssh command line carrying it. The
 # wait is bounded and fails loudly: a receiver that will not exit still holds
 # the card, and the next cell's count would be garbage.
 rx_stop() {
   local rc
-  ssh "$RX_HOST" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || exit 0; sleep 1; done; exit 3' >/dev/null 2>&1
+  ssh "$RX_HOST" "$MODEM_PROCS; modem_stop; modem_wait_gone" >/dev/null 2>&1
   rc=$?
   [ "$rc" = 0 ] || die "$RX_HOST: sterna did not stop (ssh exit $rc; 3 = still running 20 s after SIGINT); it may be holding the sound card"
 }
@@ -206,13 +213,13 @@ for r in $(seq 1 "$ROUNDS"); do
     rx_stop
     n=$((after - before))
     GOT[$d]="${GOT[$d]} $n"
-    line="$line  ${d}=${n}/${K}"
+    line="$line  ${d}=${n}/${N}"
   done
   echo "$line"
 done
 
 echo
-tot=$((K * ROUNDS))
+tot=$((N * ROUNDS))
 for d in $DELAYS; do
   s=0; for v in ${GOT[$d]}; do s=$((s+v)); done
   printf '%-8s %2d/%d  (%3d%%)   per round:%s\n' "$d" "$s" "$tot" $((100*s/tot)) "${GOT[$d]}"

@@ -24,6 +24,21 @@ type fakeRigctld struct {
 	commands []string
 	// failNext makes the next command report a hamlib error.
 	failNext bool
+	// muteNext makes the next command be obeyed and never answered: the
+	// reply that is lost on the way back.
+	muteNext bool
+	// dropNext makes that many commands be read and then lost with their
+	// connection: not obeyed, not answered, the connection closed. A rigctld
+	// restarted under the modem, or a connection a firewall forgot.
+	dropNext int
+	// strayNext makes that many commands be answered with a line that is not
+	// theirs and not be obeyed: a connection out of step, where what arrives
+	// is the answer to something asked earlier.
+	strayNext int
+	// conns counts connections accepted, and from[i] is which of them
+	// commands[i] arrived on, counted from 1.
+	conns int
+	from  []int
 }
 
 func newFakeRigctld(t *testing.T) *fakeRigctld {
@@ -46,6 +61,10 @@ func (f *fakeRigctld) serve() {
 		if err != nil {
 			return
 		}
+		f.mu.Lock()
+		f.conns++
+		n := f.conns
+		f.mu.Unlock()
 		go func() {
 			defer conn.Close()
 			br := bufio.NewReader(conn)
@@ -57,9 +76,31 @@ func (f *fakeRigctld) serve() {
 				cmd := strings.TrimSpace(line)
 				f.mu.Lock()
 				f.commands = append(f.commands, cmd)
+				f.from = append(f.from, n)
 				fail := f.failNext
 				f.failNext = false
+				mute := f.muteNext
+				f.muteNext = false
+				drop := f.dropNext > 0
+				if drop {
+					f.dropNext--
+				}
+				stray := !drop && f.strayNext > 0
+				if stray {
+					f.strayNext--
+				}
 				f.mu.Unlock()
+				if drop {
+					return
+				}
+				if stray {
+					_, _ = conn.Write([]byte("145012500\n"))
+					continue
+				}
+				if mute {
+					_ = f.reply(cmd)
+					continue
+				}
 				if fail {
 					_, _ = conn.Write([]byte("RPRT -1\n"))
 					continue

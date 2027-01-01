@@ -600,7 +600,7 @@ func TestTheAnswererStepsDownSoItsAcknowledgementsArrive(t *testing.T) {
 	// 3 dB carries: the transfer finished in 10 s at 842 bit/s and neither
 	// station walked anywhere, so the run tested nothing. At 1 dB the opening
 	// rung is out of reach too. Measured 2026-12-10, five runs per build
-	// alternating: both stations walked down in every run, on b0e0543 (470-526
+	// alternating: both stations walked down in every run, on ba4b235 (470-526
 	// bit/s, 16-17 s) and with the opening (834-947 bit/s, 9-10 s).
 	res := transfer(t, 1, true, "QAM64-3/4", 1024, 240*time.Second)
 	t.Log(res)

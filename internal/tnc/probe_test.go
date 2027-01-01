@@ -79,8 +79,8 @@ func TestAnUnknownProfileIsReportedAsAbsent(t *testing.T) {
 	}
 }
 
-// The rule this whole path exists for. arq.EventStatus writes its Text to this
-// socket raw, and a probe result is assembled from octets an unauthenticated
+// The rule this whole path exists for. What reaches this socket is written to
+// it raw, and a probe result is assembled from octets an unauthenticated
 // stranger transmitted. Every token on the line must therefore come from a
 // closed set: this test spells the sets out, so a future field that echoes
 // something from the air fails here rather than at a client's parser.
@@ -319,6 +319,31 @@ func TestProbeAnsweringRevertsWhenTheClientGoes(t *testing.T) {
 			t.Errorf("operator chose answering=%v budget=%s; after the client left: answering=%v budget=%s",
 				operator.answer, wantBudget, answering[1], budgets[1])
 		}
+	}
+}
+
+// The budget alone is a client's change too. The test above always sends
+// PROBERESPOND first, which marks the settings as the client's by itself, so
+// a client that only lowered the budget on a station whose operator had
+// answering on left its 10 s floor in force after it had gone.
+func TestAProbeBudgetAloneRevertsWhenTheClientGoes(t *testing.T) {
+	sess := newFakeSession()
+	port := startServer(t, sess, func(cfg *Config) {
+		cfg.AnswerProbes, cfg.ProbeBudget = true, 5*time.Minute
+	}, nil)
+	c, r := dialCmd(t, port)
+	send(t, c, "PROBEBUDGET 10")
+	expect(t, r, "OK")
+	c.Close()
+
+	waitFor(t, func() bool {
+		_, _, budgets := sess.probeSnapshot()
+		return len(budgets) == 2
+	}, "the probe budget to be restored")
+	if _, answering, budgets := sess.probeSnapshot(); budgets[1] != 5*time.Minute ||
+		len(answering) != 1 || !answering[0] {
+		t.Errorf("operator chose answering=true budget=5m; after the client left: answering=%v budgets=%v",
+			answering, budgets)
 	}
 }
 

@@ -19,6 +19,7 @@ var SupportedCommands = []string{
 	"P2P", "WINLINK", "RETRIES", "CALLINT", "IGNOREKISSDCD",
 	"BW500", "BW2300", "BW2750",
 	"PROBE", "PROBERESPOND", "PROBEBUDGET",
+	"DATAGRAM",
 	// PATH stays last: it answers with several lines, and the acceptance
 	// sweep below reads exactly one reply per command, so anything after it
 	// would read PATH's remaining lines as its own reply.
@@ -67,6 +68,24 @@ func TestEveryDocumentedCommandIsSupported(t *testing.T) {
 		// so demanding it of the command table would be demanding the wrong
 		// thing.
 		"VIA": true,
+		// Lines of the published command document that this station never
+		// sends, named in the table of published chat commands to say so.
+		"REGISTERED": true, "LINK": true,
+		// The opening words of a sentence in the report `sterna run -probe`
+		// prints on the terminal, quoted where the document describes that
+		// report. Nothing sends it over the host interface.
+		"LEVELS": true,
+		// The DATAGRAM lines' own vocabulary: the two outcome words, the
+		// reasons a datagram was not sent (BUSY is above already), and the
+		// frame type and destination a datagram has on the air, named where
+		// the document says it is not AX.25.
+		"SENT": true, "FAILED": true, "MONITOR": true, "NOTKEYED": true,
+		"RATE": true, "TOOLONG": true, "TXERROR": true,
+		"ALL": true, "BEACON": true,
+		// The KISS port's own reasons for dropping a frame, named in its
+		// section beside the DATAGRAM reasons. They are logged and counted,
+		// and no line of the host protocol carries them.
+		"COMMAND": true, "EMPTY": true, "MALFORMED": true, "PORT": true,
 	}
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		word := m[1]
@@ -93,8 +112,8 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"LISTEN":  " OFF",
 		"CONNECT": " N0CALL W1AW",
 		"CHAT":    " OFF", // CHAT now takes an argument: it implies LISTEN
-		// CQFRAME is implemented rather than accepted-and-ignored, so it now
-		// takes the callsign and bandwidth the dialect specifies.
+		// CQFRAME is implemented rather than accepted-and-ignored, so it
+		// takes arguments: here the callsign and a bandwidth.
 		"CQFRAME": " N0CALL NARROW",
 		// PROBE transmits, so the sweep gives it a callsign to name. OFF for
 		// the responder switch: this sweep must not leave a station answering
@@ -102,6 +121,9 @@ func TestEverySupportedCommandIsAccepted(t *testing.T) {
 		"PROBE":        " W1AW",
 		"PROBERESPOND": " OFF",
 		"PROBEBUDGET":  " 60",
+		// The switch, and off: a send is answered OK and then with an
+		// outcome line, which the next command's reply would be read as.
+		"DATAGRAM": " OFF",
 	}
 	for _, cmd := range SupportedCommands {
 		send(t, conn, cmd+args[cmd])
@@ -144,9 +166,29 @@ func TestDocumentedNotificationsMatchTheCode(t *testing.T) {
 		// tolerates that. It was the only notification in the dialect with no
 		// drift guard, which is exactly the one a typo would reach.
 		"CQFRAME",
+		cqNotSent,
+		datagramSent + " <ref>", datagramFailed + " <ref> <reason>",
+		datagramRX + " <source> <kind> <snr> <base64>",
 	} {
 		if !strings.Contains(doc, n) {
 			t.Errorf("docs/TNC.md does not document the %q notification", n)
+		}
+	}
+	// Every reason a datagram can fail with is in the document's table, and
+	// the table has no reason the code cannot send.
+	for _, r := range datagramReasons {
+		if !strings.Contains(doc, "| `"+r+"` |") {
+			t.Errorf("docs/TNC.md has no row for the datagram failure reason %q", r)
+		}
+	}
+	rows := regexp.MustCompile("(?m)^\\| `([A-Z]+)` \\|.*\\| (Yes|No) \\|$").FindAllStringSubmatch(doc, -1)
+	if len(rows) != len(datagramReasons) {
+		t.Errorf("docs/TNC.md lists %d datagram failure reasons; the code has %d", len(rows), len(datagramReasons))
+	}
+	for _, row := range rows {
+		// Only a failure after keying starts the interval.
+		if want := map[bool]string{true: "Yes", false: "No"}[row[1] == reasonTXError]; row[2] != want {
+			t.Errorf("docs/TNC.md says %s starts the interval: %s; the code says %s", row[1], row[2], want)
 		}
 	}
 	// The dialect is carriage-return terminated, and the document has to say so

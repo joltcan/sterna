@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,17 +34,59 @@ type recorder struct {
 	mu      sync.Mutex
 	samples []int16
 	full    bool
+
+	// chunk is the longest chunk that has passed through, in samples: what
+	// one slot of this stage can hold. See CaptureBacklog.
+	chunk atomic.Int64
 }
+
+// CaptureBacklog is what the wrapped device reports plus this stage: the
+// recorder's own channel and the chunk it has in hand. Unknown when the
+// wrapped device does not know, and until a chunk has passed, because the
+// recorder is not told how long a chunk is and learns it from the first.
+func (r *recorder) CaptureBacklog() (time.Duration, bool) {
+	inner, known := CaptureBacklog(r.Device)
+	chunk := int(r.chunk.Load())
+	if !known || chunk == 0 {
+		return 0, false
+	}
+	return inner + samplesAsDuration(queuedChunks*chunk), true
+}
+
+// Unclocked is the wrapped device's answer: recording a capture does not
+// change what paces it.
+func (r *recorder) Unclocked() bool { return IsUnclocked(r.Device) }
+
+// HearsNothing is the wrapped device's answer too.
+func (r *recorder) HearsNothing() bool { return IsDeafByDesign(r.Device) }
 
 func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 	in, err := r.Device.Capture(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
-		for chunk := range in {
+		// Both waits end on the context. The wrapped device is expected to
+		// close its stream when the capture is cancelled, and a reader to
+		// keep reading, but this goroutine used to rely on both: with either
+		// gone it stayed for the life of the process, holding the device's
+		// own capture goroutine blocked behind it.
+		for {
+			var chunk []int16
+			select {
+			case c, open := <-in:
+				if !open {
+					return
+				}
+				chunk = c
+			case <-ctx.Done():
+				return
+			}
+			if n := int64(len(chunk)); n > r.chunk.Load() {
+				r.chunk.Store(n)
+			}
 			r.mu.Lock()
 			take := min(len(chunk), r.limit-len(r.samples))
 			r.samples = append(r.samples, chunk[:take]...)
@@ -56,7 +99,11 @@ func (r *recorder) Capture(ctx context.Context) (<-chan []int16, error) {
 					"path", r.path,
 					"recorded", (time.Duration(r.limit) * time.Second / SampleRate).Round(time.Second))
 			}
-			out <- chunk
+			select {
+			case out <- chunk:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return out, nil

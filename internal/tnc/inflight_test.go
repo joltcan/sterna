@@ -233,7 +233,7 @@ type answeredProbe struct{ *fakeSession }
 func (f answeredProbe) ProbeContext(_ context.Context, call string) (arq.ProbeOutcome, error) {
 	f.emit(probeResult(call))
 	time.Sleep(20 * time.Millisecond)
-	return arq.ProbeOutcome{Peer: call, Attempts: 1}, nil
+	return arq.ProbeOutcome{Attempts: 1}, nil
 }
 
 // A client that retries a failed call the moment it reads DISCONNECTED must

@@ -2,10 +2,11 @@
 // waveform is actually on the air.
 //
 // Everything above this interface — the ARQ session, the TNC dialect, PTT
-// timing — is waveform-agnostic. That is the whole point: M0 ships a slow,
-// simple, dependency-free FSK modem so the entire chain can be exercised over a
-// cable today, and the FM-optimised OFDM waveform planned for M2 slots in
-// behind the same interface without the layers above noticing.
+// timing — is waveform-agnostic. That is the whole point: the slow, simple FSK
+// bring-up modem (phy/fsk) exercised the entire chain over a cable before there
+// was anything better, and the FM-optimised OFDM waveform (phy/ofdm) that
+// stations run now slotted in behind the same interface without the layers
+// above noticing.
 package phy
 
 import "time"
@@ -111,7 +112,22 @@ type Sounding struct {
 	SNRdB    float64 // in-band, from the reference pair; see SNRValid
 	SNRValid bool
 
-	Blocks   BlockStatus // written before the all-blocks-verified gate
+	Blocks BlockStatus // written before the all-blocks-verified gate
+
+	// CFOHz is the carrier frequency offset the receiver measured on the
+	// frame, in Hz: positive when the spectrum arrived higher than it was
+	// sent (a 1000 Hz tone heard at 1020 is +20). ClockPPM is the
+	// sample-clock offset it tracked, in parts per million: positive when
+	// the frame took fewer of this receiver's samples than the transmitter
+	// made for it (999 for every 1000 is +1000), so that everything in it
+	// arrived quicker than it was sent. The signs are written down because
+	// the reading is how somebody finds which of two radios is off
+	// frequency, or which of two sound cards runs ahead of the other, and
+	// a receiver that reports them the other way round sends that person
+	// to the wrong station. They are the signs of channel.Config's
+	// FreqOffsetHz and ClockPPM as the simulator applies them, and
+	// phy/ofdm's TestReportedClockAndCarrierOffsetsFollowTheChannel holds
+	// the reference receiver to them.
 	CFOHz    float64
 	ClockPPM float64
 
@@ -160,7 +176,8 @@ type Sounder interface {
 	Sounding() (Sounding, bool)
 }
 
-// CRC16 computes CRC-16/CCITT-FALSE, used by the M0 waveform to verify frames.
+// CRC16 computes CRC-16/CCITT-FALSE. The fsk1200 bring-up waveform verifies
+// its frames with it, and the OFDM waveform its header and each code block.
 // Chosen for being universally available in other ham software, so captures can
 // be cross-checked with existing tools.
 func CRC16(data []byte) uint16 {

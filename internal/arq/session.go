@@ -46,8 +46,6 @@ type Transceiver interface {
 	Send(ctx context.Context, frame []byte) error
 	// Frames yields received frames, already integrity-checked.
 	Frames() <-chan []byte
-	// Busy reports whether the channel sounds occupied.
-	Busy() bool
 }
 
 // BatchTransceiver is an optional capability: putting several frames on the
@@ -73,6 +71,19 @@ type BatchTransceiver interface {
 // was designed for.
 type PayloadHinter interface {
 	PayloadHint() (preferred, maximum int)
+}
+
+// KeyCounter is an optional capability: a radio that counts the
+// transmissions that got as far as keying it.
+//
+// The session reads it around a general call, so that a call which failed can
+// be told apart from one that failed having transmitted nothing (ErrNotKeyed).
+// The count must never miss a keyup; one that counts a transmission the
+// keyer then failed is correct, since the claim it backs is "nothing went
+// out". Without it a failed transmission is never claimed to have been
+// silent.
+type KeyCounter interface {
+	Keyups() uint64
 }
 
 // BatchBudget is an optional capability: a radio that enforces a
@@ -141,18 +152,19 @@ const (
 	EventConnected EventKind = iota
 	EventDisconnected
 	EventData
-	EventStatus
 	EventPending
 	EventCancelPending
 	// EventCQ reports a general call heard from another station. It is the
 	// discovery half of the chat applications: until it is surfaced a client
 	// has no way of learning that anybody is out there at all.
 	EventCQ
-	// EventProbeResult reports a completed probe. It is a typed event and
-	// explicitly not an EventStatus, whose Text the host interface writes to a
-	// line-delimited socket raw: a probe result is built from octets a stranger
-	// transmitted, and the one path in this tree that can carry air-sourced
-	// text to a client is the one path it must not use. See Event.Probe.
+	// EventProbeResult reports a completed probe. It is a typed event: the
+	// host interface writes to a line-delimited socket, a probe result is
+	// built from octets a stranger transmitted, and the only air-sourced
+	// strings an event carries are validated callsigns (Peer, CalledAs, Via:
+	// wire.ValidCallsign on decode) and a validated bandwidth token
+	// (Bandwidth: validCQBandwidth). Free text must not be added. See
+	// Event.Probe.
 	EventProbeResult
 )
 
@@ -161,9 +173,6 @@ type Event struct {
 	Kind EventKind
 	Peer string
 	Data []byte
-	Text string
-	// Reason explains a disconnection or a refusal.
-	Reason wire.Reason
 	// Inbound distinguishes a session the far end opened from one we opened.
 	// The host interface reports the two callsigns in call order, so getting
 	// this wrong makes clients misroute the session.
@@ -176,6 +185,12 @@ type Event struct {
 	// CalledAs names which of our callsigns the peer used, for hosts that route
 	// an inbound session to an application by that name.
 	CalledAs string
+	// Session is this station's own number for the session, on EventConnected
+	// and EventData: what SendIn takes, so that data a host wrote for one
+	// station is never sent to another. It never goes on the air and is not
+	// the identifier that does, which the calling station chooses and may
+	// choose twice.
+	Session uint64
 	// Probe carries a completed probe's measurement and verdict, on
 	// EventProbeResult only. Nil everywhere else. Every field of it is a
 	// range-checked number or a token from a closed set — see ProbeResult.
@@ -288,10 +303,21 @@ type Session struct {
 	abandon    context.Context
 	abandonNow context.CancelFunc
 
-	events   chan Event
-	requests chan request
-	log      *slog.Logger
-	rate     *rater // nil unless Config.Adapt found a mode ladder to walk
+	events chan Event
+	// eventsOwed is a session's end or beginning, or both, that found no room
+	// in events, oldest first: see emit. The run loop's alone.
+	eventsOwed []Event
+	requests   chan request
+	// stopped is closed as Run returns: nothing takes a request after that,
+	// so one still waiting to be handed over is answered instead of left to
+	// its timeout (see notTakenUp).
+	stopped chan struct{}
+	// failed is what Run ended on when that was a failure and not a stop:
+	// nil when its context was cancelled. Written once, before stopped is
+	// closed, and read only after it, so the close is what guards it.
+	failed error
+	log    *slog.Logger
+	rate   *rater // nil unless Config.Adapt found a mode ladder to walk
 	// heardLog registers every station a decoded frame has named as its
 	// source, ours excluded. It guards itself — see heard.go.
 	heardLog heardLog
@@ -307,6 +333,16 @@ type Session struct {
 	// deadline into a retry storm from the command socket.
 	probeWait     time.Duration
 	probeDeadline time.Duration
+	// requestWait is how long a request waits for the run loop to take it up
+	// before it is given back unrun, two minutes. A field for the same
+	// reason: a test of what such a request is answered with cannot wait
+	// two minutes, and no operator setting reaches it.
+	requestWait time.Duration
+	// timerCheck is how often the run loop looks at its timers:
+	// idCheckInterval, and a field only so a test can see the run loop reach
+	// them without waiting thirty seconds for each look. Nothing else reads
+	// it: peerGoneAfter and the floor on beacons keep to the constant.
+	timerCheck time.Duration
 
 	mu       sync.Mutex
 	state    State
@@ -319,14 +355,40 @@ type Session struct {
 	path   wire.Path
 	listen bool
 	sessID uint32
-	lastID uint32 // retained so a late teardown for the previous session can be answered
+	// sessNo counts the sessions this station has been in. sessID is the
+	// calling station's to choose, and two sessions can have the same one;
+	// see sessionRef.
+	sessNo uint64
+	// answered says which end of the session this station is: true when it
+	// took the session identifier from the far station's CONNECT, false when
+	// it made the call. The two ends of a session always differ in it, which
+	// is the one thing retryBackoff needs to keep them apart.
+	answered bool
+	// unheard counts the data transmissions this station has made since it
+	// last received a frame of the session: the round of an exchange in
+	// which neither end is hearing the other, which is what retryBackoff
+	// has to keep the two ends apart in.
+	unheard int
+	// askedAt is when this station last finished transmitting a selective
+	// reject that nothing has been heard since, and zero otherwise: the
+	// frames it asked for are then on their way (answerDue).
+	askedAt time.Time
+	lastID  uint32 // retained so a late teardown for the previous session can be answered
 	// lastPath is the route that session ran over, retained with lastID so
 	// the answer to a late teardown can go home by it: the path itself is
 	// cleared when the session ends.
 	lastPath wire.Path
 	txSeq    uint16
-	pending  map[uint16][]byte // received out of order, waiting for the gap before them
-	rxSeq    uint16
+	// txSent is the highest DATA sequence number this session has handed to
+	// the transmitter, 0 before the first. txSeq is not that: Send reserves a
+	// whole message's numbers before its first frame goes out, so txSeq runs
+	// ahead of the air by everything still waiting its turn. txSent is what
+	// an acknowledgement's Ack is checked against (acksUnsent, applyAck). A
+	// SREJ's bitmap has a tighter bound, the poll it answers. It restarts
+	// with the sequence space.
+	txSent  uint16
+	pending map[uint16][]byte // received out of order, waiting for the gap before them
+	rxSeq   uint16
 	// peerAck is the highest cumulative acknowledgement the far end has
 	// piggybacked on data of its own, and peerAckSet says whether it has sent
 	// any at all this session. Every session frame carries the field —
@@ -338,32 +400,71 @@ type Session struct {
 	// It must be cleared with the sequence numbers it refers to. A value
 	// carried into a new session would acknowledge frames that session has
 	// not sent, and the transfer would finish believing itself complete.
+	//
+	// And it is kept for one group only (forgetPeerAck): the numbers move on
+	// while a value nobody renews stands still, and past half the number
+	// space the comparison reads it as ahead.
 	peerAck    uint16
 	peerAckSet bool
 	stale      int // consecutive already-delivered frames; see staleBeforeStepDown
 	// leadFor is the lead-in each peer's radio was learned to need, by
-	// upper-cased callsign; see LeadStretcher. It outlives sessions, so a
-	// station calling again does not rediscover its turnaround on its budget.
-	leadFor  map[string]time.Duration
+	// callKey; see LeadStretcher. It outlives sessions, so a station calling
+	// again does not rediscover its turnaround on its budget, and it is
+	// bounded (leadCap).
+	leadFor  leadMemory
 	lead     leadEvidence
 	lastIDAt time.Time
 	// txSinceID says something has gone on the air since this station last
 	// identified; see identifyIfOwed. Set by every way out (send, sendGroup,
 	// sendGroupAt, transmitBuilt) and cleared by markIdentified.
 	txSinceID bool
-	// lastHeard is when a frame from the far end last arrived. A connected
+	// idOwed says a call or a session ended with txSinceID set: what
+	// identifies the end of it could not be sent then, and is due at the
+	// first moment the channel allows. Cleared by markIdentified.
+	idOwed bool
+	// lastHeard is when a frame from the far end last arrived, or when the
+	// session opened if none has since (sessionOpened). A connected
 	// station identifies on a timer, so a peer that has gone silent for
 	// several of its own identification intervals is not quiet, it is gone.
 	lastHeard time.Time
 	outbound  int
+	// peerCall is a call in the peer's name that the peer is being asked
+	// about; see peerIsBack.
+	peerCall peerCall
 	// held is what the relay took off the receive channel while assembling
 	// a transmission and was not named to carry, oldest first. The run loop
 	// handles it before anything still waiting on the channel, which arrived
 	// later; see collectRepeats.
 	held [][]byte
+	// answerAir bounds the refusals a stranger can draw (airBudget,
+	// mayAnswer), callerAir what is sent for the calls this station takes, and
+	// denialAir its denials of calls in its name (denyCall); with a count
+	// and a time for the log as below.
+	answerAir       airBudget
+	callerAir       airBudget
+	denialAir       airBudget
+	answersHeldBack int
+	answersHeldAt   time.Time
+	// relayAir bounds what this station repeats for others (airBudget).
+	// relayHeldBack counts the frames it has held back since that was last
+	// logged, at relayHeldAt. All three are the run loop's alone.
+	relayAir      airBudget
+	relayHeldBack int
+	relayHeldAt   time.Time
 	// versionWarnedAt is when a frame of another protocol version was last
 	// reported at Warn; see reportedVersion. Touched only by the run loop.
 	versionWarnedAt time.Time
+
+	// Unconnected datagrams; see datagram.go. datagramGate guards itself.
+	// datagramsOn is the host's opt-in, under mu. datagrams is the receive
+	// lane. The drop count and its log time are the run loop's alone.
+	// datagramTakeUp is a field for the reason requestWait is one.
+	datagramGate         datagramGate
+	datagramsOn          bool
+	datagrams            chan Datagram
+	datagramsDropped     int
+	datagramDropLoggedAt time.Time
+	datagramTakeUp       time.Duration
 }
 
 type request struct {
@@ -382,6 +483,8 @@ type request struct {
 	// Done before the run loop takes the request up, the request is answered
 	// without transmitting anything. Nil for every other request.
 	stop context.Context
+	// sess is the session a send was handed over in; see SendIn.
+	sess uint64
 }
 
 // New creates a session.
@@ -402,7 +505,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 			return nil, err
 		}
 	}
-	if cfg.IDInterval <= 0 || cfg.IDInterval > 10*time.Minute {
+	if cfg.IDInterval <= 0 || cfg.IDInterval > maxIDInterval {
 		// Refuse to run outside the regulatory envelope rather than silently
 		// accepting a configuration that would put the operator in the wrong.
 		cfg.IDInterval = 9 * time.Minute
@@ -415,6 +518,7 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		tx:       tx,
 		events:   make(chan Event, 64),
 		requests: make(chan request),
+		stopped:  make(chan struct{}),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		responder: probe.NewResponder(probe.ResponderConfig{
 			Answering: cfg.AnswerProbes,
@@ -423,6 +527,17 @@ func New(cfg Config, tx Transceiver) (*Session, error) {
 		caller:        probe.NewCaller(nil),
 		probeWait:     probe.NominalWait,
 		probeDeadline: probe.HardDeadline,
+		requestWait:   120 * time.Second,
+		timerCheck:    idCheckInterval,
+
+		answerAir: newAirBudget(answerAirCapacity, answerAirRefill),
+		callerAir: newAirBudget(callerAirCapacity, callerAirRefill),
+		denialAir: newAirBudget(callerAirCapacity, callerAirRefill),
+		relayAir:  newAirBudget(relayAirCapacity, relayAirRefill),
+
+		datagramGate:   datagramGate{now: time.Now},
+		datagrams:      make(chan Datagram, datagramQueue),
+		datagramTakeUp: datagramTakeUp,
 	}
 	if cfg.Adapt {
 		if st, ok := tx.(ModeStepper); ok && st.TxMode() != "" {
@@ -587,6 +702,58 @@ func (s *Session) setState(st State, peer string) {
 	s.mu.Unlock()
 }
 
+// sessionOpened makes the station connected to peer, and starts the count of
+// the peer's silence there (dropIfPeerHasGone). Every way a session comes up
+// ends here: a call answered, a call of our own answered, and the call
+// answered by the station that lost a crossed one.
+//
+// The count used to start at the first frame heard while connected, and
+// opening a session is not one. Until that frame there was nothing to compare
+// against, and the backstop does nothing then: a station that answered one
+// CONNECT and never heard another frame stayed connected for good, refusing
+// every other caller busy and identifying on its timer, and one CONNECT under
+// any callsign is all that takes. The time was not cleared when a session
+// ended either, so a session opened later than the backstop's limit after the
+// previous one's last frame was dropped at the next tick, before its peer
+// was obliged to have sent anything.
+//
+// It returns this station's number for the session, for the event that
+// announces it.
+func (s *Session) sessionOpened(peer string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state, s.peer = StateConnected, peer
+	s.lastHeard = time.Now()
+	s.peerCall = peerCall{}
+	s.sessNo++
+	return s.sessNo
+}
+
+// Standing is what a station does unattended, as it stands at the moment it
+// is asked: the callsign it identifies with, and whether it answers calls,
+// answers probes and relays for others.
+type Standing struct {
+	MyCall       string
+	Listening    bool
+	AnswerProbes bool
+	Digipeat     bool
+}
+
+// Standing reads those back from the session. It is there so that what a
+// station says of itself at startup is what it was made, not what it was
+// asked to be: a log line built from the flags agrees with the flags
+// whatever the session was then given.
+func (s *Session) Standing() Standing {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Standing{
+		MyCall:       s.cfg.MyCall,
+		Listening:    s.listen,
+		AnswerProbes: s.responder.Answering(),
+		Digipeat:     s.cfg.Digipeat,
+	}
+}
+
 // idleState is the state with no session: listening, when the station answers
 // calls. Called with s.mu held.
 func (s *Session) idleState() State {
@@ -607,6 +774,8 @@ func (s *Session) failCall() {
 	s.mu.Lock()
 	s.state, s.peer = s.idleState(), ""
 	s.sessID, s.path = 0, wire.Path{}
+	// The identification follows, and is owed until it has gone (endCall).
+	s.idOwed = s.txSinceID
 	s.mu.Unlock()
 	s.restoreLead()
 }
@@ -640,9 +809,10 @@ func (s *Session) callsigns() []string {
 // identification alone, so the far end was never told and the shutdown found
 // no session left to end.
 func (s *Session) Run(ctx context.Context) error {
-	idTicker := time.NewTicker(idCheckInterval)
+	idTicker := time.NewTicker(s.timerCheck)
 	defer idTicker.Stop()
 	defer close(s.events)
+	defer close(s.stopped)
 
 	for {
 		if ctx.Err() != nil {
@@ -653,24 +823,25 @@ func (s *Session) Run(ctx context.Context) error {
 			s.handleIncoming(ctx, raw)
 			continue
 		}
+		owedTo, owed := s.nextOwed()
 		select {
 		case <-ctx.Done():
 			// The top of the loop ends it.
 
+		case owedTo <- owed:
+			s.eventsOwed = s.eventsOwed[1:]
+
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return fmt.Errorf("arq: receiver stopped")
+				s.failed = ErrReceiverStopped
+				return s.failed
 			}
 			if ctx.Err() == nil {
 				s.handleIncoming(ctx, raw)
 			}
 
 		case req := <-s.requests:
-			if err := ctx.Err(); err != nil {
-				req.reply <- err
-				continue
-			}
-			req.reply <- s.handleRequest(ctx, req)
+			req.reply <- s.answer(ctx, req)
 
 		case <-idTicker.C:
 			if ctx.Err() == nil {
@@ -679,6 +850,17 @@ func (s *Session) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// answer runs a request the run loop has taken up, unless the station was
+// told to stop in the meantime: the select that took the request may have had
+// the cancellation ready beside it. Such a request is not run, so nothing was
+// transmitted for it, and it is answered as the cancellation it is.
+func (s *Session) answer(ctx context.Context, req request) error {
+	if err := ctx.Err(); err != nil {
+		return notKeyed(err)
+	}
+	return s.handleRequest(ctx, req)
 }
 
 // shutdown ends a session still up as the station stops: one transmission,
@@ -690,8 +872,12 @@ func (s *Session) Run(ctx context.Context) error {
 // disconnect): nothing will repeat this one. With the identification ahead of
 // the DISC in the same transmission, because this is the end of the
 // communication and nothing else will be sent to identify it.
+//
+// A station with no session identifies on its way out if anything has gone on
+// the air since it last did: its timer, which would have, stops with it.
 func (s *Session) shutdown(ctx context.Context) {
 	if s.State() != StateConnected {
+		s.identifyIfOwed(ctx)
 		return
 	}
 	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
@@ -754,7 +940,9 @@ func (s *Session) ConnectContext(ctx context.Context, dst string, via ...string)
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("call to "+dst, stop)
-	case <-time.After(120 * time.Second):
+	case <-s.stopped:
+		return s.notTakenUp("call to " + dst)
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: connect request timed out")
 	}
 }
@@ -805,7 +993,7 @@ func (s *Session) abandonment(ctx context.Context) (context.Context, func()) {
 // abandonedEarly is the outcome of a call or probe withdrawn before it
 // transmitted anything. It wraps the context's error, so a requester can
 // tell it from a failure with errors.Is(err, context.Canceled).
-func abandonedEarly(what string, stop context.Context) error {
+func abandonedEarly(what string, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	return fmt.Errorf("arq: %s abandoned before it started: %w", what, stop.Err())
 }
 
@@ -827,8 +1015,47 @@ func (s *Session) Disconnect() error { return s.do("disconnect", "", nil) }
 // transmits nothing and ends the session at once.
 func (s *Session) Abort() error { return s.do("abort", "", nil) }
 
-// Send queues host data for transmission.
-func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
+// Send queues host data for transmission in the session that is up now. See
+// SendIn.
+func (s *Session) Send(data []byte) error {
+	s.mu.Lock()
+	no := s.sessNo
+	s.mu.Unlock()
+	return s.request(request{kind: "send", data: data, sess: no})
+}
+
+// SendIn queues host data for transmission in one session, the one
+// EventConnected numbered no, and in no other: with any other session up, or
+// none, it returns ErrNotConnected and nothing is transmitted.
+//
+// A send waits its turn behind whatever the run loop is doing, and what the
+// run loop does can end the session and open the next. A send that named no
+// session was then carried in the new one, to a station it was not written
+// for (H-3 of the 2026-12-28 security review: a DISC and another station's
+// CONNECT while the first part of a host's write waited for its
+// acknowledgement, and the rest of the write went to the second station).
+func (s *Session) SendIn(no uint64, data []byte) error {
+	if !s.inSessionNo(no) {
+		// Answered here rather than by the run loop, which may be busy for
+		// a long time, and nothing it does can bring that session back. A
+		// station that has stopped says that instead, as every request does.
+		select {
+		case <-s.stopped:
+			return notKeyed(s.notTakenUp("send request"))
+		default:
+			return ErrNotConnected
+		}
+	}
+	return s.request(request{kind: "send", data: data, sess: no})
+}
+
+// inSessionNo reports whether the station is connected in the session this
+// station numbered no. Sessions are numbered from 1, so 0 matches none.
+func (s *Session) inSessionNo(no uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == StateConnected && s.sessNo == no
+}
 
 // SendCQ transmits a general call announcing that this station is here and
 // what carrier it is running.
@@ -838,16 +1065,95 @@ func (s *Session) Send(data []byte) error { return s.do("send", "", data) }
 // rather than from whatever the client asked for, because a CQ advertising a
 // width the transmitter cannot produce attracts callers that then cannot be
 // worked.
+//
+// An error that is ErrNotKeyed says more than that the call failed: this
+// station transmitted nothing for it, neither the call nor the identification
+// in front of it.
 func (s *Session) SendCQ(bandwidth string) error { return s.do("cq", bandwidth, nil) }
 
-func (s *Session) do(kind, arg string, data []byte) error {
-	reply := make(chan error, 1)
-	select {
-	case s.requests <- request{kind: kind, arg: arg, data: data, reply: reply}:
-		return <-reply
-	case <-time.After(120 * time.Second):
-		return fmt.Errorf("arq: %s request timed out", kind)
+// ErrNotKeyed marks a request that failed without this station transmitting
+// anything for it: test with errors.Is. It is claimed only where that is
+// known. The request was never taken up, or was refused before any frame was
+// handed to the transceiver, or the transceiver counts its keyups (KeyCounter)
+// and the count did not move. A failure without it may have transmitted or
+// may not.
+//
+// The host interface reads it for the general call, whose minimum interval
+// exists to bound airtime and so must not be started by a call that used
+// none, and the datagram's gate reads it for the same reason (datagram.go).
+// The general call, the datagram and the requests the run loop never ran
+// carry it today.
+var ErrNotKeyed = errors.New("arq: nothing was transmitted")
+
+// notKeyedError is err, marked ErrNotKeyed. It reads as err reads and unwraps
+// to it, so a requester that already tells a cancellation from a failure with
+// errors.Is still does, and no log line changes.
+type notKeyedError struct{ err error }
+
+func (e *notKeyedError) Error() string        { return e.err.Error() }
+func (e *notKeyedError) Unwrap() error        { return e.err }
+func (e *notKeyedError) Is(target error) bool { return target == ErrNotKeyed }
+
+func notKeyed(err error) error {
+	if err == nil {
+		return nil
 	}
+	return &notKeyedError{err}
+}
+
+func (s *Session) do(kind, arg string, data []byte) error {
+	return s.request(request{kind: kind, arg: arg, data: data})
+}
+
+func (s *Session) request(req request) error {
+	reply := make(chan error, 1)
+	req.reply = reply
+	select {
+	case s.requests <- req:
+		return <-reply
+	case <-s.stopped:
+		return notKeyed(s.notTakenUp(req.kind + " request"))
+	case <-time.After(s.requestWait):
+		// Never handed over, so nothing was transmitted for it and nothing
+		// will be: the queue has no buffer, and this arm is taken instead
+		// of the send, not after it.
+		return notKeyed(fmt.Errorf("arq: %s request timed out", req.kind))
+	}
+}
+
+// errStopped is what a request gets when the station was stopped before the
+// run loop took it up. It is context.Canceled underneath, which is what the
+// same request is answered with when the loop takes it up after its
+// cancellation (Run), so a requester tells both from a failure the same way;
+// the host interface does, for the Disconnect it queues as its client goes.
+var errStopped = fmt.Errorf("the station has stopped: %w", context.Canceled)
+
+// ErrReceiverStopped is what Run returns when the transceiver's frame channel
+// closes under it. It says only that: why the receiver stopped is the
+// transceiver's to say, and a program that runs a station asks it (the modem
+// asks its radio whether the audio capture ended) so that what it reports
+// names the cause and not this layer.
+var ErrReceiverStopped = errors.New("arq: receiver stopped")
+
+// notTakenUp is the outcome of a request the run loop ended without taking.
+// Only called once stopped is closed.
+//
+// Without it the request waited out the 120 s below with nothing left to take
+// it, and a program embedding the server saw a disconnect fail two minutes
+// after a shutdown that had ended the session properly (Run's shutdown sends
+// the identification and the DISC itself).
+//
+// It is a cancellation only where the run loop was cancelled. A loop that
+// ended because its receiver did ran no shutdown: a session still up got no
+// identification and no DISC. Reported as a cancellation, that reached the
+// host interface as a session the link layer was closing itself, and it
+// logged nothing an operator would see. So that exit is reported as the
+// failure it ended on, with no context.Canceled in the chain.
+func (s *Session) notTakenUp(what string) error {
+	if s.failed != nil {
+		return fmt.Errorf("arq: %s not taken up: the station is no longer running: %w", what, s.failed)
+	}
+	return fmt.Errorf("arq: %s not taken up: %w", what, errStopped)
 }
 
 // doProbe is do for the one request that returns more than an error, and that
@@ -861,7 +1167,9 @@ func (s *Session) doProbe(ctx context.Context, dst string, out *ProbeOutcome) er
 		return <-reply
 	case <-stop.Done():
 		return abandonedEarly("probe of "+dst, stop)
-	case <-time.After(120 * time.Second):
+	case <-s.stopped:
+		return s.notTakenUp("probe of " + dst)
+	case <-time.After(s.requestWait):
 		return fmt.Errorf("arq: probe request timed out")
 	}
 }
@@ -879,9 +1187,15 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 	case "abort":
 		return s.abort(ctx)
 	case "send":
+		// Asked again now that its turn has come: see SendIn.
+		if !s.inSessionNo(req.sess) {
+			return ErrNotConnected
+		}
 		return s.sendData(ctx, req.data)
 	case "cq":
 		return s.sendCQ(ctx, req.arg)
+	case "datagram":
+		return s.sendDatagram(ctx, req.data)
 	case "probe":
 		return s.probe(ctx, req.arg, req.out, stop)
 	default:
@@ -891,7 +1205,7 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 
 // connect makes a call. stop withdraws it: done before it starts, nothing is
 // transmitted; done during it, it ends before its next transmission.
-func (s *Session) connect(ctx context.Context, dst string, via []string, stop context.Context) error {
+func (s *Session) connect(ctx context.Context, dst string, via []string, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	// Withdrawn while it waited for its turn: a call queued behind a
 	// general call, an identification or a frame being answered, whose
 	// client has gone or sent ABORT.
@@ -942,8 +1256,9 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		return fmt.Errorf("arq: already connected to %s", s.Peer())
 	}
 	s.mu.Lock()
-	s.sessID = newSessionID()
-	s.txSeq, s.rxSeq = 0, 0
+	s.sessID, s.answered = newSessionID(), false
+	s.txSeq, s.txSent, s.rxSeq = 0, 0, 0
+	s.unheard, s.askedAt, s.stale = 0, time.Time{}, 0
 	s.peerAck, s.peerAckSet = 0, false
 	s.pending = nil
 	s.calledAs = ""
@@ -953,8 +1268,12 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	s.beginLead(dst)
 	// Before the first CONNECT, so an unanswered one counts against the rung
 	// data will open at, as it counted against the held rung before.
+	// held is the ladder as the call found it, given back if the call opens
+	// no session (rater.giveBack).
+	var held heldRung
 	if s.rate != nil {
 		s.rate.begin(s.log, s.rungIndex())
+		held = s.rate.hold()
 	}
 
 	// From here the call transmits, and it must stop the moment the host that
@@ -973,11 +1292,39 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 	// wait spent the call's attempts on answers already on their way back.
 	// Not measured on the air: a routed path needs a third station.
 	replyWait := s.cfg.AckTimeout * time.Duration(1+len(path.Hops))
+	// bare says a CONNECT of this call has gone out since the station last
+	// identified. A call that ends that way identifies once more (endCall):
+	// the communication is over and is identified at its end, not up to an
+	// interval later, and a CONNECT names its sender in a header and
+	// identifies nobody (SPEC §30.7). One rule for
+	// every way a call ends and every transceiver: a CONNECT that shared its
+	// transmission with an identification leaves nothing owed, and one that
+	// went alone does, the first attempt's as much as a later one's.
+	bare := false
+	// endCall is failCall for a call that has transmitted. The route is given
+	// up first, so the closing identification goes out as every one outside a
+	// session does, unrouted: no relay repeats it for a call that is over.
+	endCall := func() {
+		s.failCall()
+		if bare {
+			s.identifyIfOwed(ctx)
+		}
+		if s.rate != nil {
+			s.rate.giveBack(s.log, held)
+		}
+	}
 	for attempt := 0; attempt <= s.cfg.Retries; attempt++ {
 		// Abandoned — the host that asked for the call has gone. Stop before
-		// keying again rather than transmitting into an empty room.
+		// keying again rather than transmitting into an empty room. No more
+		// CONNECTs, that is: an identification owed for the ones already
+		// sent still goes, once, as it does when a host aborts a session
+		// (Abort). The same holds when it is the station that is stopping:
+		// the call runs on Run's context, a calling station has no session
+		// for shutdown to end with an identified DISC, and so Run returns
+		// only after this identification, up to farewellWait and its
+		// airtime later than it would have.
 		if err := ctx.Err(); err != nil {
-			s.failCall()
+			endCall()
 			return err
 		}
 		// The first attempt identifies before its CONNECT, in the same
@@ -987,15 +1334,134 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 		// the far end cannot demodulate identifies nobody. A failure here
 		// abandons the call — on a monitor-only station, or a channel that
 		// never clears, this is where the refusal happens.
-		send := func() error { return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil) }
-		if attempt == 0 {
-			send = func() error { return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false) }
-		}
-		if err := s.atTheCallingRung(send); err != nil {
-			s.failCall()
+		//
+		// The last attempt identifies too, so a call nobody answers ends on
+		// an identified transmission, and where the identification and the
+		// CONNECT fit one transmission none is added for it. Where they do
+		// not (a transceiver that cannot batch, a transmit-time limit with
+		// no room), the last CONNECT goes alone like the ones before it and
+		// the identification closes the call after the wait for an answer
+		// (endCall). Sent ahead as the first attempt's is, it would leave the
+		// call ending on the bare CONNECT it was there to follow, and put a
+		// carrier drop in front of the last CONNECT the far station can
+		// answer. The first attempt keeps that order because nothing may go
+		// out before the station has identified. Asked at the calling rung,
+		// where the frames go: what fits a transmit-time limit depends on it.
+		// The attempts between go alone: the identification is owed at the
+		// start of the exchange and at its end, not with every CONNECT.
+		sentBare := false
+		if err := s.atTheCallingRung(func() error {
+			if attempt == 0 {
+				return s.sendIdentified(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil, false)
+			}
+			if attempt == s.cfg.Retries {
+				id, err := s.idFrame()
+				if err != nil {
+					return err
+				}
+				raw, err := s.frameBytes(wire.TypeConnect, dst, wire.ReasonNormal, nil)
+				if err != nil {
+					return err
+				}
+				// The other form, every retry alone and the identification
+				// as a closing transmission of its own, was measured beside
+				// this one (2026-12-27; internal/link, TestCallRungAB's
+				// unanswered scenario and TestCallRungCalibration's share
+				// table). A call nobody answers is 6 transmissions, 2.60 s
+				// of modulated audio and back to its host in a median 30.4 s
+				// this way; 7, 2.55 s and 30.9 s the other (20 calls each,
+				// shipped defaults). And this way the identification is on
+				// the air whenever the last CONNECT is, where a transmission
+				// of its own is one more wait for a clear channel that may
+				// not come. It was first read as costing that one CONNECT's
+				// chance: offline over fifteen marginal paths a CONNECT behind
+				// an identification was decoded 3466 times in 6000 against
+				// 3599 alone, the difference all on the eight fading paths
+				// (1744 against 1865 of 3200). With the CONNECT held in the
+				// same place both ways (phy/ofdm TestBurstPair, 2026-12-28 and
+				// again 2026-12-29) seven of those paths show none (1750 against
+				// 1751 of 2800), and the eighth was the receiver's gate cutting a
+				// frame at a fade's null, since corrected (ofdm holdGate). With
+				// that, and a frame whose start came in a fade tried where its
+				// header was read (ofdm tryKnown), it is 2274 of 3200 behind an
+				// identification against 2202 behind silence of its length, and
+				// the first table, which does not hold the place, reads 2274
+				// against 2235 there.
+				//
+				// Those were taken with every CONNECT at QPSK-1/2. As the
+				// call goes, its fifth and sixth at BPSK-1/2 and this
+				// identification with them (atTheCallingRung), the same
+				// comparison on 2026-12-28, 20 calls each: 6 transmissions,
+				// 3.19 s and a median 31.0 s (30.4 to 31.4) this way; 7,
+				// 3.14 s and 31.5 s (31.0 to 32.1) the other. At BPSK-1/2
+				// the points table of TestCallRungCalibration shows the
+				// CONNECT paying nothing for the company: 2029 of 2700
+				// behind an identification and 2029 alone over its 27
+				// marginal points.
+				if s.oneKeyupFits(id, raw) {
+					return s.sendWithID(ctx, id, raw, false)
+				}
+			}
+			sentBare = true
+			return s.sendFrame(ctx, wire.TypeConnect, dst, wire.ReasonNormal, nil)
+		}); err != nil {
+			endCall()
 			return err
 		}
-		reply, err := s.await(ctx, wire.TypeConnAck, replyWait)
+		// The first attempt's CONNECT may have gone alone too: where it
+		// could not share a transmission it followed its identification in
+		// one of its own (sendIdentified). A call that ended after that
+		// attempt, refused, withdrawn, or one attempt being its whole
+		// budget, used to send nothing more and so ended on the CONNECT.
+		bare = sentBare || s.identificationOwed()
+		// The answer to this call cites the identifier this call proposed,
+		// whether it accepts or refuses (answerCall), and a CONNACK that
+		// cites anything else is not an answer to it: it is heard and the
+		// wait goes on to its deadline, as if it had not come. Cutting the
+		// wait short on one would have the next CONNECT go out at once and
+		// a rung lower, an attempt spent on a frame from anybody.
+		//
+		// A refusal used to be exempt, because a busy station cited its own
+		// session and could not cite ours (L-4 of the 2026-12-28 security
+		// review): any CONNACK with a reason, from any station and citing
+		// anything, ended the call as refused by the station called. That
+		// took no forger. A station called a moment ago, whose "busy" was
+		// held back by its carrier sense, ended the next call under the
+		// next station's name. To end a call now a station has to have
+		// heard its CONNECT. The CONNACK's source is still not compared: a
+		// station answers under its own callsign whatever alias it was
+		// called by.
+		//
+		// `Retry later` is an answer and not a refusal: the called station
+		// has a session with this callsign, from before this station
+		// restarted, and is asking whether anybody is still in it
+		// (peerIsBack). Nobody is, so there is nothing to say, and the wait
+		// starts again from here: that is how long the called station gives
+		// the answer before it takes the next CONNECT. Once in an attempt,
+		// so that a station that keeps saying it cannot hold the call.
+		var reply *wire.Frame
+		var err error
+		heardUs := false
+		for until := time.Now().Add(replyWait); ; {
+			reply, err = s.await(ctx, wire.TypeConnAck, time.Until(until))
+			if err != nil || reply == nil {
+				break
+			}
+			if reply.Session == ours && reply.Reason == wire.ReasonRetryLater {
+				if !heardUs {
+					heardUs = true
+					until = time.Now().Add(replyWait)
+					s.log.Info("the station called is looking into a session it still has with us; calling again",
+						"peer", dst, "after", replyWait)
+				}
+				continue
+			}
+			if reply.Session == ours {
+				break
+			}
+			s.log.Info("ignoring a CONNACK that does not cite this call",
+				"from", reply.Src, "reason", reply.Reason, "want", ours, "got", reply.Session)
+		}
 		if over, why := s.callGaveWay(dst); over {
 			return why
 		}
@@ -1004,7 +1470,7 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// never came because we stopped waiting, not because the far end
 			// was quiet, so do not spend a rung stepping down over it.
 			if ctx.Err() != nil {
-				s.failCall()
+				endCall()
 				return ctx.Err()
 			}
 			// A call that draws no reply is exactly the failure silence()
@@ -1017,35 +1483,25 @@ func (s *Session) connect(ctx context.Context, dst string, via []string, stop co
 			// simulated channel at -3 dB, where a QAM64-3/4 ceiling could not
 			// connect while fixed QPSK-3/4 moved 1223 bit/s over the same
 			// cable in the same second.
-			if s.rate != nil {
+			//
+			// One answered `retry later` was heard, so its rung is not what
+			// is in the way.
+			if s.rate != nil && !heardUs {
 				s.rate.silence(s.log)
 			}
-			continue
-		}
-		// An accepting answer must be for the session we proposed. The
-		// answerer adopts the caller's identifier and echoes it, so a
-		// mismatch is not a race — it is an answer to somebody else's call
-		// that happens to be addressed to us, or a stale one from a session
-		// already torn down, and adopting it would leave the two ends
-		// numbering a conversation differently for its whole life. A refusal
-		// is exempt: a station saying "busy" is entitled not to know which
-		// session it is declining, and the reason code is the whole message.
-		if reply.Reason == wire.ReasonNormal && reply.Session != ours {
-			s.log.Info("ignoring an acknowledgement for another session",
-				"from", reply.Src, "want", ours, "got", reply.Session)
 			continue
 		}
 		if reply.Reason != wire.ReasonNormal {
 			// A refusal is final. Retrying a station that said "busy" wastes
 			// airtime and tells the operator nothing new.
-			s.failCall()
+			endCall()
 			return fmt.Errorf("arq: %s refused the connection: %s", dst, reply.Reason)
 		}
-		s.setState(StateConnected, dst)
-		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route()})
+		no := s.sessionOpened(dst)
+		s.emit(Event{Kind: EventConnected, Peer: dst, CalledAs: s.myCall(), Via: s.route(), Session: no})
 		return nil
 	}
-	s.failCall()
+	endCall()
 	return fmt.Errorf("arq: %s did not answer after %d attempts", dst, s.cfg.Retries+1)
 }
 
@@ -1138,6 +1594,21 @@ func (s *Session) callGaveWay(dst string) (bool, error) {
 //
 // A ladder already below this rung stays where it is, for a teardown as for a
 // call: the session went there on rate control's own evidence.
+//
+// For a call that evidence is its own unanswered CONNECTs: four of them walk
+// the shipped QAM16-3/4 ceiling to the bottom (rater.silence), so the fifth
+// and sixth attempts go at BPSK-1/2, and those two are worth keeping. Sending
+// all six at QPSK-1/2 was built (2e5270c) and reverted on measurement,
+// 2026-12-28. Where noise is what ends a CONNECT, BPSK-1/2 holds 2 to 3 dB
+// longer: offline, of 200 through the simulated narrow-FM path, 72 against 49
+// at -9 dB, 40 against 4 at -10 dB, 9 against 0 at -11 dB (internal/link,
+// TestCallRungCalibration's cliff table). As whole fresh calls between two
+// stations at the shipped defaults (TestCallRungAB, 20 an arm, both arms with
+// the ladder given back after a failed call), this against all six at
+// QPSK-1/2: noise at -10 dB there and -5 dB back, 10 and 4 calls connected;
+// -9 dB both ways, 10 and 6; a 1 Hz fade 20 and 19; mains hum 7 and 6. It
+// costs a call nobody answers 0.59 s of modulated audio, 3.19 s against 2.60.
+// The simulator only; not tried on the air.
 //
 // Only when rate control is on: -adapt=false means the operator pinned a mode
 // and meant it.
@@ -1278,7 +1749,7 @@ func validCQBandwidth(tok string) error {
 // forever, which is the failure the connect path was already bitten by.
 func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	if err := validCQBandwidth(bandwidth); err != nil {
-		return err
+		return notKeyed(err)
 	}
 	me := s.myCall()
 
@@ -1296,12 +1767,24 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	// station, or a channel that never clears, this is where the refusal
 	// happens and no CQ goes out either.
 	//
-	// The ID belongs to no session, like the CQ: stamped with the last
-	// session's route it would be repeated by that route's relay while the
-	// CQ beside it, which carries none, would not.
-	id, err := (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
+	// Outside a session the ID belongs to none, like the CQ, and is built
+	// here so that nothing a session left behind can be stamped on it.
+	//
+	// A station in a session calls too, and there the identification is the
+	// session's own, citing it and routed as it is. It takes the place of
+	// the one the interval would have brought, and that one is what tells
+	// the peer this station is still there (heard): citing no session, a
+	// general call every few minutes would have the peer give up a session
+	// with both stations in it.
+	var id []byte
+	var err error
+	if s.State() == StateConnected {
+		id, err = s.idFrame()
+	} else {
+		id, err = (&wire.Frame{Type: wire.TypeID, Src: me, Payload: []byte(me)}).Encode()
+	}
 	if err != nil {
-		return err
+		return notKeyed(err)
 	}
 
 	f := &wire.Frame{
@@ -1316,12 +1799,29 @@ func (s *Session) sendCQ(ctx context.Context, bandwidth string) error {
 	}
 	raw, err := f.Encode()
 	if err != nil {
-		return err
+		return notKeyed(err)
 	}
 	// The same choke point as every other transmission, so the CQ inherits
 	// carrier sense, the transmit-time limit and the monitor interlock without
 	// any of them being restated — or forgotten — here.
-	return s.sendWithID(ctx, id, raw, false)
+	//
+	// A failure is marked ErrNotKeyed only on the radio's own count: the
+	// error alone cannot say. A channel that never cleared and a keyer that
+	// failed with the transmitter up are both an error from the same call,
+	// and where the two frames do not share a keyup the identification may
+	// have gone out before the call was refused. Nothing else transmits
+	// between the two readings: every transmission of this station is made
+	// from the run loop, and the run loop is here.
+	kc, counted := s.tx.(KeyCounter)
+	var before uint64
+	if counted {
+		before = kc.Keyups()
+	}
+	err = s.sendWithID(ctx, id, raw, false)
+	if err != nil && counted && kc.Keyups() == before {
+		return notKeyed(err)
+	}
+	return err
 }
 
 func (s *Session) disconnect(ctx context.Context) error {
@@ -1349,7 +1849,6 @@ func (s *Session) disconnect(ctx context.Context) error {
 	// DISC, at QAM64-3/4, arrived as a header alone, and the far end stayed
 	// connected for 64 s until its own host gave up.
 	_ = s.atTheCallingRung(func() error { return s.sendFrame(ctx, wire.TypeDisc, peer, wire.ReasonNormal, nil) })
-	reason := wire.ReasonNormal
 	identified := false
 	// As long as a one-frame group's reply is waited for (sendChunks), route
 	// and all: AckTimeout is defined to cover one frame and two turnarounds,
@@ -1390,7 +1889,6 @@ func (s *Session) disconnect(ctx context.Context) error {
 		identified = s.atTheCallingRung(func() error {
 			return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
 		}) == nil
-		reason = f.Reason
 		break
 	}
 	// Identify at the end of the exchange, where the far end can decode it
@@ -1411,7 +1909,7 @@ func (s *Session) disconnect(ctx context.Context) error {
 		_ = s.atTheCallingRung(func() error { return s.identify(idCtx) })
 		cancel()
 	}
-	s.finishSession(peer, reason)
+	s.finishSession(peer)
 	return nil
 }
 
@@ -1423,7 +1921,7 @@ func (s *Session) abort(ctx context.Context) error {
 		return nil
 	}
 	s.identifyIfOwed(ctx)
-	s.finishSession(peer, wire.ReasonNormal)
+	s.finishSession(peer)
 	return nil
 }
 
@@ -1439,32 +1937,221 @@ func (s *Session) abort(ctx context.Context) error {
 // clear of the other. So two stations that called each other at the same
 // moment, both on the default configuration, simply could not talk.
 //
-// Half an acknowledgement timeout is the span, because that is already
-// expressed in the right unit: AckTimeout covers a frame plus two turnarounds,
-// so half of it is comfortably more than the airtime the two stations have to
-// be separated by. Uniform, not exponential — a collision here is two
-// stations, not a contended Ethernet, and the second attempt should already
-// succeed.
+// Half an acknowledgement timeout is the span, and the two ends of a session
+// draw from opposite ends of it: one from the first quarter, the other from
+// the last, so their delays are at least a quarter of the timeout apart (a
+// second at the shipped four) however the draws fall. The delays, not the
+// transmissions: the radio's carrier sense adds its slots after this, and in
+// one exchange of thirty measured on the final code that was 707 ms at the
+// station that had drawn early, enough to put it back under the other
+// (docs/RELEASE-NOTES.md).
+//
+// It was one uniform draw over the whole span for both, on the reasoning that
+// a collision here is two stations and the second attempt should already
+// succeed. That holds only while a station hears the other key up almost at
+// once. It does not: a station is deaf to the other's transmission until the
+// carrier it holds before modulating (TXDelay, 500 ms as shipped, and FM
+// quieting to a receiver, which carrier sense cannot see) and the capture
+// latency have both passed, about 0.7 s, and two uniform draws over 2 s land
+// inside 0.7 s of each other more often than not. Measured on the simulated
+// cable at the shipped defaults (internal/link TestCollisionAtShippedDefaults,
+// 2026-12-27; docs/RELEASE-NOTES.md has the figures).
+//
+// Which end draws late is the bit of the session identifier that the round
+// selects, turned over for the station that answered the call. The round is
+// how many data transmissions a station has made since it last heard the
+// other (backoffRound, which also says why it is not the attempt number of
+// the group in hand). The two ends share the identifier and, for as long as
+// they go on transmitting over each other, the round, and differ in who
+// answered, so they always disagree; and neither role is the slow one,
+// because the bit changes from round to round and from session to session.
+//
+// The round is in it for the stations this cannot tell apart: two of
+// different sessions, which share no identifier. With one bit for the whole
+// session they would sit in the same quarter, or in opposite ones, for as long
+// as both sessions lasted, and two stations in the same quarter are never more
+// than half a second apart, inside the 0.7 s. Measured by proxy, both ends of
+// one session pinned to the early quarter: the first retransmissions collided
+// again in 10 of 12 runs and the session was lost in 8. With the bit moving,
+// such a pair is in the same quarter or not by chance at each round, which
+// is what an independent coin at each end gives: 1 of 12 lost, against 2 of 12
+// with the one uniform draw this replaced (internal/link
+// TestCollisionAtShippedDefaults, 2026-12-28; docs/RELEASE-NOTES.md).
+//
+// A bit that stayed put for the session was what this had first, because
+// turning the order over was measured to put two retransmissions back on top
+// of each other in the round after the two stations had transmitted one after
+// the other. That round no longer happens: the station that draws late
+// listens while it waits (hearOut), and the exchange ends in the round the
+// retransmissions first get clear of each other.
+//
+// The late quarter also starts no sooner than half the span plus this
+// station's own lead, which at the shipped 500 ms is where it starts anyway.
+// The second between the quarters is there to exceed the time a station is
+// deaf to the other's key-up, and most of that time is the other station's
+// lead, which a session lengthens by itself for a peer that misses replies,
+// to as much as 2 s (LeadStretcher). This station's lead stands in for the
+// other's, which it cannot know. Measured at a 1500 ms lead with the quarters
+// left where the shipped lead puts them: the first retransmissions collided
+// again in 10 of 12 runs and one session was lost. Following the lead: in
+// none of 12, and none lost (same source).
+//
+// The cost: before any one retransmission a station waits up to 0.5 s or 1.5
+// to 2 s at the shipped timeout and lead, where it was anywhere up to 2 s.
+// The mean over attempts and sessions is what it was, 1 s. A station whose
+// lead has been lengthened waits that much longer when it draws late.
 //
 // The draw is crypto/rand, which is not for secrecy. A generator seeded from
 // the clock is the one source that would fail in this exact case: two stations
 // started together seed alike and draw alike, which is lockstep with extra
 // steps.
-func (s *Session) retryBackoff() time.Duration {
+func (s *Session) retryBackoff(attempt int) time.Duration {
 	span := s.cfg.AckTimeout / 2
-	if span <= 0 {
+	quarter := span / 4
+	if quarter <= 0 {
 		return 0
+	}
+	var late time.Duration
+	if s.backsOffLate(attempt) {
+		late = span - quarter
+		// Not before the other station's lead has had time to pass: see
+		// above.
+		if ls, ok := s.tx.(LeadStretcher); ok {
+			late = max(late, span/2+ls.LeadTime())
+		}
 	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// Unreachable in practice, and a fixed nudge still beats none.
-		return span / 2
+		return late + quarter/2
 	}
-	n := binary.BigEndian.Uint64(b[:]) % uint64(span) //nolint:gosec // bounded by span
-	return time.Duration(n)                           //nolint:gosec // bounded by span
+	n := binary.BigEndian.Uint64(b[:]) % uint64(quarter) //nolint:gosec // bounded by quarter
+	return late + time.Duration(n)                       //nolint:gosec // bounded by quarter
 }
 
-func (s *Session) finishSession(peer string, reason wire.Reason) {
+// ChannelSenser is an optional Transceiver capability: whether the channel is
+// carrying something right now, as the station's carrier sense judges it.
+type ChannelSenser interface {
+	Busy() bool
+}
+
+// hearOutLimit bounds how long hearOut stays with a busy channel after the
+// backoff has run: the longest this station would itself wait for the reply to
+// a full window. Past it the transmission goes to the radio, whose own carrier
+// sense holds it or gives up as it always has.
+func (s *Session) hearOutLimit() time.Duration {
+	return s.cfg.AckTimeout * time.Duration(max(1, s.cfg.Window))
+}
+
+// hearOut spends the backoff before a retransmission listening, and stays
+// listening while a transmission is still arriving. It returns the
+// acknowledgement or selective reject that came in, if one did; everything
+// else it heard has been acted on as the wait for a reply acts on it.
+//
+// The backoff used to be slept through, and the retransmission was then built
+// from what the station knew before it. Both halves of that cost something.
+// A reply that was merely late, held by the far end's carrier sense, sat in
+// the queue while the group it answered went out again. And a station whose
+// retransmission was held by the far end's own transmission sent, the moment
+// that transmission ended, a frame that acknowledged nothing of it, although
+// every frame of it had been received: the far end's data was acknowledged by
+// a reply only, at the same moment the far end acknowledged ours, and after a
+// collision that is the exchange that fails (see sendChunks' encode).
+//
+// Only a reply that answers takes for the group's ends it: see awaitAnswer.
+func (s *Session) hearOut(ctx context.Context, wait time.Duration, answers func(*wire.Frame) bool) *wire.Frame {
+	began := time.Now()
+	f, err := s.awaitAnswer(ctx, wait, answers)
+	if f != nil {
+		return f
+	}
+	if errors.Is(err, errSessionOver) {
+		return nil
+	}
+	if errors.Is(err, ErrReceiverStopped) {
+		// Nothing can be heard, and the wait above returned at once for
+		// it: the capture stream has ended (a sound card unplugged) with
+		// the session still up. The backoff is still owed, so the rest of
+		// it is slept as it always was, and the channel is not asked
+		// about: with no receiver the answer means nothing, and a busy
+		// that never clears would spin here until the limit.
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait - time.Since(began)):
+		}
+		return nil
+	}
+	cs, ok := s.tx.(ChannelSenser)
+	if !ok {
+		return nil
+	}
+	limit := time.Now().Add(s.hearOutLimit())
+	for ctx.Err() == nil && s.State() == StateConnected && cs.Busy() && time.Now().Before(limit) {
+		f, err := s.awaitAnswer(ctx, hearOutStep, answers)
+		if f != nil {
+			return f
+		}
+		if errors.Is(err, errSessionOver) {
+			return nil
+		}
+	}
+	// The radio publishes a transmission's frames before it reports the
+	// channel clear, so what ended the loop above is already queued: one more
+	// look takes it.
+	if f, _ := s.awaitAnswer(ctx, hearOutStep/10, answers); f != nil {
+		return f
+	}
+	return nil
+}
+
+// hearOutStep is how often hearOut looks at the channel while it is busy.
+const hearOutStep = 50 * time.Millisecond
+
+// backsOffLate reports which end of the backoff span this station draws from
+// in the given round (backoffRound): see retryBackoff.
+func (s *Session) backsOffLate(round int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bit := s.sessID>>(uint(round)%32)&1 == 1 //nolint:gosec // a round is never negative
+	return bit != s.answered
+}
+
+// backoffRound is the number retryBackoff picks its bit of the session
+// identifier by: how many data transmissions this station has made since it
+// last received a frame of the session.
+//
+// It was the attempt number of the group being retransmitted, and the two
+// ends of a session are in opposite quarters only while they count alike.
+// After sending over each other with one frame each they do: each is before
+// its first retransmission. They stop the moment one of them gets a reply
+// and the other does not, and that is what unequal groups do. A station that
+// sent three frames over the other's one is answered with a selective reject
+// for the first and starts again at attempt 0 with that frame; the other,
+// unanswered, is at attempt 1. If those two transmissions collide, and they
+// did in 12 runs of 20, the two ends are one attempt apart for the rest of
+// the exchange and read adjacent bits of the identifier, so whether they
+// draw apart is the identifier's business: with 0 and 1 alternating there,
+// never. Measured at the shipped defaults, internal/link
+// TestCollisionAtShippedDefaults with LINK_COLLISION_CHUNKS_A=3 on
+// 2026-12-28: 2 sessions of 20 lost, one of them after five collisions with
+// its two ends drawing 1.52 and 1.84 s, then 0.24 and 0.39 s, then 1.56 and
+// 1.76 s; counting by round, none of 20 (docs/RELEASE-NOTES.md).
+//
+// What two stations that cannot hear each other do have in common is how
+// long that has been so. Each transmission that collides is one more for
+// both, and a frame that gets through sets the count back at the station
+// that received it, which then answers, and that sets it back at the other.
+// So the count is the same at both ends of a run of collisions however the
+// run began, and it is the attempt number whenever the attempt number was
+// right: one frame each way gives 1 before the first retransmission, 2
+// before the second.
+func (s *Session) backoffRound() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unheard
+}
+
+func (s *Session) finishSession(peer string) {
 	// A rung the opening climb reached and never judged is not where the
 	// ladder should rest between sessions (rater.settle). Outside the lock:
 	// it steps the transceiver, which takes the radio's own.
@@ -1510,6 +2197,18 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	s.calledAs = ""
 	s.peer = ""
 	s.state = s.idleState()
+	// Whoever ended the session identified first, or tried to. What is still
+	// unidentified here could not be, on a channel that stayed busy, say.
+	s.idOwed = s.txSinceID
+	// Queued before the lock is let go, so that nobody can read Outbound as
+	// 0 because the session ended and find no event saying that it did. The
+	// host interface reports that 0 to its client as BUFFER 0, a client
+	// reads BUFFER 0 as "everything I wrote was acknowledged", and the
+	// line that tells it otherwise is the DISCONNECTED made from this
+	// event. Emitted after the unlock, as it was, a report sampled in
+	// between said delivered for data the far station never acknowledged.
+	// emit never waits, so it is safe under the lock.
+	s.emit(Event{Kind: EventDisconnected, Peer: peer})
 	s.mu.Unlock()
 	if len(rungs) > 0 {
 		s.log.Info("rate control: what the rungs did on this path",
@@ -1518,7 +2217,6 @@ func (s *Session) finishSession(peer string, reason wire.Reason) {
 	// The session's lead belonged to this peer's radio; the next transmission
 	// may be a general call or another station.
 	s.restoreLead()
-	s.emit(Event{Kind: EventDisconnected, Peer: peer, Reason: reason})
 }
 
 // rungFields renders the per-rung record for one log line, sorted by mode name
@@ -1561,9 +2259,10 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 	s.mu.Lock()
 	first := s.txSeq + 1
 	s.txSeq += uint16(len(chunks)) //nolint:gosec // bounded by the caller's buffer
+	sess := sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 
-	if err := s.sendChunks(ctx, chunks, first); err != nil {
+	if err := s.sendNumbered(ctx, chunks, first); err != nil {
 		// The sequence numbers above are burned: they were reserved before
 		// the first transmission (a retransmission must never be renumbered),
 		// and some of them may already be on the air. A session that carries
@@ -1582,17 +2281,52 @@ func (s *Session) sendData(ctx context.Context, data []byte) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		if s.State() == StateConnected {
+		// Only the session this data was handed over in. The station can be
+		// connected again by now, in another one: the far end called again
+		// under a new identifier while a group waited to be retransmitted
+		// (sendChunks, inSession), and that session has lost nothing. Closing
+		// it for the old one's failure hung up on a station that had just
+		// reconnected.
+		if s.inSession(sess) {
 			s.identifyIfOwed(ctx)
-			s.finishSession(peer, wire.ReasonProtocolError)
+			s.finishSession(peer)
 		}
 		return err
 	}
 	return nil
 }
 
-// sendChunks moves pre-numbered chunks across the link. Any error out of it
-// leaves the sequence space damaged; sendData above owns that consequence.
+// maxSpan is the most frames sendChunks is handed at a time: a quarter of the
+// number space. The numbers of its frames are compared with the highest one
+// transmitted, and have to be less than half the space from it to be ordered at
+// all (seqLE). It bounds the message's own numbers and not the age of an
+// acknowledgement, which confirmThrough does.
+const maxSpan = 1 << 14
+
+// sendNumbered moves pre-numbered chunks across the link, maxSpan of them at a
+// time, each part confirmed in full before the next begins.
+//
+// The numbers of a message longer than half the number space cannot be told
+// apart by comparing them. Handed over whole, the first acknowledgement of such
+// a message, of its frame 4 say, read as covering frames 32773 to 65540 as well,
+// none of which had been sent; they were then never sent, and Send reported the
+// message delivered. The host interface hands over 4096 octets at most and
+// cannot get there; a caller of Send can.
+func (s *Session) sendNumbered(ctx context.Context, chunks [][]byte, first uint16) error {
+	for len(chunks) > 0 {
+		n := min(maxSpan, len(chunks))
+		if err := s.sendChunks(ctx, chunks[:n], first); err != nil {
+			return err
+		}
+		chunks = chunks[n:]
+		first += uint16(n) //nolint:gosec // maxSpan fits
+	}
+	return nil
+}
+
+// sendChunks moves pre-numbered chunks, maxSpan at most, across the link. Any
+// error out of it leaves the sequence space damaged; sendData above owns that
+// consequence.
 func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16) error {
 	window := max(1, s.cfg.Window)
 	confirmed := make([]bool, len(chunks))
@@ -1604,11 +2338,18 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 	// Route length is fixed for the life of the session, so read it once. It
 	// scales the acknowledgement wait: each relay a reply crosses adds two
 	// turnarounds to the round trip.
+	//
+	// And the session itself, which is NOT fixed for the life of this call,
+	// is read once for the opposite reason: see inSession.
 	s.mu.Lock()
 	hops := len(s.path.Hops)
+	sess := sessionRef{s.sessID, s.sessNo}
 	s.mu.Unlock()
 
 	for base < len(chunks) {
+		// What the far end's data acknowledged before this group says
+		// nothing about it: see forgetPeerAck.
+		s.forgetPeerAck()
 		// Everything still outstanding inside the window, oldest first. A
 		// chunk already confirmed out of order is not sent again — that is
 		// what makes this selective repeat rather than go-back-N, and on a
@@ -1634,7 +2375,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		if (budgeted && len(idx) > 1) || rungs {
 			sizes = make([]int, len(idx))
 			for n, i := range idx {
-				raw, err := s.encodeSession(&wire.Frame{Type: wire.TypeData,
+				raw, err := s.encodeIn(sess, &wire.Frame{Type: wire.TypeData,
 					Seq: first + uint16(i), Payload: chunks[i]}) //nolint:gosec // bounded by the caller's buffer
 				if err != nil {
 					return err
@@ -1666,27 +2407,56 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				s.log.Debug("a lowered rung trims the group", "fit", len(idx))
 			}
 		}
-		for n, i := range idx {
-			flags := uint8(0)
-			if n == len(idx)-1 {
-				// Ask for a reply after the last frame of the group, and only
-				// after it. An acknowledgement per frame is the cost this
-				// exists to remove.
-				flags |= wire.FlagPoll
-			} else {
-				flags |= wire.FlagHasData
+		// encode builds the group's frames as they stand now, and every
+		// attempt calls it. The sequence numbers, flags and payloads never
+		// change (a retransmission is never renumbered, §30.5.7); the
+		// cumulative acknowledgement does, and a retransmission that repeats
+		// the one its first attempt carried tells the far end less than this
+		// station knows. The acknowledgement is the only thing that moves:
+		// the session is the one the data was handed over in, or nothing is
+		// encoded (encodeIn).
+		//
+		// That is not thrift. When both ends send at once, each needs the
+		// other's acknowledgement, and the two acknowledgements go out
+		// together: one is lost under the other's carrier and the one that
+		// arrives is, byte for byte, the acknowledgement its receiver has
+		// just sent, which the radio discards as its own echo
+		// (radio.echoWindowSeconds). The data frames are then the only way
+		// either end can say what it holds, and both were repeating "nothing"
+		// from before the collision until the retry budget ran out with both
+		// payloads delivered. Measured in the link simulator at the shipped
+		// defaults (internal/link TestCollisionAtShippedDefaults, 2026-12-27);
+		// docs/RELEASE-NOTES.md has the figures.
+		encode := func() error {
+			batch = batch[:0]
+			for n, i := range idx {
+				flags := uint8(0)
+				if n == len(idx)-1 {
+					// Ask for a reply after the last frame of the group, and only
+					// after it. An acknowledgement per frame is the cost this
+					// exists to remove.
+					flags |= wire.FlagPoll
+				} else {
+					flags |= wire.FlagHasData
+				}
+				f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
+					Flags: flags, Payload: chunks[i]}
+				raw, err := s.encodeIn(sess, f)
+				if err != nil {
+					return err
+				}
+				batch = append(batch, raw)
 			}
-			f := &wire.Frame{Type: wire.TypeData, Seq: first + uint16(i), //nolint:gosec // bounded above
-				Flags: flags, Payload: chunks[i]}
-			raw, err := s.encodeSession(f)
-			if err != nil {
-				return err
-			}
-			batch = append(batch, raw)
+			return nil
+		}
+		if err := encode(); err != nil {
+			return err
 		}
 
 		// A group is given a span of time, not a number of tries, and then one
-		// last attempt no higher than the rung a call is made on.
+		// last attempt: no higher than the rung a call is made on where rate
+		// control has a ladder to move, and at the pinned mode where it does
+		// not.
 		//
 		// Counting attempts is the obvious thing and it is what this used to
 		// do. It is also the wrong currency, because an attempt is not a fixed
@@ -1711,11 +2481,29 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		// constant to justify, and follows the mode automatically, since an
 		// attempt at a slower rung genuinely costs more of it.
 		//
-		// And then, whatever the budget did, one final attempt at the calling
-		// rung, or at the bottom if the walk has already gone there. That is
-		// Minstrel's fourth stage, whose rationale is the one that applies here
-		// too: that rate carries the frames the link is set up with, so if it
-		// is not working the link is going away regardless.
+		// And then, whatever the budget did, one final attempt. From above the
+		// calling rung it drops there (dropToCallingRung). Otherwise it goes
+		// out at the rung already held: the calling rung or the bottom, if the
+		// walk has gone that far, or the mode the operator pinned, since with
+		// Adapt off there is no ladder to drop along and the session has not
+		// moved from that mode at any point. Dropping is Minstrel's fourth
+		// stage, whose rationale is the one that applies here too: that rate
+		// carries the frames the link is set up with, so if it is not working
+		// the link is going away regardless.
+		// Before the group is keyed, not after: the reply can be in hand
+		// before the call that transmitted the group returns, and it must
+		// find these frames counted as sent. The poll is the group's highest
+		// sequence number.
+		s.noteSent(first + uint16(idx[len(idx)-1])) //nolint:gosec // bounded above
+
+		// answers takes a reply for what it confirms, and reports whether it
+		// is this group's: see awaitAnswer.
+		answers := func(f *wire.Frame) bool {
+			before := outstanding(idx, confirmed)
+			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
+			return outstanding(idx, confirmed) < before
+		}
+
 		var replied, lastDitch bool
 		var deadline time.Time
 		for attempt := 0; !replied; attempt++ {
@@ -1745,16 +2533,44 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 					}
 					s.log.Info(where, "from", first+uint16(idx[0]), "mode", s.txMode()) //nolint:gosec // bounded above
 				}
-				wait := s.retryBackoff()
+				round := s.backoffRound()
+				// Not sooner than the frames this station has just asked
+				// for can be heard arriving: see answerDue.
+				wait := max(s.retryBackoff(round), s.answerDue())
 				s.log.Info("no acknowledgement; retransmitting",
 					"seqs", len(batch), "from", first+uint16(idx[0]), //nolint:gosec // bounded above
-					"attempt", attempt+1,
+					"attempt", attempt+1, "round", round,
 					"ack_timeout", s.cfg.AckTimeout*time.Duration(len(batch))*time.Duration(1+hops),
 					"backoff", wait.Round(time.Millisecond))
-				select {
-				case <-ctx.Done():
+				// The backoff is spent listening: see hearOut.
+				late := s.hearOut(ctx, wait, answers)
+				if !s.inSession(sess) {
+					return ErrNotConnected
+				}
+				if ctx.Err() != nil {
 					return ctx.Err()
-				case <-time.After(wait):
+				}
+				if late != nil {
+					replied = true
+					for _, i := range idx {
+						if !confirmed[i] {
+							missed[i] = true
+						}
+					}
+					continue
+				}
+				if s.foldPeerAck(first, idx, confirmed) {
+					s.log.Debug("the group was acknowledged on the far end's own data, heard before retransmitting",
+						"from", first+uint16(idx[0]), "frames", len(idx)) //nolint:gosec // bounded above
+					replied = true
+					continue
+				}
+			}
+			if attempt > 0 {
+				// Encoded again and not sent again, for the acknowledgement
+				// it carries: see encode.
+				if err := encode(); err != nil {
+					return err
 				}
 			}
 			began := time.Now()
@@ -1777,6 +2593,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			if err := s.sendGroupIdentifying(ctx, batch, modes); err != nil {
 				return err
 			}
+			s.mu.Lock()
+			s.unheard++
+			s.mu.Unlock()
 			for n, i := range idx {
 				sentAt[i], missed[i] = cur, false
 				if n < len(modes) && modes[n] != "" {
@@ -1795,7 +2614,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// rung ladder down for nothing. hops is snapshotted under the lock
 			// with everything else this loop reads.
 			timeout := s.cfg.AckTimeout * time.Duration(len(batch)) * time.Duration(1+hops)
-			f, err := s.awaitAny(ctx, timeout, wire.TypeAck, wire.TypeSREJ)
+			f, err := s.awaitAnswer(ctx, timeout, answers)
 			// The wait dispatches whatever else it hears, so the session can
 			// end inside it: a DISC from the peer is answered and the session
 			// closed there. Retrying after that kept retransmitting the group
@@ -1803,7 +2622,9 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 			// link-lost path below then finished the session a second time,
 			// identifying once more and reporting a second disconnection with no
 			// peer. sendData leaves a session that is no longer connected alone.
-			if s.State() != StateConnected {
+			//
+			// And it can begin again inside it: see inSession.
+			if !s.inSession(sess) {
 				return ErrNotConnected
 			}
 			// A stop is not silence to step the ladder down over, and the
@@ -1856,11 +2677,12 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				continue
 			}
 			replied = true
-			s.applyAck(f, first, first+uint16(idx[len(idx)-1]), confirmed) //nolint:gosec // bounded above
 			for _, i := range idx {
 				// Whatever this group sent that the reply did not confirm, the
-				// reply named missing: the poll is the group's highest sequence
-				// number and bounds the bitmap. See groupRungs.
+				// reply named missing: the bitmap is read as far as this
+				// group's poll, so every frame of the group above the Ack has
+				// its bit read, and an Ack above the poll confirms the whole
+				// group. See groupRungs.
 				if !confirmed[i] {
 					missed[i] = true
 				}
@@ -1889,7 +2711,7 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 				"from", first+uint16(idx[0]), "mode", s.txMode(), //nolint:gosec // bounded above
 				"unacknowledged_bytes", s.Outbound())
 			s.identifyIfOwed(ctx)
-			s.finishSession(s.Peer(), wire.ReasonProtocolError)
+			s.finishSession(s.Peer())
 			return fmt.Errorf("arq: no acknowledgement for frame %d, link lost", first+uint16(idx[0])) //nolint:gosec // bounded above
 		}
 
@@ -1901,6 +2723,99 @@ func (s *Session) sendChunks(ctx context.Context, chunks [][]byte, first uint16)
 		}
 	}
 	return nil
+}
+
+// awaitAnswer waits for the reply to a group: the first ACK or SREJ that
+// answers takes, which is one confirming a frame of the group that was not
+// confirmed before. Any other is heard, and the wait goes on to its deadline.
+//
+// A receiver replies to a poll it has taken in, so its reply confirms the
+// polled frame if it confirms nothing else. One that confirms nothing of the
+// group is therefore not its answer: it is a copy of an earlier reply, or it
+// comes from a station that does not conform or is not the peer. Taken for
+// the answer, it had the whole group sent again at once, as a new group with
+// a new retry budget and no backoff, and a far end that said the same at
+// every poll kept this station transmitting without end: Send never returned
+// and the session never closed. In a test on a channel with no airtime one
+// frame went out thirteen million times in 20 s. Waited past, it leaves the
+// budget, the backoff and the last attempt to do what they do for silence. A
+// wait it does not end costs nothing when the real reply is right behind it,
+// and the timeout when that was lost, which is what a lost reply costs.
+//
+// A receiver that conforms does leave the polled frame unconfirmed in one
+// case, when it is too far above a hole to be held (accept). The hole is then
+// what every attempt at the group begins with, inside the same budget.
+func (s *Session) awaitAnswer(ctx context.Context, wait time.Duration, answers func(*wire.Frame) bool) (*wire.Frame, error) {
+	for until := time.Now().Add(wait); ; {
+		f, err := s.awaitAny(ctx, time.Until(until), wire.TypeAck, wire.TypeSREJ)
+		if err != nil || answers(f) {
+			return f, err
+		}
+		s.log.Debug("a reply that confirms nothing of the group sent; still waiting for its answer",
+			"type", f.Type, "ack", f.Ack)
+	}
+}
+
+// outstanding is how many of a group's frames are not confirmed.
+func outstanding(idx []int, confirmed []bool) int {
+	n := 0
+	for _, i := range idx {
+		if !confirmed[i] {
+			n++
+		}
+	}
+	return n
+}
+
+// inSession reports whether the station is still connected in the session
+// with this identifier, which is what a send asks after every wait.
+//
+// Connected is not enough. A wait dispatches what it hears, and what it hears
+// can end the session and begin another before it returns: the far end
+// restarted, or tore its side down unheard, and calls again under a new
+// identifier (dispatch, "peer reconnected under a new session"); or it
+// disconnects and a third station's call is accepted. Either way the station
+// is connected when the wait returns, to a session whose sequence space
+// starts at 1 and that knows nothing of the data still waiting here. Sent on,
+// the old group arrives numbered as the new session's first frames, and
+// since a retransmission is encoded again at each attempt, under the new
+// session's identifier: the far host is handed, as the first data of this
+// session, data that was sent in another and possibly to another station.
+// A delivered frame has to be one that was sent, in the session it was sent
+// in. So the send ends there, with the data refused as any data is that has
+// no session, and the new session is left alone (sendData).
+//
+// Before the retransmission was encoded per attempt it went out under the old
+// identifier, which the far end ignores, until the retry budget ran out; the
+// send then closed the new session for the old one's failure.
+//
+// The two are told apart by this station's own count of its sessions as well
+// as by the identifier, because the identifier is the caller's to choose: one
+// that closes a session and calls again under the same number, as a replayed
+// recording of it does, opened a session this could not tell from the first.
+func (s *Session) inSession(sess sessionRef) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state == StateConnected && sess == sessionRef{s.sessID, s.sessNo}
+}
+
+// sessionRef names one session of this station's and no other.
+type sessionRef struct {
+	id uint32
+	no uint64
+}
+
+// encodeIn is encodeSession for a frame that belongs to one session and must
+// not be sent in another: it encodes nothing once the station has left the
+// session the frame was built for. See inSession.
+func (s *Session) encodeIn(sess sessionRef, f *wire.Frame) ([]byte, error) {
+	s.mu.Lock()
+	same := sess == sessionRef{s.sessID, s.sessNo}
+	s.mu.Unlock()
+	if !same {
+		return nil, ErrNotConnected
+	}
+	return s.encodeSession(f)
 }
 
 // chunkLimit is how much host data goes in one frame, now.
@@ -1931,9 +2846,23 @@ func (s *Session) chunkLimit() int {
 	return limit
 }
 
-// routedPathOverhead is the on-air cost of this session's path extension, or 0
-// for a direct session. It is the encoded ExtPath the frame will carry, TLV
-// header included, computed rather than estimated so it tracks the encoder.
+// routedPathOverhead is what this session's path adds to every DATA frame, or
+// 0 for a direct session.
+//
+// It is measured, not summed: the same empty frame is encoded with the path
+// and without, and the difference is the cost. A sum of the parts was 2 octets
+// short. A direct DATA frame carries no extensions, so it has no extension
+// block at all; the path is the first extension, and it brings the block's
+// 2-octet size field with it as well as its own type and length octets. The
+// sum counted the TLV alone, a routed frame at full chunk size came out 2
+// octets over what the modem carries, and a Send with a full chunk in it
+// failed.
+//
+// A path the encoder refuses cannot be on a session Connect accepted, so the
+// error branches are not expected to run. If one ever does, the answer must
+// not be 0: reserving nothing is the one direction that puts a frame over the
+// modem's capacity. The sum of the parts, this time with the block's size
+// field, is reserved instead, and the log says so.
 func (s *Session) routedPathOverhead() int {
 	s.mu.Lock()
 	path := s.path
@@ -1942,28 +2871,83 @@ func (s *Session) routedPathOverhead() int {
 	if len(path.Hops) == 0 {
 		return 0
 	}
-	t, err := wire.EncodePath(path)
+	measured, err := func() (int, error) {
+		direct, err := (&wire.Frame{Type: wire.TypeData}).Encode()
+		if err != nil {
+			return 0, err
+		}
+		f := &wire.Frame{Type: wire.TypeData}
+		if err := wire.SetPath(f, path); err != nil {
+			return 0, err
+		}
+		routed, err := f.Encode()
+		if err != nil {
+			return 0, err
+		}
+		return len(routed) - len(direct), nil
+	}()
 	if err != nil {
-		return 0
+		// Block size (2), TLV type and length (2), then the value as
+		// wire.EncodePath lays it out: the origin with its length octet, the
+		// position and the hop count, and each hop with its length octet.
+		sum := 2 + 2 + 1 + len(path.Origin) + 2
+		for _, h := range path.Hops {
+			sum += 1 + len(h)
+		}
+		s.log.Warn("could not measure the routed path's cost in a frame; reserving the sum of its parts",
+			"octets", sum, "err", err)
+		return sum
 	}
-	return len(t.Value) + 2 // + TLV type and length octets
+	return measured
 }
 
 // notePeerAck remembers the cumulative acknowledgement riding on a frame the
 // far end sent for its own reasons.
 //
-// Cumulative acknowledgements cannot lie, only go stale: the field is stamped
-// from rxSeq, which advances strictly in order, so it never claims a frame the
-// far end has not actually reassembled. That is what makes it safe to believe
-// one arriving on a data frame — and why only a higher value is kept, since a
-// frame encoded before an earlier one but decoded after it would otherwise
-// walk the knowledge backwards.
+// A conforming station's cumulative acknowledgement cannot lie, only go
+// stale: the field is stamped from rxSeq, which advances strictly in order, so
+// it never claims a frame the far end has not actually reassembled. That is
+// what makes it safe to believe one arriving on a data frame — and why only a
+// higher value is kept, since a frame encoded before an earlier one but
+// decoded after it would otherwise walk the knowledge backwards.
+//
+// Keeping only the highest is also why a value from a station that is not
+// conforming must never get this far. One that acknowledges frames not yet
+// sent would stand above every genuine one, and could confirm frames nobody has
+// acknowledged, so both receive paths drop such a frame before it is dispatched
+// (acksUnsent).
 func (s *Session) notePeerAck(ack uint16) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.peerAckSet || seqLE(s.peerAck, ack) {
 		s.peerAck, s.peerAckSet = ack, true
 	}
+}
+
+// forgetPeerAck drops the remembered acknowledgement. Every group begins with
+// it, so what foldPeerAck reads arrived while the group in hand was waited for.
+// (How old an Ack that arrives then can still be, when it is an old frame
+// played back, is confirmThrough's to deal with.)
+//
+// Kept for the session, as it was, the value did not age. A far end that sent
+// data early and then only received left its Ack standing while this station's
+// numbers went by, and more than half the number space later seqLE read it as
+// ahead: a group lost whole, with no reply, was confirmed by it and reported
+// delivered. At exactly half, the fault was the mirror of that, and a genuine
+// newer Ack was refused as the older of the two.
+//
+// Nothing is lost by it. When a group begins, every reply taken before it has
+// been acted on, and a piggybacked Ack heard before the last of them is no
+// higher than that reply's; the frames both cover are confirmed and are not in
+// the group. Between messages there is nothing outstanding for one to confirm.
+// (A far end's frames overtaking each other on the way is the exception, and
+// costs one repeat.) It is dropped rather than compared with the group's first
+// number and kept if above it, because that comparison would need the same care
+// as the one this is for.
+func (s *Session) forgetPeerAck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peerAck, s.peerAckSet = 0, false
 }
 
 // foldPeerAck marks everything the far end's piggybacked acknowledgement
@@ -1977,13 +2961,8 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 	s.mu.Lock()
 	ack, ok := s.peerAck, s.peerAckSet
 	s.mu.Unlock()
-	if !ok {
+	if !ok || !s.confirmThrough(ack, first, confirmed) {
 		return false
-	}
-	for i := range confirmed {
-		if !confirmed[i] && seqLE(first+uint16(i), ack) { //nolint:gosec // bounded by the slice
-			confirmed[i] = true
-		}
 	}
 	// Answered only when *this group* is complete, which is why the group's
 	// indices are passed rather than the whole message being inspected.
@@ -2002,29 +2981,90 @@ func (s *Session) foldPeerAck(first uint16, idx []int, confirmed []bool) bool {
 	return true
 }
 
+// confirmThrough marks the chunks a cumulative Ack covers, and reports whether
+// it can be read at all: an Ack above txSent confirms nothing.
+//
+// Only chunks that have been transmitted are compared with it. An Ack is
+// accepted up to 32767 behind txSent, and a chunk still waiting its turn is
+// above txSent, so the two can be more than half the number space apart, and
+// seqLE then reads the chunk as covered. That took no long message: with twelve
+// frames to send from 40001, an Ack of 7237 heard during the first group
+// confirmed the frames from 40006 on, and Send reported delivered what had
+// never gone out. A chunk at or below txSent is no further above the Ack than
+// txSent is, and no further below it than its part is long (maxSpan), so what is
+// compared here is always in range.
+//
+// The Ack is checked here although both receive paths have done so
+// (acksUnsent). Nothing reaches this check today: a remembered Ack is dropped
+// when a group begins (forgetPeerAck), and none is heard between that and the
+// group being counted as sent. It is here so that the range above does not rest
+// on that order: one judged before the numbers moved could be a group's length
+// too old.
+func (s *Session) confirmThrough(ack, first uint16, confirmed []bool) bool {
+	s.mu.Lock()
+	sent := s.txSent
+	s.mu.Unlock()
+	if !seqLE(ack, sent) {
+		return false
+	}
+	for i := range confirmed {
+		seq := first + uint16(i) //nolint:gosec // bounded by the slice
+		if !seqLE(seq, sent) {
+			break // this chunk and all after it are not sent yet
+		}
+		if seqLE(seq, ack) {
+			confirmed[i] = true
+		}
+	}
+	return true
+}
+
 // applyAck folds one acknowledgement into what the sender knows.
 //
 // Ack is cumulative: everything up to and including it arrived. A SREJ says
 // the same and then adds a bitmap of what is still missing above it, so
-// anything in the covered range that is *not* flagged has arrived too and must
-// not be sent again.
+// anything in the range of it that is read (below) and is *not* flagged has
+// arrived too and must not be sent again.
 //
-// highest is the last sequence number this group actually put on the air, and
-// it is what bounds the bitmap. A bitmap is a whole number of bytes, so its
-// final byte is padded with zeros — and a zero means "arrived". Trusting those
-// pad bits marks frames that were never sent as delivered, and the transfer
-// then stops early believing itself finished. Found by the test below, which
-// hung rather than failing loudly.
-func (s *Session) applyAck(f *wire.Frame, first, highest uint16, confirmed []bool) {
-	for i := range confirmed {
-		if seqLE(first+uint16(i), f.Ack) { //nolint:gosec // bounded by the slice
-			confirmed[i] = true
-		}
-	}
-	if f.Type != wire.TypeSREJ {
+// A clear bit can be believed whenever it is read. The far end pads its
+// bitmap with set bits (sendAckOrSREJ), so a clear one is always a frame it
+// held when it made the reply, and it holds or has delivered that frame for
+// the rest of the session: a reply that arrives late, or a second time, can
+// only confirm less than is true. That is what makes a reply safe to act on
+// without knowing which poll it answers, and it rests on the far end
+// conforming, which nothing in the frame shows.
+//
+// The bitmap is still read no further than the poll of the group being
+// answered, as it was when padding was zeros and that bound was the only
+// thing between a pad bit and a frame never sent. It costs a frame above the
+// poll that the far end holds and no earlier reply confirmed, sent once more
+// than it had to be, and it is kept because it is the one check here that
+// does not depend on what the far end sent. It was never enough alone: a
+// second copy of the SREJ that answered 1-4, Ack=0 naming frame 1, arriving
+// as the reply to the group 1, 5, 6, 7 has its poll at 7, and its zero pad
+// bits for 5-7 were read as arrived with frame 6 lost.
+//
+// The reply's Ack can be above that poll, and then no bit is read at all. A
+// group cut short by the transmit-time limit can end below frames sent before
+// it: frames 1-7 sent, 1 and 6 outstanding, frame 1 sent alone, and the answer
+// is SREJ Ack=5 naming 6. Poll minus Ack is then 1 - 5 in sixteen bits, 65532,
+// which bounded nothing. The Ack still confirms 1-5; the bits are above
+// everything this reply was asked about.
+//
+// The Ack itself is checked against txSent: one above it acknowledges a frame
+// never sent, and the frame is not acted on at all (acksUnsent). Nor is one in
+// range compared with frames not sent yet: see confirmThrough.
+func (s *Session) applyAck(f *wire.Frame, first, poll uint16, confirmed []bool) {
+	if !s.confirmThrough(f.Ack, first, confirmed) {
+		// Not reachable through awaitAny, which has dropped such a frame.
+		// Checked again because everything below takes it as given.
 		return
 	}
-	bits := min(len(f.Payload)*8, int(highest-f.Ack))
+	if f.Type != wire.TypeSREJ || !seqLE(f.Ack, poll) {
+		return
+	}
+	// Ack is at or below the poll, so this difference cannot wrap.
+	bits := min(len(f.Payload)*8, int(poll-f.Ack))
 	for bit := 0; bit < bits; bit++ {
 		seq := f.Ack + 1 + uint16(bit) //nolint:gosec // bounded by bits
 		i := int(seq - first)
@@ -2260,8 +3300,63 @@ func (s *Session) sendGroup(ctx context.Context, frames [][]byte) error {
 	return nil
 }
 
+// noteSent records that DATA up to seq is on the air, or about to be.
+func (s *Session) noteSent(seq uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seqLE(s.txSent, seq) {
+		s.txSent = seq
+	}
+}
+
+// acksUnsent reports, and logs, a frame whose acknowledgement cites a DATA
+// sequence number this session has not transmitted. Such a frame is not to be
+// acted on at all (SPEC §30.5.4): not taken as the answer to a poll, not
+// remembered as a piggybacked acknowledgement, its payload not delivered, and
+// nothing transmitted for it.
+//
+// A conforming receiver cannot send one. Its Ack is its contiguous delivery
+// point, which only a frame that was transmitted can advance. So the frame
+// comes from a faulty implementation or from a third party citing the session
+// identifier, and in either case it has shown that what it says about this
+// station's frames is not knowledge of them. Reading it as an acknowledgement
+// of everything that was sent would give the one frame known to be wrong the
+// most credit a frame can have: Send would report delivered what nobody has
+// said arrived.
+//
+// Ignored, it costs the sender nothing it had. The wait it arrived in goes on
+// to its deadline, so an honest reply behind it is still heard, and a far end
+// that sends nothing else is a far end that never answers: the retry budget
+// ends the session with the error that always has. There is deliberately no
+// count of violations that ends it sooner. That would be a new way for a
+// third party to take a session down, where today it has to forge a DISC.
+//
+// Only the frames whose Ack is read are judged: ACK, SREJ and DATA. NAK and
+// MODE carry the field and are not acted on at all, and the frames of a
+// teardown are addressed frames, which have no Ack: nothing here stands in the
+// way of a DISC.
+func (s *Session) acksUnsent(f *wire.Frame) bool {
+	switch f.Type {
+	case wire.TypeAck, wire.TypeSREJ, wire.TypeData:
+	default:
+		return false
+	}
+	s.mu.Lock()
+	sent := s.txSent
+	s.mu.Unlock()
+	if seqLE(f.Ack, sent) {
+		return false
+	}
+	s.log.Warn("ignored a frame acknowledging data that was never sent",
+		"type", f.Type, "session", f.Session, "ack", f.Ack, "highest_sent", sent)
+	return true
+}
+
 // seqLE compares sequence numbers that wrap, so a session may run past 65535
-// frames without the comparison inverting.
+// frames without the comparison inverting. It is right only for two numbers less
+// than half the number space, 32768, apart, which it cannot check: a number
+// kept to be compared later has to be renewed or dropped before the others have
+// moved that far.
 func seqLE(a, b uint16) bool { return int16(b-a) >= 0 } //nolint:gosec // wraparound is the point
 
 // await waits for a specific frame type, processing anything else that arrives.
@@ -2282,6 +3377,9 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 		}
 		return false
 	}
+	s.mu.Lock()
+	connected, sess := s.state == StateConnected, sessionRef{s.sessID, s.sessNo}
+	s.mu.Unlock()
 	deadline := time.After(timeout)
 	for {
 		select {
@@ -2291,7 +3389,7 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			return nil, fmt.Errorf("arq: timed out waiting for %s", want)
 		case raw, ok := <-s.tx.Frames():
 			if !ok {
-				return nil, fmt.Errorf("arq: receiver stopped")
+				return nil, ErrReceiverStopped
 			}
 			// Ready in the same moment as the cancellation, and picked: not
 			// acted on, for the reason Run gives. A DISC dispatched from here
@@ -2336,8 +3434,18 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 			}
 			// Before the frame can be taken for the reply being waited for:
 			// an ACK carrying a critical extension this build does not
-			// implement may mean something other than what an ACK means here.
-			if s.unknownCritical(f) {
+			// implement may mean something other than what an ACK means here,
+			// and one bearing a trailer nothing here can read is not an ACK
+			// this station can take.
+			if s.authUnread(f) || s.unknownCritical(f) {
+				continue
+			}
+			// Nor one acknowledging frames that were never sent. Dropped
+			// here, with the wait left running, rather than returned and
+			// refused by the caller: the reply this is waiting for may be
+			// right behind it, and a wait cut short would be a silence the
+			// rate control steps down over.
+			if s.acksUnsent(f) {
 				continue
 			}
 			s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst,
@@ -2352,9 +3460,19 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 				return f, nil
 			}
 			s.dispatch(ctx, f)
+			// The reply waited for in a session cannot come once it is
+			// over. Waited out, the rest of the time (16 s for a group of
+			// four at the defaults) was the next session's: the host's data
+			// for it, and every other request, stood behind the wait.
+			if connected && !s.inSession(sess) {
+				return nil, errSessionOver
+			}
 		}
 	}
 }
+
+// errSessionOver ends a wait for a reply in a session that has ended.
+var errSessionOver = errors.New("arq: the session ended during the wait")
 
 // heard records that the far end is still there. Called from both receive
 // paths — the dispatcher and the acknowledgement wait — because they are
@@ -2371,15 +3489,30 @@ func (s *Session) awaitAny(ctx context.Context, timeout time.Duration, want ...w
 // every two seconds. A liveness timer that anybody on the frequency can
 // reset is not a liveness timer.
 //
-// The probe types are excluded outright, which is the other half of R3. Session
-// = 0 keeps them out of the first branch below, but the second matches on Src,
-// so a PING forged with the peer's callsign — cheap to send, and answered by
-// nobody, since a probe arriving mid-session is refused — would hold the
-// backstop open on a peer that has gone off the air. Every other
-// callsign-carrying type still resets it from a spoofed Src; that is older than
-// the probe exchange, and this is the pair it added.
+// Only a frame that cites the session counts (L-5 of the 2026-12-28 security
+// review). A frame bearing the peer's callsign used to count as well,
+// whatever session it cited, and a callsign is public: a station that had
+// never heard the session held a dead one open with one identification in
+// the peer's name every few intervals, and this station sat connected to
+// nobody, refusing every other caller busy. The identifier is what such a
+// station does not have. So the peer's general call and an identification
+// of its that cites no session say nothing here, and what keeps an idle
+// session up is the identification each end sends on its interval, which
+// cites the session (maybeIdentify; a general call made in a session
+// identifies the same way, see sendCQ, and the identification sent with a
+// refusal, which cites none, is kept from standing in for it, see
+// answerCall).
+//
+// The probe types are excluded outright, whatever they cite: both carry
+// Session 0 by their own rule, and a probe arriving mid-session is answered
+// by nobody.
+//
+// BEACON is excluded as well, since it began to carry datagrams (SPEC
+// §30.15). A station in a session sends none, and the type's own rule is
+// that it changes no state, which it did not keep while one citing the live
+// session reset the count of unanswered transmissions below.
 func (s *Session) heard(f *wire.Frame) {
-	if f.Type == wire.TypePing || f.Type == wire.TypePong {
+	if f.Type == wire.TypePing || f.Type == wire.TypePong || f.Type == wire.TypeBeacon {
 		return
 	}
 	s.mu.Lock()
@@ -2389,12 +3522,14 @@ func (s *Session) heard(f *wire.Frame) {
 	}
 	// Our own transmission, heard back through the capture path, is not
 	// evidence that anybody is still there. It cites our session — every frame
-	// we send does — so without this it satisfies the first test below and
+	// we send in one does — so without this it satisfies the test below and
 	// holds the backstop open forever: a station whose peer has gone off the
 	// air identifies every IDInterval, hears itself, and never times out.
 	// noteHeard already refuses our own Src for the same reason, and puts it
 	// well: a list that reports the operator's own station as traffic is
-	// reporting an audio-routing fault as a contact.
+	// reporting an audio-routing fault as a contact. A session frame of our
+	// own has no Src to tell it by; forMe has dropped it by the mark of the
+	// end that sent it before it gets here.
 	//
 	// Read from cfg rather than through callsigns(), which takes s.mu — held
 	// here, and Go mutexes do not nest.
@@ -2405,11 +3540,21 @@ func (s *Session) heard(f *wire.Frame) {
 			}
 		}
 	}
-	// Either it cites our session, or it comes from the station we believe
-	// we are connected to. A stranger's broadcast is neither.
-	if (f.Session != 0 && f.Session == s.sessID) ||
-		(f.Src != "" && wire.SameCall(f.Src, s.peer)) {
-		s.lastHeard = time.Now()
+	if f.Session == 0 || f.Session != s.sessID {
+		return
+	}
+	s.lastHeard = time.Now()
+	// A session frame starts the count of transmissions nothing came back
+	// from again (backoffRound), and whatever this station asked for with a
+	// selective reject, it is not waiting blind for any more. Only a session
+	// frame: the count has to move alike at both ends, and DATA, ACK and SREJ
+	// are what an exchange is made of. The peer's identification says it is
+	// there, which is what lastHeard is for, and nothing about the exchange;
+	// counted here, one heard between two collisions would set this end back
+	// and not the other. It cites the session, so the type is what tells it
+	// apart.
+	if !f.Type.CarriesCallsigns() {
+		s.unheard, s.askedAt = 0, time.Time{}
 	}
 }
 
@@ -2437,9 +3582,35 @@ func (s *Session) heard(f *wire.Frame) {
 // here without knowing the callsign it was calling.
 func (s *Session) forMe(f *wire.Frame) bool {
 	s.mu.Lock()
-	sess := s.sessID
+	sess, answered := s.sessID, s.answered
 	live := s.state == StateConnected || s.state == StateConnecting
 	s.mu.Unlock()
+
+	// A route is read before anything else, because it says whether the
+	// frame has arrived at all. One that has not completed its route has been
+	// overheard before the relay carried it the rest of the way, and it is
+	// not this station's to act on yet, whatever its type (SPEC §10.10.4).
+	// Our own relay() ran before this and declined it, so this is its
+	// destination, or a bystander, hearing a frame mid-route.
+	//
+	// Only the session frames and a CONNECT were held to that (L-9 of the
+	// 2026-12-28 security review). Where the two ends of a routed session
+	// hear each other as well as the relay, a DISC was answered from the
+	// direct copy, the answer keyed into the relay's repeat of it, and then
+	// answered again from the relay's copy; a CONNACK ended or opened a call
+	// before the relay had carried it; and an identification citing the
+	// session counted as hearing the peer.
+	//
+	// A route that cannot be read gives nothing to judge by, and a frame
+	// that cannot be placed on its route is not acted on either.
+	//
+	// A CONNECT is left to dispatch in both cases, which says in the log that
+	// a call was heard in transit and answers one whose route it cannot read
+	// with the refusal the caller is owed.
+	p, routed, err := wire.PathOf(f)
+	if f.Type != wire.TypeConnect && (err != nil || (routed && !p.Delivered())) {
+		return false
+	}
 
 	if !f.Type.CarriesCallsigns() {
 		// A routed session frame carries no Src, but its path names the
@@ -2450,20 +3621,27 @@ func (s *Session) forMe(f *wire.Frame) bool {
 		// re-encodes with the path advanced, so the bytes differ from what we
 		// sent. Refusing here also keeps it out of heard(), so our own traffic
 		// cannot hold the liveness backstop open.
-		if p, ok, err := wire.PathOf(f); err == nil && ok {
-			if s.answersTo(p.Origin) {
-				return false
-			}
-			if !p.Delivered() {
-				// Still in transit: overheard before the relay has carried it
-				// the rest of the way. Not ours to act on yet, exactly as a
-				// call still in transit is refused in the CONNECT handler. Our
-				// own relay() ran before this and declined it, so this is a
-				// bystander hearing a frame mid-route.
-				return false
-			}
+		if routed && s.answersTo(p.Origin) {
+			return false
 		}
-		return live && sess != 0 && f.Session == sess
+		if !live || sess == 0 || f.Session != sess {
+			return false
+		}
+		// It cites our session; whose is it? A session frame carries the
+		// mark of the end that sent it (markedFrom), and the two ends of a
+		// session always differ in it, so one bearing ours is our own,
+		// heard again: off a repeater that plays back what it hears, or
+		// from anybody who recorded it (M-3 of the 2026-12-28 security
+		// review). The radio drops an exact copy of what it has just sent
+		// only for a few seconds, and the path check above knows a frame
+		// by its origin only on a route. Acted on, our own DATA went to
+		// our own host as the peer's, and our own ACK confirmed to us what
+		// the peer never received. Dropped here, it stays out of heard()
+		// too, where it would say a peer that has gone is still there.
+		if (f.Flags&wire.FlagAnswerer != 0) == answered {
+			return false
+		}
+		return true
 	}
 	if f.Dst == "" || wire.IsBroadcast(f.Dst) {
 		switch f.Type {
@@ -2558,7 +3736,11 @@ func (s *Session) handleIncoming(ctx context.Context, raw []byte) {
 	// whatever else the frame says. Checked ahead of the relay, it would have
 	// a digipeater drop exactly the frames a newer pair of endpoints relies on
 	// it to carry.
-	if s.unknownCritical(f) {
+	if s.authUnread(f) || s.unknownCritical(f) {
+		return
+	}
+	// Before it counts as heard from the peer, as in awaitAny.
+	if s.acksUnsent(f) {
 		return
 	}
 	s.log.Debug("frame received", "type", f.Type, "src", f.Src, "dst", f.Dst, "seq", f.Seq, "bytes", len(f.Payload))
@@ -2585,6 +3767,36 @@ func (s *Session) unknownCritical(f *wire.Frame) bool {
 	}
 	s.log.Info("ignored a frame carrying a critical extension this build does not implement",
 		"type", f.Type, "src", f.Src, "session", f.Session, "extensions", unknown)
+	return true
+}
+
+// authUnread reports, and logs, a frame addressed to this station that bears
+// FlagAuth. The flag says an authentication trailer follows the payload, and
+// the frame does not say how long it is: only the suite selected for the
+// session knows where the payload ends (SPEC §10.5.2). This version selects
+// no suite, in any session, so the answer is always the same: the frame is
+// not acted on at all, whatever its type, and nothing is transmitted for it.
+// A version that does select one accepts the flag in that session and in no
+// other, which is the only change to make here.
+//
+// It used to be acted on with the flag ignored, trailer and all. A DATA
+// frame's trailer reached the host as data nobody sent, and that would have
+// been every released station's answer to an authenticated frame: to act on
+// it unchecked, and hand over its tag as payload.
+//
+// A CONNECT is dropped like the rest and draws no refusal, unlike one with a
+// critical extension (unknownCritical). The flag is a critical flag this
+// station cannot honour, and a frame with any other such bit is dropped at
+// decoding, a CONNECT included; and no design for the flag puts it on a
+// CONNECT, since a suite is selected by the answer to one
+// (docs/EXTENSIONS.md). A relay is not affected: it has repeated the frame
+// before this is asked, on the route alone.
+func (s *Session) authUnread(f *wire.Frame) bool {
+	if f.Flags&wire.FlagAuth == 0 {
+		return false
+	}
+	s.log.Info("ignored a frame bearing an authentication trailer: no suite is selected to read it with",
+		"type", f.Type, "src", f.Src, "session", f.Session)
 	return true
 }
 
@@ -2623,8 +3835,14 @@ func (s *Session) reportedVersion(raw []byte, err error) bool {
 
 func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 	switch f.Type {
-	case wire.TypeID, wire.TypeBeacon:
-		// Informational for now.
+	case wire.TypeID:
+		// Informational.
+
+	case wire.TypeBeacon:
+		// An unconnected datagram, or nothing: see handleBeacon. Like a CQ
+		// it is accepted from anybody on its type, so like a CQ it may
+		// only ever be reported.
+		s.handleBeacon(f)
 
 	case wire.TypeCQ:
 		// A general call, and the only thing done with it is to tell the host.
@@ -2659,6 +3877,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// here is unsolicited. Dropped without an event — a host may not be
 		// made to render a result off an unrequested frame from a stranger.
 		s.log.Debug("heard an unsolicited PONG", "from", f.Src)
+
+	case wire.TypeConnAck:
+		// Not the answer to a call of ours: a call takes those out of its own
+		// wait. Outside one, a CONNACK means something only to a station in
+		// a session, and only as its peer's question.
+		s.denyCall(ctx, f)
 
 	case wire.TypeConnect:
 		s.mu.Lock()
@@ -2736,6 +3960,12 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				// spare and not by a relay, the rung is not what the caller
 				// missed: the preamble arrived while its radio was still
 				// coming back to receive. Hold carrier longer first.
+				//
+				// Asked about the airtime first: a repeat that is not
+				// answered must not count as an answer that went unheard.
+				if !s.mayAnswer(&s.callerAir, "a repeated call answered again", f) {
+					return
+				}
 				heard := time.Now()
 				s.repeatedCall(len(back.Hops) > 0)
 				if s.answerCall(ctx, f, back, wire.ReasonNormal) == nil {
@@ -2743,26 +3973,25 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 				}
 				return
 			}
-			if f.Src == s.Peer() {
+			if peer := s.Peer(); wire.SameCall(f.Src, peer) {
 				// A new session identifier from the station we believe we are
-				// already talking to. It is not a retry — it restarted, or it
+				// already talking to. It is not a retry: it restarted, or it
 				// tore its side down and we never heard, which is exactly what
 				// happens when its own carrier sense was jammed and its
-				// teardown frame never went out.
+				// teardown frame never went out. Or it is somebody else using
+				// its callsign, which peerIsBack finds out.
 				//
 				// Dropping this was a lockout with no way back: we would sit
 				// connected to a station that had gone, forever, refusing the
 				// only frame it could use to reach us, while it burned its
 				// retry budget on every attempt. Measured, and it did not heal
 				// on its own.
-				//
-				// No new exposure. Anyone who can forge this callsign can
-				// already forge a DISC, which tears the session down with less
-				// effort; the protocol authenticates nothing, deliberately, and
-				// the answer to that is not to refuse the honest case.
+				if !s.peerIsBack(ctx, f, back) {
+					return
+				}
 				s.log.Info("peer reconnected under a new session; releasing the old one",
 					"peer", f.Src, "was", ours, "now", f.Session)
-				s.finishSession(f.Src, wire.ReasonNormal)
+				s.finishSession(peer)
 				s.mu.Lock()
 				listening = s.listen
 				s.mu.Unlock()
@@ -2853,11 +4082,20 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			return
 		}
 
+		// Taking a call is on a bound too, a wide one (callerAir). Silent when
+		// it is spent, and the station stays free. Not where the call crossed
+		// one of ours: that session is one this station's host asked for.
+		if state != StateConnecting && !s.mayAnswer(&s.callerAir, "accepting a call", f) {
+			return
+		}
+
 		s.emit(Event{Kind: EventPending, Peer: f.Src})
 		called := s.matchedCallsign(f.Dst)
 		s.mu.Lock()
-		wasID, wasCalledAs, wasPath := s.sessID, s.calledAs, s.path
-		s.sessID, s.txSeq, s.rxSeq = f.Session, 0, 0
+		wasID, wasCalledAs, wasPath, wasAnswered := s.sessID, s.calledAs, s.path, s.answered
+		s.sessID, s.txSeq, s.txSent, s.rxSeq = f.Session, 0, 0, 0
+		s.answered = true
+		s.unheard, s.askedAt, s.stale = 0, time.Time{}, 0
 		s.peerAck, s.peerAckSet = 0, false
 		s.pending = nil
 		s.calledAs = called
@@ -2876,6 +4114,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		// caller's first data follows its end (see sendIdentified). A
 		// re-answer to a repeated call sends no second ID: this one did.
 		if err := s.atTheCallingRung(func() error {
+			s.spendIdentified(wire.TypeConnAck, f.Src)
 			return s.sendIdentified(ctx, wire.TypeConnAck, f.Src, wire.ReasonNormal, nil, true)
 		}); err != nil {
 			// No session after all, so put back what the CONNECT displaced.
@@ -2884,7 +4123,7 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// and route, and they went at the configured lead rather than the
 			// one its call began with.
 			s.mu.Lock()
-			s.sessID, s.calledAs, s.path = wasID, wasCalledAs, wasPath
+			s.sessID, s.calledAs, s.path, s.answered = wasID, wasCalledAs, wasPath, wasAnswered
 			s.mu.Unlock()
 			if state == StateConnecting {
 				s.beginLead(s.Peer())
@@ -2904,9 +4143,9 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		if s.rate != nil {
 			s.rate.begin(s.log, s.rungIndex())
 		}
-		s.setState(StateConnected, f.Src)
+		no := s.sessionOpened(f.Src)
 		s.emit(Event{Kind: EventConnected, Peer: f.Src, Inbound: true,
-			CalledAs: called, Via: s.route()})
+			CalledAs: called, Via: s.route(), Session: no})
 
 	case wire.TypeData:
 		if s.State() != StateConnected {
@@ -2961,8 +4200,13 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 		}
 
 	case wire.TypeDisc:
+		if s.callDenied(f) {
+			s.log.Info("our peer is still in the session: the call in its name was not its own",
+				"peer", s.Peer(), "call", f.Session)
+			return
+		}
 		s.mu.Lock()
-		ours, last, connected := s.sessID, s.lastID, s.state == StateConnected
+		ours, last, connected, answered := s.sessID, s.lastID, s.state == StateConnected, s.answered
 		lastPath := s.lastPath
 		s.mu.Unlock()
 		switch {
@@ -2978,10 +4222,16 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// not after, and in one keyup: the disconnecting station keys its
 			// own closing identification as soon as the DISCACK decodes, and
 			// an ID keyed after the DISCACK would land on it.
+			//
+			// Always sent, and charged to the store its session was opened
+			// on: the bound is on opening the next.
 			_ = s.atTheCallingRung(func() error {
+				if answered {
+					s.spendIdentified(wire.TypeDiscAck, f.Src)
+				}
 				return s.sendIdentified(ctx, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil, false)
 			})
-			s.finishSession(s.Peer(), f.Reason)
+			s.finishSession(s.Peer())
 		case last != 0 && f.Session == last:
 			// A teardown for the session we just closed: our acknowledgement
 			// was lost, so answer again rather than letting the peer retry all
@@ -2994,9 +4244,37 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 			// The rung held now is whatever the closed session left behind or
 			// the next one has reached since, and neither says anything about
 			// the way back to this peer.
-			if raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil); err == nil {
-				_ = s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+			//
+			// Identified, ahead of it and in the same transmission, as the
+			// first answer was. That one carried the identification that
+			// ended the communication, and this is one more transmission
+			// after it: sent bare, it was the last word of a station that is
+			// idle by now, for up to an interval. The identification
+			// takes the closed session's route as the DISCACK does, as the
+			// first answer's took it.
+			//
+			// Bounded, because whoever heard that DISC can send it again for
+			// as long as no other session has closed since.
+			if !s.mayAnswer(&s.answerAir, "a disconnect repeated for a session already closed", f) {
+				break
 			}
+			raw, err := s.frameBytesOn(0, lastPath, wire.TypeDiscAck, f.Src, wire.ReasonNormal, nil)
+			if err != nil {
+				break
+			}
+			id, err := s.frameBytesOn(0, lastPath, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+			if err != nil {
+				break
+			}
+			//
+			// And not counted as the identification of a session this
+			// station may be in by now: it cites none (answerCall).
+			_ = s.identifyingOutsideTheSession(func() error {
+				return s.atTheCallingRung(func() error {
+					s.spendAnswer(&s.answerAir, len(lastPath.Hops), id, raw)
+					return s.sendWithID(ctx, id, raw, false)
+				})
+			})
 		}
 	}
 }
@@ -3011,9 +4289,19 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // station had no route of its own, so a caller that came through a relay never
 // heard it and spent its whole retry budget on a station that had answered;
 // along this station's route when it had one, so that route's relay repeated a
-// CONNACK meant for somebody else. The session field is still the current one,
-// as §30.4.2 describes: a refusal cites whatever the refuser holds, 0 when it
-// holds nothing, and a re-answer the session it confirms.
+// CONNACK meant for somebody else.
+//
+// Citing the identifier of the CONNECT it answers, the one the caller chose,
+// and never the one this station holds (H-1 of the 2026-12-28 security
+// review). For a repeated call answered again the two are the same. For a
+// refusal they are not, and the refusal used to carry this station's own:
+// the session it was in, the call it was making, the session it was closing.
+// Session frames are taken on the identifier alone, and a DISC too, so one
+// CONNECT under any callsign told a station that had heard nothing all it
+// needed to put its data into that session as the peer's, end it, or answer
+// the call in flight as the station called. Citing the caller's own tells
+// the caller nothing it did not send, and lets it know the refusal is for
+// its call and not somebody else's (connect).
 //
 // At the calling rung, exactly as the acceptance is: a caller who has never
 // heard us has no session to adapt with, and a refusal it cannot demodulate is
@@ -3025,25 +4313,76 @@ func (s *Session) dispatch(ctx context.Context, f *wire.Frame) {
 // after it where the two cannot share (see sendIdentified). It is a
 // transmission by this station like any other, often the only one an idle
 // station makes, and it went out naming nobody. The identification goes the
-// way the CONNACK goes, stamped as it is, so a relay that carries the one
-// carries the other. A re-answer to a repeated call does not identify again:
-// the acceptance it repeats did.
+// way the CONNACK goes, by the same route, so a relay that carries the one
+// carries the other, and it cites no session: the caller's identifier is not
+// this station's to identify under, and its own is not the caller's to know.
+// A re-answer to a repeated call does not identify again: the acceptance it
+// repeats did.
+//
+// In a session, that identification does not count as the one the interval
+// brings (lastIDAt is put back). The interval's cites the session, and it is
+// all the peer hears of an idle station (heard): were a refusal's to stand in
+// for it, a station that called this one every few minutes would keep it from
+// ever sending the frame its peer is listening for, and the peer would give
+// the session up with both stations still in it. The cost is an
+// identification sooner than the interval asked, after a refusal.
+//
+// Every answer made here is drawn on a bounded store of airtime, a refusal on
+// answerAir and a repeated acceptance on callerAir with the acceptance itself,
+// and none is sent when that is spent: ErrNotKeyed says so. One CONNECT under
+// any callsign draws a transmission of about its own length from a station
+// that is not even listening, and by a route the CONNECT names, from up to
+// two relays as well. The route is still followed: a caller that came through
+// a relay hears nothing that does not come back by it. It is charged for
+// instead (spendAnswer).
 func (s *Session) answerCall(ctx context.Context, f *wire.Frame, back wire.Path, reason wire.Reason) error {
-	s.mu.Lock()
-	sess := s.sessID
-	s.mu.Unlock()
-	raw, err := s.frameBytesOn(sess, back, wire.TypeConnAck, f.Src, reason, nil)
+	air := &s.answerAir
+	if reason == wire.ReasonNormal {
+		air = &s.callerAir
+	}
+	if !s.mayAnswer(air, "a call", f) {
+		return notKeyed(errors.New("arq: no airtime left to answer a call"))
+	}
+	raw, err := s.frameBytesOn(f.Session, back, wire.TypeConnAck, f.Src, reason, nil)
 	if err != nil {
 		return err
 	}
 	if reason == wire.ReasonNormal {
-		return s.atTheCallingRung(func() error { return s.send(ctx, raw) })
+		return s.atTheCallingRung(func() error {
+			s.spendAnswer(air, len(back.Hops), raw)
+			return s.send(ctx, raw)
+		})
 	}
-	id, err := s.frameBytesOn(sess, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
+	id, err := s.frameBytesOn(0, back, wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 	if err != nil {
 		return err
 	}
-	return s.atTheCallingRung(func() error { return s.sendWithID(ctx, id, raw, true) })
+	return s.identifyingOutsideTheSession(func() error {
+		return s.atTheCallingRung(func() error {
+			s.spendAnswer(air, len(back.Hops), id, raw)
+			return s.sendWithID(ctx, id, raw, true)
+		})
+	})
+}
+
+// identifyingOutsideTheSession runs a transmission whose identification
+// cites no session, and in a session keeps that identification from counting
+// as the one the interval brings: lastIDAt is put back. answerCall says why.
+// There are three such transmissions, and a station that has never heard the
+// session can draw each of them: the refusal of a call, the answer to a DISC
+// repeated for the session before this one, and a frame repeated for others
+// when the interval has run out (transmitRepeats).
+func (s *Session) identifyingOutsideTheSession(send func() error) error {
+	s.mu.Lock()
+	inSession, identifiedAt := s.state == StateConnected, s.lastIDAt
+	s.mu.Unlock()
+	err := send()
+	if inSession {
+		s.mu.Lock()
+		s.lastIDAt = identifiedAt
+		s.mu.Unlock()
+	}
+	return err
 }
 
 func (s *Session) sendFrame(ctx context.Context, t wire.Type, dst string, reason wire.Reason, payload []byte) error {
@@ -3157,10 +4496,18 @@ func (s *Session) budgetRoom(frames [][]byte) int {
 	return max(1, min(bb.MaxBatch(sizes), len(frames)))
 }
 
+// identificationOwed reports whether anything has gone on the air since this
+// station last identified.
+func (s *Session) identificationOwed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txSinceID
+}
+
 func (s *Session) markIdentified() {
 	s.mu.Lock()
 	s.lastIDAt = time.Now()
-	s.txSinceID = false
+	s.txSinceID, s.idOwed = false, false
 	s.mu.Unlock()
 }
 
@@ -3216,11 +4563,24 @@ func (s *Session) frameBytesOn(sess uint32, path wire.Path, t wire.Type, dst str
 	return f.Encode()
 }
 
+// markedFrom is a session frame's flags with the mark of the end that sends
+// it: wire.FlagAnswerer from the station that answered the session's CONNECT,
+// and not from the one that sent it. forMe drops a frame that bears this
+// station's own.
+func markedFrom(flags uint8, answered bool) uint8 {
+	if answered {
+		return flags | wire.FlagAnswerer
+	}
+	return flags &^ wire.FlagAnswerer
+}
+
 // encodeSession fills in the fields every session frame carries — the session
-// id, and the piggybacked cumulative acknowledgement — and encodes it.
+// id, the piggybacked cumulative acknowledgement and the mark of the end
+// sending it — and encodes it.
 func (s *Session) encodeSession(f *wire.Frame) ([]byte, error) {
 	s.mu.Lock()
 	f.Session, f.Ack = s.sessID, s.rxSeq
+	f.Flags = markedFrom(f.Flags, s.answered)
 	path := s.path
 	mycall := s.cfg.MyCall
 	s.mu.Unlock()
@@ -3340,12 +4700,15 @@ func (s *Session) replyUnheard() bool {
 // this point arrived, and a selective reject naming the holes when it did not.
 //
 // The bitmap starts at the first frame we are missing and sets one bit per
-// sequence number, so the sender resends exactly those and nothing else.
+// sequence number missing, up to the highest frame held, so the sender
+// resends exactly those and nothing else; past that frame it is padded with
+// set bits.
 func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	s.mu.Lock()
 	sess, rx := s.sessID, s.rxSeq
 	path := s.path
 	mycall := s.cfg.MyCall
+	flags := markedFrom(0, s.answered)
 	var highest uint16
 	var holes bool
 	for seq := range s.pending {
@@ -3362,6 +4725,16 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 				bitmap[i/8] |= 1 << (i % 8)
 			}
 		}
+		// The bits left over in the last octet are set, like a frame that is
+		// missing (H-2 of the 2026-12-28 security review). A clear bit says
+		// "this frame arrived", and the sender may read this reply late, or
+		// twice: after it has sent frames this station had not seen when the
+		// reply was made. Padding sent as zeros said those had arrived. With
+		// every clear bit a frame held here, nothing in the bitmap stops
+		// being true, and a set bit read late costs one retransmission.
+		for i := n; i < len(bitmap)*8; i++ {
+			bitmap[i/8] |= 1 << (i % 8)
+		}
 	}
 	s.mu.Unlock()
 
@@ -3369,7 +4742,7 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	if len(bitmap) > 0 {
 		t = wire.TypeSREJ
 	}
-	f := &wire.Frame{Type: t, Session: sess, Ack: rx, Payload: bitmap}
+	f := &wire.Frame{Type: t, Session: sess, Flags: flags, Ack: rx, Payload: bitmap}
 	// The reply half of a routed session travels the route too. Attached here
 	// rather than through encodeSession on purpose: encodeSession re-reads
 	// rxSeq under a fresh lock and would stamp an Ack newer than the rx this
@@ -3390,9 +4763,62 @@ func (s *Session) sendAckOrSREJ(ctx context.Context) error {
 	// the timer fires, which in a transfer is most likely while the sender is
 	// keying its next group.
 	if s.idLapsed() {
-		return s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
+		err = s.sendGroupIdentifying(ctx, [][]byte{raw}, nil)
+	} else {
+		err = s.send(ctx, raw)
 	}
-	return s.send(ctx, raw)
+	if err == nil && t == wire.TypeSREJ {
+		s.mu.Lock()
+		s.askedAt = time.Now()
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// answerDue is how much longer a retransmission of this station's own has to
+// wait for the frames it has just asked the far end for, with a selective
+// reject, to become audible.
+//
+// A selective reject is answered at once: the far end retransmits what was
+// named missing with no backoff, because it has been told and has nothing to
+// wait for. This station cannot hear that coming. The far end has to receive
+// the reject, find the channel clear by its carrier sense's own slots, and
+// hold its carrier for its lead before anything is modulated, and a carrier
+// alone is FM quieting, which carrier sense does not see. If this station's
+// own timeout runs out in that time and it draws from the early quarter, it
+// keys onto the answer to its own request.
+//
+// That is what two stations do after sending over each other with groups of
+// different lengths: the one with the short group hears the end of the long
+// one, asks for the frames it lost, and its own frame, unacknowledged, times
+// out within the same second. Measured at the shipped defaults (internal/link
+// TestCollisionAtShippedDefaults with LINK_COLLISION_CHUNKS_A=3, 2026-12-28):
+// the answer was transmitted over in 7 runs of 20 without this wait and in
+// none of 20 with it (docs/RELEASE-NOTES.md).
+//
+// The wait is the one the late quarter keeps clear for the same reason
+// (retryBackoff): a quarter of the acknowledgement timeout plus this
+// station's lead, standing in for the far end's. At the shipped defaults
+// that is 1.5 s from the end of the reject. From there to the answer's first
+// modulated sample is the far end's capture latency, its carrier sense's
+// slots and its lead: 0.8 to 1.0 s in four runs read for it, where the
+// slots took 100 to 300 ms, and a slot more at half the odds each time
+// (radio's Persistence). A first try at half a second plus the lead was
+// transmitted over in one run of five, with the slots at 300 ms. Once the
+// answer is audible the station is listening to it (hearOut), and any frame
+// heard ends the wait (heard).
+func (s *Session) answerDue() time.Duration {
+	s.mu.Lock()
+	at := s.askedAt
+	s.mu.Unlock()
+	if at.IsZero() {
+		return 0
+	}
+	clearBy := s.cfg.AckTimeout / 4
+	if ls, ok := s.tx.(LeadStretcher); ok {
+		clearBy += ls.LeadTime()
+	}
+	return max(0, clearBy-time.Since(at))
 }
 
 // identify transmits the station's callsign in clear text.
@@ -3406,13 +4832,20 @@ func (s *Session) idFrame() ([]byte, error) {
 	return s.frameBytes(wire.TypeID, "", wire.ReasonNormal, []byte(s.myCall()))
 }
 
+// maxIDInterval is the longest a station may go without identifying (SPEC
+// §30.7). New replaces a configured interval above it.
+const maxIDInterval = 10 * time.Minute
+
 // idLapsed reports whether the identification interval has run out since this
-// station last identified.
+// station last identified: the configured one, or, configured within a look at
+// the timers of the ceiling, the ceiling less that look. An interval that runs
+// out just after one look is found at the next, and at the ceiling itself that
+// is half a minute late.
 func (s *Session) idLapsed() bool {
 	s.mu.Lock()
 	last, every := s.lastIDAt, s.cfg.IDInterval
 	s.mu.Unlock()
-	return time.Since(last) >= every
+	return time.Since(last) >= min(every, maxIDInterval-idCheckInterval)
 }
 
 // idCheckInterval is how often the session loop looks at its timers. It is
@@ -3462,7 +4895,7 @@ func (s *Session) dropIfPeerHasGone(ctx context.Context) {
 			"treating the session as gone", "peer", peer,
 			"silent_for", silence.Round(time.Second), "limit", s.peerGoneAfter())
 		s.identifyIfOwed(ctx)
-		s.finishSession(peer, wire.ReasonProtocolError)
+		s.finishSession(peer)
 	}
 }
 
@@ -3485,6 +4918,11 @@ const farewellWait = 5 * time.Second
 // is logged and the session closes regardless. Nothing is sent when nothing
 // has gone out since the last identification, so a station that has said
 // nothing since identifying on its timer stays silent.
+//
+// An attempt that fails is not the end of it. The channel may be busy for
+// longer than this waits, and the identification is then made from the run
+// loop's timer, at the first look that finds the channel clear
+// (maybeIdentify, idOwed).
 func (s *Session) identifyIfOwed(ctx context.Context) {
 	s.mu.Lock()
 	owed := s.txSinceID
@@ -3495,11 +4933,23 @@ func (s *Session) identifyIfOwed(ctx context.Context) {
 	bye, cancel := context.WithTimeout(context.WithoutCancel(ctx), farewellWait)
 	defer cancel()
 	if err := s.atTheCallingRung(func() error { return s.identify(bye) }); err != nil {
-		s.log.Info("could not identify as the session ended", "err", err)
+		s.log.Info("could not identify at the end of this; it is still owed", "err", err)
 	}
 }
 
-// maybeIdentify enforces the identification interval during a long exchange.
+// maybeIdentify is what the run loop's look at its timers does about
+// identification, in a session and out of one.
+//
+// In a session it is due when the interval has run out, whether or not
+// anything has been sent: it is also what tells the peer that this station is
+// still there (heard). Outside one it is due when something has gone on the
+// air since the last one, and then at the same interval, or at once where a
+// call or a session ended owing it (idOwed). A station with no session used
+// not to be looked at here at all, so a frame it repeated for others, a probe
+// it sent or an answer it gave, inside nine minutes of its last
+// identification, could be the last thing it ever transmitted with nothing to
+// identify it (L-32 of the 2026-12-28 security review). One that has sent
+// nothing since it identified stays silent, however long it runs.
 //
 // At the calling rung, as the identifications at either end of a session go
 // (see atTheCallingRung). A station that has only received may still be at
@@ -3509,24 +4959,72 @@ func (s *Session) identifyIfOwed(ctx context.Context) {
 // demodulate identifies nobody.
 func (s *Session) maybeIdentify(ctx context.Context) {
 	s.mu.Lock()
-	state, last := s.state, s.lastIDAt
+	state, unidentified, owed := s.state, s.txSinceID, s.idOwed
 	s.mu.Unlock()
-	if state != StateConnected {
+	if state == StateConnected {
+		if s.idLapsed() {
+			_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+		}
 		return
 	}
-	if time.Since(last) >= s.cfg.IDInterval {
-		_ = s.atTheCallingRung(func() error { return s.identify(ctx) })
+	if !unidentified || (!owed && !s.idLapsed()) {
+		return
+	}
+	// Not the radio's whole wait for a clear channel: a station listening or
+	// relaying on a busy one would spend its time in it instead of at its
+	// work. What does not go out now is still owed at the next look.
+	try, cancel := context.WithTimeout(ctx, farewellWait)
+	defer cancel()
+	if err := s.atTheCallingRung(func() error { return s.identify(try) }); err != nil {
+		s.log.Debug("could not identify yet; trying again at the next look",
+			"every", s.timerCheck, "err", err)
 	}
 }
 
-// emit reports an advisory event to the host. It may be dropped if the host is
-// slow: a stale status is worse than none. Received payload does not come
-// here; see deliver.
+// emit reports an event to the host without waiting for it. An advisory one is
+// dropped if the host is slow: a stale status is worse than none. Received
+// payload does not come here; see deliver.
+//
+// A session's beginning and its end are not advisory. The host interface goes
+// by them to know which session the client's data is for, so with an end lost
+// it took what the client went on writing to the first station for the second,
+// and with both lost the client was never told there was a second. Those wait
+// for room (eventsOwed), and until they have gone everything else advisory is
+// dropped behind them, so the order holds. No more than two ever wait: a
+// session that begins and ends while its beginning still does was one the
+// host never heard of, and needs to hear nothing of.
 func (s *Session) emit(e Event) {
-	select {
-	case s.events <- e:
-	default:
+	for len(s.eventsOwed) > 0 {
+		select {
+		case s.events <- s.eventsOwed[0]:
+			s.eventsOwed = s.eventsOwed[1:]
+			continue
+		default:
+		}
+		break
 	}
+	if len(s.eventsOwed) == 0 {
+		select {
+		case s.events <- e:
+			return
+		default:
+		}
+	}
+	switch n := len(s.eventsOwed); {
+	case e.Kind == EventDisconnected && n > 0 && s.eventsOwed[n-1].Kind == EventConnected:
+		s.eventsOwed = s.eventsOwed[:n-1]
+	case e.Kind == EventConnected || e.Kind == EventDisconnected:
+		s.eventsOwed = append(s.eventsOwed, e)
+	}
+}
+
+// nextOwed is the oldest event emit has waiting and the channel it goes to,
+// for a select; the channel is nil, which no select takes, with none waiting.
+func (s *Session) nextOwed() (chan<- Event, Event) {
+	if len(s.eventsOwed) == 0 {
+		return nil, Event{}
+	}
+	return s.events, s.eventsOwed[0]
 }
 
 // deliver hands received payload to the host, waiting for room however long
@@ -3542,8 +5040,22 @@ func (s *Session) emit(e Event) {
 // can only end with SIGKILL. At shutdown the payload is lost either way, and a
 // hung process loses it too.
 func (s *Session) deliver(ctx context.Context, p []byte) bool {
+	s.mu.Lock()
+	no := s.sessNo
+	s.mu.Unlock()
+	// The host hears of a session before it is given anything from it.
+	for len(s.eventsOwed) > 0 {
+		to, owed := s.nextOwed()
+		select {
+		case to <- owed:
+			s.eventsOwed = s.eventsOwed[1:]
+		case <-ctx.Done():
+			s.log.Info("stopping with received data the host never took", "bytes", len(p))
+			return false
+		}
+	}
 	select {
-	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p}:
+	case s.events <- Event{Kind: EventData, Peer: s.Peer(), Data: p, Session: no}:
 		return true
 	case <-ctx.Done():
 		s.log.Info("stopping with received data the host never took", "bytes", len(p))

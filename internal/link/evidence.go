@@ -1,6 +1,9 @@
 package link
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -18,6 +21,17 @@ import (
 // does not decode points at the waveform or the levels. Buffers are held in
 // memory, about 22 MB per minute across the four streams — the recorder
 // precedent, fine for the test runs this exists for.
+//
+// A recording already in dir is never replaced: the call fails and leaves
+// the directory as it found it. What is there is an earlier run's evidence,
+// possibly the only copy of a failure that will not come back on request, and
+// the cost of refusing is one more directory.
+//
+// The refusal is the filesystem's and not a look followed by a write: each of
+// the four names is first created exclusively, which fails on a name that
+// exists, and only a name this call created is written to afterwards. Two
+// processes saving into one directory at the same moment therefore cannot
+// both write; the one that loses a name gets the refusal.
 func (c *Cable) SaveEvidence(dir string) error {
 	c.mu.Lock()
 	streams := []struct {
@@ -33,6 +47,26 @@ func (c *Cable) SaveEvidence(dir string) error {
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	// All four names are claimed before any is written, and a refusal gives
+	// back the ones this call claimed, so it leaves no half of a second run
+	// beside the first.
+	var claimed []string
+	for _, s := range streams {
+		path := filepath.Join(dir, s.name)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			for _, mine := range claimed {
+				_ = os.Remove(mine)
+			}
+			if errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("link: %s already exists and is not overwritten: "+
+					"it is an earlier run's evidence", path)
+			}
+			return err
+		}
+		_ = f.Close()
+		claimed = append(claimed, path)
 	}
 	for _, s := range streams {
 		if err := audio.WriteWAV(filepath.Join(dir, s.name), s.samples); err != nil {

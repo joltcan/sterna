@@ -3,6 +3,8 @@ package main
 import (
 	"regexp"
 	"runtime/debug"
+
+	"github.com/joltcan/sterna/internal/ext"
 )
 
 // devVersion is what version holds until a release build stamps it with
@@ -80,4 +82,23 @@ func resolveVersion(stamped string, bi *debug.BuildInfo, ok bool) string {
 		return mv
 	}
 	return stamped
+}
+
+// extensions is what this binary was built with: the default build, which
+// holds none. It is an explicit list in this one place, not something
+// packages add themselves to from init, so what a binary contains can be read
+// here and a test can hold the default build to "extensions: none"
+// (docs/EXTENSIONS.md). Nothing consults it yet beyond `version` and the
+// startup log; no hook exists for an extension to be called through.
+var extensions = mustExtensions(ext.Edition{Name: ext.CoreName, Version: buildVersion()})
+
+// mustExtensions panics on a refused set, before main runs and so before any
+// audio or PTT device is opened. A refusal is a mistake in the list above,
+// never something an operator's configuration can cause.
+func mustExtensions(ed ext.Edition, exts ...ext.Extension) *ext.Set {
+	s, err := ext.NewSet(ed, exts...)
+	if err != nil {
+		panic(err)
+	}
+	return s
 }

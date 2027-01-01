@@ -1,20 +1,29 @@
 name: CI
 
-# Manual-only while the project is private: the free Actions minutes are
-# few and this matrix is expensive (macOS bills 10x, Windows 2x). Run
-# `make check` and golangci-lint locally instead; dispatch this by hand
-# before a release or when a platform-specific change needs proving.
-# Restore the push/pull_request triggers when the project goes public;
-# docs/RELEASING.md has the exact block and the rest of that checklist.
+# On a pull request, on a push to main (which is a merged pull request), and
+# by hand. It was manual-only until the project was made ready to go public:
+# a private repository's free Actions minutes are few and this matrix is
+# expensive there (macOS bills 10x, Windows 2x). The triggers are in a commit
+# of their own, so that reverting it makes the four check workflows
+# manual-only again.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a pull request makes the run on the older one worthless, so
+# that one is cancelled. A push to main is never cancelled: each is a commit
+# that landed, and docs/RELEASING.md reads the run of the commit to be tagged.
+# cancel-in-progress alone would not see to that, because a group also holds
+# only one waiting run and drops the older when a newer one queues; so every
+# run that is not a pull request's is a group of its own, by its run id.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -30,9 +39,9 @@ jobs:
         go: ['1.23', '1.x']
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
           check-latest: true
@@ -46,10 +55,11 @@ jobs:
 
       # -race needs a C toolchain; all three GitHub runner images ship one.
       #
-      # -timeout 30m: go test's default of 10 minutes is a hang detector, not a
-      # speed gate for the race build. phy/ofdm alone took 494-522 s under -race
-      # on a 12-core Apple M4 Pro laptop (522 s on 2026-11-05, the latest
-      # measurement), and a hosted runner is slower per core.
+      # -timeout 60m: go test's default of 10 minutes is a hang detector, not a
+      # speed gate for the race build. phy/ofdm alone took 1042 s under -race on
+      # a 12-core Apple M4 Pro laptop on 2026-12-29, with the recordings present
+      # and other jobs running (docs/ALPHA-READINESS.md), and a hosted runner is
+      # slower per core.
       #
       # The script runs go test with -v and lists the skipped tests, with their
       # reasons, at the end of the log and in the run's summary. A runner has
@@ -61,7 +71,34 @@ jobs:
       # check it out with CRLF, and bash would fail on the first line).
       - name: go test -race
         shell: bash
-        run: bash .github/scripts/go-test.sh -race -timeout 30m ./...
+        run: bash .github/scripts/go-test.sh -race -timeout 60m ./...
+
+  # The race build above skips the tests in phy/ofdm whose bar is a count over
+  # many alignments on one goroutine (`if raceEnabled { t.Skip }`): the
+  # detector has nothing to find in them and they cost ten times as much under
+  # it. Among them are the ones that pin the receiver under open-squelch hiss
+  # and the offset search beside a click (underhiss_test.go, settledhiss_test.go,
+  # cfolevel_test.go), so without this job a run of this workflow asserted none
+  # of that; only `make check` and the pre-push hook did, on the contributor's
+  # own machine. One leg, not the matrix: the counts are seeded and the code
+  # under them is portable arithmetic. The plain package took 169 s on the
+  # 12-core Apple M4 Pro laptop (2026-12-28, at a load average near 5) whose
+  # race build of it is timed above. It holds one wall-clock bar, 8x real time
+  # on an endless burst (TestAnEndlessBurstStaysAffordable); a runner too slow
+  # for that fails this job through no fault of the change.
+  plain-ofdm:
+    name: phy/ofdm without the race detector
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.x'
+          check-latest: true
+
+      - name: go test ./phy/ofdm
+        run: bash .github/scripts/go-test.sh -timeout 30m ./phy/ofdm
 
   crossbuild:
     name: Cross-build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
@@ -76,8 +113,8 @@ jobs:
           - { goos: windows, goarch: amd64 }
           - { goos: darwin, goarch: arm64 }          # compile check only; see below
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # The newest Go, as release.yml uses: a binary left behind here should
           # be what a release would build, not what go.mod's floor resolves to.
@@ -118,8 +155,18 @@ jobs:
       #
       # armv7, not arm7: one character should not be all that separates a 32-bit
       # download from a 64-bit one (see the Makefile).
-      - uses: actions/upload-artifact@v7
-        if: matrix.goos != 'darwin'
+      #
+      # Not on a pull request. The build still runs there, which is the check;
+      # but a pull request's code has been read by nobody yet, a fork's
+      # included, and its binaries would sit in the Actions tab for two weeks
+      # under the same names as a build of main, for someone to carry to a
+      # station that keys a transmitter.
+      #
+      # Pinned by commit, because a tag can be moved. Checked against GitHub
+      # with git ls-remote on 2027-01-01.
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.goos != 'darwin' && github.event_name != 'pull_request'
         with:
           name: sterna-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
           path: dist/
@@ -127,54 +174,83 @@ jobs:
 
   # The pre-push hook refuses a commit with no person's Signed-off-by, but only
   # on a machine that has set core.hooksPath, and a contributor's fork never
-  # has. This is the same check where a pull request cannot skip it.
+  # has. This is the same check on the pull request itself, where no setting
+  # of the contributor's machine decides whether it runs. A pull request runs
+  # the workflow as the pull request has it, so one that edits this file can
+  # change the check or take it out: reading a change to .github/ before
+  # merging it stays the maintainer's part.
   # The sign-off is the Developer Certificate of Origin (see CONTRIBUTING.md):
   # only the person submitting the work can add it, so this job can fail a
-  # commit but never fix one. Merge commits are skipped: the flow here is
-  # rebase, and GitHub's own "Update branch" button makes a merge commit nobody
-  # could sign.
+  # commit but never fix one. Merge commits are skipped: GitHub's own "Update
+  # branch" button makes a merge commit nobody could sign.
   #
   # A Signed-off-by from a bot does not count, and one left on a commit even
   # next to a person's fails it (AI_POLICY.md: sign-off is made by humans only,
   # and no published commit carries a tool's). Dependabot adds
   # `Signed-off-by: dependabot[bot] <support@github.com>` to its own commits,
-  # and an agent's commits are authored as Sterna Bot; neither is a person
-  # certifying anything, so a pull request of theirs fails here until the
-  # maintainer has re-signed it with the bot's line taken off
-  # (docs/RELEASING.md).
+  # which is not a person certifying anything, so a pull request of its fails
+  # here until the maintainer has re-signed it with the bot's line taken off
+  # (docs/RELEASING.md). Sterna Bot's own commits are the exception below,
+  # on a branch of this repository and not on a fork's.
   dco:
     name: DCO sign-off
-    # A push to main is the maintainer's, behind the hook; this is for pull
-    # requests, and for running by hand on a branch.
+    # A push to main is a merged pull request, and the pull request is where
+    # its commits are checked; this is for pull requests, and for running by
+    # hand on a branch.
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          fetch-depth: 0 # the range below needs the history at both ends
+          fetch-depth: 0 # the check below needs the whole history, and the base branch as origin has it
           persist-credentials: false
 
-      - name: Every commit carries a person's Signed-off-by
+      - name: Every commit carries a person's Signed-off-by, or is Sterna Bot's own
         env:
           # Through env, never interpolated into the script, as with any value
-          # a pull request controls.
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          # a pull request controls. A fork's name is its owner's to choose.
+          BASE_REF: ${{ github.base_ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
         run: |
-          if [ -n "$PR_BASE" ]; then
-            range="$PR_BASE..$PR_HEAD"
+          # Whether Sterna Bot's unsigned commits pass. The exemption rests on
+          # two e-mail fields that anyone can set, so it holds only where it
+          # takes write access to have put the commits: a branch of this
+          # repository. A pull request
+          # from a fork gets none, and neither does one whose head repository
+          # no longer exists, which arrives here as an empty name. Run by
+          # hand there is no pull request; that takes write access as well,
+          # and runs on a ref of this repository.
+          own=0
+          if [ -z "$BASE_REF" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
+            own=1
+          fi
+          # What the pull request has that its base branch does not, with the
+          # base branch as the checkout above fetched it. Not from the
+          # event's base.sha: were that ever older than a main the pull
+          # request has merged in or been rebased onto, main's own commits
+          # would be checked as the pull request's, and in one from a fork
+          # the bot's unsigned commits on main would fail it. Whether GitHub
+          # sends such a value was not established; this range does not
+          # depend on it. The full ref name, so that no tag or branch called
+          # origin/NAME can be taken for it.
+          if [ -n "$BASE_REF" ]; then
+            tip="$PR_HEAD"
+            base="refs/remotes/origin/$BASE_REF"
           else
             # Run by hand: whatever this ref has that main does not.
-            range="origin/main..HEAD"
+            tip=HEAD
+            base=refs/remotes/origin/main
           fi
-          echo "checking $range"
+          echo "checking the commits of $tip that $base does not have"
           bad=0
           # Taken in an assignment, which bash -e checks, and not inside the
-          # for's word list, which it does not: a range that does not resolve
-          # (a base that a force-push made unreachable, a missing origin/main)
-          # must fail the job here, not pass it on an empty list. Do not copy
-          # the hook's `2>/dev/null` pattern into this step.
-          commits=$(git rev-list --no-merges "$range")
+          # for's word list, which it does not: a ref that does not resolve
+          # (a base branch the checkout did not fetch, a head that is not
+          # here) must fail the job here, not pass it on an empty list. The
+          # hook takes its list the same way, for the same reason.
+          commits=$(git rev-list --no-merges "$tip" --not "$base")
           # What marks a trailer as a bot's: [bot] in the name or the address
           # (dependabot[bot], 12345+dependabot[bot]@users.noreply.github.com),
           # or Sterna Bot, by address or by name.
@@ -189,8 +265,23 @@ jobs:
             # and not an error.
             botsigned=$(grep -iE "$bots" <<<"$trailers" || true)
             people=$(grep -viE "$bots" <<<"$trailers" || true)
+            idents=$(git show -s --format='%ae %ce' "$c")
+            # Since 2026-12-27 a commit Sterna Bot both authored and committed
+            # needs no sign-off (AI_POLICY.md); it still may not carry a bot's.
+            # The pre-push hook has the same rule without the fork test: it
+            # runs on the pusher's machine and cannot know where a commit is
+            # headed.
+            asbot=0
+            if [ "$idents" = "f+sterna-bot@mekk.com f+sterna-bot@mekk.com" ]; then
+              asbot=1
+            fi
+            if [ -z "$botsigned" ] && [ "$asbot" = 1 ] && [ "$own" = 1 ]; then
+              continue
+            fi
             if ! grep -q '[^[:space:]]' <<<"$people"; then
-              if [ -n "$botsigned" ]; then
+              if [ "$asbot" = 1 ] && [ "$own" = 0 ]; then
+                echo "::error::$what is authored and committed as Sterna Bot in a pull request from a fork; it needs a person's Signed-off-by there"
+              elif [ -n "$botsigned" ]; then
                 echo "::error::$what is signed off only by a bot"
               else
                 echo "::error::$what has no Signed-off-by trailer"
@@ -202,11 +293,16 @@ jobs:
             fi
           done
           if [ "$bad" = 1 ]; then
-            echo "Every commit needs a person's own Signed-off-by (CONTRIBUTING.md), and none may carry a bot's."
-            echo "To add it to the commits of a branch:"
+            echo "Every commit a person made needs that person's own Signed-off-by (CONTRIBUTING.md), and none may carry a bot's."
+            echo "Sterna Bot's own commits need none on a branch of this repository; in a pull request from a fork every commit needs one."
+            echo "To add it to your own commits, where BASE is the commit before the first that lacks it:"
             echo "  git rebase BASE --exec 'git commit --amend --no-edit -s'"
             echo "To add it and take a bot's line off (Dependabot's, Sterna Bot's):"
             echo "  git rebase BASE --exec 'git log -1 --format=%B | grep -viE \"^signed-off-by:.*(\\[bot\\]|sterna-bot@|sterna bot)\" | git commit --amend -s -F -'"
             exit 1
           fi
-          echo "every commit in the range is signed off by a person"
+          if [ "$own" = 1 ]; then
+            echo "every commit in the range is signed off by a person, or is Sterna Bot's own, unsigned, on a branch of this repository"
+          else
+            echo "every commit in the range is signed off by a person (a pull request from a fork: nothing is exempt)"
+          fi

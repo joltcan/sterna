@@ -354,6 +354,68 @@ func (r *rater) begin(log *slog.Logger, abs func() (int, bool)) {
 	log.Info("rate control: session opens", "mode", target, "ceiling", names[len(names)-1])
 }
 
+// heldRung is where the ladder stood and what the controller was counting as
+// a call began (hold), for a call that opens no session to give back.
+//
+// As it began means after begin: at a ceiling of QAM16-3/4 or under that is
+// the rung and the counters the station held before the call, and above it
+// the opening rung with the record cleared, which is where the call's first
+// CONNECT went out from and where the next call would start anyway.
+type heldRung struct {
+	mode                  string
+	sent, ok, clean, need int
+	quiet                 int
+	probing, opening      bool
+	trial                 bool
+	from                  string
+	taken                 bool
+}
+
+// hold notes the rung and the counters as a call begins, after begin.
+func (r *rater) hold() heldRung {
+	return heldRung{mode: r.st.TxMode(), sent: r.sent, ok: r.ok, clean: r.clean, need: r.need,
+		quiet: r.quiet, probing: r.probing, opening: r.opening, trial: r.trial, from: r.from, taken: true}
+}
+
+// giveBack undoes what a call's unanswered CONNECTs did to the ladder, when
+// the call has ended with no session.
+//
+// Each unanswered CONNECT is a silence (see silence), and four of them walk a
+// QAM16-3/4 ceiling to the bottom. That is right while the call may still be
+// answered: the session then opens low, on a path that has just lost
+// CONNECTs. A call nobody answered left the ladder there, and at a ceiling of
+// QAM16-3/4 or under nothing else moves it between sessions (begin), so the
+// next session, with whatever station, opened at BPSK-1/2 and had to climb.
+// Nobody answering is most often nobody there, which says nothing about the
+// path to the next station called; a lengthened lead is given back the same
+// way, for the same reason (restoreLead).
+//
+// Measured 2026-12-27 (internal/link, TestCallRungAB: two stations at the
+// shipped defaults in the link simulator, a call to a station that is there
+// made after one to a station that is not, 20 an arm, both arms calling at
+// the calling rung). A clean path, then 1024 bytes: left at the bottom, data
+// opened at BPSK-1/2 and took a median 26.1 s (25.6 to 27.5); given back, it
+// opened at QAM16-3/4 and took 3.8 s (3.7 to 4.3), as from a station just
+// started. Mains hum at +1 dB, where a call takes one to six attempts, then
+// 256 bytes: 19 and 17 of 20 calls connected, 16 of 19 and 15 of 17 sessions
+// delivered the bytes, in a median 53.1 s (8.6 to 148.1) and 23.6 s (3.3 to
+// 33.1). Hum at +2 dB, where few calls connect: 9 and 7 of 20, 5 of 9 and 2
+// of 7 delivered.
+//
+// The record of rungs (seen, earned) is not touched: a silence never writes
+// it.
+func (r *rater) giveBack(log *slog.Logger, h heldRung) {
+	if !h.taken {
+		return
+	}
+	if from := r.st.TxMode(); from != h.mode && r.jumpTo(h.mode) {
+		log.Info("rate control: the call opened no session, back to the rung it began at",
+			"mode", h.mode, "from", from)
+	}
+	r.sent, r.ok, r.clean, r.need, r.quiet = h.sent, h.ok, h.clean, h.need, h.quiet
+	r.probing, r.opening, r.trial, r.from = h.probing, h.opening, h.trial, h.from
+}
+
 // climb steps up one rung during the opening and puts it on trial. A refusal
 // is the ceiling, and ends the opening.
 func (r *rater) climb(log *slog.Logger) {
@@ -610,10 +672,13 @@ func (r *rater) observe(log *slog.Logger, sent, ok int) {
 //
 // The walk is bounded by the group's retry budget rather than by a count of
 // steps, and a group whose budget runs out gets one final attempt whether or
-// not the walk has reached the bottom: at the calling rung, or at the bottom
-// if the walk is already there, because dropToCallingRung never leaves the
-// ladder higher than it found it. See sendChunks, which is where the two
-// halves meet.
+// not the walk has reached the bottom: at the calling rung from above it, and
+// otherwise at the rung already held, the calling rung or the bottom, because
+// dropToCallingRung never leaves the ladder higher than it found it. See
+// sendChunks, which is where the two halves meet. A session with no rater
+// (Adapt off, or a modem with no mode ladder) runs none of this: its groups
+// get the same budget and the same final attempt, all at the one mode it
+// has.
 //
 // It walks all the way to the bottom rung, and an attempt to stop it one above
 // was tried and refuted — see docs/DEAD-ENDS.md. The reasoning was good: the
@@ -765,9 +830,7 @@ func (r *rater) ladderNames() []string {
 		return r.names
 	}
 	start := r.st.TxMode()
-	down := 0
 	for r.st.StepDown() {
-		down++
 	}
 	names := []string{r.st.TxMode()}
 	for r.st.StepUp() {
@@ -779,7 +842,6 @@ func (r *rater) ladderNames() []string {
 			break
 		}
 	}
-	_ = down
 	r.names = names
 	return names
 }

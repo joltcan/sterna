@@ -71,6 +71,10 @@ DEV=${DEV:-plughw:CARD=Device,DEV=0}
 # Single-quoted so the tilde is not expanded here: the path is used on the
 # remote hosts, and a bare ~ expands against the local home at assignment.
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 WINDOW=${WINDOW:-0}   # frames per transmission; 0 keeps the modem default
 BLOCKS=${BLOCKS:-0}   # OFDM payload blocks per frame; 0 keeps the mode default
 # Retry-driven rate control at both ends. Default 0 here even though the
@@ -121,8 +125,6 @@ TXDELAYFLAG=""
 [ -n "$TXDELAY" ] && TXDELAYFLAG="-txdelay $TXDELAY"
 [ "$ADAPT" = 1 ] && ADAPTFLAG="-adapt=true"
 STAMP=$(date +%Y%m%d-%H%M%S)
-RXWAV=/tmp/xfer-rx-$STAMP.wav
-TXWAV=/tmp/xfer-tx-$STAMP.wav
 
 # The two bench hosts are not always on the same subnet as the machine running
 # this, and a laptop that moves between networks loses the route to one of them
@@ -160,12 +162,10 @@ cleanup() {
   cp "$WORK"/*.log "$KEEP/" 2>/dev/null
   # Only once this run has started its modems. A precondition that fails
   # because somebody else's sterna (or the sterna-ab service) holds the sound
-  # card must not go on to interrupt it. Both names, since BIN may be the
-  # service's sterna-ab.
+  # card must not go on to interrupt it.
   if [ "$STARTED" = 1 ]; then
     for h in "$RX_HOST" "$TX_HOST"; do
-      rsh "$h" 'pkill -INT -x sterna 2>/dev/null; pkill -INT -x sterna-ab 2>/dev/null;
-        for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || break; sleep 1; done' </dev/null >/dev/null 2>&1
+      rsh "$h" "$MODEM_PROCS; modem_stop; modem_wait_gone" </dev/null >/dev/null 2>&1
     done
   fi
   rm -rf "$WORK"
@@ -187,12 +187,9 @@ b=$(rsh "$TX_HOST" "sha256sum \$(eval echo $BIN) | cut -c1-16")
 [ -n "$a" ] && [ -n "$b" ] || die "could not checksum $BIN on both hosts (rx: '$a', tx: '$b')"
 [ "$a" = "$b" ] || die "different builds: rx=$a $(rsh "$RX_HOST" "$BIN version") tx=$b $(rsh "$TX_HOST" "$BIN version")"
 for h in "$RX_HOST" "$TX_HOST"; do
-  # Both names. The systemd unit runs the binary as "sterna-ab", so a check
-  # for "sterna" alone misses the very process most likely to be holding the
-  # card -- and the run then fails much later with "squelch never settled",
-  # which sends the reader after audio levels instead of a running service.
-  # That cost a run on 2026-09-06.
-  rsh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+  # Every name a modem can have there: the service's sterna-ab, which a check
+  # for "sterna" alone missed (2026-09-06), and BIN's own.
+  rsh "$h" "$MODEM_PROCS; modem_running" \
     && die "$h already has sterna running (check for the sterna-ab service too); it holds the sound card"
 done
 
@@ -210,12 +207,26 @@ done
 echo "build: $a   waveform: $WAVE   mode: $MODE   $BYTES bytes   $TX_HOST -> $RX_HOST"
 echo "$TX_HOST identifies as $TXCALL, $RX_HOST as $RXCALL"
 
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+RXDIR=$(rsh "$RX_HOST" 'mktemp -d /tmp/sterna-xfer.XXXXXX' </dev/null)
+TXDIR=$(rsh "$TX_HOST" 'mktemp -d /tmp/sterna-xfer.XXXXXX' </dev/null)
+[ -n "$RXDIR" ] && [ -n "$TXDIR" ] || die "mktemp could not make a directory under /tmp on both stations (rx: '$RXDIR', tx: '$TXDIR')"
+RXWAV=$RXDIR/xfer-rx-$STAMP.wav
+TXWAV=$TXDIR/xfer-tx-$STAMP.wav
+SRC=$TXDIR/xfer-src.bin
+DST=$RXDIR/xfer-dst.bin
+
 # --- both modems up ----------------------------------------------------------
 STARTED=1
 rsh "$RX_HOST" "$BIN run -v -mycall $RXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV_RX -out $DEV_RX -ptt $PTT_RX -record $RXWAV" \
   </dev/null > "$WORK/rx-modem.log" 2>&1 &
-RX_SSH=$!
 # Record at BOTH ends. In a session every station is a receiver — the sending
 # station has to decode the acknowledgements — so recording only the nominal
 # receiver leaves the more likely failure with no audio to examine. That cost a
@@ -224,7 +235,6 @@ RX_SSH=$!
 rsh "$TX_HOST" "$BIN run -v -mycall $TXCALL -waveform $WAVE -mode '$MODE' -window $WINDOW -blocks $BLOCKS -profile $PROFILE $ADAPTFLAG $TXDELAYFLAG \
   -audio alsa -in $DEV_TX -out $DEV_TX -ptt $PTT_TX -record $TXWAV" \
   </dev/null > "$WORK/tx-modem.log" 2>&1 &
-TX_SSH=$!
 
 # The squelch treats an unmeasured floor as busy — the safe direction — so a
 # station that transmits before it has settled is blocked by its own carrier
@@ -243,7 +253,7 @@ done
 [ "${READY:-}" = 1 ] || die "squelch never settled on both ends; check audio levels (sterna rx prints peak)"
 
 # --- the transfer ------------------------------------------------------------
-rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/xfer-src.bin" \
+rsh "$TX_HOST" "head -c $BYTES /dev/urandom > $SRC; sha256sum $SRC" \
   </dev/null > "$WORK/src.sha" || die "could not create the source file"
 
 # The receiving client first: it sends LISTEN ON, and a CONNECT that arrives
@@ -255,7 +265,7 @@ rsh "$TX_HOST" "head -c $BYTES /dev/urandom > /tmp/xfer-src.bin; sha256sum /tmp/
 # that decoded nothing printed "received 8000/2000 bytes" and a throughput of
 # 250 bytes/s, both from an earlier run's file. The verdict was right, because
 # it compares checksums, and the numbers beside it were not.
-rsh "$RX_HOST" "rm -f /tmp/xfer-dst.bin /tmp/xfer-dst.bin.2 && $BIN connect -v -mycall $RXCALL -recv /tmp/xfer-dst.bin" \
+rsh "$RX_HOST" "rm -f $DST $DST.2 && $BIN connect -v -mycall $RXCALL -recv $DST" \
   </dev/null > "$WORK/rx-connect.log" 2>&1 &
 RXC_SSH=$!
 for _ in $(seq 1 30); do
@@ -287,7 +297,7 @@ grep -q 'Listening as' "$WORK/rx-connect.log" 2>/dev/null || die "the receiving 
 START=$(date +%s)
 rm -f "$WORK/tx.end"
 {
-  rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send /tmp/xfer-src.bin" \
+  rsh "$TX_HOST" "$BIN connect -v -mycall $TXCALL -target $RXCALL -send $SRC" \
     </dev/null > "$WORK/tx-connect.log" 2>&1
   rc=$?; date +%s > "$WORK/tx.end"; exit $rc
 } &
@@ -295,13 +305,13 @@ TXC=$!
 STALL=${STALL:-120}; STALLED=; last=0; lastt=$START
 while kill -0 $TXC 2>/dev/null; do
   sleep 5
-  n=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null || echo 0' </dev/null); now=$(date +%s)
+  n=$(rsh "$RX_HOST" "stat -c %s $DST 2>/dev/null || echo 0" </dev/null); now=$(date +%s)
   if [ "${n:-0}" -gt "$last" ]; then last=$n; lastt=$now; continue; fi
   [ $((now - lastt)) -ge "$STALL" ] || continue
   STALLED="no new byte at $RX_HOST for $((now - lastt)) s, $last of $BYTES received, $((now - START)) s after the call started"
   echo "STALLED: $STALLED; stopping both clients and aborting both modems" >&2
   for h in "$TX_HOST" "$RX_HOST"; do
-    rsh "$h" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
+    rsh "$h" "$MODEM_PROCS; modem_stop_connect" </dev/null >/dev/null 2>&1
   done
   for _ in $(seq 1 20); do kill -0 $TXC 2>/dev/null || break; sleep 1; done
   for h in "$TX_HOST" "$RX_HOST"; do
@@ -314,7 +324,7 @@ ELAPSED=$(( $(cat "$WORK/tx.end" 2>/dev/null || date +%s) - START ))
 
 # The receiving client does not exit when the session ends: a listening
 # connect re-arms for the next caller (and would write a second session to
-# /tmp/xfer-dst.bin.2, never over this one). So wait, bounded, for it to report
+# xfer-dst.bin.2, never over this one). So wait, bounded, for it to report
 # the session over, say so if it never does, and then stop it in order either
 # way, waiting for it to exit before the ssh connection goes.
 for _ in $(seq 1 60); do
@@ -325,9 +335,9 @@ done
 grep -q '^Session ended\.' "$WORK/rx-connect.log" 2>/dev/null ||
   echo "NOTE: the receiving client never reported the session ended; stopping it." >&2
 if kill -0 $RXC_SSH 2>/dev/null; then
-  # -f matches the whole command line, which includes the shell that is running
-  # this very pkill; the bracket keeps the pattern from matching its own text.
-  rsh "$RX_HOST" 'pkill -INT -f "[s]terna(-ab)? connect"' </dev/null >/dev/null 2>&1
+  # Only the client: the modem is the same binary under the same name, and
+  # the results below still need it.
+  rsh "$RX_HOST" "$MODEM_PROCS; modem_stop_connect" </dev/null >/dev/null 2>&1
   wait $RXC_SSH 2>/dev/null
 fi
 
@@ -337,8 +347,8 @@ sed -n '/Sending/,$p' "$WORK/tx-connect.log"
 [ "$TX_RC" = 0 ] || echo "the sender exited $TX_RC"
 
 WANT=$(cut -d' ' -f1 < "$WORK/src.sha")
-GOT=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
-SIZE=$(rsh "$RX_HOST" 'stat -c %s /tmp/xfer-dst.bin 2>/dev/null' </dev/null)
+GOT=$(rsh "$RX_HOST" "sha256sum $DST 2>/dev/null" </dev/null | cut -d' ' -f1)
+SIZE=$(rsh "$RX_HOST" "stat -c %s $DST 2>/dev/null" </dev/null)
 
 echo
 if [ -n "$STALLED" ]; then
@@ -378,8 +388,7 @@ cp "$WORK/link-report.txt" "$KEEP/" 2>/dev/null
 # means the receiver lost frames the air delivered; the same means the air did
 # not deliver them. Only on a bad run, because the decode costs about a third
 # of the recording's length on each host.
-GOT_EARLY=$(rsh "$RX_HOST" 'sha256sum /tmp/xfer-dst.bin 2>/dev/null' </dev/null | cut -d' ' -f1)
-if grep -q '^VERDICT:' "$WORK/link-report.txt" || [ "$(cut -d' ' -f1 < "$WORK/src.sha")" != "${GOT_EARLY:-}" ]; then
+if grep -q '^VERDICT:' "$WORK/link-report.txt" || [ "$WANT" != "${GOT:-}" ]; then
   echo "live vs offline, per receiving station:"
   for spec in "rx:$RX_HOST:$RXWAV" "tx:$TX_HOST:$TXWAV"; do
     who=${spec%%:*}; rest=${spec#*:}; host=${rest%%:*}; wav=${rest#*:}
@@ -427,4 +436,9 @@ else
   echo "More offline than live means the capture path; the same means the waveform or the levels."
   echo "The sending station's recording is the one to look at when it is the"
   echo "acknowledgements that went missing."
+  # A failed or stalled transfer is a failed run to whatever started this:
+  # the script used to end on the echo above, so a loop or a CI step around
+  # it read a stalled link as a pass. The EXIT trap still stops the modems
+  # and keeps the logs.
+  exit 1
 fi

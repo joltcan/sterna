@@ -73,7 +73,7 @@ const (
 	TypeNak     Type = 0x06
 	TypeDisc    Type = 0x07
 	TypeDiscAck Type = 0x08
-	TypeBeacon  Type = 0x09 // connectionless, one-to-many
+	TypeBeacon  Type = 0x09 // an unconnected datagram, one-to-many: Dst ALL, payload a kind octet and content (SPEC §30.15)
 	TypeCQ      Type = 0x0A // calling, the discovery half of chat applications
 	TypeSREJ    Type = 0x0B // selective reject: a bitmap of what is missing
 	TypeMode    Type = 0x0C // rate and mode negotiation
@@ -180,6 +180,16 @@ const (
 
 	FlagHasData uint8 = 0x08 // the sender has more to send and wants the channel
 	FlagPoll    uint8 = 0x04 // a reply is expected promptly
+	// FlagAnswerer says which end of a session sent a session frame (DATA,
+	// ACK, NAK, SREJ, MODE): set by the station that answered the session's
+	// CONNECT, clear from the station that sent it. Those frames carry no
+	// callsigns, so without it nothing in one says whose it is, and a
+	// station that hears its own frame again, off a repeater that plays
+	// back what it heard or from anybody who recorded it, takes it for its
+	// peer's. A station drops a session frame marked as its own end's
+	// (SPEC §30.3). On every other type the bit means nothing and is sent
+	// clear: those frames name their sender.
+	FlagAnswerer uint8 = 0x02
 
 	// criticalFlags is the high nibble itself, not the set of critical bits
 	// this version happens to name. The distinction is the whole
@@ -190,7 +200,7 @@ const (
 	// named-flags mask would have turned a critical bit into one silently
 	// stripped as advisory, which is exactly backwards.
 	criticalFlags = 0xF0
-	knownFlags    = FlagAuth | FlagExt | FlagReserved | FlagHasData | FlagPoll
+	knownFlags    = FlagAuth | FlagExt | FlagReserved | FlagHasData | FlagPoll | FlagAnswerer
 )
 
 // Reason explains a refusal or a teardown.

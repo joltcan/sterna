@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -276,6 +277,24 @@ func DeviceVolumes(name string) (in, out float64, ok bool) {
 	return in, out, ok
 }
 
+// soxDeviceLists is what the sox name check needs, from one enumeration:
+// each direction's devices, and in all each device's name once per device
+// whatever its direction, so that two devices sharing a name show as two.
+// The two directions alone cannot show that: an AIOC's two devices are filed
+// under one direction each.
+func soxDeviceLists() (capture, playback, all []string, ok bool) {
+	for _, d := range caDevices() {
+		if d.In > 0 {
+			capture = append(capture, d.Name)
+		}
+		if d.Out > 0 {
+			playback = append(playback, d.Name)
+		}
+		all = append(all, d.Name)
+	}
+	return capture, playback, all, true
+}
+
 func ListDevices() (capture, playback []string, ok bool) {
 	for _, d := range caDevices() {
 		if d.In > 0 {
@@ -295,14 +314,54 @@ type coreAudioDevice struct {
 
 	mu       sync.Mutex
 	capture  *C.ca_capture
-	player   *C.ca_player
+	player   caPlayer
 	closed   bool
 	overruns uint64
+	// playing is set while a transmission is inside the player, and orphan
+	// is the player Close left for that transmission to free. See Close.
+	playing bool
+	orphan  caPlayer
 
 	// Held for a whole transmission, so it cannot be the lock that guards the
 	// fields above — Close has to stay callable while audio is playing.
 	playMu sync.Mutex
 }
+
+// caPlayer is the part of an open playback unit a transmission needs. A
+// cPlayer is the only one outside the tests, as with alsa's periodWriter:
+// the interface is there so that what Play and Close do to each other can
+// be run without a sound card.
+type caPlayer interface {
+	// play returns once the samples have left the card.
+	play(samples []int16) error
+	// free stops the unit and releases its memory. Nothing may be inside
+	// play when it is called, or call play after it.
+	free()
+}
+
+// cPlayer is the real one, in coreaudio_darwin.c.
+type cPlayer struct{ p *C.ca_player }
+
+func (c cPlayer) play(samples []int16) error {
+	st := C.ca_player_play(c.p, (*C.int16_t)(unsafe.Pointer(&samples[0])), C.int(len(samples)))
+	if st == C.CA_PLAY_STALLED {
+		// The same words as the winmm backend's, which has had this
+		// deadline from the start: the caller unkeys on any error, and the
+		// operator reads the same fault the same way on either system.
+		return fmt.Errorf("audio: playback stalled: the output unit did not take %d samples in time", len(samples))
+	}
+	return caError("playback", st)
+}
+
+// playbackWaitTimesOut runs the wait a transmission makes for its audio to be
+// taken, against an output unit that never takes any, and reports whether it
+// gave up within the limit it was given. It opens no device: it is how the
+// deadline is tested on a machine with no radio interface.
+func playbackWaitTimesOut(limit time.Duration) bool {
+	return C.ca_player_wait_unrendered(C.double(limit.Seconds())) != 0
+}
+
+func (c cPlayer) free() { C.ca_player_close(c.p) }
 
 func openCoreAudio(cfg Config) (Device, error) {
 	in, inNote, err := resolveDevice(cfg.Capture, true)
@@ -364,7 +423,7 @@ func openCoreAudio(cfg Config) (Device, error) {
 		}
 	}
 
-	d := &coreAudioDevice{cfg: cfg, in: in, out: out, player: player}
+	d := &coreAudioDevice{cfg: cfg, in: in, out: out, player: cPlayer{player}}
 	for _, dev := range []caDevice{in, out} {
 		// AudioQueue will resample rather than refuse, so this is a warning and
 		// not a failure — but a modem whose samples are being rate-converted
@@ -406,7 +465,7 @@ func (d *coreAudioDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 		d.stopCapture()
 	}()
 
-	out := make(chan []int16, 8)
+	out := make(chan []int16, captureQueue)
 	go func() {
 		defer close(out)
 		n := d.cfg.ChunkSamples
@@ -437,6 +496,21 @@ func (d *coreAudioDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 	return out, nil
 }
 
+// CaptureBacklog implements CaptureBacklogger. Known from the start: the ring
+// and the queue buffers are sized from the chunk, in coreaudio_darwin.c, and
+// that file is asked for the count so the two cannot disagree.
+//
+// This is the deepest path of any backend, and unlike ALSA's the bound is one
+// the audio really reaches: a full ring drops its oldest chunk and keeps
+// running, so the oldest audio it hands over is always a full ring old.
+func (d *coreAudioDevice) CaptureBacklog() (time.Duration, bool) {
+	chunk := d.cfg.ChunkSamples
+	if chunk <= 0 {
+		chunk = 4800 // what ca_capture_open assumes for a chunk it is not given
+	}
+	return samplesAsDuration((int(C.ca_capture_depth_chunks()) + queuedChunks) * chunk), true
+}
+
 func (d *coreAudioDevice) stopCapture() {
 	d.mu.Lock()
 	c := d.capture
@@ -451,31 +525,76 @@ func (d *coreAudioDevice) Play(samples []int16) error {
 	if len(samples) == 0 {
 		return nil
 	}
+	// A closed device says so at once. Asked only after the wait below, a
+	// Play that came after Close would stand behind the transmission still
+	// playing to be told, and into a device that has gone that one may
+	// never come out.
+	d.mu.Lock()
+	closed := d.closed || d.player == nil
+	d.mu.Unlock()
+	if closed {
+		return fmt.Errorf("audio: device closed")
+	}
+	// One transmission at a time. The queue is shared and half-duplex is not a
+	// suggestion here — two overlapping calls would interleave their samples.
+	d.playMu.Lock()
+	defer d.playMu.Unlock()
+
+	// Asked again, and the player looked up only now, with the turn in
+	// hand. The player used to be read before the wait for the turn, and a
+	// Close in that wait freed it: the transmission then went into memory
+	// that was no longer the player's.
 	d.mu.Lock()
 	if d.closed || d.player == nil {
 		d.mu.Unlock()
 		return fmt.Errorf("audio: device closed")
 	}
 	p := d.player
+	d.playing = true
 	d.mu.Unlock()
 
-	// One transmission at a time. The queue is shared and half-duplex is not a
-	// suggestion here — two overlapping calls would interleave their samples.
-	d.playMu.Lock()
-	defer d.playMu.Unlock()
-	st := C.ca_player_play(p, (*C.int16_t)(unsafe.Pointer(&samples[0])), C.int(len(samples)))
-	return caError("playback", st)
+	err := p.play(samples)
+
+	d.mu.Lock()
+	d.playing = false
+	orphan := d.orphan
+	d.orphan = nil
+	d.mu.Unlock()
+	if orphan != nil {
+		// Close came while this transmission was in the player and left
+		// it to be freed here.
+		orphan.free()
+	}
+	return err
 }
 
+// Close stops capture, refuses every later Play, and frees the player —
+// unless a transmission is inside it, in which case that transmission frees
+// it on its way out.
+//
+// It used to free the player at once, under a Play that held the pointer:
+// ca_player_close destroys the mutex and condition the transmission is
+// waiting on and frees the struct the render callback is reading (found by
+// reading, test audit 2026-12-28). Waiting for the transmission instead
+// would be simpler and wrong: Close has to stay callable while audio is
+// playing, and a transmission into a device that has gone may never return.
+// So the transmission in hand plays out. The transmitter is not held up by
+// it: internal/radio closes the keyer, which unkeys, before it closes this.
 func (d *coreAudioDevice) Close() error {
 	d.stopCapture()
 	d.mu.Lock()
 	p := d.player
 	d.player = nil
 	d.closed = true
+	if d.playing && p != nil {
+		// Only the Close that took the player hands it over: a second
+		// Close in the same transmission has none, and must not put
+		// nothing in the first one's place.
+		d.orphan, p = p, nil
+	}
 	d.mu.Unlock()
 	if p != nil {
-		C.ca_player_close(p)
+		p.free()
 	}
 	return nil
 }

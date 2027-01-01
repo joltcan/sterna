@@ -6,11 +6,10 @@ An open, permissively licensed soundcard modem for amateur radio data over FM.
 > ([docs/SPEC.md](docs/SPEC.md) chapter 20) on the `anyradio` profile, with an
 > adaptive mode ladder from BPSK-1/2 to QAM256-3/4 that is capped at QAM16-3/4
 > unless you raise it. `fsk1200` stays in the tree as a slow bring-up and
-> diagnostic waveform. The wire format is frozen; the rest of the protocol is
-> not, and the Go API is not stable. It has carried Winlink messages between
-> two stations over the air, Pat to Pat, and nothing here has been on the air
-> at scale yet.
-> The name is a working title.
+> diagnostic waveform. The wire format is frozen from the first tagged release
+> on; the rest of the protocol is not, and the Go API is not stable. It has
+> carried Winlink messages between two stations over the air, Pat to Pat, and
+> nothing here has been on the air at scale yet.
 
 ## Why
 
@@ -30,6 +29,15 @@ unmodified, end to end over the air; Winlink Express, BPQ32 and VarAC speak
 the same dialect and have not been tried against it yet — reports are
 welcome. That is a compatibility interface, not a disguise: this modem never
 claims to be another mode.
+
+Started with `-kiss`, it also serves a KISS port (8302), off by default, for
+APRS-style programs. It carries their frames between sterna stations only:
+**on the air they are sterna datagrams, not AX.25**, so no ordinary packet
+station, digipeater or APRS gateway hears them, and sterna hears none of
+theirs. A station sends one frame of up to 128 octets every 30 seconds, and
+KISS parameter frames change nothing. No such program has been run against it
+yet; [docs/TNC.md](docs/TNC.md#the-kiss-port-sterna-extension) says what one
+will experience.
 
 **On the air, sterna talks only to other sterna stations.** It cannot connect
 to a VARA FM station, or to a Winlink gateway running VARA FM. Both ends must
@@ -234,6 +242,45 @@ and will quietly mangle data tones), untick AGC on the recording device's
 **Custom** tab where the interface has one ([docs/HARDWARE.md](docs/HARDWARE.md)),
 and set levels around 20–50% rather than maximum.
 
+## Chatting
+
+`sterna-chat` is a keyboard-to-keyboard chat: call a station or be called,
+type lines to each other, and say a short line to every station in range. It
+is a separate program that talks to a running `sterna run` over the host
+interface, as any other client does, and uses nothing but what
+[docs/TNC.md](docs/TNC.md) documents. It is built from source for now:
+
+```bash
+go build ./cmd/sterna-chat
+```
+
+Start the modem, then the chat beside it:
+
+```bash
+./sterna-chat
+```
+
+It has no callsign setting: the station's callsign is the modem's `-mycall`,
+and the modem identifies every transmission by itself. A line starting with
+`/` is a command, and anything else goes to the station you are connected to:
+
+| Command | What it does |
+|---|---|
+| `/all TEXT` | Says TEXT to every station in range. Nobody acknowledges it. |
+| `/bye` | Hangs up, or gives up a call. |
+| `/call CALLSIGN` | Calls a station. |
+| `/cq` | Makes a general call. |
+| `/heard` | Lists the stations the modem has heard. |
+| `/quit` | Hangs up if needed, then leaves. |
+
+A line you typed is marked `delivered` when the far station's modem has
+acknowledged all of it, which is not the same as somebody having read it. It
+writes nothing to disk; `./sterna-chat | tee chat.txt` keeps a copy if you
+want one. It has been run between two stations on the simulated cable and
+not yet over radios. [docs/CHAT.md](docs/CHAT.md) has the rest: what the
+screen shows, how long things take, the text format on the air, and its
+known limits.
+
 ## What a default station runs
 
 `sterna run` needs a callsign and a PTT setting. Everything else defaults to
@@ -246,7 +293,7 @@ interface on its speaker and microphone jacks.
 | `-profile` | `anyradio` | 1.0–2.7 kHz, the carriers a microphone path can actually carry. `dataport` is 21–37% faster than `anyradio` (the more, the longer the frame) and only on a data port; `dataport-wide` is roughly twice as fast as `dataport` at the same mode and needs a 25 kHz channel. A known limit of both data-port profiles: with the squelch open — and a data port has none to close — a far station arriving no louder than the hiss reads as a clear channel, and this station can key over it ([FIELD-TEST](docs/FIELD-TEST.md) step 11). |
 | `-mode` | `QAM16-3/4` | A ceiling, not a promise — `-adapt` walks down from it and back up. Above `QAM16-3/4`, with `-adapt` on, each session's data opens at `QAM16-3/4` (or the most robust rung `-max-transmit` allows) and climbs toward the ceiling while its groups arrive clean. Chosen by measurement on the simulated channel, and re-measured four times on 2026-11-05 on the `dataport` profile: one 2048-byte transfer per ceiling at each of −3, 1, 3, 9 and 15 dB gave mean goodputs of 835–882 bit/s at the old `QPSK-1/2` ceiling against 1224–1375 bit/s here, the highest mean of the four ceilings tried in every run. |
 | `-adapt` | on | Walks the mode ladder on retry statistics. |
-| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. Not listening is not silence: each call is then answered with a short transmitted refusal, which identifies the station, so the caller stops retrying; only `-monitor` keeps the transmitter silent. |
+| `-listen` | on | A modem that cannot be called is not doing anything. A client says `LISTEN OFF` if it wants otherwise. Not listening is not silence: each call is then answered with a short transmitted refusal, which identifies the station, so the caller stops retrying, up to ten seconds of transmitter time at once and one second in twenty after that; only `-monitor` keeps the transmitter silent. |
 | `-txdelay` | `500ms` | Cheap handhelds are slow to key, and the far radio needs time to come back to receive after its own transmission. Too little takes the front off every burst and *nothing* decodes — not even the header. A session lengthens it on its own for a station that keeps missing our replies. Shorten it only on the strength of a real transfer, never a count of one-way frames ([FIELD-TEST](docs/FIELD-TEST.md) measurement 5). Accepted from 0 to 2 s. |
 
 **Both ends must run the same profile.** It is not negotiated and cannot be: a
@@ -261,7 +308,7 @@ lasts as long as the command port has a client, through the teardown of a
 session the last client left up, and through a shutdown
 ([TNC.md](docs/TNC.md#accepted-but-not-acted-on) has the details). It
 identifies before every call, when it answers one, refusals included, before
-every general call, at the start and at the end of every session, and during a
+every general call and every datagram, at the start and at the end of every session, and during a
 session whenever nine minutes have passed since it last did, never more than
 ten minutes apart while the channel lets it transmit. A session that ends
 without a teardown — the link lost, the far station gone, an abort — is
@@ -374,6 +421,13 @@ transmitting, nothing of it is left to unkey the radio, and depending on the
 interface the transmitter can stay keyed. The radio's own timer is the
 backstop for that, and the only one.
 
+If sterna cannot release the transmitter (the interface dropped off USB while
+keyed and did not come back, or rigctld stopped answering), it does not key
+again: `run` and `tx` say so in the log, shut down and exit with status 3,
+where other failures exit with 1. Go and look at the radio. A service
+manager set to restart the station will do so without anyone having looked;
+systemd's `RestartPreventExitStatus=3` keeps it stopped instead.
+
 ### Setting the receive audio level
 
 Get this wrong and nothing else matters: no amount of transmit power recovers
@@ -440,6 +494,17 @@ is far more certain on silence than on hiss: with the squelch open it has
 about 3 dB to tell a signal from noise, and closed about 50
 ([FIELD-TEST](docs/FIELD-TEST.md) step 11).
 
+Carrier sense cannot be switched off, and it is still yours to back up by
+listening. It judges level, not content, so it has limits: a signal sterna
+cannot decode (voice, another data mode, a carrier) that stays over the
+threshold for about five seconds is taken for a change in the channel's
+noise, and the channel then reads clear with the signal still on it; with
+the squelch open, a signal about as loud as the hiss it replaces is not seen
+at all; and a station started while someone is transmitting learns that
+signal as its quiet. Listen before you start a station, and do not leave one
+unattended on a channel shared with other modes. The measurements are in
+[SECURITY.md](SECURITY.md), "Known limitations".
+
 ### Signing the macOS build
 
 Skip this unless you run sterna from a LaunchAgent or a cron job. Launched
@@ -480,7 +545,9 @@ ID Application: ..."` for a real Apple identity.
 
 ## Licence and provenance
 
-Code is Apache-2.0. The protocol specification, [docs/SPEC.md](docs/SPEC.md),
+Copyright 2026 The Sterna authors.
+
+Code is Apache-2.0 ([LICENSE](LICENSE)). The protocol specification, [docs/SPEC.md](docs/SPEC.md),
 is CC BY 4.0. While it is a draft, this reference implementation is normative
 and the specification describes it; when the specification is published for
 review it becomes the normative artifact, and this program a reference
@@ -488,14 +555,20 @@ implementation of it. Anyone may implement the protocol independently, in any
 language, under any licence.
 
 **Provenance:** this codebase was written with substantial AI assistance
-(Claude). Every line has been reviewed, tested, and is maintained by a human who
-takes responsibility for it under the DCO. The full policy, including how to
-contribute without touching AI-assisted code, is in [AI_POLICY.md](AI_POLICY.md).
+(Claude), directed and maintained by a human who takes responsibility for
+everything in it. Since 2026-12-27, commits an agent makes are authored and
+committed as `Sterna Bot`, carry no sign-off, and reach `main` only through a
+pull request that the maintainer merges; the project does not claim that a
+human has read every line. A person's commit carries that person's sign-off
+under the DCO. The full policy, the history of commit attribution before that
+date, and how to contribute without touching AI-assisted code are in
+[AI_POLICY.md](AI_POLICY.md).
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Design and specification review, hardware
-reports, and on-air measurements are worth more right now than code.
+reports, and on-air measurements are worth more right now than code. A change
+arrives as a pull request from a branch; nobody pushes `main` directly.
 
 ### Measuring a change
 
@@ -512,7 +585,12 @@ deterministic given a seed — sweeps signal-to-noise across the mode ladder, an
 compares the result against `eval/baselines.json`, exiting non-zero on a
 regression. `-accept` records a new baseline once a change has been shown to
 improve things; `-note` says what was being tried, and lands in the saved
-results next to the numbers.
+results next to the numbers. That file holds the default profile. Another
+profile has its own, `eval/baselines-PROFILE.json`:
+
+```bash
+sterna eval -profile dataport -check
+```
 
 Every point is run across several seeds and the **median** is compared, because
 a single sample cannot tell a change from noise. That lesson was learned the

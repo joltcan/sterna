@@ -35,20 +35,37 @@ would invite an argument about the number rather than about the code.
 
 ## What the maintainer warrants
 
-- Every line in this repository has been read, understood and tested by a human
-  who takes responsibility for it.
+- The maintainer takes responsibility for everything in this repository,
+  whoever or whatever wrote it.
 - Sign-off under the Developer Certificate of Origin is made by humans only. An
   AI agent never signs off, because only a person can make the DCO's
   certification.
 - Commits an AI agent makes are authored as `Sterna Bot
-  <f+sterna-bot@mekk.com>`, never under a person's name, and a maintainer signs
-  them off after reading them: the author field records the tool, and the
-  responsibility is the signer's.
-- Where a person's own commit was AI-assisted, it carries an `Assisted-by:`
-  trailer. The responsibility stays with that author; the trailer records the
-  tool.
+  <f+sterna-bot@mekk.com>`, never under a person's name: the author field
+  records the tool.
+- **Sterna Bot's commits carry no sign-off, and the maintainer has not
+  necessarily read each one.** They are made under the maintainer's direction,
+  on a branch, and reach `main` only through a pull request that the checks
+  have passed and the maintainer has merged. The `dco` job passes an unsigned
+  commit under that identity only on a branch of this repository, in a pull
+  request from one or when run by hand on one; in a pull request from a fork
+  every commit it checks (all but merge commits) needs a person's sign-off,
+  because anyone can put the bot's name on a commit. The merge is the maintainer
+  accepting responsibility for the change; it is not a claim to have read
+  every line of it. Until 2026-12-27 the rule was that the maintainer read and
+  signed every such commit; reading every commit of an agent that works for
+  days at a time did not keep up, and a rule that is not kept is worse than
+  one that says what happens.
+- A person's commit still needs that person's sign-off. Where it was
+  AI-assisted, it also carries an `Assisted-by:` trailer. The responsibility
+  stays with that author; the trailer records the tool.
 
-Both of the last two hold from commit `a911167` on; the history before it is
+So this project does **not** claim that a human has read every line. If that
+matters to you, the commit author tells you which commits were an agent's, and
+[the last section](#contributing-without-touching-ai-assisted-code) describes
+how to contribute without relying on any of them.
+
+The bot identity holds from commit `a47c7f7` on; the history before it is
 described [below](#history-of-commit-attribution).
 
 There is one limitation we state rather than paper over: a model's output is
@@ -64,9 +81,12 @@ The rules above were not always the practice, and the history shows it.
 Before the `Sterna Bot` identity existed, commits an agent made were authored
 under the maintainer's name. Many of them carry an `Assisted-by:` trailer, but
 on a commit from that period its absence does not mean no agent was involved.
-From commit `a911167` (author-dated 2026-09-28) onwards, every commit an agent
-makes is authored as `Sterna Bot`; none before it is. Every published commit
-carries the maintainer's `Signed-off-by`, and none carries a tool's.
+From commit `a47c7f7` (author-dated 2026-09-28) onwards, every commit an agent
+makes is authored as `Sterna Bot`; none before it is. Every commit published
+up to 2026-10-06 carries the maintainer's `Signed-off-by`. Sterna Bot's commits
+published after 2026-12-27 carry none and arrive by pull request, as
+described above. No published commit
+carries a tool's sign-off.
 
 ## Licence hygiene
 
@@ -80,8 +100,9 @@ code would be a serious problem, not a cosmetic one.
 Accordingly:
 
 - Similarity scanning against the major open amateur-radio DSP projects is
-  required before the first public release, and its results will be recorded
-  here. **It has not been run yet.**
+  required before the first public release, and its results are recorded
+  here. It was run on 2027-01-01; see
+  [the result](#the-similarity-scan) below.
 - The waveform was designed before it was implemented, in a written RFC that
   drew on published literature and on study of open implementations, chiefly
   aicodix's permissively licensed modem for receiver techniques. The RFC is
@@ -98,6 +119,51 @@ Accordingly:
 
 We do not describe this project or its specification as "clean-room". It is not
 one, and the term has a specific legal meaning this process does not meet.
+
+### The similarity scan
+
+Run on 2027-01-01 over the 480 source files of this repository, against ten
+projects:
+
+| Project | Commit | Source files read |
+|---|---|---|
+| aicodix code | `e6cfc5b` | 88 |
+| aicodix dsp | `8246c5b` | 51 |
+| aicodix modem | `a4a8b57` | 8 |
+| ardopcf | `e27af04` | 90 |
+| codec2 | `19e36ba` | 201 |
+| Dire Wolf | `eda1383` | 215 |
+| fldigi | `61b97f4` | 735 |
+| Mercury, with the FreeDV and codec2 parts it carries | `ac33f64` | 741 |
+| VardeFM | `93d69a4` | 79 |
+| VaraHuffmanNet | `1e04dd2` | 13 |
+
+The scan compares across programming languages. It looks for runs of ten
+identifiers and numbers in the same order, ignoring case, underscores and the
+languages' own keywords and types; runs of six numbers; and runs of eight
+words in comments and strings.
+
+**It found no copied code.** What it did find:
+
+- Identifiers and numbers: three places, all runs of consecutive numbers in
+  tests.
+- Words: three lists of Go standard library imports, the pangram about the
+  quick brown fox, and one line of comment that states the sign convention of
+  a soft bit in nearly the same words as VardeFM's. The functions under the
+  two comments work differently.
+- Numbers: nearly all are runs of small, ordinary values. Three are published
+  and written the usual way: the constants of the splitmix64 random generator,
+  also in Mercury's tests; the bit-by-bit loop of CRC-16/CCITT-FALSE, also in
+  VardeFM; and the four framing octets of KISS, also in fldigi.
+
+As a check of the scan itself, a sample of functions of twelve lines or more
+from the ten projects was rewritten mechanically into another syntax and
+scanned: it found 186 of 188.
+
+**What it cannot see:** a function rewritten with new names, or a method read
+in another project and written afresh. A clean result says that the scan found
+no copied or transliterated text in the files it read; it says nothing about
+projects that are not in the table.
 
 ## Contributions from others
 

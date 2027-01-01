@@ -57,7 +57,6 @@ func (e *endpoint) Send(_ context.Context, frame []byte) error {
 }
 
 func (e *endpoint) Frames() <-chan []byte { return e.inbox }
-func (e *endpoint) Busy() bool            { return false }
 
 func (c *channel) drop(n int) {
 	c.mu.Lock()

@@ -1,8 +1,8 @@
 # Releasing
 
 How a release is made, what is in it, how to check it, and what has to be done
-once, before the repository goes public. Pushing and tagging are the
-maintainer's: nothing here is run by an automated session.
+once, before the repository goes public. Merging into `main` and tagging are
+the maintainer's: nothing here is run by an automated session.
 
 The release workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 It runs when a tag starting with `v` is pushed, and it has not yet run on a real
@@ -36,35 +36,62 @@ the race suite, but a failure there lands on the tag, so find it first.
    workflow's body does, and say what was measured rather than what has not
    run yet, which the checks below change before the release is published.
 
-2. **Sign off and push.** The bot's commits reach the maintainer unsigned. The
-   pre-push hook refuses an unsigned commit, and a tag over one.
+2. **Get the commit onto `main`, by pull request.** Nobody pushes `main`
+   directly: the work is on a branch, the branch is pushed, and the maintainer
+   merges its pull request. Sterna Bot's commits carry no sign-off and need
+   none, as long as the bot is both their author and their committer, so do
+   not rebase or amend them on the way. A person's commit needs that person's
+   `Signed-off-by` (`git commit -s`). The pre-push hook refuses any other
+   unsigned commit, and a tag over one, and the `dco` job in `ci.yml` makes
+   the same check on the pull request (step 4).
+   [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act,
+   and what merging a pull request of the bot's does and does not promise.
 
-   ```bash
-   git rebase origin/main --exec 'git commit --amend --no-edit -s'
-   ```
+   This step assumes the pull request is merged with a merge commit, which
+   leaves its commits as they are. A squash or a rebase merge makes new
+   commits on GitHub, and nothing checks those: the `dco` job does not run on
+   a push to `main`, and the hook has no part in a merge made there. With a
+   merge commit, the commit to be tagged is the tip of `main` after the
+   merge, the merge commit itself: the release notes' date from step 1 goes
+   in with the pull request, and the steps below are run on the merge commit.
+   Of the hosted checks in step 4, the runs to read are those of the push to
+   `main`, which ran on the commit that landed; the pull request's ran before
+   that commit existed. `ci.yml` and `lint.yml` cancel a run still in
+   progress only on a pull request, when a newer push to it starts another; a
+   run on a push to `main` is left to finish, also when a second merge
+   follows soon after the first.
 
-   Then check that no content moved (`git diff --quiet ORIG_HEAD HEAD`), and push.
-   [`AI_POLICY.md`](../AI_POLICY.md) says why the sign-off is a human's act.
+   A branch that is already on the remote can be brought up to a newer `main`
+   and pushed again, also when `main` holds a commit that is neither the
+   bot's own nor signed off by a person, which a merge commit made on GitHub
+   is likely to be: the hook checks only the commits that no branch of a
+   remote has, as of the last fetch ([`TESTING.md`](TESTING.md)). Until 2026-12-28 it checked
+   everything between the remote's tip of the branch and the new one, and
+   refused such a push.
 
 3. **The local gate**, from a clean tree at the commit to be tagged:
 
    ```bash
-   gofmt -l . && go vet ./... && go test -race -count=1 -timeout 30m ./...
+   git ls-files -z -- '*.go' | xargs -0 gofmt -l && go vet ./... && go test -race -count=1 -timeout 60m ./...
    ```
 
-   `gofmt -l .` must print nothing. `phy/ofdm` takes about 500 s of the race run
-   on a fast workstation; `-timeout 30m` matters, because `go test`'s default of
-   ten minutes is a hang detector, not a limit this suite is meant to fit in.
+   gofmt runs over the tracked files, as the pre-push hook runs it, and not
+   over `.`, where it walks into dot-directories that are no part of the
+   repository. It must print nothing. `phy/ofdm` took 1042 s of the race run
+   on a 12-core Apple M4 Pro on 2026-12-29; `-timeout 60m` matters, because
+   `go test`'s default of ten minutes is a hang detector, not a limit this
+   suite is meant to fit in.
    Run it where `debug/` (the recorded on-air evidence the fixture tests read)
    exists: without it those tests skip, silently, and the gate passes on less
    than it looks like.
 
-4. **The checks that are manual-only while the repository is private.** From
-   the Actions tab, dispatch `CI`, `Lint`, `Vulnerabilities` and `Licenses` on
-   the commit. The `-timeout 30m` on the race suite was set from a workstation's
-   measurements, not a hosted runner's, so on this first run note how long
-   `phy/ofdm` and `internal/link` take under `-race`, and raise the timeout in
-   `ci.yml` and `release.yml` if either is anywhere near it.
+4. **The hosted checks.** `CI`, `Lint`, `Vulnerabilities` and `Licenses` run
+   on the pull request, and again on the push to `main` that merging it makes.
+   See that all four passed on the commit to be tagged, or dispatch them on it
+   from the Actions tab. The `-timeout 60m` on the race suite was set from a
+   workstation's measurements, not a hosted runner's, so on the first run note
+   how long `phy/ofdm` and `internal/link` take under `-race`, and raise the
+   timeout in `ci.yml` and `release.yml` if either is anywhere near it.
 
 5. **The slow contracts, by hand.** A few tests in `internal/link` wait out
    timers built for a real channel, or a physical period, and skip unless
@@ -138,7 +165,7 @@ git tag -s v0.1.0-alpha.1 -m "first alpha" ; git push origin v0.1.0-alpha.1
 
 The workflow then:
 
-1. runs `go vet` and `go test -race -count=1 -timeout 30m ./...` on the newest
+1. runs `go vet` and `go test -race -count=1 -timeout 60m ./...` on the newest
    Go (not on the 1.23 that `go.mod` declares as the floor: that one no longer
    gets security fixes, and a release carries the standard library it was built
    with);
@@ -239,83 +266,99 @@ the runner's is not yours, so expect those two lines not to match.
 ## Going public
 
 Everything above works while the repository is private. These are the things
-that have to be done before, or as, it stops being. Several are decisions;
-none is done by a session.
+that have to be done before, or as, it stops being. Two are settled and say
+so: the name and the automatic triggers. Of the rest several are decisions,
+and none is done by a session.
 
-- **Decide the name.** The README calls it a working title. The name appears in
-  the repository, the module path in `go.mod` (which every import of `wire` and
-  `phy` carries), the binary, and the macOS bundle identifier in
-  `packaging/darwin/Info.plist`. Change them together, before anyone imports
-  the packages.
-- **Run the similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
-  before a public release. It has not been run yet, and nothing should say it
-  has until it has.
+- **The name is decided: sterna, kept.** It is in the repository, the module
+  path in `go.mod` (which every import of `wire` and `phy` carries), the
+  binary, and the macOS bundle identifier in `packaging/darwin/Info.plist`,
+  and none of them needs changing.
+- **The similarity scan** that [`AI_POLICY.md`](../AI_POLICY.md) requires
+  before a public release was run on 2027-01-01, and its result is recorded
+  there. Run it again before a release that adds signal-processing code.
 - **Enable private vulnerability reporting**: Settings, Code security, Private
   vulnerability reporting. `SECURITY.md` names it as the way to report ("Report a
   vulnerability" on the Security tab), and the button does not exist until this
   is on.
-- **Restore the automatic triggers.** The commit "ci: manual-only workflows
-  while the project is private" made the four check workflows manual-only to
-  save Actions minutes; a public repository's standard runners are free, so the
-  reason goes away. Without this, a pull request gets no CI at all, the race
-  detector runs nowhere automatically, and nothing watches for a
-  standard-library advisory. In each file, replace the `on:` block and delete
-  the "Manual-only" comment above it.
-
-  `ci.yml`, `lint.yml` and `licenses.yml`:
-
-  ```yaml
-  on:
-    push:
-      branches: [main]
-    pull_request:
-    workflow_dispatch:
-  ```
-
-  `vuln.yml`, which also needs the weekly run (a new advisory arrives between
-  commits):
-
-  ```yaml
-  on:
-    push:
-      branches: [main]
-    pull_request:
-    schedule:
-      # Mondays 05:17 UTC. Off the hour so we are not in the crowd.
-      - cron: '17 5 * * 1'
-    workflow_dispatch:
-  ```
-
-  Then update the CI section of `docs/TESTING.md` and the "private" note at the
-  top of `release.yml`, which both describe the manual-only state, and
-  `CONTRIBUTING.md`'s account of what CI checks.
+- **The automatic triggers are back**, in a commit of their own. The commit
+  "ci: manual-only workflows while the project is private" had made the four
+  check workflows manual-only to save Actions minutes. `ci.yml`, `lint.yml`,
+  `licenses.yml` and `vuln.yml` run again on a pull request, on a push to
+  `main` and by hand, and `vuln.yml` weekly as well (Mondays 05:17 UTC, from
+  the default branch), because a new advisory arrives between commits. A
+  public repository's standard runners are free. A private one's are not, and
+  there the `CI` matrix bills its macOS legs at ten times and its Windows legs
+  at twice the Linux rate: if these triggers reach `main` while the repository
+  is still private, every pull request and every merge spends those minutes
+  until it is public, or until that one commit is reverted.
 - **The DCO check** is the `dco` job in `ci.yml`: it fails a pull request with a
   commit that has no `Signed-off-by` from a person. It checks every non-merge
-  commit. A sign-off by a bot does not count, because only a person can make
+  commit the pull request's head has that its base branch does not, and passes without a
+  sign-off only a commit whose author and committer e-mail are both Sterna
+  Bot's (`f+sterna-bot@mekk.com`), and only when the pull request's head is a
+  branch of this repository. In a pull request from a fork that identity
+  earns nothing, and every commit needs a person's sign-off
+  ([`CONTRIBUTING.md`](../CONTRIBUTING.md)). A sign-off by a bot does not
+  count, because only a person can make
   the DCO's certification (`AI_POLICY.md`): the job ignores any `Signed-off-by`
   with `[bot]` in its name or address, and Sterna Bot's, and it fails a commit
   that still carries one next to a person's, because no published commit
   carries a tool's sign-off. That includes Dependabot's own
-  (`Signed-off-by: dependabot[bot] <support@github.com>`, as on commit
-  `a1351ba`), so a Dependabot pull request fails the job until the maintainer
-  has re-signed its commits **with the bot's line taken off**. The plain
-  `git commit --amend --no-edit -s` that Sterna Bot's commits get before a push
-  (they carry no sign-off of their own) would leave Dependabot's line beside the
+  (`Signed-off-by: dependabot[bot] <support@github.com>`, which it puts on
+  every commit), so a Dependabot pull request fails the job until the maintainer
+  has re-signed its commits **with the bot's line taken off**. A plain
+  `git commit --amend --no-edit -s` would leave Dependabot's line beside the
   maintainer's. On the pull request's branch:
 
   ```sh
-  git rebase origin/main --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
+  BASE=$(git merge-base origin/main HEAD)
+  git rebase "$BASE" --exec 'git log -1 --format=%B | grep -viE "^signed-off-by:.*(\[bot\]|sterna-bot@|sterna bot)" | git commit --amend -s -F -'
   git push --force-with-lease
   ```
 
   The author stays `dependabot[bot]`; the committer, and the only sign-off, is
   the maintainer's. Dependabot stops rebasing a branch someone else has pushed
-  to, so merge it promptly. The pre-push hook makes the same check on a push
-  to `main`, and the `dco` job on a pull request. The DCO GitHub App is the
+  to, so merge it promptly. The commits are re-signed where they are, from
+  the branch's merge base with `origin/main`; they need not be rebased onto
+  `origin/main` for it. The pre-push
+  hook makes the same check on the commits a
+  push newly puts on the remote, from a clone that has it installed, merge commits included, and the
+  `dco` job on a pull request. The DCO GitHub App is the
   alternative if the sign-off should also be matched to the commit author,
-  though it too would have to be told not to accept a bot. Then mark the
-  `CI`, `Lint` and DCO checks as required for `main` in the branch protection
-  rules.
+  though it too would have to be told not to accept a bot, and to pass Sterna
+  Bot's unsigned commits. Then, in the branch protection rules for `main`,
+  require a pull request and mark the `CI`, `Lint` and DCO checks as required.
+  Until that is set, "nobody pushes `main`" is a rule and not a lock: neither
+  the hook nor any workflow refuses a direct push to it.
+- **A pull request that touches `.github/` or `.githooks/` is read there
+  first.** Its checks are the workflows as the pull request has them, so a
+  change to `ci.yml`, to `.github/scripts/go-test.sh` or to the `dco` step
+  can make every required check pass on the contributor's terms. Read that
+  part of the diff before believing a green check, on every such pull
+  request, the bot's included. `.github/CODEOWNERS` names the maintainer for
+  both directories; in the branch protection rules for `main`, switch on
+  "Require review from Code Owners", or the file only asks.
+- **The actions are pinned by commit**, every one, with the version beside it,
+  and each pin was checked against its tag on GitHub on 2027-01-01. Dependabot
+  proposes the updates. To check one by hand:
+
+  ```bash
+  git ls-remote https://github.com/actions/upload-artifact 'refs/tags/v7.0.1*'
+  ```
+
+  Where a tag gives two lines, the commit is the one ending in `^{}`; the
+  other is the tag object, and comparing the pin with that makes a right pin
+  look wrong.
+  Nothing verifies the release tag's signature, though the tag is made with
+  `git tag -s`: a `git verify-tag` step needs the maintainer's public key in
+  the repository, which is the maintainer's to add.
+- **The workflows as they are now have never run on GitHub.** The four check
+  workflows last ran on 2026-08-07, and passed; `release.yml` has never run.
+  They were changed after that, while the repository was private and its
+  workflows manual-only, and what is known of the changes is from reading and
+  from parsing the YAML. The first run of each is a test of the workflow, not
+  of the code.
 - **Run the slow contracts** (`LINK_SOAK`, above) on the commit being released.
 - **Dry-run `release.yml`** on a throwaway tag first, while it can still be
   deleted.

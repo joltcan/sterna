@@ -102,7 +102,7 @@ func TestDeafWatchSpeaksWhenNothingElseCan(t *testing.T) {
 // frame a station ever decoded, every tick reset the watch, and the warning
 // could never be given again for the life of the process — the case the
 // warning exists for, a link that worked and then went deaf, was exactly the
-// one it could not report. It was so from 542f1ad (2026-09-04) until found on
+// one it could not report. It was so from 27d7b0c (2026-09-04) until found on
 // 2026-09-28.
 func TestDeafWatchReArmsAfterAStationHasDecoded(t *testing.T) {
 	// A station that has decoded twelve frames, then goes deaf while the far

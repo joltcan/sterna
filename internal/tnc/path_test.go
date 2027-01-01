@@ -47,8 +47,8 @@ func freshFakePath() *fakePath {
 		has: true,
 		rep: path.Report{
 			ProfName: "dataport", CarLo: 8, CarHi: 57,
-			Frames: 14, ModeName: "QAM16-3/4",
-			SNRdB: 21.4, SNRValid: true,
+			Frames: 14,
+			SNRdB:  21.4, SNRValid: true,
 			WidebandGapDB: path.WidebandGapDB(50),
 			ConfHigh:      true,
 		},
@@ -179,8 +179,8 @@ func TestPathLinesAreTokenPrefixedAndClosedSet(t *testing.T) {
 		CellsKept: 30,
 	}
 	src.rep.Carriers = []path.Carrier{
-		{Bin: 8, Hz: 375, Pilot: true, LevelDB: 9.8, MERdB: -14.2},
-		{Bin: 9, Hz: 422, Pilot: false, LevelDB: 9.1, MERdB: -11.0},
+		{Hz: 375, Pilot: true, LevelDB: 9.8, MERdB: -14.2},
+		{Hz: 422, Pilot: false, LevelDB: 9.1, MERdB: -11.0},
 	}
 	port := startWithPath(t, newFakeSession(), false, "", src)
 	c, r := dialCmd(t, port)

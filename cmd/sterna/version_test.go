@@ -72,4 +72,31 @@ func TestLdflagsStillStampTheVersion(t *testing.T) {
 	if !strings.HasPrefix(string(out), "sterna v9.8.7-test ") {
 		t.Errorf("a stamped build reports %q", out)
 	}
+	// The built binary, not only the set in this test process, says what it
+	// holds, and says it last: after the line the contrib harnesses print
+	// with `head -1` as the build they ran, and after any note about the
+	// build.
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(lines) < 2 || lines[len(lines)-1] != "extensions: none" {
+		t.Errorf("the default build's version output does not end with \"extensions: none\": %q", out)
+	}
+	if strings.Contains(lines[0], "extension") {
+		t.Errorf("the first line of version changed: %q", lines[0])
+	}
+}
+
+// The default build is built with no extensions, and reports exactly that.
+// With the import allowlist in internal/ext this is how the default build
+// shows it holds no content encryption: nothing is registered, and nothing
+// that could encrypt is imported.
+func TestDefaultBuildHasNoExtensions(t *testing.T) {
+	if got := extensions.Report(); len(got) != 1 || got[0] != "extensions: none" {
+		t.Errorf("the default build reports %q, want the one line \"extensions: none\"", got)
+	}
+	if n := len(extensions.All()); n != 0 {
+		t.Errorf("the default build registers %d extensions", n)
+	}
+	if ed := extensions.Edition(); ed.Name != "sterna" || ed.Confidentiality {
+		t.Errorf("the default build is edition %+v", ed)
+	}
 }

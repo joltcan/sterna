@@ -53,8 +53,8 @@ func TestAStalledDataClientGetsAnEndNotASplice(t *testing.T) {
 	d := dialData(t, port)
 	defer d.Close()
 	// The socket buffers are left at their defaults. 32 MiB is far more than
-	// both hold on any platform this runs on, so the write still fails
-	// partway, and what they do hold drains at loopback speed once the
+	// both hold on any platform this runs on, so a write fails before the
+	// end, and what they do hold drains at loopback speed once the
 	// connection is closed. A 4 KiB receive buffer, which this used to set,
 	// is smaller than one loopback segment on Linux, and there what the
 	// server had queued drained so slowly that the read below timed out on
@@ -68,8 +68,16 @@ func TestAStalledDataClientGetsAnEndNotASplice(t *testing.T) {
 		return srv.dataConn != nil
 	}, "the data connection to be registered")
 
-	big := bytes.Repeat([]byte{'a'}, 32<<20)
-	sess.emit(arq.Event{Kind: arq.EventData, Data: big})
+	// In pieces, each of its own letter, so that a missing one shows. One
+	// piece of 32 MiB would do on Unix, where a write is cut partway; Windows
+	// takes a single write of any size into its buffer whole and refuses the
+	// next, and there the stream read was all of it.
+	var big []byte
+	for i := range 32 {
+		piece := bytes.Repeat([]byte{'a' + byte(i%26)}, 1<<20)
+		big = append(big, piece...)
+		sess.emit(arq.Event{Kind: arq.EventData, Data: piece})
+	}
 	sess.emit(arq.Event{Kind: arq.EventData, Data: []byte("TAIL")})
 	waitFor(t, func() bool { d, _ := sess.counts(); return d >= 1 }, "the session to be disconnected")
 
@@ -79,7 +87,7 @@ func TestAStalledDataClientGetsAnEndNotASplice(t *testing.T) {
 		t.Fatalf("the data connection was not closed after the failed write: %v", err)
 	}
 	if len(got) >= len(big) {
-		t.Fatalf("read %d octets; the write was meant to fail partway", len(got))
+		t.Fatalf("read %d octets; a write was meant to fail before the end", len(got))
 	}
 	if !bytes.Equal(got, big[:len(got)]) {
 		t.Fatal("the stream read is not a prefix of what was sent: something was spliced in")

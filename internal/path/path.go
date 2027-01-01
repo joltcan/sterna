@@ -190,7 +190,6 @@ func (v Verdict) Token() string {
 // the station's own mid-band median — never absolute, which lives on the SNR
 // line and nowhere else.
 type Carrier struct {
-	Bin     int
 	Hz      float64
 	Pilot   bool
 	LevelDB float64 // relative, cross-frame median of per-frame medians
@@ -214,9 +213,8 @@ type Report struct {
 	ProfName     string
 	CarLo, CarHi int
 
-	Frames   int       // measurement-bearing soundings ever accumulated
-	LastAt   time.Time // when the newest arrived; zero if none ever has
-	ModeName string    // the newest sounding's mode
+	Frames int       // measurement-bearing soundings ever accumulated
+	LastAt time.Time // when the newest arrived; zero if none ever has
 
 	SNRdB         float64 // in-band; subtract WidebandGapDB for the wideband figure
 	SNRValid      bool
@@ -252,16 +250,73 @@ type Report struct {
 	// normalised to full scale; zero means the caller did not say. See
 	// HeadroomDB and CrestGuardDB.
 	InputPeak float64
+
+	// ReturnPeak is the other direction of a probe: the asking station's own
+	// converter level while the answer arrived, normalised to full scale.
+	// Zero means nobody said, and is what every passive report carries, since
+	// a passive report is about one receiver and has one direction.
+	//
+	// It is set by whoever ran the probe, after the analysis and beside it:
+	// it takes no part in the verdict, which is about the direction the far
+	// station measured. It is here so that the one report that has both
+	// stations' levels in one place can show them together. See LevelGapDB.
+	ReturnPeak float64
 }
 
 // HeadroomDB is how far this receiver's converter stayed below full scale.
 // Positive, larger is safer; zero when InputPeak was never reported.
-func (r Report) HeadroomDB() float64 {
-	if r.InputPeak <= 0 {
+func (r Report) HeadroomDB() float64 { return headroomDB(r.InputPeak) }
+
+// ReturnHeadroomDB is HeadroomDB for the other direction of a probe: how far
+// the asking station's own converter stayed below full scale while the answer
+// arrived. Zero when ReturnPeak was never reported.
+func (r Report) ReturnHeadroomDB() float64 { return headroomDB(r.ReturnPeak) }
+
+func headroomDB(peak float64) float64 {
+	if peak <= 0 {
 		return 0
 	}
-	return -20 * math.Log10(r.InputPeak)
+	return -20 * math.Log10(peak)
 }
+
+// LevelGapDB is how far the two directions of a probe may differ in converter
+// headroom before the report says so in words.
+//
+// It rests on one fault and is a choice, not a calibration. 2026-09-03: one
+// station's converter peaked 6.5 dB under full scale and the other's 16.0.
+// Each printed its own figure every five seconds, neither could see the
+// 9.5 dB between them, and an evening went to the shaped verdict the
+// overloaded one produced. Eight is under that by more than the figures
+// wander in the one test the tree holds: the far one crosses the air in
+// half-decibel steps, and on the simulated cable, set 10 dB apart, the link
+// test TestAProbeSeesALevelDifferenceBetweenTheDirections read 9.5 to 10.3
+// over 60 probes, the far figure 6.5 every time. A wider spread was seen
+// once, 8.4 to 10.8 over 23 probes, in scratch tests, some of which reset
+// the hold during the probe (every 50 ms, and every 500 ms). Those tests are
+// not in the tree, so nothing here reproduces the figure; if it holds on a
+// real link, eight is 0.4 dB from missing a 10 dB difference. What would
+// move the margin is what nobody has yet collected, the headroom pairs of
+// probes between stations that work.
+//
+// What is compared is each converter's held peak: the loudest thing it has
+// heard since the status line last reset the hold, read when the frame has
+// been decoded. That bounds what a difference can mean, and the report is
+// worded to the bound:
+//
+//   - With an open squelch the loudest thing can be the hiss and not the far
+//     station's audio, so a difference says the two inputs are set
+//     differently and does not, by itself, say whose transmit audio is hot.
+//   - Neither figure is latched to its frame. A reset that lands after the
+//     frame's audio and before the read leaves the hold holding whatever came
+//     next. An emptied hold is reported as unsaid and compares nothing (in
+//     the scratch runs that reset it twenty times a second, one probe in
+//     eight read one; no committed test resets the hold during a probe); a hold
+//     refilled by an idle channel in that gap would read as a large
+//     difference that is not there. At the status line's five seconds the gap
+//     is a small part of the period, and it is the same for the figure a
+//     probe answer has always stated. Latching the peak with the sounding, in
+//     the radio, closes it.
+const LevelGapDB = 8.0
 
 // entry is one accepted sounding, already median-referenced. Per-frame
 // referencing happens here, before anything is combined across frames: every
@@ -315,7 +370,6 @@ type Accumulator struct {
 
 	frames   int
 	lastAt   time.Time
-	lastMode string
 	snrDB    float64
 	snrValid bool
 	snrAt    time.Time
@@ -365,7 +419,6 @@ func (a *Accumulator) Add(s phy.Sounding) {
 	a.profName = s.ProfName
 	a.frames++
 	a.lastAt = s.At
-	a.lastMode = s.ModeName
 	if s.SNRValid {
 		a.snrDB, a.snrValid, a.snrAt = s.SNRdB, true, s.At
 	}
@@ -497,7 +550,6 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 		CarHi:    a.carHi,
 		Frames:   a.frames,
 		LastAt:   a.lastAt,
-		ModeName: a.lastMode,
 		SNRdB:    a.snrDB,
 		SNRValid: a.snrValid,
 		SNRAt:    a.snrAt,
@@ -533,7 +585,7 @@ func (a *Accumulator) report(catalogue []Profile, minimum int) Report {
 		}
 		mer[i], lvl[i] = median(mi), median(li)
 		rep.Carriers = append(rep.Carriers, Carrier{
-			Bin: a.carLo + i, Hz: Hz(a.carLo + i), Pilot: a.pilot[i],
+			Hz: Hz(a.carLo + i), Pilot: a.pilot[i],
 			LevelDB: lvl[i], MERdB: mer[i],
 		})
 	}

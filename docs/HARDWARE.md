@@ -301,6 +301,9 @@ unexpected.
 - **AIOC**: one USB device, `1209:7388`, carrying the audio, a HID interface
   that emulates a CM108, and a CDC serial port — hence both `cm108:auto` and
   `serial:/dev/ttyACM0:dtr-rts`. Its serial number is unique to the unit.
+  `1209` is not the AIOC's own vendor id but the pid.codes pool, so
+  `cm108:auto` asks for the product id `7388` as well; for C-Media (`0d8c`)
+  and SSS/JMTek (`0c76`) devices it goes by the vendor id alone.
 - **Digirig Mobile**: separate USB devices behind an internal hub — the
   C-Media codec (`0d8c:013c` on the unit measured here, `0d8c:0012` on
   others) and the CP2102N serial bridge (`10c4:ea60`). The bridge's serial
@@ -323,10 +326,75 @@ article 102282); until it is allowed, the interface is not there at all.
 **On Windows** a device name in the list `sterna devices` prints is cut to 31
 characters, so match on a short part of it, or use the index.
 
+## The hardware matrix
+
+What has been measured with which hardware, as far as this repository's own
+documents record it. It was started on 2026-12-27 from those documents alone,
+so it is short. **An empty cell means not measured, or measured and not
+written down; it does not mean "works" or "does not work".** Every filled cell
+ends with the key of the document it was taken from; the keys are listed
+under the tables. Rows are in alphabetical order.
+
+Reports are how this grows: see [CONTRIBUTING.md](../CONTRIBUTING.md) for what
+a useful one contains.
+
+### Matrix: interfaces
+
+| Interface | USB identity | PTT setting | Audio channels | Receive level | Sample clock |
+|---|---|---|---|---|---|
+| AIOC | `1209:7388`, one device carrying audio, a CM108-emulating HID interface and a CDC serial port (H3) | `serial:/dev/ttyACM0:dtr-rts` or `cm108:auto`; plain RTS does not key it (H1) | | At the AIOC test station, `sterna levels` live on 2026-11-14: 94 of 178 readings "good", at −22 to −24 dBFS (R3) | |
+| CM108-style USB sound fob | | `cm108:auto` (H1) | | Ships with Auto Gain Control enabled; turn it off (H2) | |
+| Digirig Lite | The codec only, no serial port, by Digirig's own setup manual; not tried with sterna (H3) | | | | |
+| Digirig Mobile | Codec `0d8c:013c` on the unit measured, `0d8c:0012` on others; serial bridge CP2102N `10c4:ea60` (H3) | `serial:/dev/ttyUSB0:rts`. `cm108:auto` does not key it: 0 of 3 frames decoded at the far station, against 3 of 3 with RTS (H2) | Transmit audio must be on the left channel (H1) | About 15 dB more sensitive than the AIOC it replaced. With Auto Gain Control on, the capture was pinned at −0.6 dBFS with the mixer at minimum, 241 samples at full scale, and nothing decoded (H2). At the Digirig Mobile test station, `sterna levels` live on 2026-11-14: 94 of 175 readings "good — -28 dBFS" (R3) | |
+
+One sample-clock figure belongs to no row, because the document that has it
+says "one fob" and not which kind: it read about 200 ppm on one host and
+about 1000 on another (S1).
+
+### Matrix: radios
+
+No document here names the make or model of a radio that was measured, apart
+from one mention of a Baofeng, so the rows say what each document says and no
+more.
+
+| Radio | Audio path | Interface | `-txdelay` | Levels | Other |
+|---|---|---|---|---|---|
+| Baofeng, model not recorded | | | The 500 ms default clears it (F1) | | |
+| Handheld, make and model not recorded | | | | The peak and the in-band level differed by 33 dB of sub-audible rumble (F2) | |
+| Handhelds, a pair, makes and models not recorded | Microphone path (H4) | | | | Over the air, `dataport` decoded 0 frames of 4 where `anyradio` decoded 4 of 4 (H4, S2) |
+| Radio at the Digirig Mobile test station, make and model not recorded | | Digirig Mobile (R1) | | | Mutes its receiver for under a second after a far carrier drops, and thumps as the carrier drops (R4) |
+
+### Matrix: pairs on the air
+
+Times are the test harness's, from the start of the call, for a file whose
+SHA-256 matched at the far end (R1, R2).
+
+| Pair | Setup | `-txdelay` | 2000 bytes through ARQ, default ceiling (QAM16-3/4), 2026-11-14 | 8000 bytes, default ceiling, 2026-11-14 |
+|---|---|---|---|---|
+| AIOC station and Digirig Mobile station, radios not recorded | Both on Linux, both interfaces behind USB isolators, OFDM on the `anyradio` profile (R1) | 500 ms on 2026-11-05 (R1) | AIOC → Digirig 19 and 20 s; Digirig → AIOC 20 and 21 s (R2) | AIOC → Digirig 46 and 47 s; Digirig → AIOC 52 and 55 s (R2) |
+
+### Where each figure comes from
+
+- F1: [FIELD-TEST.md](FIELD-TEST.md), "Before anything goes on the air", step 9.
+- F2: [FIELD-TEST.md](FIELD-TEST.md), "Before anything goes on the air", step 7.
+- H1: this page, [Interfaces](#interfaces).
+- H2: this page, [A rig whose two ends are different interfaces](#a-rig-whose-two-ends-are-different-interfaces), a unit measured on 2026-09-05.
+- H3: this page, [What the interfaces look like to the computer](#what-the-interfaces-look-like-to-the-computer).
+- H4: this page, [Choosing one](#choosing-one).
+- R1: [RELEASE-NOTES.md](RELEASE-NOTES.md), "How it was checked", "On the air" (2026-11-05).
+- R2: [RELEASE-NOTES.md](RELEASE-NOTES.md), "How it was checked", "On the air again, 2026-11-14".
+- R3: [RELEASE-NOTES.md](RELEASE-NOTES.md), "What changed", "The level meter and the probe report".
+- R4: [RELEASE-NOTES.md](RELEASE-NOTES.md), "Known issues and limitations".
+- S1: [SPEC.md](SPEC.md) §20.1, "Why real-valued audio-rate OFDM".
+- S2: [SPEC.md](SPEC.md) §20.4, "Why `anyradio` starts at 1031 Hz".
+
 ## Two sound cards on one bench
 
 Testing with two USB sound cards and a cable between them works, with one
-caveat worth knowing: they run from independent oscillators and can differ by a
-couple of hundred parts per million. The OFDM waveform tracks that drift with
-its pilots. The `fsk1200` bring-up waveform does not: it holds its symbol
+caveat worth knowing: their sample clocks are independent and have been
+measured up to about 1800 parts per million apart. That is set as much by a
+host's USB stack as by the cards' own converters: one fob read about 200 ppm
+on one host and about 1000 on another
+([SPEC.md §20.1](SPEC.md#201-overview)). The OFDM waveform tracks that drift
+with its pilots. The `fsk1200` bring-up waveform does not: it holds its symbol
 timing for a whole frame, which is why its frames are kept short.

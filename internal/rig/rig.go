@@ -15,6 +15,7 @@ package rig
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -42,7 +43,12 @@ type Controller struct {
 	br   *bufio.Reader
 
 	timeout time.Duration
+	// closed is set by Close. A closed controller does not key: see Key.
+	closed bool
 }
+
+// errClosed is what Key reports after Close.
+var errClosed = errors.New("rig: the controller is closed")
 
 // Dial connects to rigctld. An empty address means DefaultAddr; a bare host or
 // port is completed sensibly, so "localhost", ":4532" and a full host:port all
@@ -87,7 +93,8 @@ func (c *Controller) reset() {
 // rigctld answers a command that returns no data with "RPRT <code>", where 0
 // means success and anything else is a hamlib error. Commands that return data
 // emit that data as bare lines instead, with no RPRT at all — so the number of
-// lines expected has to come from the caller.
+// lines expected has to come from the caller. With none expected, "RPRT 0"
+// is the only reply that counts as success.
 func (c *Controller) exchange(cmd string, wantLines int) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -125,6 +132,19 @@ func (c *Controller) exchangeLocked(cmd string, wantLines int) ([]string, error)
 				return lines, nil
 			}
 			return nil, fmt.Errorf("rig: %q failed: hamlib error %s", cmd, code)
+		}
+		if wantLines == 0 {
+			// A command that returns no data is answered by its report and
+			// by nothing else, so this line is the answer to something
+			// asked earlier and the connection is out of step. It used to
+			// be returned as success, and for "T 0" that is a release
+			// believed on no word from rigctld that it was made: a
+			// transmitter left keyed with nothing trying again. An error
+			// has Unkey ask again and Key release. The connection goes
+			// too: the report still to come on it would otherwise be read
+			// as the answer to the next command, which may be that "T 0".
+			c.reset()
+			return nil, fmt.Errorf("rig: %q was answered with %q, not with a report: the connection to rigctld is out of step", cmd, line)
 		}
 		lines = append(lines, line)
 	}
@@ -205,24 +225,69 @@ func (c *Controller) Keyed() (bool, error) {
 }
 
 // Key asserts PTT, satisfying the modem's keyer interface.
+//
+// A key that fails is released before the error is returned, because the
+// error does not say the rig is unkeyed. rigctld can obey "T 1" and its
+// reply be lost: the read times out, the connection is reset, and the rig
+// is transmitting. That used to be returned as a plain failure with no
+// "T 0" sent (found by audit, 2026-12-27). A hamlib refusal gets the same
+// release, since it says the command failed, not where the rig was left.
+//
+// The "T 0" goes down a fresh connection where the reply was lost or the
+// write failed, because the old one has been reset by then. After a refusal
+// the connection is still good and carries it; Unkey moves to a fresh one
+// only if that first "T 0" fails.
+//
+// What this cannot cover: a rigctld that has not yet acted on the "T 1" when
+// the "T 0" arrives on the new connection, and acts on it afterwards. And a
+// rigctld that refuses both (radio off, CAT cable out) fails this release
+// and the guard's after it, which ends in the guard's latch.
+//
+// A closed controller does not key. Every command reconnects when there is
+// no connection, which is what makes the retries work, and it also meant a
+// Key after Close connected again and keyed a rig that nothing would then
+// release: Close had already sent its "T 0" (found by audit, 2026-12-27).
+// The check and the "T 1" are under one lock with Close's mark, so a key
+// that got in ahead of Close is followed by Close's release, and one behind
+// it is refused. Only Key is refused: a release after Close is still sent.
 func (c *Controller) Key() error {
-	_, err := c.exchange("T 1", 0)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return errClosed
+	}
+	_, err := c.exchangeLocked("T 1", 0)
+	c.mu.Unlock()
+	if err == nil {
+		return nil
+	}
+	if rerr := c.Unkey(); rerr != nil {
+		return fmt.Errorf("%w; and the release sent after it failed too, so the transmitter may still be keyed: %w", err, rerr)
+	}
 	return err
 }
 
 // Unkey releases PTT. Releasing the transmitter is the one operation worth
 // retrying on a fresh connection, because failing silently leaves the station
 // transmitting.
+//
+// Both attempts are under one lock, so no key gets between a release that
+// failed and its retry. After Close the release is still sent, on a
+// connection made for it, and that connection is dropped again here: Close
+// has already done its own reset and nothing else would, so it used to stay
+// open to rigctld for the life of the process (found in review, 2026-12-28).
 func (c *Controller) Unkey() error {
-	_, err := c.exchange("T 0", 0)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		defer c.reset()
+	}
+	_, err := c.exchangeLocked("T 0", 0)
 	if err == nil {
 		return nil
 	}
-	c.mu.Lock()
 	c.reset()
-	_, retryErr := c.exchangeLocked("T 0", 0)
-	c.mu.Unlock()
-	if retryErr == nil {
+	if _, retryErr := c.exchangeLocked("T 0", 0); retryErr == nil {
 		return nil
 	}
 	return err
@@ -230,11 +295,26 @@ func (c *Controller) Unkey() error {
 
 // Close unkeys and disconnects.
 func (c *Controller) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
 	_ = c.Unkey()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reset()
 	return nil
+}
+
+// Hangup disconnects and sends the radio nothing: the way out for a
+// connection that only read. Close is the keyer's, and releases PTT first,
+// which is right for the connection that keys and wrong for any other:
+// rigctld is shared so that the modem and a client can use one radio, and a
+// release from a reader cuts short whatever another program is transmitting
+// through it.
+func (c *Controller) Hangup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reset()
 }
 
 // String describes the connection for logs and status output.

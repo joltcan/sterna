@@ -1,9 +1,16 @@
 /sterna
 /sterna.exe
+/sterna-chat
+/sterna-chat.exe
 *.wav
 .DS_Store
 /dist/
 /debug/
+
+# Claude Code's own directory: settings.local.json, which carries a session's
+# commit identity, and worktrees/, which holds other sessions' checkouts.
+# Nothing under it is tracked.
+/.claude/
 
 # Timestamped eval runs. eval/baselines.json IS committed — it is the
 # ratchet — but each run's own output is an artefact, not a record.

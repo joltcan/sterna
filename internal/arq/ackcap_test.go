@@ -26,8 +26,8 @@ func (c *cappingEndpoint) AtRxCappedRung(fn func() error) error {
 // only a 25% real-time flake to show for it.
 func TestAPolledFrameIsAcknowledgedThroughTheRungCap(t *testing.T) {
 	ea, eb, _ := newPair()
-	cap := &cappingEndpoint{endpoint: ea}
-	s := newSessionPiggyback(t, "N0CALL", cap)
+	capped := &cappingEndpoint{endpoint: ea}
+	s := newSessionPiggyback(t, "N0CALL", capped)
 	s.SetListen(true)
 
 	s.mu.Lock()
@@ -38,10 +38,10 @@ func TestAPolledFrameIsAcknowledgedThroughTheRungCap(t *testing.T) {
 	s.dispatch(context.Background(), &wire.Frame{
 		Type: wire.TypeData, Session: 99, Seq: 0, Flags: wire.FlagPoll, Payload: []byte("hi")})
 
-	if cap.capped != 1 {
+	if capped.capped != 1 {
 		t.Fatalf("the acknowledgement was sent through the rung cap %d times, want exactly 1: "+
 			"a polled frame must be answered through AtRxCappedRung so the reply is held to the "+
-			"rung the far end can actually decode", cap.capped)
+			"rung the far end can actually decode", capped.capped)
 	}
 	// And the acknowledgement really went out - the cap wraps a send, it does
 	// not replace it.

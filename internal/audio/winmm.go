@@ -4,7 +4,27 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// waveInBuffers is how many capture buffers circulate. Each holds
+// ChunkSamples (100 ms by default), so this is 800 ms of slack before
+// audio is lost to a stalled reader — far more than the frame channel
+// needs, and still under a tenth of a megabyte. Running out of it is
+// logged: see ringRanDry.
+const waveInBuffers = 8
+
+// winmmCaptureBacklog is the most captured audio the winmm path can hold: the
+// ring of buffers, all of which can be full and waiting, and the tail every
+// backend shares. A ring that is full records nothing more until a buffer
+// goes back, so audio older than this cannot arrive.
+//
+// What Windows holds below the wave API is not counted; nothing here can
+// read it. Kept free of build tags so the arithmetic is tested on every
+// platform.
+func winmmCaptureBacklog(chunkSamples int) time.Duration {
+	return samplesAsDuration((waveInBuffers + queuedChunks) * chunkSamples)
+}
 
 // waveMapper is winmm's WAVE_MAPPER: let Windows pick the default device.
 const waveMapper = 0xFFFFFFFF

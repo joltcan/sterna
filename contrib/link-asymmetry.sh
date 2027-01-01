@@ -106,6 +106,10 @@ devfor() { [ "$1" = "$A" ] && echo "$DEV_A" || echo "$DEV_B"; }
 pttfor() { [ "$1" = "$A" ] && echo "$PTT_A" || echo "$PTT_B"; }
 callfor() { [ "$1" = "$A" ] && echo "$A_CALL" || echo "$B_CALL"; }
 BIN=${BIN:-'$HOME/src/sterna/sterna'}
+# How a modem is found and stopped on a station, by every name it can have
+# there, BIN's own included: see modem-procs.sh.
+. "$(dirname "$0")/modem-procs.sh" || exit 1
+MODEM_PROCS=$(modem_procs "$BIN")
 # 60 printable bytes, which fits EVERY mode's payload -- BPSK-1/2 carries 64,
 # against QAM16-3/4's 448. A fixed payload is also what makes a comparison
 # across modes fair: same data, different modulation.
@@ -137,7 +141,7 @@ sb=$(ssh "$B" "sha256sum \$(eval echo $BIN) | cut -c1-16")
   B: $sb  $(ssh "$B" "$BIN version")"
 va=$(ssh "$A" "$BIN version" | head -1)
 for h in "$A" "$B"; do
-  ssh "$h" 'pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null' \
+  ssh "$h" "$MODEM_PROCS; modem_running" \
     && die "$h already has sterna running; it holds the sound card"
 done
 echo "build: $va"
@@ -176,13 +180,13 @@ rx_quality() {
 }
 # rx_stop <host> -- SIGINT the receiver and wait for it to exit, so that its
 # shutdown has run and the sound card is free before the next cell, rather than
-# sleeping for a guess. Exact names (-x), both of them, since BIN may be the
-# service's sterna-ab; -f would match the ssh command line carrying it. The
+# sleeping for a guess. By exact name, every name it can have (see
+# modem-procs.sh); -f would match the ssh command line carrying it. The
 # wait is bounded and fails loudly: a receiver that will not exit still holds
 # the card, and the next cell's count would be garbage.
 rx_stop() {
   local rc
-  ssh "$1" 'pkill -INT -x sterna; pkill -INT -x sterna-ab; for i in $(seq 1 20); do pgrep -x sterna >/dev/null || pgrep -x sterna-ab >/dev/null || exit 0; sleep 1; done; exit 3' >/dev/null 2>&1
+  ssh "$1" "$MODEM_PROCS; modem_stop; modem_wait_gone" >/dev/null 2>&1
   rc=$?
   [ "$rc" = 0 ] || die "$1: sterna did not stop (ssh exit $rc; 3 = still running 20 s after SIGINT); it may be holding the sound card"
 }
@@ -224,17 +228,30 @@ one_cell() {
   CELL=$((after - before))
 }
 
+# The files a run leaves on a station go in a directory mktemp makes for it.
+# They used to have fixed names in /tmp, which any other account on the
+# station can create first, as a file or as a link: the run then wrote
+# through it, or read back what that account had put there (security review
+# 2026-12-28, L-27). A name mktemp made did not exist until it made it, and
+# is the run's alone. The directories are left behind, like the recordings
+# in them: they are the evidence of the run.
+ALOG=$(ssh "$A" 'mktemp -d /tmp/sterna-asym.XXXXXX')
+BLOG=$(ssh "$B" 'mktemp -d /tmp/sterna-asym.XXXXXX')
+[ -n "$ALOG" ] && [ -n "$BLOG" ] || die "mktemp could not make a directory under /tmp on both stations ($A: '$ALOG', $B: '$BLOG')"
+ALOG=$ALOG/rx.log
+BLOG=$BLOG/rx.log
+
 declare -a AB BA
 for r in $(seq 1 "$ROUNDS"); do
   # A -> B
-  rx_stop "$B"; rx_start "$B" /tmp/asym-b.log
-  one_cell "$A" "$B" /tmp/asym-b.log; ab=$CELL
-  qab=$(rx_quality "$B" /tmp/asym-b.log)
+  rx_stop "$B"; rx_start "$B" "$BLOG"
+  one_cell "$A" "$B" "$BLOG"; ab=$CELL
+  qab=$(rx_quality "$B" "$BLOG")
   rx_stop "$B"
   # B -> A
-  rx_stop "$A"; rx_start "$A" /tmp/asym-a.log
-  one_cell "$B" "$A" /tmp/asym-a.log; ba=$CELL
-  qba=$(rx_quality "$A" /tmp/asym-a.log)
+  rx_stop "$A"; rx_start "$A" "$ALOG"
+  one_cell "$B" "$A" "$ALOG"; ba=$CELL
+  qba=$(rx_quality "$A" "$ALOG")
   rx_stop "$A"
   AB+=("$ab"); BA+=("$ba")
   printf 'round %d:  A->B %2d/%d [peak %s dBFS, SNR %s dB]   B->A %2d/%d [peak %s dBFS, SNR %s dB]\n' \

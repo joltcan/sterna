@@ -18,7 +18,6 @@ import (
 type wavDevice struct {
 	cfg Config
 	mu  sync.Mutex
-	out *os.File
 }
 
 func openWAV(cfg Config) (Device, error) {
@@ -60,12 +59,11 @@ func (d *wavDevice) Play(samples []int16) error {
 	return WriteWAV(d.cfg.Playback, samples)
 }
 
+// Close has nothing to release: Play opens and closes its file itself. It
+// takes the lock so that it still waits for a Play that is writing one.
 func (d *wavDevice) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.out != nil {
-		return d.out.Close()
-	}
 	return nil
 }
 
@@ -74,6 +72,9 @@ func (d *wavDevice) String() string {
 }
 
 func (d *wavDevice) logger() *slog.Logger { return d.cfg.Logger }
+
+// Unclocked implements Unclocked: a file is read as fast as its reader goes.
+func (d *wavDevice) Unclocked() bool { return true }
 
 type nullDevice struct{}
 
@@ -90,6 +91,9 @@ func (d *nullDevice) Capture(ctx context.Context) (<-chan []int16, error) {
 func (d *nullDevice) Play([]int16) error { return nil }
 func (d *nullDevice) Close() error       { return nil }
 func (d *nullDevice) String() string     { return "null" }
+
+// HearsNothing implements HearsNothing: that no audio comes is not a fault.
+func (d *nullDevice) HearsNothing() bool { return true }
 
 // maxWAVSamples is the most audio a WAV file can describe in this format. The
 // RIFF size field is 32 bits and counts the 36 header bytes after it as well
@@ -152,11 +156,8 @@ func ReadWAV(path string) ([]int16, error) {
 	var rate uint32
 	for pos+8 <= len(raw) {
 		id := string(raw[pos : pos+4])
-		size := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
 		body := pos + 8
-		if body+size > len(raw) {
-			size = len(raw) - body
-		}
+		size := chunkExtent(binary.LittleEndian.Uint32(raw[pos+4:pos+8]), len(raw)-body)
 		switch id {
 		case "fmt ":
 			if size >= 16 {
@@ -180,4 +181,18 @@ func ReadWAV(path string) ([]int16, error) {
 		}
 	}
 	return nil, fmt.Errorf("audio: %s has no data chunk", path)
+}
+
+// chunkExtent is how many octets of a chunk are there to be read: what its
+// header declares, or what is left of the file when that is less.
+//
+// The comparison is made in 64 bits. The declared size is 32 unsigned bits,
+// and an int is 32 signed ones on the armv7 builds: converted first, a size
+// of 2^31 or more is negative there and never "more than is left", and one
+// just under it overflows when the chunk's offset is added.
+func chunkExtent(declared uint32, left int) int {
+	if uint64(declared) < uint64(left) { //nolint:gosec // left is never negative: the caller's loop keeps the chunk header inside the file
+		return int(declared) //nolint:gosec // less than left, which is an int
+	}
+	return left
 }

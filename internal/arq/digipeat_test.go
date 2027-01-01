@@ -117,7 +117,6 @@ func (p *airPort) Send(_ context.Context, frame []byte) error {
 }
 
 func (p *airPort) Frames() <-chan []byte { return p.inbox }
-func (p *airPort) Busy() bool            { return false }
 
 func newDigiStation(t *testing.T, call string, tx Transceiver, listen, digi bool) *station {
 	t.Helper()
@@ -290,7 +289,6 @@ func (r *recordingTx) Send(_ context.Context, frame []byte) error {
 	return nil
 }
 func (r *recordingTx) Frames() <-chan []byte { return make(chan []byte) }
-func (r *recordingTx) Busy() bool            { return false }
 
 // countType ignores the relay's own identification frames, which ride along on
 // the first repeat when ID is due, and counts only repeats of the given type.
@@ -350,8 +348,10 @@ func TestARelayForwardsEveryRetransmit(t *testing.T) {
 		mk := func() *wire.Frame {
 			return routed(&wire.Frame{Type: wire.TypeConnect, Src: "SM0ABC", Dst: "SM1XYZ", Session: 7}, 0)
 		}
-		if !s.relay(context.Background(), mk()) || !s.relay(context.Background(), mk()) {
-			t.Fatal("the relay declined a CONNECT it should carry")
+		for range 2 {
+			if !s.relay(context.Background(), mk()) {
+				t.Fatal("the relay declined a CONNECT it should carry")
+			}
 		}
 		if tx.countType(wire.TypeConnect) != 2 {
 			t.Errorf("a retransmitted CONNECT was forwarded %d times, want 2: the relay "+

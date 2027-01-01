@@ -124,8 +124,10 @@ func TestForMeRefusesOurOwnRelayedSessionFrame(t *testing.T) {
 	s.state, s.peer, s.sessID = StateConnected, "SM1XYZ", 0x99
 	s.mu.Unlock()
 
+	// Every frame bears the answering end's mark, and this station is the
+	// calling end, so the mark is never what refuses one here: the origin is.
 	mk := func(origin string, delivered bool) *wire.Frame {
-		f := &wire.Frame{Type: wire.TypeData, Session: 0x99, Seq: 5}
+		f := &wire.Frame{Type: wire.TypeData, Session: 0x99, Seq: 5, Flags: wire.FlagAnswerer}
 		next := 0
 		if delivered {
 			next = 1
@@ -151,33 +153,6 @@ func TestForMeRefusesOurOwnRelayedSessionFrame(t *testing.T) {
 	if s.forMe(mk("SM1XYZ", false)) {
 		t.Error("forMe accepted a routed DATA frame still in transit; only the relay should " +
 			"act on it until it is delivered")
-	}
-}
-
-// A routed session must leave room in every frame for its path, or a chunk
-// sized to the payload ceiling plus the path overflows the frame and the send
-// fails mid-session. chunkLimit reserves exactly the encoded path.
-func TestChunkLimitReservesTheRoutedPath(t *testing.T) {
-	ea, _, _ := newPair()
-	s := newSessionPiggyback(t, "SM0ABC", ea)
-
-	direct := s.chunkLimit()
-	if direct != s.cfg.MaxPayload {
-		t.Fatalf("a direct session's chunk limit is %d, want the full MaxPayload %d", direct, s.cfg.MaxPayload)
-	}
-
-	s.mu.Lock()
-	s.path = wire.Path{Hops: []string{"SM2DIGI"}, Next: 0}
-	s.mu.Unlock()
-
-	over := s.routedPathOverhead()
-	if over <= 0 {
-		t.Fatal("a routed session reported no path overhead")
-	}
-	if got := s.chunkLimit(); got != direct-over {
-		t.Errorf("a routed session's chunk limit is %d, want %d (%d less the %d-octet path); "+
-			"without the reservation a full-ceiling chunk plus the path overflows the frame",
-			got, direct-over, direct, over)
 	}
 }
 

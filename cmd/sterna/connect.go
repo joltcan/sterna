@@ -561,7 +561,7 @@ func (c *tncClient) interactive(data net.Conn, recvPath, mycall, target, who str
 	c.dataOnce.Do(func() { go c.readData(data) })
 
 	if recvPath == "" {
-		c.stdinOnce.Do(func() { go c.readTyping(data) })
+		c.stdinOnce.Do(func() { go func() { _ = c.readTyping(data) }() })
 	}
 
 	<-c.done()

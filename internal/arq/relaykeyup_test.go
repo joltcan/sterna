@@ -312,7 +312,7 @@ type slowBudgetEndpoint struct {
 	per time.Duration
 }
 
-func (s *slowBudgetEndpoint) MaxBatch(sizes []int) int { return 1 }
+func (s *slowBudgetEndpoint) MaxBatch([]int) int { return 1 }
 
 func (s *slowBudgetEndpoint) SendBatchAfterWait(ctx context.Context, build func(time.Duration) ([][]byte, error)) error {
 	time.Sleep(s.per)

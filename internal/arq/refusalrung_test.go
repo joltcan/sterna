@@ -40,7 +40,6 @@ func (a *ackRecorder) Send(_ context.Context, raw []byte) error {
 	return nil
 }
 func (a *ackRecorder) Frames() <-chan []byte { return make(chan []byte) }
-func (a *ackRecorder) Busy() bool            { return false }
 
 func (a *ackRecorder) connackModes() []string {
 	a.mu.Lock()

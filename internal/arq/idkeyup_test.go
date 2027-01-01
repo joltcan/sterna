@@ -83,13 +83,16 @@ func newKeyupEndpoint(t *testing.T, ep *endpoint) *keyupEndpoint {
 func keyupString(k []wire.Type) string { return fmt.Sprint(k) }
 
 // A call identifies in the same keyup as its first CONNECT, the ID first, and
-// its retries carry the CONNECT alone.
+// the retries after it carry the CONNECT alone, up to the last: that one ends
+// the exchange if nobody answers, and identifies as the first does (see
+// TestAnUnansweredCallIdentifiesWithItsLastConnect).
 //
 // Sent as two keyups, the carrier dropped between the ID and the CONNECT, and
 // on the air (2026-09-25) the answering radio muted its receiver for
 // 0.86-0.93 s after that drop: the first CONNECT landed in the mute in two of
 // four transfers, and the call cost a retry and a rate step before any data.
-// The ID is owed once per call attempt, not once per CONNECT.
+// The ID is owed at the start of a call attempt and at its end, not once per
+// CONNECT.
 func TestACallIdentifiesInTheSameKeyupAsItsFirstConnect(t *testing.T) {
 	ea, _, _ := newPair() // nobody answers: every attempt goes out
 	tx := newKeyupEndpoint(t, ea)
@@ -105,10 +108,13 @@ func TestACallIdentifiesInTheSameKeyupAsItsFirstConnect(t *testing.T) {
 	if k := keyupString(got[0]); k != keyupString([]wire.Type{wire.TypeID, wire.TypeConnect}) {
 		t.Errorf("the first attempt went out as %s; want the ID and the CONNECT in one keyup, ID first", k)
 	}
-	for i, k := range got[1:] {
+	for i, k := range got[1 : len(got)-1] {
 		if keyupString(k) != keyupString([]wire.Type{wire.TypeConnect}) {
 			t.Errorf("retry %d went out as %s; want the CONNECT alone", i+1, keyupString(k))
 		}
+	}
+	if k := keyupString(got[len(got)-1]); k != keyupString([]wire.Type{wire.TypeID, wire.TypeConnect}) {
+		t.Errorf("the last attempt went out as %s; want the ID and the CONNECT in one keyup, ID first", k)
 	}
 }
 
@@ -183,7 +189,7 @@ func (p *plainEndpoint) Send(ctx context.Context, frame []byte) error {
 // one frame per keyup.
 type budgetKeyupEndpoint struct{ *keyupEndpoint }
 
-func (b *budgetKeyupEndpoint) MaxBatch(sizes []int) int { return 1 }
+func (b *budgetKeyupEndpoint) MaxBatch([]int) int { return 1 }
 
 // Where the ID and its frame cannot share a transmission they go as two, in
 // the order that keeps the carrier drop away from the frame the far station
@@ -235,7 +241,7 @@ func TestWhereTheIDCannotShareATransmissionTheOrderProtectsTheAwaitedFrame(t *te
 			_ = caller.sess.Connect("W1AW", c.via...)
 			got := rec(ctx).transmissions()
 			if len(got) > len(c.wantCall) {
-				got = got[:len(c.wantCall)] // the retries that follow carry no ID
+				got = got[:len(c.wantCall)] // then the retries, and the ID that ends the call
 			}
 			if fmt.Sprint(got) != fmt.Sprint(c.wantCall) {
 				t.Errorf("the call's first attempt went out as %v, want %v", got, c.wantCall)

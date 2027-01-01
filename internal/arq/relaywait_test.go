@@ -29,6 +29,7 @@ func TestARelayWaitingForItsOwnReplyLeavesTheRepeatAndKeepsTheReply(t *testing.T
 	var log lockedBuffer
 	s.SetLogger(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	putIn(s, StateConnected, "W1AW", 0x11)
+	s.noteSent(1) // the frame the awaited ACK answers
 
 	routed := &wire.Frame{Type: wire.TypeData, Session: 0x77, Seq: 1, Flags: wire.FlagPoll, Payload: []byte("onward")}
 	if err := wire.SetPath(routed, wire.Path{Hops: []string{"SM3RLY"}, Origin: "N0CALL"}); err != nil {

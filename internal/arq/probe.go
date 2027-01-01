@@ -89,8 +89,8 @@ type ChannelWaitTransceiver interface {
 
 // ProbeResult is what the host interface is told about a completed probe.
 //
-// It is typed, and deliberately not EventStatus, whose Text reaches the socket
-// raw. Everything here is either a range-checked number decoded from the air or
+// It is typed, and deliberately not text: what the host interface is given it
+// writes to a line-delimited socket. Everything here is either a range-checked number decoded from the air or
 // a token from a closed set compiled into this build: Profile and Suggest are
 // this station's own names for a geometry, selected by comparing numbers. No
 // string that arrived off the air is in this struct, and none can be.
@@ -129,7 +129,6 @@ type ProbeResult struct {
 // and one struct for both would send carrier rows to a socket that has no
 // vocabulary for them.
 type ProbeOutcome struct {
-	Peer     string
 	M        probe.Measurement
 	Rep      path.Report
 	Attempts int
@@ -137,6 +136,13 @@ type ProbeOutcome struct {
 	// PingBytes is the encoded size of one PING, so a caller with a modem can
 	// state the airtime it spent.
 	PingBytes int
+	// ReturnPeak is this station's own converter level as the answer arrived,
+	// normalised to full scale; zero when its transceiver takes no
+	// measurements. It is Rep.ReturnPeak, carried here as well because Rep is
+	// empty for an answer that could not be analysed, one that arrived
+	// without its level curve, while this figure and the far station's
+	// (M.InputPeak) were both measured all the same.
+	ReturnPeak float64
 }
 
 // Probe measures the path to dst by asking dst to measure it.
@@ -166,7 +172,7 @@ func (s *Session) SetProbeBudget(d time.Duration) error { return s.responder.Set
 
 // probe runs one operator request on the session goroutine. stop withdraws it,
 // as it withdraws a call (see connect).
-func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop context.Context) error {
+func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	if stop.Err() != nil {
 		return abandonedEarly("probe of "+dst, stop)
 	}
@@ -213,7 +219,7 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop
 	if err != nil {
 		return err
 	}
-	out.Peer, out.PingBytes = dst, len(raw)
+	out.PingBytes = len(raw)
 
 	started := time.Now()
 	deadline := started.Add(s.probeDeadline)
@@ -257,7 +263,20 @@ func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop
 		// The zero report that comes back carries VerdictNone and no
 		// suggestion, which is the honest answer rather than a filled field.
 		rep, analysed := probe.Analyse(m, time.Now(), s.probeCatalogue())
+		// The other direction: this station's own converter level as the
+		// answer arrived, set beside the far station's so the report can
+		// show a difference between the two that neither station sees
+		// alone (path.LevelGapDB). It is read the way the responder read
+		// its own, and takes no part in the verdict. A transceiver that
+		// takes no measurements leaves it unsaid. Read whether or not the
+		// answer can be analysed: the levels do not depend on the curve.
+		if pr, ok := s.tx.(Prober); ok {
+			if own, ok := pr.ProbeMeasurement(); ok {
+				out.ReturnPeak = own.InputPeak
+			}
+		}
 		if analysed {
+			rep.ReturnPeak = out.ReturnPeak
 			out.Rep = rep
 		}
 		s.emit(Event{
@@ -397,13 +416,17 @@ func (s *Session) pongFrame(m probe.Measurement, dst string) ([]byte, error) {
 // fitAnswer trims the measurement until the frame carrying it fits the
 // waveform, or reports that it cannot be made to fit.
 //
-// This is not defensive tidiness. The shipped default profile cannot answer a
-// probe at all without it: anyradio's frame limit is 64 octets and a full
-// 36-carrier PONG between two six-character callsigns is 65. One octet, and the
-// failure it produced was the class main.go still carries a comment about —
-// "send fails with 'payload too large' — silently, from the operator's side" —
-// after the budget had been spent and carrier sense had run. arq guards host
-// data against the same limit for the same reason; this frame was the one that
+// This is not defensive tidiness. The default profile run at its lowest
+// ceiling (-mode BPSK-1/2) cannot answer a probe at all without it: anyradio's
+// frame limit is 64 octets there, and a whole 36-carrier PONG between two
+// six-character callsigns is 65, or 66 with the headroom octet. At the shipped
+// QAM16-3/4 ceiling the limit is 448 and nothing is trimmed: the limit is the
+// one the waveform was built with, which follows -mode and not the rung in
+// use. One or two octets over, then, at that lowest ceiling, and the failure
+// it produced was the class main.go still carries a comment about — "send
+// fails with 'payload too large' — silently, from the operator's side" — after
+// the budget had been spent and carrier sense had run. arq guards host data
+// against the same limit for the same reason; this frame was the one that
 // consulted nothing.
 //
 // Shedding is the responder's decision about its own waveform. Nothing in the

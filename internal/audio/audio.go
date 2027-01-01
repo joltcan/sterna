@@ -38,10 +38,11 @@ import (
 	"log/slog"
 	"runtime"
 	"strings"
+	"time"
 )
 
-// SampleRate is fixed for now. 48 kHz is what every USB sound card supports
-// natively, and matches the OFDM waveform planned for M2.
+// SampleRate is fixed. 48 kHz is what every USB sound card supports natively,
+// and it is the rate the OFDM waveform is built for.
 const SampleRate = 48000
 
 // Device is a half-duplex mono audio interface.
@@ -56,6 +57,85 @@ type Device interface {
 	Close() error
 	// String describes the device for logs.
 	String() string
+}
+
+// CaptureBacklogger is implemented by a Device that knows how much captured
+// audio its own pipeline can be holding: everything between the sound card
+// and whoever reads the channel Capture returned.
+//
+// It is optional because not every backend can know. arecord and sox buffer
+// inside another process and behind a pipe, and a file has no clock. Those do
+// not implement it, and a wrapper over one that does not reports known as
+// false.
+//
+// The depth is a ceiling and must stay one. The consumer uses it to decide
+// how long after keying up its own receiver may still be hearing audio from
+// before the keyup; told too little, it would judge a transmission on audio
+// captured before it began. So every stage that can hold a chunk is counted
+// at its full size, including ones that are normally empty.
+//
+// known can be false on a backend that implements this, until the stream has
+// been opened: ALSA's ring is the size the driver granted, which Capture is
+// the first to learn. Ask after Capture, not at construction.
+type CaptureBacklogger interface {
+	CaptureBacklog() (depth time.Duration, known bool)
+}
+
+// CaptureBacklog reports the most captured audio dev's pipeline can hold, or
+// false when dev cannot say. See CaptureBacklogger.
+func CaptureBacklog(dev Device) (depth time.Duration, known bool) {
+	if b, ok := dev.(CaptureBacklogger); ok {
+		return b.CaptureBacklog()
+	}
+	return 0, false
+}
+
+// Unclocked is implemented by a Device whose capture is not tied to the clock:
+// a recording, delivered as fast as it is read and then over.
+//
+// A consumer that judges how old its last chunk is needs to know. Against a
+// sound card, audio that stops arriving is a fault and the last thing heard
+// goes out of date; a file's minute of audio arrives in milliseconds, means
+// the same whenever it is read, and its ending is the end of the input, not
+// a card that has gone deaf.
+type Unclocked interface {
+	Unclocked() bool
+}
+
+// IsUnclocked reports whether dev says its capture is not tied to the clock.
+// A device that does not say is a sound card.
+func IsUnclocked(dev Device) bool {
+	u, ok := dev.(Unclocked)
+	return ok && u.Unclocked()
+}
+
+// HearsNothing is implemented by a Device that delivers no audio by design,
+// which is the null one. Its silence is not a device that has stopped, so a
+// station run on it is not to be given up as deaf. It is deaf all the same:
+// this says nothing about whether the channel is clear.
+type HearsNothing interface {
+	HearsNothing() bool
+}
+
+// IsDeafByDesign reports whether dev says it never delivers audio.
+func IsDeafByDesign(dev Device) bool {
+	h, ok := dev.(HearsNothing)
+	return ok && h.HearsNothing()
+}
+
+// captureQueue is how many chunks the channel behind every backend's capture
+// holds. One constant, so the channel each backend makes and the depth it
+// reports cannot come apart.
+const captureQueue = 8
+
+// queuedChunks is what the tail every backend shares can hold, in chunks: the
+// channel, and the one chunk its reader has taken from the device and is
+// waiting to send.
+const queuedChunks = captureQueue + 1
+
+// samplesAsDuration is how long n samples last at SampleRate.
+func samplesAsDuration(n int) time.Duration {
+	return time.Duration(n) * time.Second / SampleRate
 }
 
 // DefaultBackend is the backend used when none is named: the one an
@@ -124,6 +204,7 @@ func Open(cfg Config) (Device, error) {
 	case "coreaudio":
 		return openCoreAudio(cfg)
 	case "sox":
+		checkSoxDeviceNames(cfg)
 		return openExec(cfg, soxCommands)
 	case "wav":
 		return openWAV(cfg)

@@ -10,7 +10,9 @@ import (
 
 // Four alignments of the capture grid rather than the ten the gate's decode
 // tests use: this is a count, not a decode on a knife edge, and the package
-// under -race already runs close to go test's ten-minute default.
+// under -race already runs close to go test's ten-minute default. The race
+// build runs the first two (see sweep): each alignment is asserted on its
+// own, on one goroutine, so the other two buy the detector nothing.
 //
 // The departure gate's own count (see quietedOnly), which the deaf-receiver
 // warning reads to know that a margin taken from the peak level describes
@@ -35,7 +37,7 @@ func TestQuietedBurstsCountWhatOnlyTheDepartureGateAdmitted(t *testing.T) {
 		// everything it gated from the carrier's arrival to its drop was
 		// the departure gate's alone — the frames are twenty dB under the
 		// hiss the threshold was set from.
-		for a := 0; a < 4; a++ {
+		for a := 0; a < sweep(4); a++ {
 			rng := rand.New(rand.NewSource(int64(a + 1)))
 			air, ends := quietedKeyup(rng, frames, -30, -61, -52, -92, 430, 230)
 			rx, got := hear(rng, -30, air, ends[len(ends)-1]+ms(230), a*1200)
@@ -52,7 +54,7 @@ func TestQuietedBurstsCountWhatOnlyTheDepartureGateAdmitted(t *testing.T) {
 		// The floor learned from the radio's own noise is under the chain's
 		// silence, so there is no band and no quieting: the ordinary gate
 		// took all of it, and the margin describes it.
-		for a := 0; a < 4; a++ {
+		for a := 0; a < sweep(4); a++ {
 			rng := rand.New(rand.NewSource(int64(a + 1)))
 			air, _ := quietedKeyup(rng, frames, -91, -61, -52, -92, 430, 230)
 			rx, got := hear(rng, -91, air, len(air), a*1200)
@@ -72,7 +74,7 @@ func TestQuietedBurstsCountWhatOnlyTheDepartureGateAdmitted(t *testing.T) {
 		// over the hiss, over the threshold the idle channel set, so the
 		// count must give the region back to the ordinary gate: the peak
 		// level is then that signal's, and so is the margin read from it.
-		for a := 0; a < 4; a++ {
+		for a := 0; a < sweep(4); a++ {
 			rng := rand.New(rand.NewSource(int64(a + 21)))
 			var air []int16
 			air = append(air, levelAt(rng, ms(1000), -61)...)
@@ -96,7 +98,7 @@ func TestQuietedBurstsCountWhatOnlyTheDepartureGateAdmitted(t *testing.T) {
 		// when the hiss comes back it stands under the threshold, so the
 		// peak the status line reads is the hiss's while the floor is the
 		// carrier's: a thin margin, whatever the signal was.
-		for a := 0; a < 4; a++ {
+		for a := 0; a < sweep(4); a++ {
 			rng := rand.New(rand.NewSource(int64(a + 61)))
 			var air []int16
 			air = append(air, levelAt(rng, ms(1500), -38)...)

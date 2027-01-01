@@ -29,6 +29,9 @@ type fakeSession struct {
 	paths       [][]string
 	disconnects int
 	aborts      int
+	// outbound is what Outbound answers: octets the link layer holds
+	// unacknowledged. 0 unless a test sets it.
+	outbound int
 	// withdrawn counts the calls and probes this link layer saw withdrawn
 	// through their context while it held them.
 	withdrawn int
@@ -44,11 +47,16 @@ type fakeSession struct {
 	discErr   error
 	callsigns []string
 	sent      [][]byte
-	cqs       []string
-	state     arq.State
-	events    chan arq.Event
-	cqHold    chan struct{}
-	heard     []arq.HeardStation
+	// sentIn is the session each send was offered for, refused ones too.
+	sentIn []uint64
+	cqs    []string
+	state  arq.State
+	events chan arq.Event
+	cqHold chan struct{}
+	// cqErr is what SendCQ returns: a general call the link layer took and
+	// could not transmit.
+	cqErr error
+	heard []arq.HeardStation
 
 	probes       []string
 	answerProbes []bool
@@ -64,10 +72,34 @@ type fakeSession struct {
 	sendErr   error
 	sendCalls int
 	sentBytes int
+
+	// datagrams is the lane received datagrams arrive on. datagramRefuse is
+	// what AdmitDatagram refuses with, datagramErr what an admitted send
+	// comes back with, and datagramHold parks it. datagramSent is each
+	// admitted datagram, kind octet first.
+	datagrams      chan arq.Datagram
+	datagramSwitch []bool
+	datagramAsked  int
+	datagramRefuse error
+	datagramErr    error
+	datagramHold   chan struct{}
+	datagramSent   [][]byte
+
+	// datagramOnHold parks SetDatagrams(true), and only that, before it is
+	// recorded: the moment between a DATAGRAM ON being decided and the
+	// link layer hearing of it. datagramOnBegun counts those calls begun.
+	datagramOnHold  chan struct{}
+	datagramOnBegun int
+
+	// listenHold parks SetListen, which a command's reader calls itself, so
+	// a test can hold a client's reader between two of its lines.
+	// listenWaits counts the calls begun.
+	listenHold  chan struct{}
+	listenWaits int
 }
 
 func newFakeSession() *fakeSession {
-	return &fakeSession{events: make(chan arq.Event, 16)}
+	return &fakeSession{events: make(chan arq.Event, 16), datagrams: make(chan arq.Datagram, 16)}
 }
 
 func (f *fakeSession) SetCallsigns(mycall string, aliases ...string) error {
@@ -93,8 +125,22 @@ func (f *fakeSession) Abort() error {
 }
 func (f *fakeSession) SetListen(on bool) {
 	f.mu.Lock()
+	f.listenWaits++
+	hold := f.listenHold
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listenCalls = append(f.listenCalls, on)
+}
+
+// listenWaiting is how many SetListen calls have begun, held or not.
+func (f *fakeSession) listenWaiting() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listenWaits
 }
 func (f *fakeSession) ConnectContext(ctx context.Context, dst string, via ...string) error {
 	f.mu.Lock()
@@ -122,8 +168,9 @@ func (f *fakeSession) Disconnect() error {
 	}
 	return err
 }
-func (f *fakeSession) Send(b []byte) error {
+func (f *fakeSession) SendIn(no uint64, b []byte) error {
 	f.mu.Lock()
+	f.sentIn = append(f.sentIn, no)
 	f.sendCalls++
 	hold, delay, err := f.sendHold, f.sendDelay, f.sendErr
 	f.mu.Unlock()
@@ -157,7 +204,9 @@ func (f *fakeSession) SendCQ(bandwidth string) error {
 		<-hold
 	}
 	f.events <- arq.Event{Kind: arq.EventCancelPending}
-	return nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cqErr
 }
 
 // holdCQ parks every SendCQ between its PENDING and its CANCELPENDING until
@@ -193,10 +242,10 @@ func (f *fakeSession) ProbeContext(ctx context.Context, call string) (arq.ProbeO
 			f.mu.Lock()
 			f.withdrawn++
 			f.mu.Unlock()
-			return arq.ProbeOutcome{Peer: call, Attempts: 1}, ctx.Err()
+			return arq.ProbeOutcome{Attempts: 1}, ctx.Err()
 		}
 	}
-	return arq.ProbeOutcome{Peer: call, Attempts: 1}, err
+	return arq.ProbeOutcome{Attempts: 1}, err
 }
 
 func (f *fakeSession) SetAnswerProbes(on bool) {
@@ -229,7 +278,45 @@ func (f *fakeSession) probeSnapshot() ([]string, []bool, []time.Duration) {
 
 // emit pushes an event as the link layer would.
 func (f *fakeSession) emit(ev arq.Event) { f.events <- ev }
-func (f *fakeSession) Outbound() int     { return 0 }
+
+// The datagram half of the link layer, as the host interface drives it:
+// what it switched, what it asked to send, and what each send comes to.
+func (f *fakeSession) SetDatagrams(on bool) {
+	f.mu.Lock()
+	hold := f.datagramOnHold
+	if on {
+		f.datagramOnBegun++
+	}
+	f.mu.Unlock()
+	if on && hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.datagramSwitch = append(f.datagramSwitch, on)
+}
+func (f *fakeSession) Datagrams() <-chan arq.Datagram { return f.datagrams }
+func (f *fakeSession) AdmitDatagram(kind uint8, content []byte) (func() error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.datagramAsked++
+	if f.datagramRefuse != nil {
+		return nil, f.datagramRefuse
+	}
+	f.datagramSent = append(f.datagramSent, append([]byte{kind}, content...))
+	hold, err := f.datagramHold, f.datagramErr
+	return func() error {
+		if hold != nil {
+			<-hold
+		}
+		return err
+	}, nil
+}
+func (f *fakeSession) Outbound() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.outbound
+}
 func (f *fakeSession) Heard() []arq.HeardStation {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -366,9 +453,10 @@ func holdPortPair(t *testing.T) (cmdLn, dataLn net.Listener) {
 	// budget failed to help: a listener that is going to bind binds, and
 	// fifteen seconds of "connection refused" is not slowness.
 	//
-	// The next version bound both ports and RELEASED them, then let Run bind
-	// them again, and the window between was still there: on 2026-10-07 a
-	// loaded full gate failed with "data port: bind: address already in use".
+	// The next version bound both ports and RELEASED them, then let the
+	// server's Run (since removed) bind them again, and the window between
+	// was still there: on 2026-10-07 a loaded full gate failed with
+	// "data port: bind: address already in use".
 	// Six copies of this package's tests run at once failed all six, 25 binds
 	// lost, and in 14 of them the lost port was the COMMAND port — taken by
 	// another copy's server, which this test then dialled and talked to,
@@ -414,7 +502,7 @@ func TestATestServersPortsAreHeldWhenStartReturns(t *testing.T) {
 // a timeout that blamed a slow machine.
 func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	c, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("server is not listening: %v", err)
 	}
@@ -509,12 +597,13 @@ func TestNewClientDisplacesTheOldOne(t *testing.T) {
 	send(t, second, "MYCALL N0CALL")
 	expect(t, r2, "OK")
 
-	// And the old connection must have been closed from our side.
-	_ = first.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 1)
-	if _, err := first.Read(buf); err == nil {
-		t.Fatal("the displaced connection should have been closed")
-	}
+	// And the old connection must have been closed from our side. Closed,
+	// not merely quiet: this used to pass on any read error, its own two
+	// second deadline included, so it passed with the old connection left
+	// open, and an open one is still read. Its commands, CONNECT and CQFRAME
+	// among them, are run with no check that it is the current client, and
+	// their replies go to the client that replaced it.
+	closedByTheServer(t, first, "the displaced command connection")
 }
 
 // A displaced client's departure must not clean up state that now belongs to the
@@ -571,7 +660,7 @@ func TestDataPortForwardsToTheSession(t *testing.T) {
 	c, _ := dialCmd(t, port)
 	defer c.Close()
 
-	data, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
+	data, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port+1))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -284,7 +284,6 @@ func (s *slowTx) Send(ctx context.Context, frame []byte) error {
 	return nil
 }
 func (s *slowTx) Frames() <-chan []byte { return s.frames }
-func (s *slowTx) Busy() bool            { return false }
 
 func (s *slowTx) snapshot() []string {
 	s.mu.Lock()

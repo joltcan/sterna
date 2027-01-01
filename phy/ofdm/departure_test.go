@@ -39,7 +39,7 @@ func quietedKeyup(rng *rand.Rand, frames [][]int16, hiss, carrier, frame, mute f
 	return air, ends
 }
 
-// idAndConnect is the caller's first keyup since 2381a42: its station ID and
+// idAndConnect is the caller's first keyup since de39ce1: its station ID and
 // its CONNECT, 23 bytes each, at the calling rung.
 func idAndConnect(t *testing.T) (*Waveform, [][]byte, [][]int16) {
 	t.Helper()

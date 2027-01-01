@@ -44,6 +44,23 @@ func TestAnswerProbesDefaultsOff(t *testing.T) {
 	flagBlock(t, help, "-probe ")
 }
 
+// -digipeat defaults OFF, for the reason -answer-probes does: a digipeater
+// keys its operator's transmitter to carry somebody else's contact, under
+// that operator's licence. Read where the default is set, as above.
+func TestDigipeatDefaultsOff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	out, _ := exec.Command(buildSterna(t), "run", "-h").CombinedOutput()
+	block := flagBlock(t, string(out), "-digipeat")
+	if strings.Contains(block, "(default true)") {
+		t.Fatalf("-digipeat defaults on:\n%s", block)
+	}
+	if !strings.Contains(block, "keys YOUR") {
+		t.Errorf("the flag's help does not say whose transmitter a digipeater keys:\n%s", block)
+	}
+}
+
 // flagBlock returns the usage text for one flag: its own line and the
 // indented description under it.
 func flagBlock(t *testing.T, help, flag string) string {
@@ -73,5 +90,19 @@ func TestBindRefusalTunnelsBothPorts(t *testing.T) {
 		if !strings.Contains(err.Error(), fwd) {
 			t.Errorf("the refusal's ssh tunnel lacks %q: %v", fwd, err)
 		}
+	}
+	// A tunnel for a port the station will not serve is not offered, and
+	// with -kiss the third port is: a KISS program at the far end of a
+	// tunnel that forwards two ports finds nothing to connect to.
+	const third = "-L 9002:127.0.0.1:9002"
+	if strings.Contains(err.Error(), third) {
+		t.Errorf("the refusal tunnels a KISS port that was not asked for: %v", err)
+	}
+	err = cmdRun([]string{"-mycall", "N0CALL", "-bind", "0.0.0.0", "-port", "9000", "-kiss"})
+	if err == nil {
+		t.Fatal("a non-loopback -bind with -kiss and without -expose-tnc was accepted")
+	}
+	if !strings.Contains(err.Error(), third) {
+		t.Errorf("with -kiss the refusal's ssh tunnel lacks %q: %v", third, err)
 	}
 }

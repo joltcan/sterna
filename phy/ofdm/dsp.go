@@ -196,7 +196,7 @@ func (h *hilbert) process(x []float64) (re, im []float64) {
 // the profile uses while still removing the rumble: 515 Hz for anyradio, 187
 // for dataport. Two poles is enough — the offending energy is an octave or
 // more below the corner, where even a gentle slope has taken it out.
-// highpassCornerFor picks the corner, or zero for profiles that must not have
+// HighpassCornerFor picks the corner, or zero for profiles that must not have
 // one at all.
 //
 // This is the catch, and it is the same physics the mic path taught us: a
@@ -233,7 +233,7 @@ type ReceiveFilter = highpass
 
 // NewReceiveFilter returns the conditioning for a profile, or one that passes
 // samples through unchanged where a filter would do more harm than good.
-func NewReceiveFilter(p *Profile) *ReceiveFilter { return newHighpass(HighpassCornerFor(p)) }
+func NewReceiveFilter(p *Profile) *ReceiveFilter { return newHighpass(HighpassCornerFor(p)) } //nolint:revive // ReceiveFilter is the exported name of this type
 
 // Step filters one sample.
 func (h *highpass) Step(x float64) float64 { return h.step(x) }

@@ -84,7 +84,7 @@ func TestAFrameReadOneSymbolEarlyIsRetriedNotSkipped(t *testing.T) {
 }
 
 // The same loss, in the recording where it was found. The station's own
-// capture from alder->birch at 3145b7b, 45.3-47.0 s: the audio from the first
+// capture from alder->birch at 9f7fa79, 45.3-47.0 s: the audio from the first
 // chunk the live loop processed after unkey — the radio's keyed floor and
 // T/R thump, birch's quietening carrier, the acknowledgement at 46.155 (clean,
 // 14 dB reference SNR), the carrier tail and the return of open-squelch hiss

@@ -165,10 +165,44 @@ func TestSatisfiesThePhyInterfaces(t *testing.T) {
 	if m.FrameDuration(m.MaxPayload()) <= 0 {
 		t.Error("FrameDuration must be positive")
 	}
+	// Level is the peak of the audio last handed over, as a fraction of full
+	// scale: carrier sense reads it through this interface. It was checked
+	// for being negative, which a peak of absolute values cannot be.
 	var r phy.Receiver = w.NewRx()
 	r.Reset()
-	if r.Level() < 0 {
-		t.Error("Level must not be negative")
+	half := make([]int16, 4800)
+	half[100], half[200] = 16384, -8192
+	r.Process(half)
+	if got := r.Level(); got < 0.45 || got > 0.55 {
+		t.Errorf("Level() = %.3f after audio peaking at half scale, want 0.5", got)
+	}
+	r.Process(make([]int16, 4800))
+	if got := r.Level(); got > 0.01 {
+		t.Errorf("Level() = %.3f after a chunk of silence, want the level of that chunk", got)
+	}
+	// Two impulses cannot tell which side of the receive highpass the peak
+	// is taken on, and a peak taken in front of it passed the above (review
+	// of 2026-12-28). A converter's DC offset can: on anyradio, which has
+	// the highpass, half-scale DC is a step in its first chunk and nothing
+	// in its second.
+	ar, err := NewWaveformProfile("QPSK-1/2", AnyRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = ar.NewRx()
+	dc := make([]int16, 4800)
+	for i := range dc {
+		dc[i] = 16384
+	}
+	r.Process(dc)
+	first := r.Level()
+	if first < 0.4 || first > 0.55 {
+		t.Errorf("Level() = %.3f after the first chunk of half-scale DC, want the step, about 0.48", first)
+	}
+	r.Process(dc)
+	t.Logf("half-scale DC on anyradio: Level() %.3f after the first chunk, %.3f after the second", first, r.Level())
+	if got := r.Level(); got > 0.01 {
+		t.Errorf("Level() = %.3f after a second chunk of half-scale DC: the level is not taken behind the receive highpass", got)
 	}
 }
 
@@ -230,12 +264,15 @@ func TestModulateAndDemodulateConcurrently(t *testing.T) {
 			}
 		}
 	}()
-	pcm, err := w.Modulate(payload(w.MaxPayload(), 100))
+	want := payload(w.MaxPayload(), 100)
+	pcm, err := w.Modulate(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := w.NewReceiver().Process(pad(pcm)); len(got) != 1 {
-		t.Errorf("decoded %d frames while modulating, want 1", len(got))
+	// The bytes as well as the count: a modulator sharing state with the
+	// one in the goroutine would still produce a frame, of the wrong octets.
+	if got := w.NewReceiver().Process(pad(pcm)); len(got) != 1 || !bytes.Equal(got[0], want) {
+		t.Errorf("decoded %d frames while modulating, want the one sent", len(got))
 	}
 	<-done
 }

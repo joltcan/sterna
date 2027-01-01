@@ -64,9 +64,16 @@ func TestARefusalIdentifiesInTheSameKeyupAsItsConnack(t *testing.T) {
 			}
 			idPath, idRouted, _ := wire.PathOf(id)
 			ackPath, ackRouted, _ := wire.PathOf(ack)
-			if idRouted != ackRouted || fmt.Sprint(idPath.Hops) != fmt.Sprint(ackPath.Hops) || id.Session != ack.Session {
-				t.Errorf("the identification went by %v (routed=%v) citing %#x; the CONNACK by %v (routed=%v) citing %#x",
-					idPath.Hops, idRouted, id.Session, ackPath.Hops, ackRouted, ack.Session)
+			if idRouted != ackRouted || fmt.Sprint(idPath.Hops) != fmt.Sprint(ackPath.Hops) {
+				t.Errorf("the identification went by %v (routed=%v); the CONNACK by %v (routed=%v)",
+					idPath.Hops, idRouted, ackPath.Hops, ackRouted)
+			}
+			// The CONNACK cites the call it refuses and the identification
+			// none; neither the session this station is in
+			// (TestARefusalCitesTheCallItRefusesAndNothingOfOurs).
+			if ack.Session != 0x33 || id.Session != 0 {
+				t.Errorf("the CONNACK cites %#x and the identification %#x; want the call's 0x33 and none",
+					ack.Session, id.Session)
 			}
 		})
 	}

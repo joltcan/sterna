@@ -34,10 +34,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false # nothing here pushes
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # The newest Go, not go-version-file: go.mod's `go 1.23` is the floor
           # the code has to keep building on, and with it this job would pick
@@ -47,21 +47,25 @@ jobs:
           # it, because GODEBUG defaults follow go.mod's go line.
           go-version: '1.x'
           check-latest: true
+          # No cache in the jobs a release is tested and built in: a cache
+          # written by an earlier run on main would be restored here, and a
+          # release should be compiled from the tag and the toolchain alone.
+          cache: false
       - run: go vet ./...
       # A tag that fails its own tests should never become a release.
       #
-      # -timeout 30m: go test's default of 10 minutes is a hang detector, and
-      # phy/ofdm alone took 494-522 s under -race on a 12-core Apple M4 Pro
-      # laptop (522 s on 2026-11-05, the latest measurement). A hosted runner
-      # has fewer and slower cores, so the default would turn a slow runner
-      # into a failed release.
+      # -timeout 60m: go test's default of 10 minutes is a hang detector, and
+      # phy/ofdm alone took 1042 s under -race on a 12-core Apple M4 Pro laptop
+      # on 2026-12-29, with the recordings present and other jobs running
+      # (docs/ALPHA-READINESS.md). A hosted runner has fewer and slower cores,
+      # so the default would turn a slow runner into a failed release.
       #
       # Through the script that runs go test with -v and lists the skipped
       # tests and their reasons at the end of the log, so a tag's log says what
       # the gate did not run (a runner has no recordings). Its exit status is
       # go test's; nothing is filtered out. See ci.yml.
       - name: go test -race
-        run: bash .github/scripts/go-test.sh -race -count=1 -timeout 30m ./...
+        run: bash .github/scripts/go-test.sh -race -count=1 -timeout 60m ./...
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
@@ -93,13 +97,14 @@ jobs:
       GOARM: ${{ matrix.goarm }}
       CGO_ENABLED: ${{ matrix.cgo }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false # nothing here pushes
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.x' # the toolchain verify tested; see the comment there
           check-latest: true
+          cache: false # as in verify: nothing from an earlier run goes into a release
 
       # This job produces only the binary. The archives are assembled once, on
       # one OS, in the publish job, so that they come out byte-for-byte the
@@ -165,7 +170,10 @@ jobs:
             "$bin" version
           fi
 
-      - uses: actions/upload-artifact@v7
+      # Pinned by commit, because a tag can be moved. Checked against GitHub
+      # with git ls-remote on 2027-01-01.
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # The name carries the target, and the publish job names the archive
           # from it. armv7, not arm7: one character should not be all that
@@ -183,10 +191,13 @@ jobs:
     permissions:
       contents: write # create the release; the one job that writes anything
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false # the release goes through the API, not git
-      - uses: actions/download-artifact@v8
+      # Pinned by commit, because a tag can be moved. Checked against GitHub
+      # with git ls-remote on 2027-01-01.
+      # Dependabot's github-actions entry keeps the pin current.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: staging # one directory per target: staging/build-linux-amd64/
           pattern: build-*
@@ -225,6 +236,12 @@ jobs:
             # which HID PTT fails with a bare permission error.
             cp README.md LICENSE AI_POLICY.md CONTRIBUTING.md SECURITY.md "pkg/$name/"
             cp -R docs contrib "pkg/$name/"
+            # contrib holds the Go test of its own scripts beside them. An
+            # archive is a binary and what an operator runs with it, and a
+            # test file in it suggests a source tree that is not there. The
+            # scripts do not read it: what they need beside them is
+            # modem-procs.sh, which stays.
+            rm -f "pkg/$name/contrib/"*_test.go
             find "pkg/$name" -exec touch -h -d "@$epoch" {} +
             # The bare binary is hashed too, so someone who rebuilds the tag
             # has something to compare with: the archive around it is not
@@ -265,9 +282,9 @@ jobs:
           body: |
             **This is an alpha.** It is for trying the modem and reporting what
             you find, not yet for traffic anyone depends on. The wire format is
-            frozen: the frame layer (chapter 10 of `docs/SPEC.md`) and the
-            frozen invariants of its section 20.2 change only by the
-            maintainer's decision. The rest is not: the remainder of the
+            frozen from the first tagged release on: the frame layer (chapter
+            10 of `docs/SPEC.md`) and the frozen invariants of its section 20.2
+            change only by the maintainer's decision. The rest is not: the remainder of the
             protocol (`docs/SPEC.md` is a draft, and until it is published for
             review the code is what defines it), the host interface, the
             command-line flags and the Go API of `wire` and `phy` may all change

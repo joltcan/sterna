@@ -14,11 +14,13 @@
 package bench
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"time"
 
@@ -73,6 +75,11 @@ type Capability struct {
 // honest figure for a capability bound: it is the machine's actual capacity,
 // with scheduler noise and competing work excluded. The operator's headroom
 // margin, not an averaged-in accident, is what covers real-world contention.
+//
+// Whether the size decoded is not taken from the fastest run but from all of
+// them: the same audio goes in each time, so repeats that disagree are a
+// receiver that is not deterministic, and one that came back once and fast
+// has not shown it can be received.
 func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 	if repeats < 1 {
 		repeats = 3
@@ -91,11 +98,13 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 		}
 
 		best := Result{Waveform: m.Name(), PayloadBytes: n, Airtime: m.FrameDuration(n)}
+		everyDecoded := true
 		for attempt := 0; attempt < repeats; attempt++ {
 			t0 := time.Now()
 			samples, err := m.Modulate(payload)
 			modDur := time.Since(t0)
 			if err != nil {
+				everyDecoded = false
 				break
 			}
 
@@ -128,9 +137,12 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 			frames := rx.Process(padded)
 			demodDur := time.Since(t1)
 
+			// The frame that was sent, byte for byte. This compared lengths
+			// only, so a receiver that returned the right number of wrong
+			// bytes was timed and called decoded.
 			decoded := false
 			for _, f := range frames {
-				if len(f) == len(payload) {
+				if bytes.Equal(f, payload) {
 					decoded = true
 					break
 				}
@@ -138,11 +150,13 @@ func Measure(m phy.Modem, payloadSizes []int, repeats int) []Result {
 			// True audio duration from the sample count, not the waveform's own
 			// estimate: the estimate is what we would be checking against.
 			airtime := time.Duration(float64(len(samples)) / float64(m.SampleRate()) * float64(time.Second))
+			everyDecoded = everyDecoded && decoded
 			if best.Demodulate == 0 || demodDur < best.Demodulate {
 				best.Modulate, best.Demodulate = modDur, demodDur
-				best.Airtime, best.Decoded = airtime, decoded
+				best.Airtime = airtime
 			}
 		}
+		best.Decoded = everyDecoded
 		if best.Demodulate > 0 {
 			best.RealTimeFactor = float64(best.Airtime) / float64(best.Demodulate)
 		}
@@ -162,23 +176,66 @@ func Summarise(results []Result) Capability {
 		CPUs:       runtime.NumCPU(),
 		Waveforms:  map[string]float64{},
 	}
+	// A waveform any of whose frames failed to decode. Its real-time factor
+	// is the time a failure took, which is usually very little: judged on
+	// the figure alone, as it was, the waveform this machine cannot receive
+	// at all was the one listed as sustainable with the most headroom.
+	failed := map[string]bool{}
 	for _, r := range results {
 		// The worst case governs: a waveform is only sustainable if its largest
 		// frames decode in time, not just its smallest.
 		if cur, seen := c.Waveforms[r.Waveform]; !seen || r.RealTimeFactor < cur {
 			c.Waveforms[r.Waveform] = r.RealTimeFactor
 		}
-		if !r.Sustainable() {
-			c.Waveforms[r.Waveform] = min(c.Waveforms[r.Waveform], r.RealTimeFactor)
+		if !r.Decoded {
+			failed[r.Waveform] = true
 		}
 	}
 	for name, rtf := range c.Waveforms {
-		if rtf >= MinRealTimeFactor {
+		if rtf >= MinRealTimeFactor && !failed[name] {
 			c.Sustainable = append(c.Sustainable, name)
 		}
 	}
 	sort.Strings(c.Sustainable)
 	return c
+}
+
+// Sustains reports whether the record shows this machine receiving the named
+// waveform with headroom. This, and not the real-time factor in Waveforms, is
+// what to judge a waveform on: a decode that fails usually fails fast, so
+// the factor of a waveform this machine cannot receive at all is a large one.
+func (c Capability) Sustains(name string) bool {
+	return slices.Contains(c.Sustainable, name)
+}
+
+// Verdict is what the record says of one measured waveform, in the words
+// bench prints.
+func (c Capability) Verdict(name string) string {
+	switch {
+	case c.Sustains(name):
+		return "sustainable"
+	case c.Waveforms[name] < MinRealTimeFactor:
+		return fmt.Sprintf("NOT sustainable (needs %.0fx)", MinRealTimeFactor)
+	default:
+		return "NOT sustainable (a frame failed to decode)"
+	}
+}
+
+// Report is the record's conclusion, a line for each waveform measured.
+// Sorted: with every OFDM mode measured this is nine lines, and a map's
+// random order makes two runs on the same machine impossible to diff.
+func (c Capability) Report() []string {
+	names := make([]string, 0, len(c.Waveforms))
+	for name := range c.Waveforms {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("%s: %.1fx real time in the worst case — %s",
+			name, c.Waveforms[name], c.Verdict(name)))
+	}
+	return lines
 }
 
 // Path returns where the capability record is cached.
@@ -229,11 +286,13 @@ func Load() (Capability, bool) {
 
 // rowFormat is shared by Describe and Header so the two cannot drift apart.
 // The waveform column is wide enough for the longest waveform name
-// ("sterna-ofdm-wide/QAM256-3/4", 27 characters); it used to be ten, which was
-// fine when only fsk1200 was ever measured and pushed every OFDM row out of
-// line, and then twenty-two, which was fine until the OFDM waveform gained a
-// second carrier profile and had to name it.
-const rowFormat = "%-27s %6s %8s %9s %11s %12s  %s"
+// ("sterna-ofdm-dataport-wide/QAM256-3/4", 36 characters); it used to be ten,
+// which was fine when only fsk1200 was ever measured and pushed every OFDM row
+// out of line, then twenty-two, which was fine until the OFDM waveform gained
+// a second carrier profile and had to name it, and then twenty-seven, for
+// that profile's old name, "wide". TestTheWaveformColumnHoldsEveryWaveformName
+// asks every profile and mode for its name, so the next one cannot be missed.
+const rowFormat = "%-36s %6s %8s %9s %11s %12s  %s"
 
 // Describe renders a measurement as an aligned table row.
 func Describe(r Result) string {

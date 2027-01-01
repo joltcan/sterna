@@ -9,8 +9,8 @@
 //
 // # Why every field is a fixed-width number
 //
-// A PONG arrives from an unauthenticated stranger, and arq.EventStatus writes
-// its Text to a line-delimited socket raw. Nothing decoded here is a string,
+// A PONG arrives from an unauthenticated stranger, and the host interface
+// writes to a line-delimited socket. Nothing decoded here is a string,
 // nothing decoded here is free text, and nothing decoded here has a length that
 // is not derivable from the octets that precede it. Numbers cross the air; text
 // is rendered locally, from numbers that have been range-checked on decode.
@@ -459,7 +459,7 @@ func DecodePong(b []byte) (Measurement, error) {
 		}
 		m.MERdB[i] = merFloorDB + float64(code)*merStepDB
 	}
-	rest = rest[merLen:]
+	rest = rest[merLen:] //nolint:gosec // its length was checked above
 
 	if flags&flagLevels != 0 {
 		np := PilotCount(n)
@@ -471,7 +471,7 @@ func DecodePong(b []byte) (Measurement, error) {
 		for i := 0; i < np; i++ {
 			m.PilotLevelDB[i] = float64(int8(rest[i])) * lvlStepDB
 		}
-		rest = rest[np:]
+		rest = rest[np:] //nolint:gosec // its length was checked above
 	}
 
 	if flags&flagHeadroom != 0 {
@@ -662,10 +662,13 @@ func Measure(snd phy.Sounding) (Measurement, bool) {
 // smaller measurement and whether there was anything left to drop.
 //
 // It exists because the answer has to fit the waveform that will carry it, and
-// on the default profile it does not: anyradio's frame limit is 64 octets
-// (2 blocks of 32) and a full 36-carrier PONG between two six-character
-// callsigns is 65. One octet. The alternative to shedding is silence, which
-// costs the caller the entire measurement rather than one cross-check.
+// on the default profile at its lowest ceiling it does not: anyradio built
+// with -mode BPSK-1/2 has a frame limit of 64 octets (2 blocks of 32), and a
+// whole 36-carrier PONG between two six-character callsigns is 65, or 66 with
+// the headroom octet. One or two octets over. At the shipped QAM16-3/4 ceiling
+// the limit is 448 and nothing is shed. The alternative to shedding is
+// silence, which costs the caller the entire measurement rather than one
+// cross-check.
 //
 // The order is the design's own ranking of the two optional fields, and it is
 // not arbitrary:

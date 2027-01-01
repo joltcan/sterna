@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/joltcan/sterna/phy"
+	"github.com/joltcan/sterna/phy/ofdm"
 )
 
 // deafRx decodes headers and never a payload — the exact signature of a
@@ -60,14 +62,30 @@ func (m *namedModem) NewReceiver() phy.Receiver        { return m.rx }
 // it reads as a weak signal, and it is not — the band is arriving, and a
 // microphone path's corner is dispersing it past the cyclic prefix.
 func TestRepeatedPayloadDeathsSuggestTheMicProfile(t *testing.T) {
+	// The waveform names are the ones the modem reports, taken from the
+	// modem. This table used to spell them by hand, as "sterna-ofdm-wide/"
+	// and "sterna-ofdm-mic/", and went on passing after the profiles were
+	// renamed dataport-wide and anyradio: the code under test matched the
+	// same stale prefix, so the two agreed with each other and with no
+	// waveform that exists.
+	name := func(p *ofdm.Profile) string {
+		w, err := ofdm.NewWaveformProfile("QAM16-3/4", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.Name()
+	}
+	// The advice names a profile, and it has to be one -profile accepts.
+	advice := regexp.MustCompile(`try -profile ([a-z-]+)`)
+
 	for _, tc := range []struct {
 		waveform string
 		wantHint bool
 		why      string
 	}{
-		{"sterna-ofdm/QAM16-3/4", true, "narrow reaches below a mic path's corner"},
-		{"sterna-ofdm-wide/QAM16-3/4", true, "wide reaches lower still"},
-		{"sterna-ofdm-mic/QAM16-3/4", false, "a station already on mic has taken the advice"},
+		{name(ofdm.DataPort), true, "dataport reaches below a mic path's corner"},
+		{name(ofdm.DataPortWide), true, "dataport-wide starts at the same carrier"},
+		{name(ofdm.AnyRadio), false, "a station already on anyradio has taken the advice"},
 	} {
 		var buf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -89,14 +107,20 @@ func TestRepeatedPayloadDeathsSuggestTheMicProfile(t *testing.T) {
 		cancel()
 		_ = r.Close()
 
-		got := strings.Contains(buf.String(), "-profile mic")
-		if got != tc.wantHint {
+		named := advice.FindAllStringSubmatch(buf.String(), -1)
+		if got := len(named) > 0; got != tc.wantHint {
 			t.Errorf("%s: hint=%v, want %v (%s)\nlog: %s",
 				tc.waveform, got, tc.wantHint, tc.why, buf.String())
 		}
-		if tc.wantHint && strings.Count(buf.String(), "-profile mic") != 1 {
+		if len(named) > 1 {
 			t.Errorf("%s: advice repeated %d times; once per session is enough",
-				tc.waveform, strings.Count(buf.String(), "-profile mic"))
+				tc.waveform, len(named))
+		}
+		for _, n := range named {
+			if p, ok := ofdm.ProfileByName(n[1]); !ok || p != ofdm.AnyRadio {
+				t.Errorf("%s: the advice is to try -profile %s; the profile for a microphone path is %s, and -profile takes one of %v",
+					tc.waveform, n[1], ofdm.AnyRadio.Name(), ofdm.ProfileNames())
+			}
 		}
 	}
 }

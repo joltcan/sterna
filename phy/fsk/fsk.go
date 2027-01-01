@@ -1,10 +1,13 @@
-// Package fsk implements the M0 bring-up waveform: 1200 baud binary FSK.
+// Package fsk implements the bring-up waveform: 1200 baud binary FSK.
 //
-// This is not the project's real waveform and is not trying to be fast. It
-// exists so that everything above the PHY — framing, ARQ, PTT timing, the TNC
-// dialect, and a Winlink client at the far end — can be brought up and debugged
-// over two sound cards and a cable, before any of the hard DSP work starts.
-// It is dependency-free and deliberately boring.
+// This is not the project's real waveform, which is phy/ofdm, and is not
+// trying to be fast. It was written first, so that everything above the PHY —
+// framing, ARQ, PTT timing, the TNC dialect, and a Winlink client at the far
+// end — could be brought up and debugged over two sound cards and a cable
+// before the OFDM waveform existed. It stays because it has no mode ladder
+// and no rate control: a failure on it is the audio path, the PTT wiring or
+// the radios, which is what contrib/linkcheck.sh uses it for. It is
+// dependency-free and deliberately boring.
 //
 // Waveform:
 //
@@ -62,7 +65,7 @@ const (
 // Modem implements phy.Modem.
 type Modem struct{}
 
-// New returns the M0 bring-up modem.
+// New returns the bring-up modem.
 func New() *Modem { return &Modem{} }
 
 func (m *Modem) Name() string    { return "fsk1200" }

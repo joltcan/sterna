@@ -119,19 +119,63 @@ type Rx struct {
 	// finished arriving" apart from "the frame is truncated" — the first is
 	// not an Undecoded and must not count a header, the second is and must.
 	// needRel is the region-relative index the earliest incomplete frame
-	// needs before it can possibly decode, read off its own header; Process
-	// turns it into pendingNeed, an absolute sample index (base-anchored, so
-	// the buffer trim cannot skew it) at which the one retry is scheduled.
-	// This is the 802.11 shape: the header states the duration, so the
-	// receiver retries once when the frame is complete instead of rescanning
-	// the growing region on every chunk.
+	// needs before it can possibly decode, read off its own header, needAt
+	// the absolute start of that frame, needCFO the carrier offset it was
+	// read at and needBody what its header look measured, for listening to
+	// its body with (nil when the frame waits only for its last window; see
+	// awaitWindow). Process turns the four
+	// into an appointment: an absolute sample index (base-anchored, so the
+	// buffer trim cannot skew it) at which the one retry is scheduled. This
+	// is the 802.11 shape: the header states the duration, so the receiver
+	// retries once when the frame is complete instead of rescanning the
+	// growing region on every chunk.
+	//
+	// appts holds every appointment standing, and pendingNeed the earliest
+	// of their stated ends, zero when there is none. An appointment holds
+	// the scan back only while its frame is heard arriving; see appointment.
 	pendingScan bool
+	lookTried   []int64 // absolute starts whose header this look has judged; see decodeSpan
+	lookKnown   []int64 // and those it has tried where the header was first read; see tryKnown
+	lookLost    []int64 // starts this look, a settled one, has counted in hdr,
+	lookHdrFail []int64 // and in hdrFail; see takeBack
+	read        int     // samples this look has read, its region and the stretches under its level
+	readMax     int     // and how many it may; see descentPasses
+	readFree    int     // and how many more, when it goes back over audio already read; see goBackFree
+	judgedTo    int64   // absolute end of the audio settled looks have read and delivered nothing from,
+	judged      int     // samples they have read since the scan stood clear of it,
+	judgedMax   int     // and how many they may; see mayGoBack
+	aheadTo     int64   // absolute end of the audio of the last look at an arriving burst that took of goBackFree,
+	ahead       int     // and what such looks have taken of it since the scan stood clear of that; see allowReading
+	readTotal   int     // samples read by all looks so far, for the tests
 	needRel     int
+	needAt      int64
+	needCFO     float64
+	needBody    *bodyWatch
+	//
+	// retried is the appointment the look on offer is the retry of, nil when
+	// the look is a scan; nextBurst sets it and Process reads it. reached
+	// says that the retry got as far as trying that frame's start.
+	appts       []appointment
+	retried     *appointment
+	reached     bool
 	pendingNeed int64
 	// pendingFrom is the absolute sample index the next pending scan may
 	// start from: everything before it has been scanned and yielded no frame
 	// start. Zero means unset. See the comment in nextBurst.
 	pendingFrom int64
+	// cuts holds the frames a settled look has read the header of and run out
+	// of region on, cutsRead whether the look on hand collects them, regionEnd
+	// the absolute end of the energy of the region nextBurst has just
+	// returned, and spent the starts of the frames whose retry has been
+	// offered or refused, until the scan has passed them. See reopen.
+	cuts      []appointment
+	cutsRead  bool
+	regionEnd int64
+	spent     []int64
+	// heldNext is where energy resumes behind the first quiet in the settled
+	// region on offer that only a hold bridged, absolute, or zero when there
+	// is none. See consumeRegion.
+	heldNext int64
 	// failedAt holds the absolute start of each frame a pending scan read the
 	// header of, had the whole of, and could not decode, until it is counted
 	// in hdr, or forgotten because it decoded or a settled pass counted it.
@@ -218,7 +262,10 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // none.
 //
 // The streaming scan's markers describe the buffer being discarded, so they
-// go with it. pendingTried is buffer-relative and pendingFrom and pendingNeed
+// go with it, the appointments (appts) among them: a frame whose header was
+// read before the station keyed is not arriving any more, and one left
+// standing would have the next look listen for its body in audio that never
+// held it. pendingTried is buffer-relative and pendingFrom and pendingNeed
 // are absolute; left behind, they aimed the scans of the NEW audio at offsets
 // inside the old buffer. A burst that never settles — open-squelch hiss —
 // grows the buffer through the whole wait for an acknowledgement, so after a
@@ -239,16 +286,24 @@ func (r *Rx) Profile() *Profile { return r.prof }
 // it has not heard what our own transmission left on the channel, so the
 // first look trackFloor takes after this is believed outright.
 func (r *Rx) Reset() {
+	r.rememberHeld()
 	r.countPassed(math.MaxInt64) // the audio dropped here is never scanned again
 	r.soundedAt = r.soundedAt[:0]
 	r.hum.tried = r.hum.tried[:0]
+	r.judgedTo, r.aheadTo = 0, 0
 	r.base += int64(len(r.buf))
 	r.buf = nil
 	r.done = 0
 	r.pendingTried = 0
 	r.pendingFrom = 0
+	r.appts = r.appts[:0]
+	r.retried = nil
+	r.cuts = r.cuts[:0]
+	r.spent = r.spent[:0]
 	r.pendingNeed = 0
 	r.needRel = 0
+	r.needAt = 0
+	r.needBody = nil
 	r.settledNext = 0
 	r.heardAt = 0
 	r.floorStale = true
@@ -290,10 +345,15 @@ func (r *Rx) MER() []float64 { return r.mer }
 // this reading is not the way to find.
 func (r *Rx) SNR() float64 { return r.snrDB }
 
-// ClockPPM returns the tracked sample-clock offset of the last frame.
+// ClockPPM returns the tracked sample-clock offset of the last frame, in
+// parts per million: positive when the frame took fewer of this receiver's
+// samples than the transmitter made for it, as phy.Sounding.ClockPPM
+// states it.
 func (r *Rx) ClockPPM() float64 { return r.ppm }
 
-// CFOHz returns the carrier frequency offset measured on the last frame.
+// CFOHz returns the carrier frequency offset measured on the last frame, in
+// Hz, the coarse and the fine stage together: positive when the spectrum
+// arrived higher than it was sent, as phy.Sounding.CFOHz states it.
 func (r *Rx) CFOHz() float64 { return r.cfoHz }
 
 // Blocks returns per-block CRC status of the last frame attempt.
@@ -466,14 +526,33 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			pk = a
 		}
 	}
-	r.level = pk / 32768
+	// The peak is taken behind the highpass, which overshoots a hard edge:
+	// a full-scale square wave reads 2.1 on anyradio and a frame clipped at
+	// the converter 1.6 to 1.75 (FuzzProcess). phy.Receiver promises 0..1,
+	// and full scale is all a reading past it can mean to carrier sense or
+	// to a level line.
+	r.level = min(pk/32768, 1)
 
 	var out [][]byte
+	reopened := int64(-1) // where the energy of the region just reopened ended; see reopen
+	headerFails := 0      // and what the look before had counted in hdrFail
 	for {
 		lo, hi, settled, ok := r.nextBurst()
 		if !ok {
 			break
 		}
+		if settled && r.regionEnd == reopened {
+			// The gate did not hold for the frames the look before this one
+			// ran out of region on: the region is the same, and so is what a
+			// look at it would find. The frames are cut, and are counted.
+			for _, a := range r.cuts {
+				r.rememberFailed(a.at)
+			}
+			r.hdrFail += headerFails
+			r.consumeRegion(hi)
+			continue
+		}
+		reopened = -1
 		if at := r.regionAt; at != r.lastBurstAt {
 			// A pending region re-offered as it grows is the same burst.
 			// Counting each retry turned the gate's deafness diagnostic into
@@ -485,7 +564,7 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			// either decoder: the anchor is the region's energy start as
 			// seen from r.done, and consuming a decoded frame moves r.done,
 			// so a fused batch counts once per frame. Measured on a
-			// synthetic four-frame QAM16-3/4 group: 5ecb747 counts 4,
+			// synthetic four-frame QAM16-3/4 group: 8a33d5c counts 4,
 			// streaming counts 5. What the anchor fixes is the RETRY
 			// inflation, which was unbounded; the per-frame count is
 			// pre-existing and bounded by the batch. Anchoring instead to
@@ -511,6 +590,9 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		r.pendingScan = !settled
 		p, end := r.decodeBurst(lo, hi)
 		r.pendingScan = false
+		if p != nil {
+			end = r.heardTo(end)
+		}
 		if p != nil && r.heardAt == 0 {
 			r.heardAt = r.base + int64(end) // a transmission, not a louder channel; see floorDeafAfter
 		}
@@ -523,18 +605,55 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			if p != nil && end > r.done && end <= hi {
 				out = append(out, p)
 				r.done = end
-				r.pendingTried = 0
-				r.pendingNeed = 0
-				r.pendingFrom = 0
+				r.scanAfresh()
+				r.passAppointments(r.attemptAt, r.base+int64(end))
 				continue
 			}
-			if r.needRel == 0 {
-				// Nothing acquired in this region: the audio scanned here is
-				// spent, so the next scan starts at its end, less an overlap
-				// for a preamble that straddles the boundary.
-				if from := r.base + int64(hi) - int64(8*symLen); from > r.pendingFrom {
-					r.pendingFrom = from
+			if a := r.retried; a != nil {
+				// A retry that failed searched nothing on behalf of the scan.
+				// It read from where an old look began, 52 s of audio for the
+				// longest frame there is, and tried the few starts that stand
+				// out over the whole of it (syncCandidateCount). The newest
+				// audio in it has been offered to nobody else, and a frame
+				// that begins there may not be among the few. So the marker
+				// stays, and a scan from it comes next, without waiting for
+				// more audio. Until 2026-12-28 the retry moved the marker, and
+				// a frame that began about where the stated end fell could be
+				// lost (TestAFrameThatBeginsAtADeadHeadersStatedEndIsHeard).
+				//
+				// Its own frame may still want its last window (awaitWindow),
+				// and it may have read a header the scan passed without
+				// making an appointment, because another frame's end came
+				// first (decodeSpan). A frame ahead of the marker is left to
+				// that scan, whose look starts close to it.
+				own := r.needAt > a.at-symLen && r.needAt < a.at+symLen
+				if r.needRel > 0 && (own || r.needAt < r.pendingFrom) {
+					r.appoint(lo)
 				}
+				if !r.reached {
+					// Other starts stood out more and the frame itself was
+					// never tried again. Its header was read and its payload
+					// has not come, so it is counted. One that was tried has
+					// been counted by that try, or read no header the second
+					// time and was no frame. Four frames of a session under
+					// hum are counted by this that were lost unseen before
+					// (levels-frames-under-hum-20261102.wav on anyradio,
+					// Undecoded 1, now 5; the frames delivered are the same).
+					r.rememberFailed(a.at)
+				}
+				r.pendingTried = 0
+				break
+			}
+			// Nothing decoded in this look: the audio scanned here is spent,
+			// so the next scan starts at its end, less an overlap for a
+			// preamble that straddles the boundary. That holds when a header
+			// was read too. The frame it is for is not lost by it, because
+			// its appointment remembers where this look began and the retry
+			// is offered from there (nextBurst). Until 2026-12-28 the marker
+			// stood still while an appointment stood, and with it the scan:
+			// see appointment.
+			if from := r.base + int64(hi) - int64(8*symLen); from > r.pendingFrom {
+				r.pendingFrom = from
 			}
 			if r.needRel > 0 {
 				// A header inside the prefix stated the frame's extent; retry
@@ -548,15 +667,20 @@ func (r *Rx) Process(samples []int16) [][]byte {
 				// chunked capture supplies up to a chunk of extra audio by
 				// the time the appointment is checked. Base-anchored so the
 				// buffer trim cannot move it.
-				r.pendingNeed = r.base + int64(lo+r.needRel)
-			} else {
-				r.pendingNeed = 0
+				r.appoint(lo)
 			}
 			r.pendingTried = len(r.buf)
 			break
 		}
 		if p != nil {
 			out = append(out, p)
+			// A frame in front of this one that ran past the region's end is
+			// under what has just decoded, and will not be looked at again.
+			for _, a := range r.cuts {
+				if a.at <= r.attemptAt-symLen {
+					r.rememberFailed(a.at)
+				}
+			}
 			// A key-up may carry a whole window of frames, and on a receiver
 			// whose floor is silence the batch arrives as ONE region: the
 			// radio's quieted-carrier residual in the 250 ms inter-frame gaps
@@ -570,36 +694,37 @@ func (r *Rx) Process(samples []int16) [][]byte {
 			// remainder.
 			if end > r.done && end < hi {
 				r.done = end
-				continue
+			} else {
+				r.done = hi
 			}
-			r.done = hi
+			r.takeBack(r.base + int64(r.done))
+			r.passAppointments(r.attemptAt, r.base+int64(end))
+			r.dropPassed()
 			continue
 		}
-		// Nothing in the region decoded: consume it, but never into the
-		// energy that follows it. hi carries a four-symbol margin past the
-		// quiet that closed the region, there so the last frame's final
-		// windows have audio, and frames of one key-up are only 50 ms apart
-		// (InterFrameGap), so when the gap between two frames is quiet enough
-		// to split the burst the margin reaches 37 ms into the next frame.
-		// After a frame that decoded that never mattered — the scan
-		// advances to the frame's own end — but after one that FAILED,
-		// consuming the margin took the next frame's sync symbol with it:
-		// one bad frame cost two. Seen on the air as a 13/14 frame followed
-		// by a clean poll frame whose header had already been read and which
-		// was never delivered, once a floor raised mid-transmission let the
-		// 50 ms gap split the key-up. The margin itself can hold no frame
-		// this region would decode (the shortest frame is five symbols), so
-		// stopping where the next energy starts loses nothing, and it still
-		// advances: that energy lies past the region, which lies past done.
-		// Should that ever not hold, consume the region as before rather than
-		// stand still: a scan that does not advance never returns.
-		if next := min(hi, r.settledNext); next > r.done {
-			r.done = next
-		} else {
-			r.done = hi
+		if len(r.cuts) > 0 && !r.mayGoBack(hi-lo) {
+			// The region would have to be read once more, and has been read
+			// as often as it may be. The frames are cut, and are counted.
+			for _, a := range r.cuts {
+				r.rememberFailed(a.at)
+			}
+		} else if len(r.cuts) > 0 {
+			// Nothing decoded, but a header in the region says its frame runs
+			// past the quiet that closed it, and the gate had not been told.
+			// Now it is, and the region is asked for again: a frame in a fade
+			// comes back whole, one that stopped comes back as it was.
+			for _, a := range r.cuts {
+				a.from = r.base + int64(lo)
+				r.addAppointment(a)
+			}
+			headerFails = r.takeBack(math.MinInt64) // all of it is judged again
+			reopened = r.regionEnd
+			continue
 		}
+		r.consumeRegion(hi)
 	}
 	r.countPassed(r.base + int64(r.done))
+	r.dropPassed()
 	r.soundedAt = slices.DeleteFunc(r.soundedAt, func(at int64) bool { return at < r.base+int64(r.done) })
 	// Kept well behind the scan, which re-reads a few symbols back.
 	r.hum.tried = slices.DeleteFunc(r.hum.tried, func(at int64) bool { return at < r.base+int64(r.done)-64*symLen })
@@ -614,6 +739,115 @@ func (r *Rx) Process(samples []int16) [][]byte {
 		}
 	}
 	return out
+}
+
+// dropPassed forgets the appointments of frames the scan has passed.
+//
+// An appointment for a frame the scan has passed cannot be kept: the
+// retry would be offered audio that starts behind the frame. Those a settled
+// look has left behind without a verdict have been counted already
+// (passAppointments), so these go without a count. Left standing, one
+// made in a keyup that ended in a mute switched the streaming decode off
+// for the start of the next keyup; see appointment.
+//
+// Passed means by a symbol or more. A frame is taken to end where its
+// header says, counted in the receiver's samples, and a sender whose
+// clock runs fast ends it sooner: 1800 ppm over a 5.75 s frame is some
+// 500 samples, and a frame that follows a few milliseconds behind then
+// starts a little before the scan. It decodes all the same, because a
+// region is offered from two blocks before the scan, and it needs its
+// appointment to. Measured 2026-12-28 with no such allowance: 3 of 45
+// frames lost, 440 octets of BPSK-1/2 on anyradio at 1800 ppm with gaps
+// of 0 to 12 ms, and none with it.
+func (r *Rx) dropPassed() {
+	passed := r.base + int64(r.done) - symLen
+	r.appts = slices.DeleteFunc(r.appts, func(a appointment) bool { return a.at < passed })
+	r.syncNeed()
+	r.spent = slices.DeleteFunc(r.spent, func(at int64) bool { return at < passed })
+}
+
+// consumeRegion moves the scan past a settled region that ended at hi and
+// decoded nothing, but never into the energy that follows it. hi carries a
+// four-symbol margin past the quiet that closed the region, there so the last frame's final
+// windows have audio, and frames of one key-up are only 50 ms apart
+// (InterFrameGap), so when the gap between two frames is quiet enough
+// to split the burst the margin reaches 37 ms into the next frame.
+// After a frame that decoded that never mattered — the scan
+// advances to the frame's own end — but after one that FAILED,
+// consuming the margin took the next frame's sync symbol with it:
+// one bad frame cost two. Seen on the air as a 13/14 frame followed
+// by a clean poll frame whose header had already been read and which
+// was never delivered, once a floor raised mid-transmission let the
+// 50 ms gap split the key-up. The margin itself can hold no frame
+// this region would decode (the shortest frame is five symbols), so
+// stopping where the next energy starts loses nothing, and it still
+// advances: that energy lies past the region, which lies past done.
+// Should that ever not hold, consume the region as before rather than
+// stand still: a scan that does not advance never returns.
+//
+// Nor past a quiet that was only bridged for a frame the region then failed
+// to deliver. The hold was for that frame and has served its turn, so the
+// gate closes there after all, and what is behind it is looked at by itself:
+// it can be another station's frame, on another carrier offset, and a look
+// takes one offset for all it holds (precorrectCFO). Scene 229 of the
+// 2026-12-29 review: a frame that stopped 7 symbols short, and 50 ms behind it
+// one 35 Hz away that was lost with it in calls of 200 ms or more. How much
+// may be looked at again that way is bounded (mayGoBack), and past the bound
+// the region is consumed whole.
+func (r *Rx) consumeRegion(hi int) {
+	if held := int(r.heldNext - r.base); r.heldNext > 0 && held > r.done && held < hi && r.mayGoBack(hi-held) {
+		r.done = held
+	} else if next := min(hi, r.settledNext); next > r.done {
+		r.done = next
+	} else {
+		r.done = hi
+	}
+	r.scanAfresh()
+	r.takeBack(r.base + int64(r.done))
+	r.passAppointments(r.base+int64(r.done), r.base+int64(r.done)-symLen)
+	r.dropPassed()
+}
+
+// takeBack makes what the look on hand has counted of frames that start at
+// from or later provisional again, because the scan goes on from there and
+// they are judged once more: they are remembered as a pending scan's failures
+// are (noteAttempt) and counted when the scan has passed them, or by the
+// settled look that passes them. It reports how many failed headers it took
+// out of hdrFail.
+//
+// Counted by each look that came to it, a frame that failed read as two
+// undecodable ones when a cut frame behind it had the region reopened, and when
+// a quieter frame ahead of it decoded (2026-12-29: in 5400 runs over random
+// mixes Undecoded read more than the frames that were lost in 126 on
+// 8403a87). It is all inside one call, so nobody reads the counters between.
+func (r *Rx) takeBack(from int64) (headerFails int) {
+	r.lookLost = slices.DeleteFunc(r.lookLost, func(at int64) bool {
+		if at < from {
+			return false
+		}
+		r.hdr--
+		r.rememberFailed(at)
+		return true
+	})
+	n := len(r.lookHdrFail)
+	r.lookHdrFail = slices.DeleteFunc(r.lookHdrFail, func(at int64) bool { return at >= from })
+	n -= len(r.lookHdrFail)
+	r.hdrFail -= n
+	return n
+}
+
+// scanAfresh puts the pending scan's marker back to the start of what is
+// left, when the scan has stepped out of the region it was in.
+//
+// The marker says what has been looked at and found empty, and that was in
+// looks which held what has just been left behind. While a hold bridged the
+// quiet behind a frame that had stopped, those looks took their carrier offset
+// from that frame, and the next station's, 50 ms behind it and 20 Hz away, was
+// not found and was under the marker by the time the hold ran out: lost, where
+// a gate that closed at once had offered it by itself (scene 779 of the mixes
+// of 2026-12-29).
+func (r *Rx) scanAfresh() {
+	r.pendingFrom, r.pendingTried = 0, 0
 }
 
 // trackFloor maintains the noise floor across calls instead of re-deriving it
@@ -726,12 +960,14 @@ func (r *Rx) trackFloor(sorted []float64, step float64) float64 {
 		// or a frame whose header has passed its CRC and which is still
 		// arriving. Neither is a channel that changed; see floorDeafAfter.
 		// The first holds for pendingBurstMax, longer than any transmission
-		// lasts, and the second only until the header's stated end, so a
-		// header that passed by chance holds the count for no longer than the
-		// frame it describes.
+		// lasts, and the second only while the frame's body is heard, or was
+		// so lately that the frame can be in a fade it survives (holdEnd),
+		// because a floor raised into a faded frame loses it. A header whose
+		// frame never comes holds the count for half a second. It held it to
+		// the stated end until 2026-12-29, up to 52 s.
 		arrived := r.base + int64(len(r.buf))
 		if r.heardAt > 0 && arrived-r.heardAt < pendingBurstMax ||
-			r.pendingNeed > arrived {
+			r.awaiting(len(r.buf)) {
 			r.allLoud = 0
 			return r.floor
 		}
@@ -922,7 +1158,8 @@ const floorFallMax = 4.0
 // and some at 3, a 9.0 s dataport frame's at 0 ms, and in 256-sample periods,
 // while the count was of calls, even a 1.05 s QAM16-3/4 frame's. Held, every
 // one of those costs only its own frame, and two lost in a row cost two. A
-// header restarted the count before the hold existed and still holds it, which
+// header restarted the count before the hold existed and still holds it, while
+// the body behind it is heard (holdEnd), which
 // covers a long frame heard before any has decoded with no quiet ahead of it
 // in the buffer.
 //
@@ -1193,6 +1430,7 @@ func medianTrack(ty []float64, half int) []float64 {
 // is morphologically closed over a quarter of a second before regions are
 // read off it.
 func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
+	r.retried, r.reached = nil, false
 	const step = 256
 	// Bridge only what a burst's own shape can produce — the raised-cosine
 	// edges and a symbol boundary. This used to bridge a quarter of a second,
@@ -1315,6 +1553,7 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		}
 		i = j
 	}
+	held := r.holdGate(on, step)
 
 	i := r.done / step
 	for i < np && !on[i] {
@@ -1377,11 +1616,28 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 		// failed attempt is remembered in pendingTried so the growing burst
 		// is re-tried at streamRetryGrowth intervals rather than on every
 		// chunk.
+		//
+		// A header read for a frame still arriving makes an appointment
+		// (see appointment). One whose stated end has arrived is due, and
+		// its retry goes ahead of any scan, the earliest look first. While
+		// none is due and the frame of one is heard arriving, there is
+		// nothing to scan: no other frame can begin inside audio that
+		// carries this one's pilots. What has been heard of it is marked
+		// searched, no further than the last stretch of it that was heard,
+		// so that a frame which begins where a cut one stopped is still
+		// ahead of the marker.
 		ready := n >= r.pendingTried+streamRetryGrowth
-		if r.pendingNeed > 0 {
-			ready = r.base+int64(n) >= r.pendingNeed
+		due := r.dueAppointment(r.base + int64(n))
+		if due < 0 && ready {
+			if through, heard := r.bodyHeard(n); heard {
+				if from := through - int64(8*symLen); from > r.pendingFrom {
+					r.pendingFrom = from
+				}
+				r.pendingTried = n
+				ready = false
+			}
 		}
-		if run := (np - i) * step; run >= r.prof.minBurstRun && ready {
+		if run := (np - i) * step; run >= r.prof.minBurstRun && (ready || due >= 0) {
 			// Identity of the region, for the burst counter: where its
 			// energy starts, taken before the scan window is clamped
 			// forward. The clamp moves with every retry, so anchoring to the
@@ -1408,10 +1664,23 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 			// up on a laptop drops audio on a Pi, and what it drops is the
 			// next real transmission.
 			//
-			// The marker is NOT advanced while a header has been read and
-			// its frame is still arriving: that frame's start must stay in
-			// the region for the scheduled retry to find it again.
-			if r.pendingFrom > r.base {
+			// The marker moves on past a header that has been read for a
+			// frame still arriving, so the retry is not offered from the
+			// marker: it is offered from where the look that read the header
+			// began, which the appointment kept, so that the frame's start
+			// is in the region for the retry to find again. The appointment
+			// is spent by the offer; Process makes it again if the frame
+			// answers "not yet" once more (awaitWindow).
+			if due >= 0 {
+				if from := int(r.appts[due].from - r.base); from > lo {
+					lo = from
+				}
+				a := r.appts[due]
+				r.retried = &a
+				r.spent = append(r.spent, a.at)
+				r.appts = slices.Delete(r.appts, due, due+1)
+				r.syncNeed()
+			} else if r.pendingFrom > r.base {
 				if from := int(r.pendingFrom - r.base); from > lo {
 					lo = from
 				}
@@ -1429,8 +1698,38 @@ func (r *Rx) nextBurst() (lo, hi int, settled, ok bool) {
 	lo = i * step
 	hi = j * step
 	r.regionAt = r.base + int64(lo)
+	r.regionEnd = r.base + int64(hi)
+	r.heldNext = 0
+	for _, h := range held {
+		if h > i && h < j && (r.heldNext == 0 || r.base+int64(h*step) < r.heldNext) {
+			r.heldNext = r.base + int64(h*step)
+		}
+	}
 	r.regionQuieted = quietedOnly(pw[i:j], away, r.idleRef*burstThreshold)
 	if hi-lo < r.prof.minBurstRun {
+		// Released unscanned, and not joined to energy that follows it,
+		// though a frame's head can be such a run: a dip wider than closeGap
+		// inside the first five symbols leaves the sync symbol here and the
+		// rest of the frame in a region with no preamble in it. Measured
+		// offline, 400 lone CONNECTs at QPSK-1/2 on a path fading to a
+		// hundredth of its level: at 3 Hz 112 had their sync symbol in a
+		// run released here, and at 1 Hz 54. With the gate forced open over
+		// each whole frame, 34 more decoded at 3 Hz (217 for 183), 46 more
+		// were tried with the header not read and 32 more were never tried
+		// at their start; at 1 Hz 28 more decoded (265 for 237) and 31 more
+		// were tried with the header not read. Joining a short run to
+		// energy that follows within 6 blocks (32 ms) gave the 217 and left
+		// the 237; within 18 blocks (96 ms) it gave the 265.
+		//
+		// It was not built. Over the on-air recordings, both profiles in
+		// 256-, 1024- and 4800-sample chunks, 60 of the 878 runs released
+		// here had energy within 6 blocks after them and 216 within 18, so
+		// the pattern is on the air. Joining at 6 blocks delivered the same
+		// 417 frames with the same Undecoded and HeaderFails in every
+		// replay, and moved Bursts in three recordings; at 18 blocks it
+		// lost three frames of the 2026-09-25 f4 capture. The frames it
+		// finds are on the simulator's flat fade, and none in a recording;
+		// a recording with a frame lost this way is what would reopen it.
 		if hi <= r.done {
 			return 0, 0, false, false
 		}
@@ -1549,7 +1848,111 @@ func scMetric(x []float64) []float64 {
 // a region that holds several. A failed region reports 0.
 func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	r.needRel = 0
-	region := r.buf[lo:hi]
+	r.needAt = 0
+	r.needBody = nil
+	r.lookTried = r.lookTried[:0]
+	r.lookKnown = r.lookKnown[:0]
+	r.lookLost, r.lookHdrFail = r.lookLost[:0], r.lookHdrFail[:0]
+	r.cuts = r.cuts[:0]
+	r.allowReading(lo, hi)
+	before, offered := r.read-(hi-lo), max(r.read, r.readMax)
+	p, at := r.decodeSpan(lo, lo, hi, hi)
+	r.readTotal += r.read - before
+	if p == nil {
+		p, at = r.tryKnown(lo, hi, hi)
+	}
+	if !r.pendingScan {
+		r.judged, r.judgedMax = r.read, r.readMax
+	} else if n := r.read - offered; n > 0 {
+		r.ahead += n
+		r.aheadTo = r.base + int64(hi)
+	}
+	if p != nil {
+		r.aheadTo = 0
+		if !r.pendingScan {
+			r.judgedTo = 0
+		}
+	}
+	return p, at
+}
+
+// allowReading sets what the look at buf[lo:hi] may read: read, which starts
+// with the region itself, against readMax. A look at audio that settled looks
+// have read already goes on their account (mayGoBack).
+//
+// A look at a burst that is still arriving is not charged to that account, so
+// what it takes of goBackFree is counted by itself, once until the scan has
+// passed the burst or a frame decodes. Each call can end in such a look, and
+// each had the 30 s again until 2026-12-31: calls of one second read 136 s so
+// (TestTheThirtySecondsAreGivenOnceToAnArrivingBurst). The settled looks'
+// account cannot count it, for each short region that settles at the front of
+// the burst begins a new one. Nor is such a look refused the 30 s: a settled
+// one behind it does not find every frame it does, and two of 2000 random
+// scenes lost one in calls of one second.
+func (r *Rx) allowReading(lo, hi int) {
+	r.read, r.readMax, r.readFree = hi-lo, (1+descentPasses)*(hi-lo), 0
+	if r.base+int64(r.done) >= r.aheadTo {
+		r.ahead = 0
+	}
+	end := r.base + int64(hi)
+	if !r.pendingScan {
+		end = r.regionEnd // hi has a margin behind it, and the next region may begin in that
+	}
+	if r.base+int64(lo) < r.judgedTo {
+		r.read += r.judged
+		r.readMax = r.judgedMax + (1+descentPasses)*int(max(0, end-r.judgedTo))
+		r.readFree = goBackFree // beside readMax and not in it, or every look would add 30 s to the account
+		if r.pendingScan {
+			r.readFree -= r.ahead
+		}
+	}
+	if !r.pendingScan {
+		r.judgedTo = max(r.judgedTo, end)
+	}
+}
+
+// mayGoBack reports whether the scan may go back over n samples that settled
+// looks have read and delivered nothing from.
+//
+// There are two ways back: to the first quiet that only a hold bridged
+// (consumeRegion), and to the start of a region that a cut frame's header
+// makes longer (Process, reopen). Both happen inside one call, and what is
+// behind can hold another header that does the same again. With no bound the
+// audio decided how often: six headers at three carrier offsets, each kept
+// heard over the dips behind it by pilots laid for it, and 45 s of the
+// staircase of descentPasses had one 100 ms call read nearly all of it four
+// times over, each time with the descent. That call took 5.9 s of an Apple M4
+// Pro, and carrier sense is not brought up to date until a call returns.
+//
+// So the looks share one account. All that settled looks read of a stretch of
+// audio they deliver nothing from is what one look at it may (descentPasses),
+// and goBackFree more. It is an account of the audio and not of the call, so
+// that it does not hang on where the audio was cut into calls, and it is
+// closed when a frame decodes: every frame of a batch in one region is
+// another look at the rest of it, as before.
+func (r *Rx) mayGoBack(n int) bool {
+	return r.judged+n <= r.judgedMax+goBackFree
+}
+
+// goBackFree is how much audio may be read again that way beyond three times
+// the audio: 30 s, a third of a second's work on an Apple M4 Pro.
+//
+// The descent may use all of the three, and a frame behind a cut one still has
+// to be found. The look that goes back may use it for its own descent too
+// (readFree), because such a frame can lie under hiss that is louder: with only
+// the way back paid for, 55 of 2984 whole frames that lay so were lost in one
+// call, and nearly all of the 30 s was left. In 1200 random mixes of five whole, cut and dipped frames, each
+// in three slicings, the scan asked to go back 1067 times; without this 69 of
+// them were refused, for want of 1.85 s at the most, and one whole frame was
+// lost, in one call (2026-12-31).
+const goBackFree = 30 * sampleRate
+
+// decodeSpan is decodeBurst over buf[lo:hi], which is the region
+// buf[origin:end] or a quieter stretch of it (see quieterSpans). needRel is
+// left relative to origin, where Process reads it.
+func (r *Rx) decodeSpan(origin, lo, hi, end int) ([]byte, int) {
+	heard := r.buf[lo:hi]
+	region := heard
 	// Take the frequency offset out before anything tries to find the timing:
 	// the real-valued correlators used below lose 13 dB at 20 Hz and lock onto
 	// the wrong lag.
@@ -1566,7 +1969,21 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 	// cost at most syncCandidateCount demod tries, and a spurious candidate
 	// that wins an attempt still dies at the header or block CRC — silent,
 	// never wrong, exactly as before.
+	cutAt := int64(-1) // the start whose header set needRel; see below
+	var im []float64   // the Hilbert transform of region, once a start needs it
 	for _, start := range r.acquireStarts(region) {
+		// Frames come out earliest first, and one ahead of this start may be
+		// known to be there. In a stretch so may the one at it, and the
+		// stretch may end inside that: a frame that came up out of a fade
+		// is quiet at its start and loud behind, and was given up here as cut
+		// short (TestAFrameWhoseStartCameInAFadeIsDelivered).
+		upTo := lo + start - symLen
+		if hi < end {
+			upTo = lo + start + symLen
+		}
+		if p, at := r.tryKnown(origin, end, upTo); p != nil {
+			return p, at
+		}
 		// Take the carrier frequency offset out before demodulating. Timing
 		// comes first because the estimate is read off the two reference
 		// symbols, and they have to be located before they can be compared;
@@ -1579,13 +1996,67 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 		total := coarse
 		if f, ok := r.estimateCFO(region, start); ok && math.Abs(f) > cfoDeadband {
 			total += f
-			attempt = derotate(region, -f)
+			// The transform is the same for every start and is taken once.
+			// Taken for each of four it was three quarters of the longest
+			// call on levels-frames-under-hum-20261102.wav, which is 63 s of
+			// audio in one look (dataport, 2026-12-29: 4115 ms).
+			if im == nil {
+				im = hilbertAligned(region)
+			}
+			attempt = derotate(region, im, -f)
+		}
+		// One verdict a look for one frame. The two lines overlap (see
+		// underLevelFraction), so a frame 3 to 6 dB under its region's level
+		// is a candidate at that level and lies in a stretch under it as
+		// well; when its payload fails, the stretch would try it again and
+		// count it again. Measured before this: twelve frames with their
+		// payloads destroyed, 4.5 or 5.5 dB under a second of hiss, read
+		// Undecoded 24. Only a start whose header was judged is skipped. A
+		// try that got no further than acquisition has counted nothing, and
+		// at the edge of the level test it is often the stretch that gets
+		// the timing right: skipping every start already tried cost 6 and 7
+		// of 40 frames 20 Hz off and 8 dB under a second of hiss, where
+		// this costs 4 and 1, and 1 and none are lost with no skip at all.
+		//
+		// The skip is for stretches, and only there can it fire. The list
+		// is emptied for each region, and the starts one acquisition offers
+		// are a symbol or more apart (acquireStarts merges closer hits;
+		// TestStartsOneAcquisitionOffersAreASymbolApart), so a region's own
+		// candidates never skip one another and a look that decodes at its
+		// region's level tries the starts it always tried.
+		at := r.base + int64(lo+start)
+		if slices.ContainsFunc(r.lookTried, func(f int64) bool { return f > at-symLen && f < at+symLen }) {
+			continue
+		}
+		// A pending look meets the header of a frame that is waited for
+		// already whenever the frame lies in it. It is known and the frame
+		// is not all here, and stopping at it as at news would leave the
+		// rest of the look unread: a frame more than 6 dB under it, which
+		// only the descent below reaches, would be passed over for good
+		// (TestWholeFramesAmongDamagedOnesAreDelivered).
+		if r.pendingScan && r.waitedFor(at, end) {
+			continue
 		}
 		r.hdrRead, r.notYet, r.refBuried = false, false, false
-		r.attemptAt = r.base + int64(lo+start)
+		r.attemptAt = at
+		if a := r.retried; a != nil && at > a.at-symLen && at < a.at+symLen {
+			r.reached = true
+		}
+		need := r.needRel
+		r.cutsRead = !r.pendingScan && hi == end
 		p := r.demod(attempt, start, total)
+		if r.needRel != need {
+			cutAt = at
+			r.needAt, r.needCFO = at, total
+		}
 		if p == nil && r.hum.last != nil {
 			p = r.humRetry(attempt, total)
+		}
+		// In a settled look "not yet" is a frame that ran past the region's
+		// end and is noted for it (reopen): that is this look's verdict too,
+		// and a stretch that met the frame again counted it as cut besides.
+		if r.hdrRead && !r.notYet || r.notYet && !r.pendingScan {
+			r.lookTried = append(r.lookTried, at)
 		}
 		r.noteAttempt(r.attemptAt, p != nil)
 		if p != nil {
@@ -1593,8 +2064,220 @@ func (r *Rx) decodeBurst(lo, hi int) ([]byte, int) {
 			return p, lo + r.frameEndRel
 		}
 	}
+	if r.needRel > 0 && hi < end {
+		// A stretch that stops short of the region's end stops at louder
+		// audio, which has arrived: a frame that runs past it is not still
+		// arriving, it is under that audio, and waiting brings no more of
+		// it. Left standing, the appointment was met at once on every later
+		// look and kept the scan from ever marking the region searched, so
+		// each look read the whole of a growing region again: debug/2048.wav,
+		// 31 s of a foreign waveform that never ends its burst, took 151 s
+		// to scan where it had taken 2.
+		//
+		// It is a frame whose header decoded and whose payload never will,
+		// which is what Undecoded exists to show, so it is remembered as any
+		// pending failure is and counted when the scan passes it, unless a
+		// settled pass counts it first (noteAttempt). Dropped without that,
+		// it was counted only if the region settled: a frame whose carrier
+		// went 8 or 20 symbols in, at a station idling in open-squelch hiss,
+		// read Undecoded 0 at all of ten receivers, also after a later keyup
+		// had decoded behind it, and 1 at each when a mute followed the hiss
+		// (2026-12-28). 1 at each in both now; while nothing but hiss has
+		// followed it waits, as every pending failure does, for the scan to
+		// pass it.
+		if cutAt >= 0 && !slices.ContainsFunc(r.failedAt, func(f int64) bool { return f > cutAt-symLen && f < cutAt+symLen }) {
+			r.failedAt = append(r.failedAt, cutAt)
+		}
+		r.needRel = 0
+		r.needBody = nil
+	}
+	if r.needRel > 0 {
+		// A frame here is still arriving, and its header has said when to
+		// come back.
+		r.needRel += lo - origin
+		return nil, 0
+	}
+	// What a span holds under its own level is looked at only when nothing
+	// at that level decoded or is on its way. That leaves one loss as it
+	// has been since the level test was written, and makes "earliest first"
+	// (see quieterSpans) true of frames of one level and of a louder frame
+	// ahead of a quieter one, not of the reverse. A frame more than 6 dB
+	// under a louder frame behind it in the same look is refused at the
+	// region's level; the louder one decodes, the return above sends the
+	// scan to its end, and the quiet one is behind the scan, untried and not
+	// counted, unless an earlier look had read its header (tryKnown). Two
+	// frames 50 ms apart handed over in one call: 20 of 40 with the first 7
+	// to 25 dB under the second, at 1f51d61 and now; 40 of 40 in 100 ms
+	// chunks, where the quiet frame decodes before the louder has arrived
+	// (TestAQuietFrameAheadOfALouderOneInOneLook; SPEC 20.9.2).
+	//
+	// What the descent costs is time in a look that decodes nothing, once
+	// more over the audio for each level it goes down. Measured 2026-12-28
+	// on an Apple M4 Pro at a load average of 4 to 5, one tree at a time,
+	// 1f51d61 (no descent) then this: the 252 decodes of the recordings
+	// under debug/ 233.6 s then 253.8 s, and the longest single call in
+	// 100 ms chunks 21 then 167 ms on 2048.wav (31 s of a foreign waveform,
+	// anyradio; seven spans in that look, the deepest two levels under its
+	// region), 38 then 154 ms on hiss stepping 3 dB every 300 ms, and 3168
+	// to 3179 then 4139 to 4172 ms over three repeats on
+	// levels-frames-under-hum-20261102.wav (dataport; twelve spans, the
+	// deepest seven levels under, in a look that already took as long as
+	// 32 of its chunks last).
+	// Carrier sense is brought up to date when a look returns
+	// (internal/radio), so a long look is a late reading. Not measured on
+	// a Raspberry Pi. Since 2026-12-29 the descent is bounded
+	// (descentPasses) and a pass takes one Hilbert transform for all its
+	// starts, and the two recordings read 123 and 1851 ms.
+	//
+	// Nothing at this span's own level decoded or is on its way. What it
+	// holds under that level has not been looked at yet: both level tests,
+	// the one in precorrectCFO and the one in syncCandidates, are relative
+	// to the loudest thing in the audio they are handed.
+	for _, q := range quieterSpans(heard) {
+		if r.read+q[1]-q[0] > r.readMax+r.readFree {
+			continue
+		}
+		r.read += q[1] - q[0]
+		if p, at := r.decodeSpan(origin, lo+q[0], lo+q[1], end); p != nil || r.needRel > 0 {
+			return p, at
+		}
+	}
 	return nil, 0
 }
+
+// descentPasses is how much audio one look may read again on its way down
+// through the stretches under its own level, in lengths of the region it was
+// offered. With the pass over the region itself, a look reads no more than
+// three times the audio in it, whatever that audio is. One that goes back over
+// audio already read has what is left of that audio's account instead, and
+// that can be more (allowReading).
+//
+// Without a bound the audio decides, and audio can be made for it. A burst
+// that steps down 3.2 dB at a time, eighteen times, and then holds its lowest
+// level has a stretch under one step after another that is nearly the whole
+// of it, and each was read in full: one call took 8.4 s for 72 s of
+// such audio on an Apple M4 Pro, and takes 2.1 with this, where 60 s at one
+// level takes 0.6 (the security review of 2026-12-27, L-1; timed 2026-12-29).
+// Nothing in it need be a frame, and carrier sense is not brought up to date
+// until the call returns.
+//
+// Two because frames need one. Over the recordings under debug/ on three
+// profiles, in 256-, 1024-, 4800- and 48000-sample chunks, and all this
+// package's tests, the 159 looks that found a frame under their level, or
+// the header of one still arriving, had read at the most 0.95 of their
+// region again by then (2026-12-29). A frame
+// under a run of steps that each leave a long stretch is lost with this and
+// was not without; none has been seen.
+//
+// A stretch that is over what is left is passed over and a shorter one
+// behind it still tried.
+const descentPasses = 2
+
+// quieterSpans returns the stretches of x that sit under its own level,
+// earliest first: runs of lags whose windows are 3 dB or more under the level
+// x holds for a preamble (see underLevelFraction), long enough to hold a
+// frame.
+//
+// The level test asks that a sync symbol be about as loud as the
+// transmission it belongs to, and takes the loudest level the region holds
+// for a preamble's length to be that transmission. Open-squelch hiss holds
+// its level for as long as it lasts, and a frame over a carrier that quiets
+// the hiss sits under it: on the air (2026-09-28) hiss at -30 dBFS, the
+// frames at -52. Whenever one look held both, the hiss set the line, every
+// lag of the frame was refused, no candidate reached the demodulator and no
+// counter moved. Instrumented 2026-12-27 on the scenes of
+// TestAKeyupInARegionThatBeganInHiss and
+// TestKeyupsOverOpenSquelchDecodeTheSameInLongPeriods: in every lost frame's
+// last look the true start scored 0.78 to 0.82 on the Schmidl & Cox metric
+// with its window at -51 dBFS against a line at -36 (hiss at -30) or -46
+// (hiss at -40), and was admitted and decoded in every look that held no
+// hiss (line at -57). Which looks hold both depends on how the audio is
+// sliced, which SPEC 20.9.1 item 5 forbids: a region handed over whole, a
+// period over 200 ms, and in 100 ms chunks a carrier that drops less than
+// 30 ms after its last frame, where the look that first holds the whole
+// frame holds a preamble's length of returned hiss as well (20 of 40 frames
+// lost over twenty alignments at each tail tried from 0 to 28 ms and none
+// from 30 ms; none at any tail in 256- or 1024-sample periods). The modem
+// itself unkeys 30 ms after its last sample, and the radio takes its own
+// time after that, so a sterna sender at its defaults is just outside the
+// last of these, and no recording under debug/ changed its frames in 100 ms
+// chunks.
+//
+// So the level test stands, for the audio at the level it judges, and what
+// it refused is then judged by itself. Only when the louder level produced
+// nothing: a look that decodes a frame, or reads the header of one still
+// arriving, goes exactly as it did before, and the frames of a region still
+// come out earliest first because each decode sends the scan back for the
+// rest.
+//
+// A stretch is all the audio its windows cover, to the last sample of the
+// last window under the line. It used to stop half a symbol inside each edge
+// it shares with the louder level, to keep a remnant of that level out of
+// precorrectCFO's 13 dB test, which then judged by the loudest single
+// window. That test judges by the level held for a preamble now (heldFor in
+// cfo.go), which half a window of anything is not, and the cut cost the
+// frame beside the edge: with hiss back on the very sample after a frame's
+// audio ends, the floor learned from hiss and 100 ms chunks, the stretch
+// stopped short of the frame's stated end, a header was read, the scan took
+// the frame for one still arriving behind louder audio and dropped the
+// appointment (see decodeSpan), and nothing was counted. 38 of 40 frames
+// over twenty alignments at tails of 0 to 3 ms, 40 of 40 without the cut
+// (2026-12-28). The cut may not come back while heldFor stands, and heldFor
+// may not go while the cut is out: with the offset search judging by the
+// loudest window again and no cut, frames 20 Hz off and 16 dB or more under
+// a second of hiss are lost in one call.
+//
+// Nothing else bounds the descent. A stretch was at first also required to
+// hold a preamble's length over the gate's threshold, so that the quiet
+// after a burst, where a normalised metric scores 1.000 on nothing, was not
+// looked at. Measured 2026-12-28, the requirement decided nothing. The gate
+// ends a region four symbols into the quiet that closes it and a stretch
+// needs five, so that quiet reaches a stretch only behind a short tail of
+// something quieter than the burst. In 96 scenes built to reach it (four
+// bursts of noise or of a cut frame at -20 dBFS, each with 12 to 80 ms at
+// -60 to -84 behind it and then the chain's silence at -80 or -92, forty
+// seeds, both profiles) the requirement refused 2397 stretches in 37 of
+// the scenes, and with it taken out the frames, HeaderFails, Undecoded and
+// Bursts of all 96 came out the same; so did every recording under debug/
+// and every test of this package. What keeps such a stretch silent is what
+// keeps any candidate silent: the header's CRC, and the reference SNR a
+// HeaderFails count requires.
+func quieterSpans(x []float64) [][2]int {
+	energy, peak := heldLevel(x, len(x)-fftN)
+	under := peak * underLevelFraction
+	var out [][2]int
+	for d := 0; d < len(energy); d++ {
+		if energy[d] >= under {
+			continue
+		}
+		e := d
+		for e < len(energy) && energy[e] < under {
+			e++
+		}
+		// Lags d to e-1 sit under the line; their windows cover
+		// x[d : e-1+fftN].
+		lo, hi := d, len(x)
+		if e < len(energy) {
+			hi = e - 1 + fftN
+		}
+		d = e
+		if hi-lo >= (preambleSyms+1)*symLen {
+			out = append(out, [2]int{lo, hi})
+		}
+	}
+	return out
+}
+
+// underLevelFraction is the line quieterSpans draws under the level a span
+// holds for a preamble: -3 dB, where the level test of syncCandidates refuses
+// a lag at -6. The two overlap on purpose. With one line for both, a frame
+// 7 dB under the hiss straddled it: some of its windows passed the level
+// test and some did not, so it was neither found at the hiss's level, where
+// its sync symbol was refused, nor part of a stretch long enough to be looked
+// at alone (4 of 40 frames at 7 dB under, where 40 of 40 came out at 6 and at
+// 8). Hiss stays over a -3 dB line: in the traces, hiss at -30 dBFS had its
+// loudest one-symbol window at -29.5 and held -29.9 for a preamble.
+const underLevelFraction = 0.5
 
 // noteAttempt keeps the books for a frame the demodulator has just tried,
 // identified by its absolute start, so that a frame whose header decoded and
@@ -1751,28 +2434,18 @@ const syncCandidateCount = 4
 // (4+nsym)*symLen frame length demod computes.
 const preambleSyms = 4
 
-// syncCandidates returns up to n well-separated timing candidates, strongest
-// first, considering only lags where there is actually a signal.
-//
-// The energy test is what makes this work, and ranking by the metric alone is
-// what did not. Measured on one real capture: 3485 of 22608 lags scored above
-// 0.9, the genuine sync symbol scored 0.998 and noise in the quiet tail after
-// the burst scored 1.000. Picking the maximum is therefore close to a coin
-// toss between the true peak and several thousand impostors — the companion
-// capture, which decodes, won that toss by two thousandths.
-//
-// A sync symbol is part of a transmission, so it cannot be somewhere the
-// transmission is not. Requiring a candidate's own window to carry within 6 dB
-// of the loudest level the region sustains for a whole preamble (see below)
-// discards every lag in the tail without any appeal to the metric, and 6 dB is
-// a wide margin against the ~27 dB between this signal and this noise floor.
-//
-// Separation matters too: the metric has a plateau as long as everything
-// cyclic before the useful symbol, so the top few raw samples of one peak are
-// all the same candidate and would fill every slot.
-func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
+// minLevelFraction is how far under the level its region holds for a
+// preamble a lag's own window may sit and still be a sync candidate: -6 dB.
+const minLevelFraction = 0.25
+
+// heldLevel returns the energy of the one-symbol window at each of the first
+// n lags of region, and the level acquisition judges them against.
+func heldLevel(region []float64, n int) (energy []float64, peak float64) {
+	if n <= 0 {
+		return nil, 0
+	}
 	// Windowed energy over one symbol, as a running sum.
-	energy := make([]float64, len(m))
+	energy = make([]float64, n)
 	var acc float64
 	for i := 0; i < fftN && i < len(region); i++ {
 		acc += region[i] * region[i]
@@ -1807,7 +2480,6 @@ func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
 	// chunk alignments decodes at 7. Nothing like it has been seen on the air,
 	// where the step cost real frames every session. If it ever is, rank or
 	// reserve the slots by something other than the metric; not a setting.
-	peak := 0.0
 	for d := 0; d+(preambleSyms-1)*symLen < len(energy); d++ {
 		held := energy[d]
 		for j := 1; j < preambleSyms; j++ {
@@ -1820,8 +2492,31 @@ func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
 		// decode, and the single-window level is all there is to go on.
 		peak = loudest
 	}
-	const minFraction = 0.25 // -6 dB
-	need := peak * minFraction
+	return energy, peak
+}
+
+// syncCandidates returns up to n well-separated timing candidates, strongest
+// first, considering only lags where there is actually a signal.
+//
+// The energy test is what makes this work, and ranking by the metric alone is
+// what did not. Measured on one real capture: 3485 of 22608 lags scored above
+// 0.9, the genuine sync symbol scored 0.998 and noise in the quiet tail after
+// the burst scored 1.000. Picking the maximum is therefore close to a coin
+// toss between the true peak and several thousand impostors — the companion
+// capture, which decodes, won that toss by two thousandths.
+//
+// A sync symbol is part of a transmission, so it cannot be somewhere the
+// transmission is not. Requiring a candidate's own window to carry within 6 dB
+// of the loudest level the region sustains for a whole preamble (see below)
+// discards every lag in the tail without any appeal to the metric, and 6 dB is
+// a wide margin against the ~27 dB between this signal and this noise floor.
+//
+// Separation matters too: the metric has a plateau as long as everything
+// cyclic before the useful symbol, so the top few raw samples of one peak are
+// all the same candidate and would fill every slot.
+func syncCandidates(region, m []float64, n, minSep int, floor float64) []int {
+	energy, peak := heldLevel(region, len(m))
+	need := peak * minLevelFraction
 
 	out := make([]int, 0, n)
 	taken := make([]bool, len(m))
@@ -2053,6 +2748,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 		// compared with anything, and which I nonetheless compared.
 		if !r.pendingScan && rn < 1 && r.hum.again == nil {
 			r.hdrFail++
+			r.lookHdrFail = append(r.lookHdrFail, r.attemptAt)
 			r.hdrRead = true // this pass's verdict on the frame; see noteAttempt
 		}
 		return nil
@@ -2087,13 +2783,24 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 			// the frame's stated end instead of by blind rescanning.
 			if r.needRel == 0 || end < r.needRel {
 				r.needRel = end
+				// What this look measured of the frame, kept so that its
+				// body can be listened for while it arrives; see bodyHeard.
+				r.needBody = &bodyWatch{h: append([]complex128(nil), h...), nsym: nsym}
 			}
 			return nil
 		}
-		// A settled region too short for the frame its header describes: a
-		// truncated transmission, and exactly what Undecoded exists to show.
+		// A settled region too short for the frame its header describes. The
+		// gate may have closed it on a fade inside the frame, so unless that
+		// has been ruled out Process asks the gate again, and the frame is
+		// judged, and counted, by what comes of it.
+		if r.cutsRead && r.hum.again == nil && r.reopen(end-start, h, cfoHz, nsym) {
+			r.notYet = true
+			return nil
+		}
+		// A truncated transmission, and exactly what Undecoded exists to show.
 		if r.hum.again == nil {
 			r.hdr++
+			r.lookLost = append(r.lookLost, r.attemptAt)
 		}
 		r.hdrRead = true
 		return nil
@@ -2105,7 +2812,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// a healthy receiver report the one signature Undecoded exists to name:
 	// headers decoding while payloads do not, which is the mic-path failure.
 	//
-	// Measured on the six recorded on-air captures, HEAD against 5ecb747:
+	// Measured on the six recorded on-air captures, HEAD against 8a33d5c:
 	// every single unit of Undecoded's increase was one of these speculative
 	// attempts (2, 2 and 3 across the three sessions that moved), while the
 	// settled-region count was identical to the old decoder's on every
@@ -2115,6 +2822,7 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// settled pass will come, to the scan moving past it (see noteAttempt).
 	if !r.pendingScan && r.hum.again == nil {
 		r.hdr++
+		r.lookLost = append(r.lookLost, r.attemptAt)
 	}
 	r.hdrRead = true
 	// Where this frame's audio ends, region-relative: sync, two references,
@@ -2145,8 +2853,10 @@ func (r *Rx) demod(x []float64, start int, cfoHz float64) []byte {
 	// +-fftN/(2*pilotStride) = +-73 samples, and it degrades well before
 	// that: as the carrier-to-carrier pilot phase steps approach +-pi, the
 	// unwrap across carriers starts folding and the fitted slope is biased
-	// toward zero. Measured at +1000 ppm — the new bench host's real capture
-	// pacing — an open-loop measurement read -37 samples where the true
+	// toward zero. Measured on a capture that runs 1000 ppm fast — the new
+	// bench host's real pacing, which this receiver reports as a ClockPPM
+	// near -1000, more samples than were sent — an open-loop measurement
+	// read -37 samples where the true
 	// offset was -55, then wrapped outright, and no after-the-fact
 	// unwrapping can repair measurements that were wrong before they
 	// wrapped. Nudging the measurement window onto the prediction keeps
@@ -2385,6 +3095,9 @@ func (r *Rx) awaitWindow(p, have int) {
 	r.notYet = true
 	if r.needRel == 0 || need < r.needRel {
 		r.needRel = need
+		// All of this frame has been heard but its last window, so there is
+		// no body left to listen for: the appointment counts as heard.
+		r.needBody = nil
 	}
 }
 

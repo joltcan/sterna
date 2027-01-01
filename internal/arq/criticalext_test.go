@@ -68,6 +68,7 @@ func TestAFrameWithAnUnknownCriticalExtensionIsNotActedOn(t *testing.T) {
 
 	t.Run("ACK while waiting for one", func(t *testing.T) {
 		s, ea, _ := newConnected(t)
+		s.noteSent(1) // the frame these acknowledge: one of a frame never sent is ignored for that alone
 		ea.inbox <- encoded(t, &wire.Frame{Type: wire.TypeAck, Session: 0x11, Ack: 1,
 			Extensions: []wire.TLV{unknownCriticalExt}})
 		if f, err := s.awaitAny(ctx, 100*time.Millisecond, wire.TypeAck, wire.TypeSREJ); err == nil {

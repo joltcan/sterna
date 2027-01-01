@@ -11,14 +11,16 @@
 //
 // Both go away here. A device is chosen by UID, which is unique, and the
 // direction is known, so the right one of a duplicated name is picked without
-// the operator having to rename anything. The queues are opened once.
+// the operator having to rename anything. The capture queue and the output
+// unit are each opened once.
 //
-// AudioQueue rather than AUHAL deliberately. AUHAL callbacks run on a realtime
-// thread where a cgo transition into Go is a hazard; AudioQueue's run on an
-// internal worker thread and are allowed to block, which is what lets the ring
-// below use an ordinary mutex. AudioQueue also converts sample rate and
-// channel count to the client format, so a card that is not natively 48 kHz
-// mono still works instead of failing to open.
+// Capture is an AudioQueue rather than AUHAL deliberately. AUHAL callbacks run
+// on a realtime thread where a cgo transition into Go is a hazard;
+// AudioQueue's run on an internal worker thread and are allowed to block,
+// which is what lets the ring below use an ordinary mutex. AudioQueue also
+// converts sample rate and channel count to the client format, so a card that
+// is not natively 48 kHz mono still works instead of failing to open. Playback
+// could not stay on one; the playback section below says why.
 //
 // No Go pointer is ever stored on the C side: playback copies its samples into
 // malloc'd memory for the duration of the call. That is one memcpy per
@@ -30,17 +32,26 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <AudioUnit/AudioUnit.h>
 #include <unistd.h>
-#include <stdio.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // kAudioObjectPropertyElementMain is spelled ...Master on SDKs before macOS 12
 // and is an enum constant rather than a macro, so neither name can be tested
 // for. Both have always been zero.
 #define CA_ELEM 0
+
+// The one sample rate both directions are opened at.
+#define CA_RATE 48000
+
+// How long past the end of its own audio a transmission may wait for the
+// output unit to have taken it, in seconds: the two seconds the winmm backend
+// allows a driver, for the same reason. An output unit asks for audio every
+// few milliseconds, so a healthy one is nowhere near it.
+#define CA_PLAY_GRACE 2.0
 
 // Capture uses four queue buffers of one chunk each: enough that a late worker
 // thread does not drop audio, few enough that a chunk still arrives promptly.
@@ -51,15 +62,9 @@
 // pause without pretending a stalled reader is survivable.
 #define CA_RING_CHUNKS 16
 
-// Playback recycles three buffers of an eighth of a second. Small enough that
-// the tail of a transmission is not padded with silence, large enough that the
-// refill callback is not called thousands of times per transmission.
-#define CA_PLAY_BUFFERS 3
-#define CA_PLAY_FRAMES (48000 / 8)
-
 static void ca_asbd(AudioStreamBasicDescription *a) {
 	memset(a, 0, sizeof(*a));
-	a->mSampleRate = 48000;
+	a->mSampleRate = CA_RATE;
 	a->mFormatID = kAudioFormatLinearPCM;
 	a->mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
 	a->mFramesPerPacket = 1;
@@ -196,7 +201,6 @@ static int ca_set_volume(const char *uid, AudioObjectPropertyScope scope, float 
 float ca_output_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeOutput); }
 float ca_input_volume(const char *uid) { return ca_volume(uid, kAudioDevicePropertyScopeInput); }
 int ca_set_output_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeOutput, vol); }
-int ca_set_input_volume(const char *uid, float vol) { return ca_set_volume(uid, kAudioDevicePropertyScopeInput, vol); }
 
 int ca_device_count(void) {
 	AudioObjectID *ids = NULL;
@@ -447,6 +451,14 @@ int ca_capture_read(ca_capture *c, int16_t *out, int n) {
 	return n;
 }
 
+// The ring, and every queue buffer. A queue buffer normally holds only the
+// audio arriving now, and the callback moves it to the ring at once; they are
+// counted in full because the caller needs a ceiling, and a worker thread
+// that ran late can have all of them filled and waiting.
+int ca_capture_depth_chunks(void) {
+	return CA_RING_CHUNKS + CA_CAPTURE_BUFFERS;
+}
+
 unsigned long long ca_capture_overruns(ca_capture *c) {
 	pthread_mutex_lock(&c->mu);
 	unsigned long long n = c->overruns;
@@ -600,6 +612,51 @@ fail:
 	return NULL;
 }
 
+// ca_player_wait waits for the render callback to flag the transmission
+// consumed, for at most limit seconds. It returns 0 when it was, and nonzero
+// when the time ran out first.
+//
+// The relative wait, and a monotonic clock to count what is left after a
+// wakeup that was not the flag: pthread_cond_timedwait takes a wall-clock
+// time, and a clock set back during a transmission would stretch the wait by
+// as much.
+static int ca_player_wait(ca_player *p, double limit) {
+	struct timespec began, now;
+	clock_gettime(CLOCK_MONOTONIC, &began);
+	int stalled = 0;
+	pthread_mutex_lock(&p->mu);
+	while (!p->done) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		double left = limit - ((double)(now.tv_sec - began.tv_sec) +
+		                       (double)(now.tv_nsec - began.tv_nsec) / 1e9);
+		if (left <= 0) {
+			stalled = 1;
+			break;
+		}
+		struct timespec rel;
+		rel.tv_sec = (time_t)left;
+		rel.tv_nsec = (long)((left - (double)rel.tv_sec) * 1e9);
+		pthread_cond_timedwait_relative_np(&p->cv, &p->mu, &rel);
+	}
+	pthread_mutex_unlock(&p->mu);
+	return stalled;
+}
+
+// ca_player_wait_unrendered is the wait as a transmission makes it, on a
+// player no output unit will ever render: what a unit that has stopped
+// calling back looks like from here. It is for the test of the deadline,
+// which has to run with no sound device opened.
+int ca_player_wait_unrendered(double limit) {
+	ca_player p;
+	memset(&p, 0, sizeof(p));
+	pthread_mutex_init(&p.mu, NULL);
+	pthread_cond_init(&p.cv, NULL);
+	int stalled = ca_player_wait(&p, limit);
+	pthread_mutex_destroy(&p.mu);
+	pthread_cond_destroy(&p.cv);
+	return stalled;
+}
+
 int ca_player_play(ca_player *p, const int16_t *samples, int n) {
 	if (n <= 0) {
 		return 0;
@@ -634,11 +691,23 @@ int ca_player_play(ca_player *p, const int16_t *samples, int n) {
 	// little longer for the device's own latency: done means the unit has
 	// read our buffer, not that the cone has stopped moving. PTT drops when
 	// this returns, so the tail matters.
-	pthread_mutex_lock(&p->mu);
-	while (!p->done) {
-		pthread_cond_wait(&p->cv, &p->mu);
+	//
+	// The wait has a deadline: the audio's own length and CA_PLAY_GRACE
+	// more. It had none, and this is the call the transmitter is keyed
+	// across: if the unit stopped asking for audio the call never came back,
+	// the radio stayed keyed until the PTT guard's timer let go of it, and
+	// the goroutine that transmits stayed here for good. Whether macOS stops
+	// the callback when the output device is unplugged has not been tried;
+	// the deadline does not depend on the answer.
+	if (ca_player_wait(p, (double)n / CA_RATE + CA_PLAY_GRACE) != 0) {
+		st = CA_PLAY_STALLED;
+		// The unit is not doing what a started unit does. Stop it, so the
+		// next transmission starts it again and has a chance; if the stop
+		// fails there is nothing more to try, and the next start says so.
+		AudioOutputUnitStop(p->unit);
+		p->started = 0;
+		goto done;
 	}
-	pthread_mutex_unlock(&p->mu);
 	usleep(30000);
 
 done:

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A recording that reaches what a WAV file can describe must stop, say so
@@ -96,5 +97,63 @@ func TestRecorderKeepsEverythingUnderTheLimit(t *testing.T) {
 	}
 	if logged.Len() != 0 {
 		t.Errorf("a recording under the limit logged:\n%s", logged.String())
+	}
+}
+
+// stuckDevice is a capture that hands over a few chunks and then neither
+// delivers nor closes, whatever its context says: a helper that has hung.
+type stuckDevice struct {
+	nullDevice
+	chunks int
+}
+
+func (d *stuckDevice) Capture(context.Context) (<-chan []int16, error) {
+	in := make(chan []int16)
+	go func() {
+		for i := 0; i < d.chunks; i++ {
+			in <- make([]int16, 4)
+		}
+	}()
+	return in, nil
+}
+
+// The recorder passes captured audio on from a goroutine of its own, and that
+// goroutine had no way out but the wrapped device closing its stream: with a
+// reader that had stopped, or a device that had hung, it stayed for the life
+// of the process whatever became of the context (security review 2026-12-28,
+// L-28). Cancelling the capture now ends it, and closes the stream it feeds,
+// in both places it can be waiting.
+func TestRecorderStopsForwardingWhenItsCaptureIsCancelled(t *testing.T) {
+	for name, chunks := range map[string]int{
+		// More chunks than the recorder's channel holds: it is cancelled
+		// while waiting for its reader.
+		"waiting for its reader": captureQueue + 12,
+		// Fewer: it has passed them all on and is waiting for the device.
+		"waiting for the device": 2,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := NewRecorder(&stuckDevice{chunks: chunks}, filepath.Join(t.TempDir(), "rec.wav"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			out, err := rec.Capture(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-out // the stream is running
+			cancel()
+			// A reader that drains what was already queued must then find
+			// the stream closed, and soon.
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case _, open := <-out:
+					if !open {
+						return
+					}
+				case <-deadline:
+					t.Fatal("the recorder's stream was still open 5 s after its capture was cancelled")
+				}
+			}
+		})
 	}
 }

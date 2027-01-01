@@ -2,6 +2,7 @@ package link
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -211,10 +212,72 @@ func TestAcksSurviveRapidTurnaround(t *testing.T) {
 // delivered. An earlier version of this test gave B a longer acknowledgement
 // timeout than A and passed, which showed only that differing timers break
 // the tie: the first station to retry does so while the other is still
-// listening. The protocol breaks it itself now. arq's retryBackoff waits a
-// random part of half an acknowledgement timeout before every retransmission
-// of a data group, which SPEC §30.5.7 requires of a sender, so the pair
-// recovers without two operators' configurations having to differ.
+// listening. The protocol breaks it itself now: before every retransmission
+// of a data group arq waits a random time that the two ends of a session
+// draw from opposite ends of half an acknowledgement timeout, listens while
+// it waits, and sends the retransmission with the acknowledgement as it then
+// stands (retryBackoff, hearOut and sendChunks' encode; SPEC §30.5.7). So the
+// pair recovers without two operators' configurations having to differ.
+//
+// It did not always, and for three months the failure this test showed now
+// and then was filed as a load flake. The stations' own logs, kept with a
+// failing run's recordings since 2026-12-27, said otherwise. Until that day
+// both ends drew one uniform backoff over the whole span, the retransmission
+// repeated the acknowledgement of its first attempt, and the backoff was
+// slept through. Two things followed, both measured:
+//
+// A retry collided again when the two draws put the stations within about
+// 0.15 to 0.2 s of each other here, which is how long one station's key-up
+// takes to raise the other's busy latch through 100 ms of capture latency
+// and a chunk of quantisation, with this harness's 20 ms TXDelay. And the
+// first round that did not collide never finished the job for both: the two
+// acknowledgements are the same bytes, since each station has received
+// exactly one frame, and the radio's own-echo ledger discards the one that
+// arrives just after its twin was sent (radio.echoWindowSeconds).
+//
+// Before and after, on this test as it stands (Retries 4, 20 ms TXDelay and
+// slot), 150 runs of each taken in turn one at a time on 2026-12-28, 00:24
+// to 01:49 UTC, load average 3.4 to 15.4, the "before" build being this
+// tree at 52c9459:
+//
+//	before  148 passed, 0 failed, 2 skipped (no collision). Retries that
+//	        collided again: 48 of 196. Both transfers done in 11.3 s
+//	        (median), 20.3 s at most; 2 to 5 data frames per station.
+//	after   149 passed, 0 failed, 1 skipped. Retries that collided again:
+//	        0 of 149. Done in 7.1 s (median), 7.4 s at most; 2 data frames
+//	        per station in every run, the collided one and one more.
+//
+// "After" there drew late at the same end for a whole session. The end now
+// changes from one retransmission to the next (see retryBackoff for why,
+// and backoffRound for what it is counted by), and 60 more runs of
+// that build, 03:15 to 03:29 UTC with the load average at 3.1 to 5.5, gave the
+// same: 60 passed, no retry collided again, 7.1 s, 2 data frames per station.
+// So did 40 of the build that also moves the late quarter with the lead,
+// which at this harness's 20 ms it does not: 40 passed, 7.2 s. And 40 of
+// the build that counts the end from the last frame heard and waits after
+// its own selective reject, neither of which one frame each way reaches
+// (2026-12-28, 08:29 to 10:18 UTC, load average 2.6 to 7.7): 40 passed, one
+// collision in each, 7.2 s (6.9 to 7.4), 2 data frames per station.
+//
+// Neither build failed in 150, so those runs do not show a failure rate for
+// either: none in 148 leaves anything up to about 2 % open, which is where
+// the earlier estimate of one run in sixty to seventy sat (seen before that:
+// 4 of 70 under added load, 1 of 34 and 2 of 34 in the October runs). What
+// they show is the mechanism gone. A failure needed the first four attempts
+// to collide and the fifth to have its acknowledgement discarded; before, 6
+// of the 148 runs got as far as three collisions one after another, and
+// after, none had a second.
+//
+// This harness flatters the old behaviour. At what `sterna run` ships, a
+// station is deaf to the other's key-up for the 500 ms carrier it holds
+// before modulating as well, about 0.7 s in all, and the same collision lost
+// the session in 49 of 51 runs before and in none of 20 after:
+// TestCollisionAtShippedDefaults, and docs/RELEASE-NOTES.md for every arm.
+//
+// The test still fails on a session that does not recover, deliberately. A
+// retry-until-green would hide the lockstep it was written to catch. The
+// failure message counts the collisions the exchange began with: a second
+// one is now itself the thing to explain.
 func TestSimultaneousTransmitBothRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a collision and both stations' recovery from it, in real-time audio")
@@ -283,13 +346,13 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 		case got := <-done:
 			if got.err != nil {
 				requireQuiet(t, c)
-				t.Fatalf("%s did not recover from the collision: %v\n%s\n%s",
-					got.who, got.err, a.diagnose(), b.diagnose())
+				t.Fatalf("%s did not recover from the collision: %v\n%s\n%s\n%s",
+					got.who, got.err, collisionStory(began, a, b), a.diagnose(), b.diagnose())
 			}
 		case <-time.After(budget):
 			requireQuiet(t, c)
-			t.Fatalf("only %d of the two transfers finished within %v\n%s\n%s",
-				i, budget, a.diagnose(), b.diagnose())
+			t.Fatalf("only %d of the two transfers finished within %v\n%s\n%s\n%s",
+				i, budget, collisionStory(began, a, b), a.diagnose(), b.diagnose())
 		}
 	}
 
@@ -336,10 +399,70 @@ func TestSimultaneousTransmitBothRecover(t *testing.T) {
 		}
 	}
 
-	t.Logf("transmitters keyed together for %v; both transfers recovered in %v, "+
+	t.Logf("transmitters keyed together for %v, collisions before the first clear round: %d; both transfers recovered in %v, "+
 		"costing %d data frames from A and %d from B",
-		ov.Round(time.Millisecond), time.Since(began).Round(time.Millisecond),
+		ov.Round(time.Millisecond), collisions(began, a, b),
+		time.Since(began).Round(time.Millisecond),
 		c.Tap(AtoB).Count(wire.TypeData), c.Tap(BtoA).Count(wire.TypeData))
+}
+
+// collisions counts the collisions the exchange began with: a's data
+// transmissions since a moment, in order, up to the first that was not keyed
+// together with one of b's. A clear round ends the count, so a later
+// collision is not added to it; collisionStory classifies on an unbroken
+// run and would be wrong about a sum.
+func collisions(since time.Time, a, b *station) int {
+	need := a.modem.FrameDuration(a.modem.MaxPayload()) / 2
+	return leadingCollisions(since, need, a.keyer.spans(), b.keyer.spans())
+}
+
+// leadingCollisions is collisions on bare spans. need is half a data frame's
+// airtime and does two jobs. A transmission shorter than it is not a data
+// frame (an acknowledgement, an identification) and is passed over, neither
+// counted nor ending the run. A data transmission counts as a collision when
+// it was keyed together with one of y's for at least that long: half, not
+// the three quarters the guard in the test wants of the designed collision,
+// because a retry that collides again can have its start up to about 0.2 s
+// from the other's and so overlap for as little as 0.8 of a frame.
+func leadingCollisions(since time.Time, need time.Duration, x, y []txSpan) int {
+	n := 0
+	for _, p := range x {
+		if !p.end.After(since) || p.end.Sub(p.start) < need {
+			continue
+		}
+		if overlap(since, []txSpan{p}, y) < need {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// collisionStory says how many times the two stations transmitted over each
+// other before their first clear round, and what that count means, for a
+// failure message.
+//
+// A failed recovery is one of two very different things and the count is
+// what separates them. The two ends of a session draw their backoff from
+// opposite ends of the span, at least a quarter of the acknowledgement
+// timeout apart, so the retransmissions after the designed collision should
+// not collide: over 149 runs on 2026-12-28 none did. Two or more collisions
+// from the start means they did, and the two "no acknowledgement;
+// retransmitting" lines in stations.log say what each drew and when. One
+// means the stations got clear of each other and the link was lost anyway,
+// which the backoff does not explain and somebody should look at.
+func collisionStory(since time.Time, a, b *station) string {
+	n := collisions(since, a, b)
+	what := "the designed one alone, so the stations got clear of each other " +
+		"and the link was lost anyway: read stations.log"
+	if n >= 2 {
+		what = "more than the designed one: the retransmissions collided again, " +
+			"although the two ends of a session draw their backoff from opposite " +
+			"ends of the span (arq retryBackoff). The backoff each drew is in the " +
+			"\"no acknowledgement; retransmitting\" lines of stations.log"
+	}
+	return fmt.Sprintf("  collisions before the first clear round, the two stations "+
+		"transmitting over each other: %d. That is %s", n, what)
 }
 
 // overlap is the longest stretch during which a span from each list was live
@@ -369,4 +492,54 @@ func overlap(since time.Time, x, y []txSpan) time.Duration {
 		}
 	}
 	return worst
+}
+
+// The count the failure message classifies on is the run of collisions the
+// exchange began with and not every collision in it. Hand-built spans, since
+// which of the two a live run produces is up to the backoff's dice: a data
+// frame of 1 s, so half is 500 ms, and acknowledgements of 200 ms.
+func TestLeadingCollisionsStopAtTheFirstClearRound(t *testing.T) {
+	t0 := time.Now()
+	const need = 500 * time.Millisecond
+	at := func(startMS, lengthMS int) txSpan {
+		start := t0.Add(time.Duration(startMS) * time.Millisecond)
+		return txSpan{start: start, end: start.Add(time.Duration(lengthMS) * time.Millisecond)}
+	}
+	for _, tc := range []struct {
+		name string
+		x, y []txSpan
+		want int
+	}{
+		{"nothing sent", nil, nil, 0},
+		{"deferred, never collided",
+			[]txSpan{at(0, 1000)}, []txSpan{at(1100, 1000)}, 0},
+		{"one collision, then clear",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(4500, 1000)}, 1},
+		{"four one after another",
+			[]txSpan{at(0, 1000), at(3000, 1000), at(6000, 1000), at(9000, 1000)},
+			[]txSpan{at(50, 1000), at(3100, 1000), at(6200, 1000), at(8900, 1000)}, 4},
+		{"a clear round between two collisions ends the count at one",
+			[]txSpan{at(0, 1000), at(3000, 1000), at(6000, 1000)},
+			[]txSpan{at(50, 1000), at(4500, 1000), at(6100, 1000)}, 1},
+		{"a clear first round is none, whatever follows",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(1500, 1000), at(3100, 1000)}, 0},
+		{"an acknowledgement between two collisions neither counts nor ends them",
+			[]txSpan{at(0, 1000), at(1500, 200), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(3100, 1000)}, 2},
+		{"an acknowledgement sent over a data frame is not a collision",
+			[]txSpan{at(0, 200), at(3000, 1000)},
+			[]txSpan{at(0, 1000), at(4500, 1000)}, 0},
+		{"an overlap of under half a frame is a clear round",
+			[]txSpan{at(0, 1000), at(3000, 1000)},
+			[]txSpan{at(50, 1000), at(3600, 1000)}, 1},
+		{"what finished before the moment is not looked at",
+			[]txSpan{at(-2000, 1000), at(0, 1000)},
+			[]txSpan{at(-1950, 1000), at(1500, 1000)}, 0},
+	} {
+		if got := leadingCollisions(t0, need, tc.x, tc.y); got != tc.want {
+			t.Errorf("%s: counted %d, want %d", tc.name, got, tc.want)
+		}
+	}
 }

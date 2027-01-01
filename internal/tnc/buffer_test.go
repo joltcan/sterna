@@ -10,7 +10,7 @@ import (
 
 func dialData(t *testing.T, port int) net.Conn {
 	t.Helper()
-	d, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
+	d, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port+1))
 	if err != nil {
 		t.Fatalf("data port is not listening: %v", err)
 	}
@@ -109,4 +109,30 @@ func TestBufferNeverReadsZeroBetweenChunks(t *testing.T) {
 			t.Fatalf("BUFFER still reads %d with everything carried", v)
 		}
 	}
+}
+
+// A client that has taken the command port over is told BUFFER without
+// asking, 0 when nothing is queued: clients block on this line, and one that
+// waited for a change before its first write would wait for ever. It holds
+// for the next client too, because the suppression of repeated values is
+// reset when a client takes over. docs/TNC.md promises both; nothing pinned
+// either.
+//
+// Taking over is the point at which lines start: a connection is sent
+// nothing until it has sent its first command, so that something which is not a client cannot push the
+// working client off. The first version of this test read before writing and
+// timed out, which is how that came to be written down in docs/TNC.md.
+func TestANewClientIsToldBufferWithoutAsking(t *testing.T) {
+	sess := newFakeSession()
+	port := start(t, sess, false)
+
+	c, r := dialCmd(t, port)
+	send(t, c, "MYCALL SM0ABC")
+	awaitLine(t, c, r, "BUFFER 0")
+	c.Close()
+
+	c2, r2 := dialCmd(t, port)
+	defer c2.Close()
+	send(t, c2, "MYCALL SM0ABC")
+	awaitLine(t, c2, r2, "BUFFER 0")
 }

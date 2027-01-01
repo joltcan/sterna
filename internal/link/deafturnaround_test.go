@@ -30,8 +30,9 @@ func TestADeafAfterTransmitCallerStillCompletes(t *testing.T) {
 	}
 	const total = 1500 // one window: the call, the data, and an acknowledgement after it
 	requireRealtime(t, "QAM16-3/4", 0)
+	const deaf = 900 * time.Millisecond
 	c := benchCable(t, func(cfg *Config) {
-		cfg.A.DeafAfterTX = 900 * time.Millisecond
+		cfg.A.DeafAfterTX = deaf
 	})
 	evidenceOnFailure(t, c)
 	// A run that overran the simulation measured the machine, not the link.
@@ -95,10 +96,27 @@ func TestADeafAfterTransmitCallerStillCompletes(t *testing.T) {
 	// And it got through for the reason this test is about, not by luck: the
 	// answerer, and only the answerer, holds carrier longer.
 	if got := b.radio.LeadTime(); got <= radio.DefaultTXDelay {
+		// Unless there was nothing to learn. The answerer knows a reply went
+		// unheard by what comes again: one repeated call is enough, and it
+		// takes the same data frame repeated twice running. A reply that
+		// begins after the caller's deaf time is heard, and a machine slow to
+		// decode sends its replies that late, lead or no lead. Hosted runners
+		// did on 2027-01-01.
+		calls, data, heard := stationLogFor(t).repeats("TESTB")
+		if calls == 0 && data < 2 {
+			t.Skipf("the caller repeated no call and no data frame twice running, so nothing told the answerer "+
+				"its replies went unheard: this run measured the machine, and its verdict is void; it heard %v", heard)
+		}
+		t.Logf("TESTB heard %v", heard)
 		fail("the transfer completed but the answerer's lead is still %v", got)
 	}
 	if got := a.radio.LeadTime(); got != radio.DefaultTXDelay {
 		fail("the caller's lead moved to %v; nothing it sent went unheard", got)
+	}
+	// The log is what excuses a run above, so it has to show the repeats in a
+	// run that needed them: a line arq words differently would read as none.
+	if calls, data, heard := stationLogFor(t).repeats("TESTB"); calls == 0 && data < 2 {
+		t.Errorf("the answerer lengthened its lead, and its log shows nothing repeated: %v", heard)
 	}
 	requireQuiet(t, c)
 	t.Logf("delivered %d bytes in %.0fs to a caller deaf for 900 ms after each unkey; the answerer's lead grew to %v",

@@ -72,8 +72,11 @@ func (r *Rx) estimateCFO(x []float64, start int) (float64, bool) {
 // a small offset, but it leaves the inter-carrier interference behind — and at
 // this numerology the carriers are 46.875 Hz apart, so a 20 Hz offset is 43%
 // of the spacing and the interference, not the phase, is what kills it.
-func derotate(x []float64, hz float64) []float64 {
-	im := hilbertAligned(x)
+//
+// im is the Hilbert transform of x (hilbertAligned). It does not depend on
+// the offset and is nearly all of what this costs, so the caller takes it
+// once for every frame start tried in the same audio.
+func derotate(x, im []float64, hz float64) []float64 {
 	out := make([]float64, len(x))
 	w := 2 * math.Pi * hz / sampleRate
 	for i := range x {
@@ -182,6 +185,28 @@ func scComplex(z []complex128) (mag []float64, corr []complex128, energy []float
 	return mag, corr, energy
 }
 
+// heldFor is the loudest level that energy, one value a lag, stays at for a
+// whole preamble: the smallest of the values a symbol apart across sync,
+// both references and header, at the lag where that is largest. Audio too
+// short to hold a preamble past any lag gives its loudest value.
+func heldFor(energy []float64) float64 {
+	held, loudest := 0.0, 0.0
+	for d, e := range energy {
+		loudest = max(loudest, e)
+		if d+(preambleSyms-1)*symLen >= len(energy) {
+			continue
+		}
+		for j := 1; j < preambleSyms; j++ {
+			e = min(e, energy[d+j*symLen])
+		}
+		held = max(held, e)
+	}
+	if held == 0 {
+		return loudest
+	}
+	return held
+}
+
 // precorrectCFO removes the bulk of a frequency offset before the receiver's
 // own acquisition runs, so that timing is found on a signal the existing real-
 // valued correlators can still see.
@@ -206,13 +231,27 @@ func precorrectCFO(region []float64) ([]float64, float64) {
 	// genuine sync symbol's 1.000, and contributed an angle that derotated a
 	// perfectly good frame by a whole carrier spacing. Requiring real energy is
 	// what makes the peak mean what it claims.
-	var loudest float64
-	for _, e := range energy {
-		if e > loudest {
-			loudest = e
-		}
-	}
-	floor := loudest * 0.05
+	//
+	// Real energy is 13 dB under the loudest level the audio holds for a
+	// preamble's length, the level syncCandidates judges by and for its
+	// reason: a transmission holds its level that long and a click does not.
+	// It was 13 dB under the loudest single window until 2026-12-27, which
+	// let anything short and loud ahead of a frame take the frame's lags out
+	// of this search: no offset was found, none was removed, and at 20 Hz
+	// the real-valued correlators behind this lost the frame. Measured over
+	// twenty alignments with a click 25 or 40 dB over the frames 70 ms ahead
+	// of a keyup 20 Hz off, frames delivered of 40, before and after:
+	//
+	//	click of 10 ms   256-sample periods 21, 40   100 ms chunks 40, 40   one call 0, 40
+	//	click of 40 ms   256-sample periods 39, 40   100 ms chunks 20, 40   one call 0, 40
+	//
+	// and 40 of 40 both ways with the click 12 dB over the frames, and with
+	// the frames on frequency or 10 Hz off at any of the three. The radio's
+	// own receive audio returning is such a click, 23 to 26 dB over the sync
+	// symbol behind it (2026-09-25), and so is the first of the hiss coming
+	// back after a keyup: in 400 ms periods, with the hiss 16 dB or more over
+	// frames 20 Hz off, 20 of 40 before and 40 after.
+	floor := heldFor(energy) * 0.05
 	best, at := 0.0, -1
 	for d := range mag {
 		if energy[d] < floor {

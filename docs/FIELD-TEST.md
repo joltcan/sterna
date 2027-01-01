@@ -44,7 +44,8 @@ call of the station that transmits; each station's test transmissions identify
 it with its own. A station that normally runs sterna as a service also needs
 `A_STOP` and `A_START` (or `B_STOP` and `B_START`), the commands that free the
 sound card for the run and give it back afterwards; without them the run
-refuses to start if any `sterna` or `sterna-ab` process holds the card.
+refuses to start if any modem process (`sterna`, `sterna-ab`, or the file
+name `BIN` has) holds the card.
 
 Run it:
 
@@ -201,6 +202,25 @@ minutes.
     frames arrive as loud as the hiss reads clear while they play, and a
     station can key over them. Measured on the recordings of 2026-09-25 to
     28; see `internal/radio/squelch.go`.
+
+    The rule that follows a receive volume turned up does not know a volume
+    knob from a signal. Anything that holds over the threshold for about
+    three seconds with no sterna frame found in it is taken for the new
+    floor, and about two seconds later the channel reads clear with it
+    still there: a steady signal 20 dB over the floor read clear at the 49th
+    reading of 100 ms. So voice, another data mode or a bare carrier that
+    arrives louder than the idle level (which is how everything arrives
+    through a closed squelch) stops holding sterna off after about five
+    seconds, and sterna can then transmit over it. The link simulator's
+    steady noise, 50 dB over a cable's floor, is adopted this way. It has
+    not been seen on a recording from a radio, because none of those
+    replayed for this holds such a signal: on the bench the far station arrives under the hiss
+    or in bursts shorter than three seconds, and replayed through this rule
+    the 22 station recordings in `debug/` and two of VARA FM calls never set
+    it off. Do not read that as
+    the rule being safe on a shared channel. Listen first, and when testing
+    beside other traffic, note in the result whether anything else was on
+    the frequency.
 
 ## What to measure
 

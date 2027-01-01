@@ -36,7 +36,6 @@ func (m *monitorTransceiver) Send(_ context.Context, frame []byte) error {
 	return errMonitorOnly
 }
 func (m *monitorTransceiver) Frames() <-chan []byte { return m.inbox }
-func (m *monitorTransceiver) Busy() bool            { return false }
 
 func (m *monitorTransceiver) types(t *testing.T) []wire.Type {
 	t.Helper()

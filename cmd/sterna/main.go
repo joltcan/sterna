@@ -12,15 +12,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +110,13 @@ func cmdVersion(args []string) error {
 	for _, note := range bench.BuildNotes() {
 		fmt.Printf("note: %s\n", note)
 	}
+	// After everything else, and never on the first line: the contrib
+	// harnesses print `version | head -1` as the build they ran (they
+	// compare the two ends by checksum, not by this), so that line stays the
+	// one that names the build.
+	for _, line := range extensions.Report() {
+		fmt.Println(line)
+	}
 	return nil
 }
 
@@ -132,6 +140,9 @@ func main() {
 	err := c.run(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sterna: %v\n", err)
+		if errors.Is(err, ptt.ErrTransmitterLost) {
+			os.Exit(exitTransmitterLost)
+		}
 		os.Exit(1)
 	}
 }
@@ -178,12 +189,60 @@ type radioFlags struct {
 	receiveOnly bool
 }
 
+// deviceDefault says which device an unnamed -in (capture) or -out stands
+// for. It differs by backend, and on the transmit side the difference goes out
+// over the air: alsa and coreaudio look for the radio interface, while winmm,
+// sox and alsa-exec take whatever the machine calls its default, which with a
+// radio attached is usually the speakers. The README says this; the help said
+// "playback device" and nothing else. The backend is named in the sentence so
+// it stays true for an operator who reads it beside another -audio.
+//
+// Each sentence restates what the backend's own open does (resolveALSA,
+// caPick, winmm's WAVE_MAPPER, the exec backends' missing -D and AUDIODEV,
+// openWAV, openNull) and has to be changed with it.
+func deviceDefault(backend string, capture bool) string {
+	pick := func(in, out string) string {
+		if capture {
+			return in
+		}
+		return out
+	}
+	switch backend {
+	case "alsa":
+		return "alsa takes the card " + pick("-out", "-in") + " names, or with neither named " +
+			"the only card that looks like a radio interface; it refuses to guess between " +
+			"two, and with none takes the first card that can do 48 kHz 16-bit and warns"
+	case "alsa-exec":
+		return "alsa-exec takes ALSA's default device, as " + pick("arecord", "aplay") +
+			" does with no -D, which is usually not the radio; name it"
+	case "coreaudio":
+		return "coreaudio takes the only device that looks like a radio interface, refuses " +
+			"to guess between two, and with none takes this Mac's default " + pick("input", "output")
+	case "null":
+		return pick("null hears nothing", "null discards what is sent")
+	case "sox":
+		return "sox takes this machine's default " + pick("input", "output") +
+			", which is usually not the radio; name it"
+	case "wav":
+		return pick("wav has nothing to read and cannot receive",
+			"wav discards what is sent (and with -in off too, refuses to start)")
+	case "winmm":
+		return "winmm takes Windows' default " + pick("recording", "playback") +
+			" device, which with a radio attached is usually not the radio; name it"
+	default:
+		return backend + " takes its own default"
+	}
+}
+
 func (r *radioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&r.backend, "audio", audio.DefaultBackend(),
 		"audio backend: alsa (Linux), alsa-exec (Linux, via arecord/aplay), coreaudio (macOS), "+
 			"winmm (Windows), sox, wav, null")
-	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or plughw:CARD=Device,DEV=0)")
-	fs.StringVar(&r.playback, "out", "", "playback device")
+	fs.StringVar(&r.capture, "in", "", "capture device (ALSA: hw:0,0, a card name, or "+
+		"plughw:CARD=Device,DEV=0; -audio wav: the recording to read); 'sterna devices' lists "+
+		"the names; left off, "+deviceDefault(audio.DefaultBackend(), true))
+	fs.StringVar(&r.playback, "out", "", "playback device (-audio wav: the file to write); "+
+		"'sterna devices' lists the names; left off, "+deviceDefault(audio.DefaultBackend(), false))
 	fs.StringVar(&r.pttSpec, "ptt", "none", "PTT: "+pttForms)
 	// Read, not controlled: run looks at the radio once at startup and never
 	// tunes it. Keying through rigctld is -ptt's business and takes its own
@@ -483,6 +542,22 @@ func (r *radioFlags) validate() error {
 // error that matters is a -record file that could not be written: the
 // recorder writes it on Close, so a deferred Close that dropped the error
 // lost the recording without a word, and a recording is made to be evidence.
+// captureEnded is what a command whose audio capture has ended exits with,
+// for rx and run alike.
+//
+// A WAV replay reaching the end of its file is the run finishing: nil. On any
+// other backend nobody asked the capture to end: the interface was unplugged
+// or its helper died, and a station that has stopped receiving must not exit
+// with the status of one that was stopped. nil too where the capture has not
+// ended, or ended because it was told to.
+func captureEnded(r *radio.Radio, backend string) error {
+	if err := r.CaptureErr(); err != nil && !strings.EqualFold(backend, "wav") {
+		return fmt.Errorf("%w with nobody stopping it: the audio device is no longer "+
+			"delivering samples (%s)", err, backend)
+	}
+	return nil
+}
+
 func closeRadio(r *radio.Radio, logger *slog.Logger) {
 	if err := r.Close(); err != nil {
 		logger.Error("closing the radio failed", "err", err)
@@ -565,7 +640,10 @@ func (r *radioFlags) open(logger *slog.Logger, onPTT func(bool)) (*radio.Radio, 
 			_ = key.Close()
 			return nil, rerr
 		}
-		defer ctl.Close()
+		// Hung up, not closed: Close is the keyer's and releases PTT, and
+		// this connection only reads. -rig may name a rigctld that another
+		// program keys through, which is the case -monitor exists for.
+		defer ctl.Hangup()
 		st := ctl.Check(rig.ModeFM)
 		if st.Frequency > 0 {
 			logger.Info("radio", "control", ctl.String(),
@@ -666,148 +744,31 @@ func checkProbeBudget(d time.Duration) error {
 	return nil
 }
 
-func cmdRun(args []string) error {
-	fs := newFlagSet("run")
-	var rf radioFlags
-	rf.register(fs)
-	mycall := fs.String("mycall", "", "your callsign (required)")
-	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
-	exposeTNC := fs.Bool("expose-tnc", false,
-		"permit -bind to a non-loopback address. The host interface has no "+
-			"authentication: anything that reaches it can key the transmitter")
-	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
-	// Answering by default, because a modem that cannot be called is not doing
-	// anything. Not listening was a silent state with no feedback: the caller
-	// hears a refusal it cannot distinguish from a dead radio, and the station
-	// itself looks perfectly healthy. A client that wants the other behaviour
-	// says LISTEN OFF, which is the dialect's own way of saying it, and the
-	// station still identifies and still obeys carrier sense either way.
-	//
-	// Not listening is not silence, and the help must not say it is: every
-	// CONNECT addressed to this station is answered with a refusal, which is a
-	// keyup, so that the caller stops retrying. An operator choosing this to
-	// keep an unattended station off the air would otherwise find it keying.
-	listen := fs.Bool("listen", true, "answer incoming connections at startup. "+
-		"-listen=false refuses them until a client sends LISTEN ON, and the refusal "+
-		"is a short transmission, so that the caller stops retrying; only -monitor "+
-		"keeps the transmitter silent")
-	// A window is only free if the far end can demodulate the whole group as
-	// fast as it arrives. A station with little decode headroom overruns its
-	// capture buffer partway through a long group and loses all of it, so this
-	// has to be reducible without rebuilding.
-	window := fs.Int("window", 0, "frames per transmission before waiting for an acknowledgement (0 = default)")
-	// On by default since the bench trial of 2026-08-07. Five runs: with a
-	// ceiling the channel could carry, adapt cost nothing (242 and 119 B/s,
-	// inside the no-adapt variance); with a ceiling it could not, it roughly
-	// doubled goodput (125 and 142 against 61). The failure it prevents is
-	// the expensive one — a mode the far end cannot demodulate loses every
-	// retry having moved no bytes at all.
-	adapt := fs.Bool("adapt", true,
-		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
-			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
-			"-mode is the ceiling, not the promise; -adapt=false pins it")
-	// Off by default, and this is the one default in the probe exchange worth
-	// arguing about. A probe responder transmits unattended, indefinitely, to
-	// anyone who learns the callsign; every other layer of the rate limit is
-	// worth less than the operator having chosen this one, and explicit opt-in
-	// costs one flag.
-	digipeat := fs.Bool("digipeat", false,
-		"relay frames that name this station as the next hop of a route. Off by "+
-			"default, and it is not a small switch: a digipeater keys YOUR "+
-			"transmitter to carry somebody else's contact, so your licence, your "+
-			"identification and your responsibility cover every frame it repeats. "+
-			"Carrier sense and the transmit guard apply unchanged, and the station "+
-			"identifies on its usual schedule whether the traffic is its own or not")
-	answerProbes := fs.Bool("answer-probes", false,
-		"answer path probes from other stations. This station will then transmit a "+
-			"measurement, unattended, to any station that names it — rate limited, but "+
-			"to anyone. Off unless you say so")
-	probeBudget := fs.Duration("probe-budget", probe.DefaultBudget,
-		"shortest interval between probe answers, across all callers, from "+
-			probe.MinBudget.String()+" to "+probe.MaxBudget.String()+
-			" (refused outside that, as the PROBEBUDGET command is). At the default "+
-			"one answer per minute the responder's duty cycle is about 1.6%")
-	probeCall := fs.String("probe", "",
-		"probe one station at startup and print what it heard: a measurement of this "+
-			"station's own transmit path, which no receiver here can make of itself")
-	if err := parseFlags(fs, args); err != nil {
-		return err
-	}
-	// The host interface authenticates nothing — by design, because the
-	// clients this dialect exists for cannot speak a handshake we invent —
-	// so reaching it is the same as holding the microphone. Loopback keeps
-	// it to this machine, though not to the operator alone: every local
-	// program can reach it, and so can a web page if the browser allows it,
-	// which is why the command port closes a connection that speaks HTTP.
-	// An unattended node is exactly where a hurried "just bind it to the LAN"
-	// gets typed and forgotten for six months. Refuse it unless the operator
-	// says the words, and point at the answer that actually works: every
-	// machine this has ever run on already has ssh.
-	//
-	// The tunnel forwards both ports. It used to forward the command port
-	// alone, which every client needs the data port beside, so the safe
-	// answer followed as printed broke every client and pushed the operator
-	// back towards -expose-tnc.
-	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
-		return fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
-			"authentication: anything that can reach them can key your transmitter. "+
-			"Prefer an ssh tunnel (ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d user@station), or pass "+
-			"-expose-tnc if the network is genuinely trusted", *bind, *port, *port, *port+1, *port+1)
-	}
-	call, err := stationCall(*mycall)
-	if err != nil {
-		return err
-	}
-	// Checked whether or not -answer-probes is set, because a client can turn
-	// answering on later.
-	if err := checkProbeBudget(*probeBudget); err != nil {
-		return err
-	}
-	// The TNC ports are bound before the radio is opened, so a port another
-	// program holds stops the start here, with nothing touched: see tnc.Listen.
-	tcfg := tnc.DefaultConfig()
-	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = *bind, *port, *port+1
-	ports, err := tnc.Listen(tcfg)
-	if err != nil {
-		return err
-	}
-	defer ports.Close()
+// runOptions is what run's own flags decide, gathered by runFlags so that the
+// link layer's configuration and the host interface's are built in one place
+// each, from the same values, where a test can read what a command line
+// comes to.
+type runOptions struct {
+	call         string // from stationCall: checked and upper-cased
+	bind         string
+	port         int  // the command port; the data port is the next
+	kiss         bool // the KISS port, two after the command port
+	listen       bool
+	probeCall    string
+	window       int
+	adapt        bool
+	monitor      bool
+	answerProbes bool
+	digipeat     bool
+	probeBudget  time.Duration
+}
 
-	logger := rf.logger()
-	if doubt := callsignDoubt(call); doubt != "" {
-		logger.Warn(doubt, "mycall", call)
-	}
-	sigCtx, stopSignals := signalContext()
-	defer stopSignals()
-	// The host interface failing stops the station too. It cancels this
-	// context and not the signal one, whose stop would also hand the signals
-	// back to Go's default: the shutdown that follows, DISC and all, could
-	// then be cut short by a Ctrl-C with nothing unkeyed.
-	ctx, cancel := context.WithCancel(sigCtx)
-	defer cancel()
-
-	// Written once, below, before the radio starts the goroutines whose
-	// callbacks read it; see the r.Start call for why that order matters.
-	var server *tnc.Server
-	r, err := rf.open(logger, func(on bool) {
-		if server != nil {
-			server.SetPTT(on)
-		}
-	})
-	if err != nil {
-		return err
-	}
-	defer closeRadio(r, logger)
-	// Channel-occupancy transitions are forwarded to the client, which uses
-	// them to decide when it may ask us to transmit.
-	r.SetBusyHandler(func(busy bool) {
-		if server != nil {
-			server.SetBusy(busy)
-		}
-	})
-
+// linkConfig is the link layer's configuration for a run: the defaults, the
+// station's callsign, what the flags chose, and the payload the waveform in
+// use can carry.
+func linkConfig(o runOptions, modem phy.Modem) (arq.Config, error) {
 	lcfg := arq.DefaultConfig()
-	lcfg.MyCall = call
+	lcfg.MyCall = o.call
 	// Ask the waveform how much it can carry rather than assuming.
 	//
 	// This used to be hardcoded to 128 bytes, which is a property of the
@@ -824,17 +785,260 @@ func cmdRun(args []string) error {
 	// send fails with "payload too large" — silently, from the operator's
 	// side, as a transfer that never progresses. Found on hardware; the FSK
 	// path hid it because its cap was a hardcoded 128 with headroom to spare.
-	lcfg.MaxPayload = r.Modem().MaxPayload() - dataFrameOverhead()
-	if *window > 0 {
-		lcfg.Window = *window
+	lcfg.MaxPayload = modem.MaxPayload() - dataFrameOverhead()
+	if o.window > 0 {
+		lcfg.Window = o.window
 	}
-	lcfg.Adapt = *adapt
-	lcfg.AnswerProbes = *answerProbes
-	lcfg.Digipeat = *digipeat
-	lcfg.ProbeBudget = *probeBudget
+	lcfg.Adapt = o.adapt
+	lcfg.AnswerProbes = o.answerProbes
+	lcfg.Digipeat = o.digipeat
+	lcfg.ProbeBudget = o.probeBudget
 	if lcfg.MaxPayload < 1 {
-		return fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
-			r.Modem().Name(), r.Modem().MaxPayload())
+		return lcfg, fmt.Errorf("waveform %s carries %d bytes, too little for a frame header",
+			modem.Name(), modem.MaxPayload())
+	}
+	return lcfg, nil
+}
+
+// hostConfig completes the host interface's configuration for a run, given
+// the one its ports were bound from: what the station is, what a client may
+// change and has to get back when it goes, and what the waveform says of
+// itself.
+func hostConfig(tcfg tnc.Config, o runOptions, modem phy.Modem) tnc.Config {
+	// Clients parse this reply positionally: a mode token is expected before
+	// the version number. It still names this software honestly — nothing here
+	// claims to be another mode.
+	tcfg.MyCall = o.call
+	tcfg.AnswerProbes, tcfg.ProbeBudget = o.answerProbes, o.probeBudget
+	tcfg.Version = "sterna FM " + buildVersion()
+	tcfg.Monitor = o.monitor
+	// The NARROW/WIDE token has to describe what is going on the air, so it is
+	// read off the modem rather than off the flag that built it: a waveform
+	// with no wide profile does not implement this and correctly falls through
+	// to narrow. Asserting a capability interface on the modem follows the
+	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
+	// that only an FM waveform can answer.
+	if bw, ok := modem.(interface{ Bandwidth() string }); ok {
+		tcfg.Bandwidth = bw.Bandwidth()
+	}
+	// Read off the modem for the same reason, for the hint a failed call
+	// logs: -profile names a profile even when -waveform fsk1200 has none.
+	if w, ok := modem.(*ofdm.Waveform); ok {
+		tcfg.Profile = w.Profile().Name()
+	}
+	return tcfg
+}
+
+// warnOfHeadroom says so at startup when this machine's own measurement shows
+// it short of what the waveform in use needs. A waveform never measured is
+// passed over: the record may predate it, or hold one waveform only.
+func warnOfHeadroom(logger *slog.Logger, c bench.Capability, waveform string) {
+	rtf, measured := c.Waveforms[waveform]
+	switch {
+	case !measured || c.Sustains(waveform):
+	case rtf < bench.MinRealTimeFactor:
+		logger.Warn("this machine measured below the decode headroom this waveform needs; "+
+			"expect missed frames under load",
+			"real_time_factor", fmt.Sprintf("%.1fx", rtf),
+			"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
+	default:
+		// Fast and not sustainable: a frame failed to decode when it was
+		// measured. Judged on the factor alone, as this was, the station
+		// that could not receive its own waveform started without a word.
+		logger.Warn("a frame of this waveform failed to decode when this machine was measured; "+
+			"run 'sterna bench' again, and expect missed frames until it passes",
+			"waveform", waveform)
+	}
+}
+
+// runFlags reads run's command line: the radio's flags and run's own, the
+// refusals that need nothing opened to judge, and the callsign checked. It
+// opens and binds nothing, so what a command line comes to can be read
+// without starting a station.
+func runFlags(args []string) (radioFlags, runOptions, error) {
+	fs := newFlagSet("run")
+	var rf radioFlags
+	rf.register(fs)
+	mycall := fs.String("mycall", "", "your callsign (required)")
+	bind := fs.String("bind", "127.0.0.1", "address for the TNC ports; leave on loopback unless you understand the risk")
+	exposeTNC := fs.Bool("expose-tnc", false,
+		"permit -bind to a non-loopback address. The host interface has no "+
+			"authentication: anything that reaches it can key the transmitter")
+	port := fs.Int("port", 8300, "command port (the data port is this plus one)")
+	kissPort := fs.Bool("kiss", false,
+		"also serve a KISS port, at the command port plus two (8302). It carries KISS data "+
+			"frames between sterna stations only: on the air they are not AX.25")
+	// Answering by default, because a modem that cannot be called is not doing
+	// anything. Not listening was a silent state with no feedback: the caller
+	// hears a refusal it cannot distinguish from a dead radio, and the station
+	// itself looks perfectly healthy. A client that wants the other behaviour
+	// says LISTEN OFF, which is the dialect's own way of saying it, and the
+	// station still identifies and still obeys carrier sense either way.
+	//
+	// Not listening is not silence, and the help must not say it is: every
+	// CONNECT addressed to this station is answered with a refusal, which is a
+	// keyup, so that the caller stops retrying. An operator choosing this to
+	// keep an unattended station off the air would otherwise find it keying.
+	listen := fs.Bool("listen", true, "answer incoming connections at startup. "+
+		"-listen=false refuses them until a client sends LISTEN ON, and the refusal "+
+		"is a short transmission, so that the caller stops retrying: at most ten "+
+		"seconds of them at once and one second in twenty after that. Only -monitor "+
+		"keeps the transmitter silent")
+	// A window is only free if the far end can demodulate the whole group as
+	// fast as it arrives. A station with little decode headroom overruns its
+	// capture buffer partway through a long group and loses all of it, so this
+	// has to be reducible without rebuilding.
+	window := fs.Int("window", 0, "frames per transmission before waiting for an acknowledgement (0 = default)")
+	// On by default since the bench trial of 2026-08-07. Five runs: with a
+	// ceiling the channel could carry, adapt cost nothing (242 and 119 B/s,
+	// inside the no-adapt variance); with a ceiling it could not, it roughly
+	// doubled goodput (125 and 142 against 61). The failure it prevents is
+	// the expensive one — a mode the far end cannot demodulate loses every
+	// retry having moved no bytes at all.
+	adapt := fs.Bool("adapt", true,
+		"walk the OFDM mode ladder on retry statistics: down when first-try frame success "+
+			"drops under ~85% or a transmission draws no reply, back up after a clean run. "+
+			"-mode is the ceiling, not the promise; -adapt=false pins it")
+	digipeat := fs.Bool("digipeat", false,
+		"relay frames that name this station as the next hop of a route. Off by "+
+			"default, and it is not a small switch: a digipeater keys YOUR "+
+			"transmitter to carry somebody else's contact, so your licence, your "+
+			"identification and your responsibility cover every frame it repeats. "+
+			"Carrier sense and the transmit guard apply unchanged, and whatever it "+
+			"repeats is followed by its own identification within ten minutes, "+
+			"in a session of its own or not. It repeats calls and sessions and "+
+			"nothing else, and gives them ten minutes of transmitting at once and "+
+			"one second in ten after that")
+	// Off by default, and this is the one default in the probe exchange worth
+	// arguing about. A probe responder transmits unattended, indefinitely, to
+	// anyone who learns the callsign; every other layer of the rate limit is
+	// worth less than the operator having chosen this one, and explicit opt-in
+	// costs one flag.
+	answerProbes := fs.Bool("answer-probes", false,
+		"answer path probes from other stations. This station will then transmit a "+
+			"measurement, unattended, to any station that names it — rate limited, but "+
+			"to anyone. Off unless you say so")
+	probeBudget := fs.Duration("probe-budget", probe.DefaultBudget,
+		"shortest interval between probe answers, across all callers, from "+
+			probe.MinBudget.String()+" to "+probe.MaxBudget.String()+
+			" (refused outside that, as the PROBEBUDGET command is). At the default "+
+			"one answer per minute the responder's duty cycle is about 1.6%")
+	probeCall := fs.String("probe", "",
+		"probe one station at startup and print what it heard: a measurement of this "+
+			"station's own transmit path, which no receiver here can make of itself")
+	if err := parseFlags(fs, args); err != nil {
+		return rf, runOptions{}, err
+	}
+	// The host interface authenticates nothing — by design, because the
+	// clients this dialect exists for cannot speak a handshake we invent —
+	// so reaching it is the same as holding the microphone. Loopback keeps
+	// it to this machine, though not to the operator alone: every local
+	// program can reach it, and so can a web page if the browser allows it,
+	// which is why the command port closes a connection that speaks HTTP.
+	// An unattended node is exactly where a hurried "just bind it to the LAN"
+	// gets typed and forgotten for six months. Refuse it unless the operator
+	// says the words, and point at the answer that actually works: every
+	// machine this has ever run on already has ssh.
+	//
+	// The tunnel forwards every port the station will serve: both, and the
+	// KISS port with -kiss. It used to forward the command port
+	// alone, which every client needs the data port beside, so the safe
+	// answer followed as printed broke every client and pushed the operator
+	// back towards -expose-tnc.
+	if !tnc.IsLoopbackBind(*bind) && !*exposeTNC {
+		tunnel := fmt.Sprintf("ssh -L %d:127.0.0.1:%d -L %d:127.0.0.1:%d", *port, *port, *port+1, *port+1)
+		if *kissPort {
+			tunnel += fmt.Sprintf(" -L %d:127.0.0.1:%d", *port+2, *port+2)
+		}
+		return rf, runOptions{}, fmt.Errorf("-bind %s puts the TNC ports on a network, and they have no "+
+			"authentication: anything that can reach them can key your transmitter. "+
+			"Prefer an ssh tunnel (%s user@station), or pass "+
+			"-expose-tnc if the network is genuinely trusted", *bind, tunnel)
+	}
+	call, err := stationCall(*mycall)
+	if err != nil {
+		return rf, runOptions{}, err
+	}
+	// Checked whether or not -answer-probes is set, because a client can turn
+	// answering on later.
+	if err := checkProbeBudget(*probeBudget); err != nil {
+		return rf, runOptions{}, err
+	}
+	return rf, runOptions{
+		call: call, bind: *bind, port: *port, kiss: *kissPort, listen: *listen, probeCall: *probeCall,
+		window: *window, adapt: *adapt, monitor: rf.monitor,
+		answerProbes: *answerProbes, digipeat: *digipeat, probeBudget: *probeBudget,
+	}, nil
+}
+
+// listenConfig is where the host interface listens, as the command line said:
+// the part of its configuration that is known before the radio is opened,
+// which is all Listen needs. A function of its own so that a test can hold
+// each flag to reaching it: -kiss parsed and then not passed on would be a
+// station that says nothing and serves no KISS port.
+func listenConfig(opts runOptions) tnc.Config {
+	tcfg := tnc.DefaultConfig()
+	tcfg.Bind, tcfg.CommandPort, tcfg.DataPort = opts.bind, opts.port, opts.port+1
+	tcfg.KISS = opts.kiss
+	return tcfg
+}
+
+func cmdRun(args []string) error {
+	rf, opts, err := runFlags(args)
+	if err != nil {
+		return err
+	}
+	call := opts.call
+	// The TNC ports are bound before the radio is opened, so a port another
+	// program holds stops the start here, with nothing touched: see tnc.Listen.
+	tcfg := listenConfig(opts)
+	ports, err := tnc.Listen(tcfg)
+	if err != nil {
+		return err
+	}
+	defer ports.Close()
+
+	logger := rf.logger()
+	if doubt := callsignDoubt(call); doubt != "" {
+		logger.Warn(doubt, "mycall", call)
+	}
+	sigCtx, stopSignals := signalContext()
+	defer stopSignals()
+
+	// Written once, below, before the radio starts the goroutines whose
+	// callbacks read it; see the r.Start call for why that order matters.
+	var server *tnc.Server
+	r, err := rf.open(logger, func(on bool) {
+		if server != nil {
+			server.SetPTT(on)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer closeRadio(r, logger)
+	// The station runs on a context of its own: a stop signal reaches it
+	// only after the transmission in progress has been cut, and a
+	// transmitter that cannot be released ends it too. See stationContext.
+	//
+	// The host interface failing stops the station as well. It cancels this
+	// context and not the signal one, whose stop would also hand the signals
+	// back to Go's default: the shutdown that follows, DISC and all, could
+	// then be cut short by a Ctrl-C with nothing unkeyed.
+	ctx, cancelCause := stationContext(sigCtx, r, logger)
+	cancel := func() { cancelCause(nil) }
+	defer cancel()
+	// Channel-occupancy transitions are forwarded to the client, which uses
+	// them to decide when it may ask us to transmit.
+	r.SetBusyHandler(func(busy bool) {
+		if server != nil {
+			server.SetBusy(busy)
+		}
+	})
+
+	lcfg, err := linkConfig(opts, r.Modem())
+	if err != nil {
+		return err
 	}
 	sess, err := arq.New(lcfg, r)
 	if err != nil {
@@ -846,30 +1050,10 @@ func cmdRun(args []string) error {
 	// PENDING and withdrew it with CANCELPENDING once the interlock refused the
 	// answer, for calls the TNC tells that client it cannot take, and its
 	// startup line said listen=true.
-	answering := *listen && !rf.monitor
+	answering := opts.listen && !rf.monitor
 	sess.SetListen(answering)
 
-	// Clients parse this reply positionally: a mode token is expected before
-	// the version number. It still names this software honestly — nothing here
-	// claims to be another mode.
-	tcfg.MyCall = call
-	tcfg.AnswerProbes, tcfg.ProbeBudget = *answerProbes, *probeBudget
-	tcfg.Version = "sterna FM " + buildVersion()
-	tcfg.Monitor = rf.monitor
-	// The NARROW/WIDE token has to describe what is going on the air, so it is
-	// read off the modem rather than off the flag that built it: a waveform
-	// with no wide profile does not implement this and correctly falls through
-	// to narrow. Asserting a capability interface on the modem follows the
-	// same pattern as arq.ModeStepper, and keeps phy.Modem free of a method
-	// that only an FM waveform can answer.
-	if bw, ok := r.Modem().(interface{ Bandwidth() string }); ok {
-		tcfg.Bandwidth = bw.Bandwidth()
-	}
-	// Read off the modem for the same reason, for the hint a failed call
-	// logs: -profile names a profile even when -waveform fsk1200 has none.
-	if w, ok := r.Modem().(*ofdm.Waveform); ok {
-		tcfg.Profile = w.Profile().Name()
-	}
+	tcfg = hostConfig(tcfg, opts, r.Modem())
 	server = tnc.New(tcfg, sess, logger)
 	// SN, BITRATE and PATH read the radio's own measurements directly rather
 	// than taking a round trip through the session.
@@ -906,31 +1090,34 @@ func cmdRun(args []string) error {
 	}()
 
 	if capability, ok := bench.Load(); ok {
-		if rtf, seen := capability.Waveforms[r.Modem().Name()]; seen && rtf < bench.MinRealTimeFactor {
-			logger.Warn("this machine measured below the decode headroom this waveform needs; "+
-				"expect missed frames under load",
-				"real_time_factor", fmt.Sprintf("%.1fx", rtf),
-				"minimum", fmt.Sprintf("%.0fx", bench.MinRealTimeFactor))
-		}
+		warnOfHeadroom(logger, capability, r.Modem().Name())
 	} else {
 		logger.Debug("no capability measurement cached; run 'sterna bench' to measure this machine")
 	}
 
-	logger.Info("modem running", "mycall", call, "listen", answering,
-		"answer_probes", *answerProbes, "digipeat", *digipeat)
+	// Every start says what the build holds, so a log sent with a problem
+	// report answers it without anyone running `version` on that machine.
+	logger.Info(strings.Join(extensions.Report(), "; "))
+	// Read back from the session, not from the flags: this is the line an
+	// operator checks an unattended station against, and built from the
+	// flags it agreed with them whatever the session had then been given,
+	// a relay switched on by a slip above included.
+	standing := sess.Standing()
+	logger.Info("modem running", "mycall", standing.MyCall, "listen", standing.Listening,
+		"answer_probes", standing.AnswerProbes, "digipeat", standing.Digipeat)
 	// The warning is about what this station will transmit, and under the
 	// monitor interlock it transmits nothing; saying otherwise is a startup
 	// log claiming a capability the interlock has removed.
 	switch {
-	case rf.monitor && (*answerProbes || *digipeat):
+	case rf.monitor && (opts.answerProbes || opts.digipeat):
 		logger.Info("monitor only: -answer-probes and -digipeat have no effect here, " +
 			"because the monitor interlock refuses every answer and every relay")
-	case *answerProbes:
+	case opts.answerProbes:
 		logger.Warn("answering probes: this station will transmit a measurement to any "+
 			"station that names it, at most one answer per interval",
-			"budget", *probeBudget)
+			"budget", opts.probeBudget)
 	}
-	if call := strings.TrimSpace(*probeCall); call != "" {
+	if call := strings.TrimSpace(opts.probeCall); call != "" {
 		go runProbe(logger, sess, call, rf.ofdmProfile)
 	}
 	// The same path report `rx` prints. A station left running is where a
@@ -939,6 +1126,18 @@ func cmdRun(args []string) error {
 	go reportPath(ctx, logger, r, nil)
 	err = sess.Run(ctx)
 	printPathChart(r, nil) // once more on the way out, per the design
+	// The link layer stops when its receiver does, and says so in its own
+	// terms: "arq: receiver stopped". That named the wrong layer for the one
+	// thing that ends a running station this way, the audio capture ending
+	// under it, and said the same for a sound card that was unplugged as for
+	// a recording played to its end.
+	if errors.Is(err, arq.ErrReceiverStopped) && r.CaptureErr() != nil {
+		if err = captureEnded(r, rf.backend); err == nil {
+			// The end of a file is the run finishing, as it is for rx: exit
+			// status 0, and a line saying why the station stopped.
+			logger.Info("stopped: the audio file ended", "in", rf.capture)
+		}
+	}
 	select {
 	case herr := <-hostErr:
 		if err == nil {
@@ -946,7 +1145,7 @@ func cmdRun(args []string) error {
 		}
 	default:
 	}
-	return err
+	return stopReason(ctx, r, err)
 }
 
 // runProbe asks one station to measure this station's transmit path, and
@@ -976,14 +1175,19 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		logger.Info("probe failed", "call", call, "attempts", out.Attempts, "err", err)
 		return
 	}
+	printProbeAnswer(operatorStderr, call, out)
+}
+
+// printProbeAnswer is what runProbe tells the operator about an answer.
+func printProbeAnswer(w io.Writer, call string, out arq.ProbeOutcome) {
 	m := out.M
-	fmt.Fprintf(operatorStderr, "\n%s answered after %s (%s of that waiting for the channel)\n",
+	fmt.Fprintf(w, "\n%s answered after %s (%s of that waiting for the channel)\n",
 		asciiUpper(call), out.Elapsed.Truncate(100*time.Millisecond),
 		m.ChannelWait.Truncate(100*time.Millisecond))
 	// Everything on this line is a number that was range-checked on decode or a
 	// token compiled into this build. The callsign is the one the operator
 	// typed, not one echoed back off the air.
-	fmt.Fprintf(operatorStderr, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
+	fmt.Fprintf(w, "%s heard you: %s, SNR %.1f dB in-band (%.1f wideband)\n",
 		asciiUpper(call), m.ModeName(),
 		m.SNRdB, m.SNRdB-path.WidebandGapDB(m.CarHi-m.CarLo+1))
 	if out.Rep.Frames == 0 {
@@ -991,11 +1195,21 @@ func runProbe(logger *slog.Logger, sess *arq.Session, call, profile string) {
 		// discriminator between the two edge verdicts and no chart to draw. A
 		// flat curve invented to fill the gap would answer GROUP DELAY to every
 		// question.
-		fmt.Fprint(operatorStderr, "\n  no per-carrier shape in that answer: it carried the "+
+		//
+		// The two converter levels are not part of the curve and were measured
+		// all the same: the far station's rides in the answer's scalars and
+		// this station's was read as the answer arrived. They are the lines
+		// the shaped report would have printed, and the comparison between
+		// them (path.LevelGapDB) is the one thing a probe sees that neither
+		// station sees alone, so an answer that lost its curve to a small
+		// frame must not lose that too.
+		fmt.Fprint(w, path.LevelsText(path.Report{InputPeak: m.InputPeak, ReturnPeak: out.ReturnPeak},
+			asciiUpper(call)))
+		fmt.Fprint(w, "\n  no per-carrier shape in that answer: it carried the "+
 			"scalars only, so there is nothing to classify\n\n")
 		return
 	}
-	fmt.Fprint(operatorStderr, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
+	fmt.Fprint(w, "\n"+path.Render(out.Rep, asciiUpper(call), 0)+"\n")
 }
 
 // reportPath is the sounding-aware replacement for the old periodic level
@@ -1191,15 +1405,6 @@ func reportPath(ctx context.Context, logger *slog.Logger, r *radio.Radio, from f
 	}
 }
 
-// deafWatch notices a receiver that is gating energy and decoding none of it.
-//
-// That state produces NO path report at all -- there are no soundings to
-// analyse -- so every verdict the analyser can reach, the headroom guard
-// included, is silent in exactly the worst case. Measured on air 2026-09-04:
-// a station sat at 126 bursts, zero frames and zero Undecoded with RF
-// arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
-// overloaded, which was visible in two numbers it was already printing and
-// which nothing joined up.
 // gateMarginFloorDB is the margin over the burst gate under which a
 // transmission is at risk of being gated in fragments rather than whole.
 //
@@ -1237,6 +1442,15 @@ type deafTick struct {
 	foreignNamed bool
 }
 
+// deafWatch notices a receiver that is gating energy and decoding none of it.
+//
+// That state produces NO path report at all -- there are no soundings to
+// analyse -- so every verdict the analyser can reach, the headroom guard
+// included, is silent in exactly the worst case. Measured on air 2026-09-04:
+// a station sat at 126 bursts, zero frames and zero Undecoded with RF
+// arriving at -13.8 dBFS, and said nothing but "frames=0". Its own input was
+// overloaded, which was visible in two numbers it was already printing and
+// which nothing joined up.
 type deafWatch struct {
 	lastBursts      int
 	lastQuieted     int
@@ -1263,7 +1477,7 @@ type deafWatch struct {
 //
 // Decoded means decoded THIS tick. The count handed in is the station's
 // running total, and reading it as "anything decoded" disarmed the warning
-// for good at the first frame a station ever heard, from 542f1ad on.
+// for good at the first frame a station ever heard, from 27d7b0c on.
 //
 // A tick counts only if something is shown to have ARRIVED: a header found
 // and failed, a region the departure gate alone took (a carrier quieting the
@@ -1554,8 +1768,8 @@ func cmdTX(args []string) error {
 	if doubt := callsignDoubt(call); doubt != "" {
 		logger.Warn(doubt, "mycall", call)
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
+	sigCtx, stopSignals := signalContext()
+	defer stopSignals()
 
 	// Counted so a send can say whether it keyed the transmitter at all,
 	// which decides whether the run owes an identification on its way out.
@@ -1569,6 +1783,10 @@ func cmdTX(args []string) error {
 		return err
 	}
 	defer closeRadio(r, logger)
+	// As run does: a stop cuts the frame on the air before the loop hears
+	// of it, and a transmitter that cannot be released ends the run.
+	ctx, cancel := stationContext(sigCtx, r, logger)
+	defer cancel(nil)
 	// The identification shares a keyup with a test frame, so the pair has to
 	// fit the transmit cap; refused here rather than as every send failing.
 	longest := len(fmt.Sprintf("%s #%d", *text, max(*count, 1)))
@@ -1594,7 +1812,7 @@ func cmdTX(args []string) error {
 		id: id, call: call, idEvery: txIDEvery, now: time.Now, log: logger,
 	}
 	loop.run(ctx, *text, *count, *interval)
-	return nil
+	return stopReason(ctx, r, nil)
 }
 
 func cmdRX(args []string) error {
@@ -1653,17 +1871,16 @@ func cmdRX(args []string) error {
 			return nil
 		case f, ok := <-r.Frames():
 			if !ok {
-				// The audio ran out — a WAV replay reaching the end of the
-				// file. It used to return here in silence, which made
-				// offline replay a frame counter rather than a diagnosis:
-				// the chart, the verdict and the level are exactly what
-				// somebody replaying a capture is looking for, and the
+				// The audio ran out. It used to return here in silence,
+				// which made offline replay a frame counter rather than a
+				// diagnosis: the chart, the verdict and the level are exactly
+				// what somebody replaying a capture is looking for, and the
 				// 5-second status ticker never fires because the file is
 				// consumed far faster than real time. Report the same way a
 				// Ctrl-C does.
 				printPathChart(r, from)
 				logger.Info("stopped", "frames", n)
-				return nil
+				return captureEnded(r, rf.backend)
 			}
 			if wf, err := wire.Decode(f); err == nil && wf.Src != "" {
 				fromMu.Lock()
@@ -1724,16 +1941,49 @@ func cmdPTTTest(args []string) error {
 	// was last written, and once the process is gone nothing releases it.
 	ctx, stop := signalContext()
 	defer stop()
-	// Through the watched stdout, so that losing whoever reads it stops the
-	// test as a hangup does, rather than leaving a long -cycles run keying a
-	// carrier with nobody watching.
-	out := operatorStdout
-	key, err := ptt.Open(*spec)
+	bare, err := ptt.Open(*spec)
 	if err != nil {
 		return err
 	}
+	key := pttTestKeyer(bare, *hold, operatorStdout)
 	defer key.Close()
+	// Through the watched stdout, so that losing whoever reads it stops the
+	// test as a hangup does, rather than leaving a long -cycles run keying a
+	// carrier with nobody watching.
+	return pttCycles(ctx, operatorStdout, key, *hold, *gap, *cycles)
+}
+
+// pttTestKeyer is the keyer ptt-test keys through: the one it opened, inside
+// the same guard run and tx put around theirs.
+//
+// It used to key the bare keyer. The interface dropping off USB while keyed
+// is the fault -cycles is there to reproduce, and on exactly that fault a
+// bare keyer makes the one reopen it has in it, at the instant the device is
+// least likely to be back, where the guard tries four times half a second
+// apart. There was no timer either: the only thing bounding a keyup was this
+// command's own wait. SECURITY.md described the four attempts in the same
+// breath as ptt-test, which was not true of it (security review 2026-12-28,
+// L-12).
+//
+// The guard's timer stands pttTestGuardMargin over the hold. It should never
+// fire, since the hold is a timer too; if it does, the line says so.
+func pttTestKeyer(key ptt.Keyer, hold time.Duration, out io.Writer) ptt.Keyer {
+	return ptt.NewGuarded(key, hold+pttTestGuardMargin, func() {
+		fmt.Fprintf(out, "PTT guard tripped: the transmitter was still keyed %s after a %s hold "+
+			"should have ended, and has been released.\n", pttTestGuardMargin, hold)
+	})
+}
+
+// pttCycles is ptt-test once the keyer is open: it keys and releases cycles
+// times and says what happened to each. Every wait ends on ctx, falls through
+// to Unkey and returns, so the caller's deferred Close runs too.
+func pttCycles(ctx context.Context, out io.Writer, key ptt.Keyer, hold, gap time.Duration, cycles int) error {
 	wait := func(d time.Duration) bool {
+		// A stop that has already arrived is never outwaited: with both
+		// ready, select would pick between them at random.
+		if ctx.Err() != nil {
+			return false
+		}
 		select {
 		case <-ctx.Done():
 			return false
@@ -1749,64 +1999,136 @@ func cmdPTTTest(args []string) error {
 	// emission keyed blind.
 	fmt.Fprintln(out, "Make sure the radio is on a dummy load: this keys a bare carrier, "+
 		"which carries no identification and does not listen before keying.")
-	if *cycles > 1 {
+	if cycles > 1 {
 		// Repeated cycling is the discriminator for an interface that hangs
 		// after working for a while. Run it with the radio off or on a dummy
 		// load and no audio: if it still wedges with nothing being
 		// transmitted, the cause is the USB device or its driver, not RF
 		// getting back into the cable. Each cycle is timed and numbered so
 		// "it froze" becomes "it froze on cycle 47, after four minutes".
-		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", *cycles, *hold, *gap)
+		fmt.Fprintf(out, "%d cycles, %s keyed and %s idle. Ctrl-C to stop early.\n", cycles, hold, gap)
 	}
 
 	started := time.Now()
-	for i := 1; i <= *cycles; i++ {
+	// What the keyer had already counted is not this run's.
+	recovered, droppedCycles := ptt.Recovered(key), 0
+	// A run that is stopped early does not reach the closing lines, and the
+	// likeliest reason to stop one is having just watched the interface drop.
+	// So every early stop says what the run had counted by then: ran is the
+	// number of cycles that were keyed.
+	stoppedEarly := func(ran int) {
+		if droppedCycles == 0 {
+			return
+		}
+		if cycles > 1 {
+			fmt.Fprintf(out, "On %d of the %d cycles run the interface dropped while keyed and came back.\n",
+				droppedCycles, ran)
+		}
+		fmt.Fprint(out, pttDroppedAdvice)
+	}
+	for i := 1; i <= cycles; i++ {
 		if ctx.Err() != nil {
-			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			fmt.Fprintf(out, "Stopped before cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+			stoppedEarly(i - 1)
 			return nil
 		}
 		keyedAt := time.Now()
 		if err := key.Key(); err != nil {
+			// A key that failed may have keyed (rigctld obeying "T 1" with
+			// its reply lost). ptt-test's keyer is guarded, and the guard
+			// has released it by now with its four attempts; this release
+			// is then one more if those all failed, and nothing if they did
+			// not. A bare keyer, as the tests hand over, is released here
+			// for the first time. Either way the answer is what tells the
+			// operator which way it went, where the caller's deferred Close
+			// would release without saying.
+			if uerr := key.Unkey(); uerr != nil {
+				return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w; and the release "+
+					"that followed failed (CHECK YOUR RADIO — it may be transmitting): %w",
+					i, cycles, time.Since(started).Round(time.Second), err, uerr)
+			}
 			return fmt.Errorf("keying on cycle %d of %d, %s into the run: %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
 		}
-		if *cycles == 1 {
+		if cycles == 1 {
 			// Said once the keyer has accepted the key, which is the moment
 			// worth watching the radio's TX lamp for.
-			fmt.Fprintf(out, "Keyed; holding for %s.\n", *hold)
+			fmt.Fprintf(out, "Keyed; holding for %s.\n", hold)
 		}
-		held := wait(*hold)
+		held := wait(hold)
 		if err := key.Unkey(); err != nil {
 			return fmt.Errorf("unkeying on cycle %d of %d, %s into the run "+
 				"(CHECK YOUR RADIO — it may still be transmitting): %w",
-				i, *cycles, time.Since(started).Round(time.Second), err)
+				i, cycles, time.Since(started).Round(time.Second), err)
+		}
+		// A release that went through only after the keyer reopened its
+		// device returns nil like any other, so the count is the one thing
+		// that says the interface dropped off USB while keyed and came back.
+		// That is the fault -cycles exists to find, and the cycle it happened
+		// on must not read as one that was fine.
+		dropped := false
+		if n := ptt.Recovered(key); n > recovered {
+			recovered, dropped = n, true
+			droppedCycles++
 		}
 		if !held {
-			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; unkeyed.\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond))
+			// The interrupted cycle gets no line of its own below, so a drop
+			// on it is said here or nowhere.
+			verdict := "unkeyed."
+			if dropped {
+				verdict = "unkeyed, but the interface dropped while keyed and came back: " +
+					"the release went through only after its device was reopened."
+			}
+			fmt.Fprintf(out, "Stopped during cycle %d of %d, after %s keyed; %s\n",
+				i, cycles, time.Since(keyedAt).Round(time.Millisecond), verdict)
+			stoppedEarly(i)
 			return nil
 		}
-		if *cycles > 1 {
+		if cycles > 1 {
 			// Printed every cycle rather than at the end, because the failure
 			// being hunted is a freeze: the last line to appear is the
 			// evidence, and it has to have already been flushed.
-			fmt.Fprintf(out, "  cycle %d/%d ok  (keyed %s, %s into the run)\n",
-				i, *cycles, time.Since(keyedAt).Round(time.Millisecond),
+			verdict := "ok"
+			if dropped {
+				verdict = "INTERFACE DROPPED AND CAME BACK: unkeyed only after its device was reopened"
+			}
+			fmt.Fprintf(out, "  cycle %d/%d %s  (keyed %s, %s into the run)\n",
+				i, cycles, verdict, time.Since(keyedAt).Round(time.Millisecond),
 				time.Since(started).Round(time.Second))
-			if i < *cycles && !wait(*gap) {
-				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, *cycles)
+			if i < cycles && !wait(gap) {
+				fmt.Fprintf(out, "Stopped after cycle %d of %d; the transmitter is unkeyed.\n", i, cycles)
+				stoppedEarly(i)
 				return nil
 			}
 		}
 	}
-	if *cycles > 1 {
+	if cycles > 1 {
+		if droppedCycles > 0 {
+			fmt.Fprintf(out, "All %d cycles completed in %s, but on %d of them the interface dropped "+
+				"while keyed and came back.\n%s", cycles, time.Since(started).Round(time.Second),
+				droppedCycles, pttDroppedAdvice)
+			return nil
+		}
 		fmt.Fprintf(out, "All %d cycles completed in %s with no hang.\n",
-			*cycles, time.Since(started).Round(time.Second))
+			cycles, time.Since(started).Round(time.Second))
+		return nil
+	}
+	if droppedCycles > 0 {
+		fmt.Fprint(out, "Unkeyed, but the interface dropped while keyed and came back: the release "+
+			"went through only after its device was reopened.\n"+pttDroppedAdvice)
 		return nil
 	}
 	fmt.Fprintln(out, "Unkeyed. If the radio did not transmit, check the cable and the -ptt spec.")
 	return nil
 }
+
+// pttDroppedAdvice follows a ptt-test in which a release succeeded only after
+// the keyer reopened its device (ptt.Recovered). The cause it names first is
+// the one that package's own account gives as usual; ptt-test cannot tell.
+const pttDroppedAdvice = "The transmitter was released each time, so this is a warning and not a failure. " +
+	"RF from the\nstation's own transmission getting into the interface cable is the usual cause " +
+	"of an interface\nthat drops off USB while the radio is keyed, and the next drop may be the one " +
+	"the device does\nnot return from.\n"
 
 func cmdRig(args []string) error {
 	fs := newFlagSet("rig")
@@ -1819,7 +2141,9 @@ func cmdRig(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer ctl.Close()
+	// Hung up, not closed: Close releases PTT, and this command is run to
+	// look at a radio that a working station may be transmitting through.
+	defer ctl.Hangup()
 
 	if *setMode != "" {
 		if err := ctl.SetMode(rig.Mode(*setMode), 0); err != nil {
@@ -2008,20 +2332,8 @@ func cmdBench(args []string) error {
 			fmt.Println(bench.Describe(r))
 		}
 		fmt.Println()
-		// Sorted: with every OFDM mode measured this is nine lines, and a map's
-		// random order makes two runs on the same machine impossible to diff.
-		names := make([]string, 0, len(capability.Waveforms))
-		for name := range capability.Waveforms {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			rtf := capability.Waveforms[name]
-			verdict := "sustainable"
-			if rtf < bench.MinRealTimeFactor {
-				verdict = fmt.Sprintf("NOT sustainable (needs %.0fx)", bench.MinRealTimeFactor)
-			}
-			fmt.Printf("%s: %.1fx real time in the worst case — %s\n", name, rtf, verdict)
+		for _, line := range capability.Report() {
+			fmt.Println(line)
 		}
 		fmt.Println("\nThe real-time factor is how much faster than the audio's own duration")
 		fmt.Println("the receiver decoded it. The receiver runs continuously, and shares this")

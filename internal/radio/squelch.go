@@ -103,6 +103,49 @@ const (
 	// of birch's already there at constant volume, where this rule reads a
 	// tenth of a second at the most. A frame heard restarts the count; see
 	// heardTraffic.
+	//
+	// What the upward half costs, and it is a cost in the direction this
+	// file exists to avoid: the rule cannot tell a volume knob from a
+	// signal. Anything that holds over the threshold for thirty readings
+	// with no frame found in it starts the floor again, twenty readings
+	// later the floor is that signal, and the channel reads clear with it
+	// still there (a constant level 20 dB over the floor: clear at the 49th
+	// reading). Voice, another mode or a carrier through a closed squelch
+	// would be read that way, and the station could then key over it. The
+	// security review of 2026-12-28 raised it (M-5) and asked for a narrower
+	// rule if the recordings supported one. They do not, either way:
+	//
+	//   - Replayed through this code (TestForeignSignalReplay), the 22
+	//     different station recordings in debug/ (one is there under two
+	//     names), heard as anyradio and as dataport, and two
+	//     recordings of VARA FM calls from 2026-11-13, never started the
+	//     floor again: 0 times in 13,074 readings per profile and 0 in 712.
+	//     The far station arrives under the hiss in the open-squelch ones,
+	//     and in the cabled ones no transmission holds three seconds
+	//     without a gap. So none of these shows the rule adopting a
+	//     signal, and none can show a narrower rule refusing one. (Captures a
+	//     transmitting station made of itself do set it off in replay: its
+	//     receive mute is adopted as silence and the hiss is a rise when it
+	//     returns. A live station does not judge audio from its own keyups.)
+	//     Simulated audio does show it: in the link simulator's dump of
+	//     TestCarrierSenseGiveUpTearsTheSessionDown (debug/link/, 2026-08-07)
+	//     steady noise 50 dB over the cable's floor is adopted at 5.7 s, and
+	//     220 readings (240 as dataport) read clear that would have read
+	//     busy. That test itself runs on a fixed BusyThreshold, which adopts
+	//     nothing, so it does not show this.
+	//   - "Adopt only a steady level" does not separate the cases. With the
+	//     volume turned up 9 dB from 20 s in (STERNA_FOREIGN_GAIN=20:9,
+	//     anyradio), nine of the 22 set the rule off. The thirty readings
+	//     before the first time spread 2.2 and 2.4 dB in the two that were
+	//     idle hiss just then and 7.6 to 44.3 dB in the seven with traffic
+	//     among them, and a steady foreign signal spreads less than hiss
+	//     does. In six of the nine the noise band rose with the level (9.5
+	//     to 11.3 dB against 9.5 to 10.3 dB), which is what a gain change
+	//     does to every band at once; whether a foreign signal's band rises
+	//     differently needs a recording of one.
+	//
+	// So the rule stands as measured and the limit is written where an
+	// operator reads it: SECURITY.md, README and docs/FIELD-TEST.md.
 	squelchRebaseline = 30
 
 	// squelchAwayRatio is how far under the floor a reading of the chain's

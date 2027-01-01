@@ -35,10 +35,10 @@ not. Context gets compacted and sessions die mid-task, so:
   assumption is not a reason to halt — make the assumption, record it in the
   status file, and keep working until the done-condition in `## Now` is met.
   Report when it is met, or when you are genuinely blocked.
-- **Autonomy runs between the stop points, not through them.** Pushing,
-  commit identity, and adding a dependency remain the maintainer's call, as
-  written in the Git section and Before you hand anything back below.
-. Summarizing progress is not a stop point.
+- **Autonomy runs between the stop points, not through them.** Merging into
+  `main`, commit identity, and adding a dependency remain the maintainer's
+  call, as written in the Git section and Before you hand anything back below.
+  Summarizing progress is not a stop point.
 - **Current rig is cabled:** two soundcards joined by audio cables — no
   transmitter in the loop. `contrib/bench-link.sh` may run freely without
   asking. Clock drift, levels, and squelch behaviour are still real on this
@@ -48,127 +48,109 @@ not. Context gets compacted and sessions die mid-task, so:
 
 ## Git: what you may and may not do
 
-**You may not `git push`.** Pushing is outward-facing and is the maintainer's
-call, always.
+Work reaches `main` one way: work on a branch, push that branch, open a pull
+request, and the maintainer reviews and merges it. `AI_POLICY.md` says what
+that merge does and does not promise.
+
+**You may not push `main`.** Nobody pushes it directly, the maintainer
+included: it changes only when a pull request is merged, and merging is the
+maintainer's call, always. So is a tag.
 
 **You may not add `Signed-off-by`.** That trailer is the Developer Certificate
 of Origin — a human certifying they have the right to submit the work and take
 responsibility for it. Only a person can make that claim. This is stated in
 `AI_POLICY.md`; violating it in this repository would make the policy a lie.
+A session's commits carry no sign-off at all, and the pre-push hook and the
+`dco` job in `.github/workflows/ci.yml` exempt exactly those commits: the ones
+whose author and committer e-mail are both the bot's. The `dco` job does so
+only on a branch of this repository (a pull request from one, or a run by
+hand), never in a pull request from a fork. Both refuse any commit that
+carries a bot's sign-off.
 
 **You may not author commits as the maintainer.** Attribution and certification
 are different things, and a commit bearing someone's name reads as their work
 and their certification. An `Assisted-by:` trailer does not license signing
 somebody else's name.
 
-**Commit as `Sterna Bot <f+sterna-bot@mekk.com>`.** That identity exists so a
-session's commits read as a session's, and the maintainer's sign-off on them
-certifies work the maintainer has read rather than claiming authorship. Claude
-Code sessions here get it from `GIT_AUTHOR_*` and `GIT_COMMITTER_*` in
-`.claude/settings.local.json`, which is untracked and copied into each new
-worktree. Check before every commit:
+**Commit as `Sterna Bot <f+sterna-bot@mekk.com>`, author and committer.** That
+identity exists so a session's commits read as a session's: the author field
+records the tool. Claude Code sessions here get it from `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` in `.claude/settings.local.json`, which is untracked and
+copied into each new worktree. Check before every commit:
 
 ```bash
-git var GIT_AUTHOR_IDENT
+git var GIT_AUTHOR_IDENT ; git var GIT_COMMITTER_IDENT
 ```
 
-If that prints the maintainer, stop: the settings did not load, and the commit
-would repeat the mistake below.
+If either prints anyone but Sterna Bot, stop: the settings did not load. A
+commit with a person as author would repeat the mistake below, and one with a
+person as committer is checked as that person's and refused for its missing
+sign-off.
 
-**Do instead:** make the change, run the checks, stage it, and stop. Tell the
-maintainer what to run. If explicitly asked to commit, commit as the bot,
-without `-s`, and add only:
+**Trailers.** Commit without `-s`. `AI_POLICY.md` asks for an `Assisted-by:`
+trailer on a person's AI-assisted commit; of a session's commit it says that
+the author field records the tool, and it names no trailer for it.
 
-```
-Assisted-by: Claude:<model-id>
-```
+This was learned by getting it wrong: a commit was authored as the maintainer,
+left unsigned, and pushed, breaking a DCO chain that had just been established.
+Until 2026-12-27 the maintainer read and signed every session commit before
+pushing it; that did not keep up, and the pull request replaced it.
 
-The maintainer signs off and pushes with:
+## Maintainer's checklist — commits, pull requests, merging
+
+**A session's pull request.** Its commits are authored and committed by
+`Sterna Bot <f+sterna-bot@mekk.com>` and carry no sign-off; the hook and the
+`dco` job pass them as they are. Do not rebase or amend them before merging:
+that makes you the committer, and the commit is then checked as a person's and
+needs your sign-off. Merging is you accepting responsibility for the change
+(`AI_POLICY.md`).
+
+All of that holds for a merge made with a merge commit, which leaves the
+branch's commits as they are. A squash or a rebase merge makes new commits on
+GitHub, and nothing checks those: the `dco` job does not run on a push to
+`main`, and the hook has no part in a merge made there. No document here
+names the merge method yet.
+
+**A branch that is already pushed and needs a newer `main`.** Merge `main` in
+and push again: the hook checks only the commits that no branch of a remote
+has, as of the last fetch, so `main`'s own commits, the one made by merging
+a pull request among them, are not checked a second time. A merge commit made
+on the way is checked like any other. Merge rather than rebase a session's
+branch, for the reason above: a rebase makes you its committer.
+
+**Your own change** goes the same way, on a branch, with your sign-off on every
+commit:
 
 ```bash
-git commit -s          # the maintainer's own new commits
-git rebase origin/main --exec 'git commit --amend --no-edit -s'   # the bot's: it stays the author
-git push
-```
-
-All of this was learned by getting it wrong: a commit was authored as the
-maintainer, left unsigned, and pushed — breaking a DCO chain that had just been
-established. Do not repeat it.
-
-## Maintainer's checklist — committing and pushing
-
-Your identity is already configured: `Fredrik Lundhag <f@mekk.com>`. Everything
-below assumes that; check with `git config user.email` if a commit ever comes
-out wrong.
-
-**Commits from Claude sessions** are authored by `Sterna Bot
-<f+sterna-bot@mekk.com>` and reach you unsigned. Signing them certifies, under
-the DCO, work you have read; it does not make you their author. The rebase
-keeps the bot as author, makes you the committer and adds your trailer — never
-add `--reset-author` to it:
-
-```bash
-git rebase origin/main --exec 'git commit --amend --no-edit -s'
-```
-
-**Normal flow, every time:**
-
-```bash
-cd ~/src/ham/sterna
+BRANCH=fix/what-it-fixes
+git switch -c "$BRANCH"
 make check                      # gofmt, vet, tests — same as the hook
 git status                      # confirm only what you expect is staged
 git commit -s -m "message"      # -s adds your Signed-off-by. Never omit it.
-git push                        # the hook re-runs the checks and blocks unsigned commits
+git push -u origin "$BRANCH"    # the hook re-runs the checks and blocks unsigned commits
 ```
 
-`-s` is the whole trick. Add it every time and none of the repair work below is
-ever needed again. The pre-push hook now refuses unsigned commits, so a slip is
-caught before anything leaves the machine.
+Then open the pull request and merge it there.
 
-**If you have already made commits without `-s`** — repair only those, never the
-whole history:
-
-```bash
-git log --format='%h %(trailers:key=Signed-off-by,valueonly)' | head -20   # find the unsigned ones
-git rebase <last-good-commit> --exec 'git commit --amend --no-edit -s'
-```
-
-Use the hash of the last *correct* commit as `<last-good-commit>`. Avoid
-`--root`: it rewrites all 26 commits when usually two or three are wrong, and
-re-stamps every author date for no reason.
-
-**If an author is wrong as well as the sign-off**, add `--reset-author`, which
-stamps your configured identity:
+**If you made commits of your own without `-s`**, repair only those, on your
+branch, from the last commit that is right. Not `--root`, which rewrites every
+commit and re-stamps every author date; and not across a session's commits,
+which the rebase would make yours to sign.
 
 ```bash
-git rebase <last-good-commit> --exec 'git commit --amend --no-edit --reset-author -s'
-```
-
-**A session's commit authored as you** — every one made before the bot identity
-existed (2026-10-06) — is the opposite case: give it back to the bot rather
-than stamping yourself on it:
-
-```bash
-git rebase <last-good-commit> --exec 'git commit --amend --no-edit --author="Sterna Bot <f+sterna-bot@mekk.com>" -s'
-```
-
-**After any rebase, verify before pushing.** A rewrite changes every commit ID
-from that point on, which looks alarming in a UI — that is normal. What matters
-is that no file content moved:
-
-```bash
+BASE=$(git rev-parse HEAD~3)    # the last commit that is right; here, three back
+git rebase "$BASE" --exec 'git commit --amend --no-edit -s'
 git diff --quiet ORIG_HEAD HEAD && echo "files identical — only metadata changed"
-git log --format='%an <%ae>' | sort | uniq -c        # expect you and Sterna Bot, nobody else
-git log --format='%(trailers:key=Signed-off-by)' | grep -c .   # expect the commit count
 git push --force-with-lease
 ```
 
 `--force-with-lease` refuses if the remote moved unexpectedly; plain `--force`
-does not. Use the lease version.
+does not. If a rebase goes wrong, `git reset --hard ORIG_HEAD` returns you to
+where you started, and `git reflog` shows every previous position.
 
-**If a rebase goes wrong**, nothing is lost — `git reset --hard ORIG_HEAD`
-returns you to exactly where you started, and `git reflog` shows every previous
-position. There are also bundles in `~/sterna-backups/` and a copy on GitHub.
+**A Dependabot pull request** carries the bot's own sign-off, which fails the
+`dco` job until you have re-signed it with that line taken off; the command is
+in `docs/RELEASING.md`, under "Going public".
 
 **Fresh clone on another machine** needs the hook activated once:
 
@@ -179,10 +161,14 @@ git config core.hooksPath .githooks
 ## Before you hand anything back
 
 ```bash
-gofmt -l .          # must print nothing
+git ls-files -z -- '*.go' | xargs -0 gofmt -l          # must print nothing
 go vet ./...
 go test -race ./...
 ```
+
+gofmt runs over the tracked files, as the hook and `make check` run it, and
+not over `.`: gofmt walks into dot-directories, and `.claude/worktrees/`
+holds other sessions' checkouts.
 
 `make check` runs gofmt, vet and the tests **without** `-race` — deliberately
 quick, like the pre-push hook, so it is never skipped; the race detector runs in
@@ -331,4 +317,6 @@ writing another ad-hoc loop. If you must write one:
   for that reason.
 - **A 32-bit ARM binary runs happily on a 64-bit ARM kernel**, about a third
   slower, saying nothing. Check `sterna version`, which prints the architecture.
-- Two USB sound cards drift up to ~200 ppm apart.
+- Two USB sound cards' sample clocks have been measured up to about 1800 ppm
+  apart, set as much by a host's USB stack as by the cards: one fob read
+  about 200 ppm on one host and about 1000 on another (`docs/SPEC.md` §20.1).

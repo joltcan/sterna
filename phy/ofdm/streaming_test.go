@@ -254,7 +254,7 @@ func TestAnEndlessBurstStaysAffordable(t *testing.T) {
 // headers decoding while payloads do not, which is the mic-path failure.
 // A healthy receiver accusing its own audio chain.
 //
-// Found by replaying the six recorded on-air captures against 5ecb747. Frame
+// Found by replaying the six recorded on-air captures against 8a33d5c. Frame
 // yield was identical on every one and the payloads byte-identical, and
 // Undecoded still rose — 0->2, 2->5, 5->7 — with every unit of the increase
 // a speculative attempt and the settled-region count unchanged.

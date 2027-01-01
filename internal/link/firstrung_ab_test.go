@@ -31,9 +31,23 @@ import (
 // a QAM64-3/4 ceiling paid one to three group timeouts one way and gained a
 // quarter the other.
 //
-// Opt-in (STERNA_FIRSTRUNG_CAL=1): it modulates frames and decodes them
-// offline, so it is CPU-bound rather than real time, but a sweep of paths
-// still takes a minute.
+// Two opt-in tests, neither of which asserts a delivery figure:
+//
+//   - STERNA_FIRSTRUNG_CAL=1 runs TestFirstRungPathCalibration, which
+//     modulates frames and decodes them offline, so it is CPU-bound rather
+//     than real time, but a sweep of paths still takes a minute.
+//     STERNA_FIRSTRUNG_CLIPS is a comma-separated list of clip levels to try
+//     in place of the built-in four, and STERNA_FIRSTRUNG_PAIRS the frame
+//     pairs per seed (10).
+//   - STERNA_FIRSTRUNG_AB=1 runs TestFirstRungAB, which moves one transfer
+//     between two stations in real time and prints its score, to be run
+//     alternately from two trees. STERNA_FIRSTRUNG_CEIL is the mode ceiling
+//     (QAM16-3/4), STERNA_FIRSTRUNG_PATH the path, STERNA_FIRSTRUNG_SEED the
+//     seed (1), STERNA_FIRSTRUNG_BYTES the transfer's size (2000),
+//     STERNA_FIRSTRUNG_WARM=1 sends one unscored transfer first, and
+//     STERNA_FIRSTRUNG_ARM is a label copied into the result.
+//
+// docs/TESTING.md lists both in its table of sweeps.
 
 // framesThrough sends pairs identical full-size frames at mode, from a
 // waveform built at ceiling, through path as the cable would (100 ms chunks,
@@ -238,7 +252,7 @@ func newFRStation(t *testing.T, call, ceiling string, dev audio.Device) *abStati
 		}
 		_ = rad.Close()
 	})
-	return &abStation{sess: sess, radio: rad, modem: modem, tx: x, log: lg, events: events}
+	return &abStation{sess: sess, radio: rad, tx: x, log: lg, events: events}
 }
 
 // frResult is abResult with the rung the data opened at and the ceiling.
@@ -313,7 +327,6 @@ func TestFirstRungAB(t *testing.T) {
 	b.sess.SetListen(true)
 
 	res := frResult{Path: pathName, Ceiling: ceiling, Sessions: 1}
-	res.Arm = os.Getenv("STERNA_FIRSTRUNG_ARM")
 	if warm {
 		// A station that has already talked to this peer, as a service does:
 		// the first transfer is not scored, and its records are dropped so

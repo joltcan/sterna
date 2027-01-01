@@ -6,12 +6,19 @@ Documents that ship with the code and describe what it does:
 
 - [TNC.md](TNC.md) — the host interface: every command, every notification, and
   an honest account of what is accepted but not yet acted on.
+- [CHAT.md](CHAT.md) — `sterna-chat`, the keyboard-to-keyboard chat client:
+  its commands, what its screen shows, what "delivered" means, how long
+  things took on the simulated cable, and the text format it puts on the air.
 - [SPEC.md](SPEC.md) — the on-air protocol: the frame layer, the OFDM
   waveform, the ARQ layer, worked examples, byte-exact test vectors and a
   conformance checklist. While it is a draft, the reference implementation is
   normative and SPEC.md describes it (its §1); it becomes the normative
   artifact when it is published for review. The [`wire`](../wire) and
   [`phy`](../phy) packages are that implementation's public part.
+- [EXTENSIONS.md](EXTENSIONS.md) — extensions and editions: how a separately
+  built binary adds what one country permits and another forbids, while the
+  default build stays free of content encryption. The registration seam is
+  implemented; everything past it is design.
 - [HARDWARE.md](HARDWARE.md) — what you need, why the audio path decides your
   speed, and the PTT setting for each common interface.
 - [TESTING.md](TESTING.md) — the six layers of test, which one a failure

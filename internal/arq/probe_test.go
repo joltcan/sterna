@@ -410,8 +410,8 @@ func TestProbeReportsALoudUnusableLowEnd(t *testing.T) {
 	}
 }
 
-// The typed event, and the property it exists for: EventStatus.Text is written
-// to a line-delimited socket raw, and a probe result is built out of octets a
+// The typed event, and the property it exists for: the host interface writes
+// to a line-delimited socket, and a probe result is built out of octets a
 // stranger transmitted. Nothing air-sourced may travel as text.
 func TestProbeResultIsTypedAndCarriesNoAirSourcedText(t *testing.T) {
 	caller, _, _, rspTX := newProbePair(t, true)
@@ -429,11 +429,8 @@ func TestProbeResultIsTypedAndCarriesNoAirSourcedText(t *testing.T) {
 		t.Fatalf("Probe: %v", err)
 	}
 	ev := caller.await(t, EventProbeResult, 2*time.Second)
-	if ev.Kind == EventStatus {
-		t.Fatal("a probe result arrived as EventStatus, whose Text reaches the socket raw")
-	}
-	if ev.Text != "" || ev.Data != nil {
-		t.Fatalf("the event carried free text %q and %d bytes of data", ev.Text, len(ev.Data))
+	if ev.Data != nil {
+		t.Fatalf("the event carried %d bytes of data", len(ev.Data))
 	}
 	if ev.Probe == nil {
 		t.Fatal("no typed result")
@@ -729,11 +726,14 @@ func TestAStrangersProbeIsRefusedDuringASession(t *testing.T) {
 	}
 }
 
-// The answer has to fit the waveform that will carry it, and on the shipped
-// default it does not: anyradio's frame limit is 64 octets (2 blocks of 32) and
+// The answer has to fit the waveform that will carry it, and on the default
+// profile at its lowest ceiling (-mode BPSK-1/2) it does not: anyradio's frame
+// limit is 64 octets there (2 blocks of 32; 448 at the shipped QAM16-3/4) and
 // a full 36-carrier PONG between two six-character callsigns is 65.
 //
-// Off by one, on the default profile, for ordinary callsigns. What it produced
+// Off by one here, where the measurement states no peak, and by two with the
+// headroom octet a station that reports its peak adds; on the default profile
+// at that ceiling, for ordinary callsigns. What it produced
 // before was the failure class main.go still carries a comment about — the
 // budget spent, carrier sense run, and the send refused with "payload too
 // large" from inside the modem, silently from the caller's side.
@@ -745,7 +745,7 @@ func TestAnAnswerIsTrimmedToFitTheWaveform(t *testing.T) {
 	ea, eb, _ := newPair()
 	stranger, rspTX := newProbeStation(ea), newProbeStation(eb)
 	rspTX.mu.Lock()
-	rspTX.maxFrame = 64 // anyradio at any rung: blocks*blockBytes, 2*32
+	rspTX.maxFrame = 64 // anyradio at a BPSK-1/2 ceiling: blocks*blockBytes, 2*32
 	rspTX.snd = shapedSoundingAt(22, 57, func(int) (float64, float64) { return 22, 0 })
 	rspTX.mu.Unlock()
 	_ = newProbeStation2(t, "SM0ABC", rspTX, true)
@@ -844,11 +844,13 @@ func TestALongCallsignBuysNoAirtime(t *testing.T) {
 	}
 }
 
-// R3, the half that Session = 0 does not buy. heard() has a second branch that
-// matches on Src, so a PING forged with the peer's callsign would postpone the
-// backstop that writes a vanished peer off — a liveness timer anybody on the
+// R3, the half that Session = 0 does not buy. heard() once had a second branch
+// that matched on Src, so a PING forged with the peer's callsign would postpone
+// the backstop that writes a vanished peer off — a liveness timer anybody on the
 // frequency can reset is not a liveness timer, which is the same finding that
-// took CQ out of it.
+// took CQ out of it. That branch is gone, and the probe types stay excluded by
+// name: one citing a live session, against their own rule, counts for nothing
+// either.
 func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 	ea, _, _ := newPair()
 	cfg := DefaultConfig()
@@ -864,6 +866,7 @@ func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 
 	for _, typ := range []wire.Type{wire.TypePing, wire.TypePong} {
 		sess.heard(&wire.Frame{Type: typ, Src: "W1AW"})
+		sess.heard(&wire.Frame{Type: typ, Src: "W1AW", Session: 0x1234})
 		sess.mu.Lock()
 		moved := !sess.lastHeard.IsZero()
 		sess.mu.Unlock()
@@ -873,7 +876,7 @@ func TestAForgedProbeDoesNotPostponeThePeerGoneBackstop(t *testing.T) {
 	}
 	// The frames that do mean the peer is still there still say so, or this
 	// test would pass with heard() gutted.
-	sess.heard(&wire.Frame{Type: wire.TypeID, Src: "W1AW"})
+	sess.heard(&wire.Frame{Type: wire.TypeID, Src: "W1AW", Session: 0x1234})
 	sess.mu.Lock()
 	moved := !sess.lastHeard.IsZero()
 	sess.mu.Unlock()

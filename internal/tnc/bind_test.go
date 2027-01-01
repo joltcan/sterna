@@ -34,6 +34,15 @@ func TestNonLoopbackBindNeedsSayingOutLoud(t *testing.T) {
 		{"::", false},
 		{"[::]", false},
 		{"*", false},
+		// A name is not an address, and only the one name is loopback by
+		// definition. Anything else resolves to whatever a hosts file or a
+		// resolver says, so a name that merely looks local is refused: read
+		// as safe, -bind would put the port on a network without -expose-tnc.
+		{"example.org", false},
+		{"localhost.example.org", false},
+		{"127.0.0.1.example.org", false},
+		{"localhost ", false},
+		{"127.0.0.1 ", false},
 	} {
 		if got := IsLoopbackBind(tc.addr); got != tc.safe {
 			t.Errorf("IsLoopbackBind(%q) = %v, want %v", tc.addr, got, tc.safe)
@@ -146,9 +155,22 @@ func TestListenThenServe(t *testing.T) {
 	if line := readLine(t, r); !strings.HasPrefix(line, "VERSION ") {
 		t.Fatalf("VERSION answered %q", line)
 	}
-	d, err := net.Dial("tcp", hostPort("127.0.0.1", port+1))
+	d, err := dialLoopback(hostPort("127.0.0.1", port+1))
 	if err != nil {
 		t.Fatalf("the data port Listen bound is not served: %v", err)
 	}
 	d.Close()
+}
+
+// TNC.md: "Bind address defaults to loopback". Both places a default comes
+// from are read here, and neither is bound: a Config that names no address,
+// which is what any caller other than cmd/sterna hands over, and the
+// conventional one.
+func TestBindDefaultsToLoopback(t *testing.T) {
+	if got := (Config{}).withDefaults().Bind; !IsLoopbackBind(got) {
+		t.Errorf("a Config with no bind address is bound to %q, which is not loopback", got)
+	}
+	if got := DefaultConfig().Bind; !IsLoopbackBind(got) {
+		t.Errorf("DefaultConfig binds %q, which is not loopback", got)
+	}
 }

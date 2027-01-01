@@ -1,10 +1,11 @@
 # Contributing
 
-Thanks for looking. This project is early: the wire format is frozen (see
-[docs/SPEC.md](docs/SPEC.md) §1), but the rest of the protocol is not, the Go
-API is not stable, and the OFDM waveform that `sterna run` uses by default has
-been on the air between test stations rather than at scale. That means your
-input can still change the design, which is the best time to offer it.
+Thanks for looking. This project is early: the wire format is frozen from
+the first tagged release on (see [docs/SPEC.md](docs/SPEC.md) §1), but the rest
+of the protocol is not, the Go API is not stable, and the OFDM waveform that
+`sterna run` uses by default has been on the air between test stations rather
+than at scale. That means your input can still change the design, which is the
+best time to offer it.
 
 ## What is most useful right now
 
@@ -12,7 +13,8 @@ input can still change the design, which is the best time to offer it.
    there outlives every implementation.
 2. **Hardware reports.** What interface and radio do you have, what worked, and
    what did not? Transmit/receive turnaround, audio levels and deviation vary
-   enormously between radios and we are building a public matrix.
+   enormously between radios and we are building a public matrix: it starts
+   in [docs/HARDWARE.md](docs/HARDWARE.md#the-hardware-matrix).
 3. **On-air and bench testing**, especially against other modes on identical
    hardware. Honest numbers, including unflattering ones.
 4. **Code**, once the rest of the protocol and the Go API settle.
@@ -23,17 +25,30 @@ waveform and on the OFDM waveform `sterna run` uses by default, and `sterna
 eval` measures OFDM against the simulated channel — and the test suite runs
 with no hardware at all.
 
+## How a change reaches main
+
+Work on a branch, push that branch, and open a pull request. The maintainer
+reviews it and merges it. Nobody pushes `main` directly, the maintainer
+included.
+
+A pushed branch can be brought up to a newer `main`, by rebase or by merge,
+and pushed again: the pre-push hook (below) checks only the commits that no
+branch of a remote has, as of your last fetch, so `main`'s own commits are
+not checked a second time. A merge commit you make on the way is yours, and
+needs your sign-off like any other (`git merge --signoff`).
+
 ## Developer Certificate of Origin
 
-All commits require a `Signed-off-by` line certifying the
+Every commit a person makes requires a `Signed-off-by` line certifying the
 [DCO 1.1](https://developercertificate.org/):
 
 ```
 Signed-off-by: Your Name <you@example.com>
 ```
 
-`git commit -s` adds it, and the pre-push hook will stop you if you forget. There is no CLA: we ask for no rights beyond the
-project's licence, and we ask for no paperwork.
+`git commit -s` adds it, and the pre-push hook will stop you if you forget;
+the `dco` job in CI makes the same check. There is no CLA: we ask for no
+rights beyond the project's licence, and we ask for no paperwork.
 
 Your sign-off means you take responsibility for the entire contents of the
 patch, including any part that was generated or assisted by an AI tool. **AI
@@ -41,6 +56,24 @@ agents must not add `Signed-off-by` lines** — only a human can make that
 certification. If a tool assisted, add an `Assisted-by:` trailer as well. See
 [AI_POLICY.md](AI_POLICY.md), which also describes several ways to contribute
 that involve no AI-assisted code at all.
+
+The one exception is the maintainer's own agent. Commits authored and
+committed as `Sterna Bot <f+sterna-bot@mekk.com>` carry no sign-off, and the
+hook and the `dco` job pass exactly those: author and committer e-mail both
+the bot's. They reach `main` only through a pull request the maintainer
+merges, and [AI_POLICY.md](AI_POLICY.md) says what that does and does not
+promise. The exception is not open to contributors: anyone can set those two
+addresses, so the `dco` job applies it only on a branch of this repository
+(a pull request from one, or a run by hand), and in a pull request from a fork every commit it checks
+(all but merge commits) needs a person's sign-off, whoever its author and
+committer are said to be. The hook
+runs on your own machine and cannot tell a fork from this repository; it
+passes such a commit, and the job then fails it. The job is the workflow as
+the pull request has it, so a pull request that changes anything under
+`.github/` or `.githooks/` has its green checks on its own terms: that part
+of the diff is read first, and on its own, before the checks are believed.
+[`.github/CODEOWNERS`](.github/CODEOWNERS) asks the maintainer for a review
+of any such change.
 
 ## Set up the hooks, once per clone
 
@@ -53,7 +86,8 @@ could run scripts on clone would be a security problem — so this line is neede
 once in every fresh clone.
 
 It installs a pre-push hook that runs `gofmt`, `go vet` and the tests, and
-refuses any commit lacking a person's `Signed-off-by` trailer. Both checks
+refuses any commit lacking a person's `Signed-off-by` trailer, other than
+Sterna Bot's own. Both checks
 exist because the process failed without them: an unsigned commit reached the
 remote and needed a history rewrite to repair. A rule the tooling enforces does
 not depend on anyone remembering it. A bot's sign-off, Dependabot's or Sterna
@@ -61,23 +95,27 @@ Bot's, does not count, in the hook or in CI, and a commit that keeps one beside
 a person's is refused as well.
 
 Skip it for one push with `git push --no-verify` if you genuinely need to, but
-know what that skips. While the repository is private, the CI workflows run
-only when someone dispatches them by hand, so the hook is the only check that
-runs on its own: a push that skips it is checked by nothing until somebody
-runs CI. When they do run, between them they repeat the hook's checks,
-sign-off included, and add the race detector, golangci-lint and the
-cross-builds.
+know what that skips. The CI workflows run on a pull request and on a push to
+`main`, not on a push to any other branch, so a branch pushed past the hook is
+checked by nothing until its pull request is opened. Between them the
+workflows repeat the hook's checks, sign-off included, and add the race
+detector, golangci-lint and the cross-builds.
 
 ## Before you send a change
 
 ```bash
-gofmt -l .              # must print nothing
+git ls-files -z -- '*.go' | xargs -0 gofmt -l    # must print nothing
 go vet ./...
-go test -race -timeout 30m ./...
+go test -race -timeout 60m ./...
 ```
 
-`-timeout 30m` because `go test` gives up after ten minutes by default, and the
-race build of `phy/ofdm` alone takes most of that on a fast machine
+gofmt is run over the tracked files, as the pre-push hook, `make check` and
+the Lint workflow run it. `gofmt -l .` also walks into dot-directories, which
+`go vet` and `go test` skip, and so reports files that are no part of the
+repository.
+
+`-timeout 60m` because `go test` gives up after ten minutes by default, and the
+race build of `phy/ofdm` alone takes longer than that on a fast machine
 ([docs/TESTING.md](docs/TESTING.md) says more).
 
 There are no external dependencies and it should stay that way: the project

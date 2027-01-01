@@ -47,7 +47,8 @@ func TestAStaleReassemblyEntryCannotSilenceTheNextSession(t *testing.T) {
 			t.Fatal("nothing was staged out of order, so this test is not measuring what it claims")
 		}
 
-		// The session restarts because somebody calls us.
+		// The session restarts because the peer has, and calls us.
+		peerSilent(s)
 		s.dispatch(context.Background(), &wire.Frame{
 			Type: wire.TypeConnect, Src: "W1AW", Dst: "N0CALL", Session: 7})
 		transmitted(eb)
@@ -84,7 +85,7 @@ func TestAStaleReassemblyEntryCannotSilenceTheNextSession(t *testing.T) {
 
 		s.dispatch(context.Background(), &wire.Frame{
 			Type: wire.TypeData, Session: 1, Seq: wasAt + 2, Payload: []byte("x")})
-		s.finishSession("W1AW", wire.ReasonNormal)
+		s.finishSession("W1AW")
 
 		s.mu.Lock()
 		left := len(s.pending)

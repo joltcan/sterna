@@ -116,7 +116,6 @@ type ResponderConfig struct {
 	// Answering is the operator's opt-in. False by default and false in the
 	// zero value, so a Responder built by hand cannot transmit by omission.
 	Answering bool
-	Cooldown  time.Duration // zero means DefaultCooldown
 	Budget    time.Duration // zero means DefaultBudget
 	// Now is injected so the policy is testable without sleeping through a
 	// minute of cooldown per assertion.
@@ -159,12 +158,9 @@ type answered struct {
 func NewResponder(cfg ResponderConfig) *Responder {
 	r := &Responder{
 		answering: cfg.Answering,
-		cooldown:  cfg.Cooldown,
+		cooldown:  DefaultCooldown,
 		budget:    cfg.Budget,
 		now:       cfg.Now,
-	}
-	if r.cooldown <= 0 {
-		r.cooldown = DefaultCooldown
 	}
 	if r.budget <= 0 {
 		r.budget = DefaultBudget

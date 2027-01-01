@@ -3,7 +3,7 @@
 # Run `go test` with the arguments given, show everything it prints, and then
 # list the tests that were skipped with their reasons.
 #
-#   .github/scripts/go-test.sh -race -timeout 30m ./...
+#   .github/scripts/go-test.sh -race -timeout 60m ./...
 #
 # Why this exists: without -v, go test prints only "ok" for a package, so a
 # runner that has none of debug/'s recordings, or runs under -race, skips tens

@@ -2,8 +2,10 @@ package ofdm
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"slices"
 	"testing"
 
@@ -143,12 +145,22 @@ func TestFullSizeFramesStepDownBackToBack(t *testing.T) {
 // that their header cannot decode while the frame stays as loud as the rest.
 func fullSizeBatch(t *testing.T, mode string, gapMs int, lost ...int) ([]int16, [][]byte, *Rx) {
 	t.Helper()
-	rng := rand.New(rand.NewSource(int64(gapMs) + 23))
+	cfg := channel.NarrowFM
+	cfg.SNRdB = 20
+	return fullSizeBatchOn(t, AnyRadio, cfg, mode, gapMs, int64(gapMs)+23, lost...)
+}
+
+// fullSizeBatchOn is fullSizeBatch for any profile, channel and seed: four of
+// the profile's own full-size frames, which is what a session cuts. The seed
+// draws the payloads and the residual in the gaps; the channel keeps its own.
+func fullSizeBatchOn(t *testing.T, prof *Profile, cfg channel.Config, mode string, gapMs int, seed int64, lost ...int) ([]int16, [][]byte, *Rx) {
+	t.Helper()
+	rng := rand.New(rand.NewSource(seed))
 	var stream []int16
 	want := make([][]byte, 4)
 	var rx *Rx
 	for i := range want {
-		w, err := NewWaveformProfile("QAM16-3/4", AnyRadio)
+		w, err := NewWaveformProfile("QAM16-3/4", prof)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,9 +197,162 @@ func fullSizeBatch(t *testing.T, mode string, gapMs int, lost ...int) ([]int16, 
 		stream = append(stream, gap...)
 	}
 	full := append(append(make([]int16, 96000), stream...), make([]int16, 96000)...)
+	return channel.New(cfg, 48000).Apply(full), want, rx
+}
+
+// dataPortPath is channel.NarrowFM at 20 dB with the audio path alone
+// changed, so that the width is the only thing that differs from the tests
+// above: no corner at the bottom, 6 kHz at the top and a flat receiving end,
+// which is what channel.Config gives for a good data port.
+func dataPortPath() channel.Config {
 	cfg := channel.NarrowFM
 	cfg.SNRdB = 20
-	return channel.New(cfg, 48000).Apply(full), want, rx
+	cfg.PassbandLowHz, cfg.PassbandHighHz = 0, 6000
+	cfg.RxPassbandLowHz, cfg.RxPassbandHighHz = 0, 0
+	return cfg
+}
+
+// inOrder counts the frames of want that got delivers, in order.
+func inOrder(got, want [][]byte) int {
+	k := 0
+	for _, p := range want {
+		if k < len(got) && bytes.Equal(got[k], p) {
+			k++
+		}
+	}
+	return k
+}
+
+// The same batches at dataport-wide, which the tests above cannot reach.
+//
+// They run through channel.NarrowFM, a microphone path 3 dB down at 2800 Hz
+// at each end, and the wide profile's carriers run to 4968.75 Hz (bin 106):
+// nothing of it decodes there at any gap. So when the back-to-back limit was
+// found and fixed the wide profile scored 0 of 6 before and after, and the
+// question stayed open. Re-measured before this test was written, three
+// seeds a cell, at a QAM16-3/4 and a QAM64-3/4 ceiling, each at its ceiling,
+// at QPSK-1/2 and at BPSK-1/2, gaps of 0, 1, 3, 10, 50 and 250 ms: through
+// NarrowFM no frame of any cell, the 250 ms control included, which is the
+// harness and not the receiver; through dataPortPath every frame of every
+// cell.
+//
+// A wide frame is 1280 bytes where anyradio's is 448, in about the same
+// airtime at the same rung, 3.0 s at QPSK-1/2 and 5.9 s at BPSK-1/2, so
+// the limit these gaps once hit, a batch running five seconds past its first
+// frame, is reached here as it is there.
+//
+// BPSK-1/2 at 1 ms is not in this table because it loses a frame (3 of 4 at
+// this seed); see TestShortGapsOnAFlatPathLoseTheLastFrames. QPSK-1/2 at 1
+// and 3 ms and BPSK-1/2 at 3 ms are asserted.
+//
+// Simulated only. On the air the wide profile needs a radio's data port, and
+// the one pair of radios it has been tried on is wired to the microphone
+// path.
+func TestWideFramesBackToBack(t *testing.T) {
+	type batch struct {
+		mode  string
+		gapMs int
+		chunk int
+	}
+	// Ordered as TestFullSizeFramesStepDownBackToBack is, so the -race
+	// build's two cases are the ones that lost frames at anyradio; the 250 ms
+	// batches are the control that says a loss at a shorter gap is the gap's.
+	cases := []batch{
+		{"QPSK-1/2", 0, 4800}, {"BPSK-1/2", 0, 4800},
+		{"QAM16-3/4", 0, 4800},
+		{"QPSK-1/2", 1, 4800},
+		{"QPSK-1/2", 3, 4800}, {"BPSK-1/2", 3, 4800},
+		{"QPSK-1/2", 10, 4800}, {"BPSK-1/2", 10, 4800},
+		{"QPSK-1/2", 50, 4800}, {"BPSK-1/2", 50, 4800},
+		{"QPSK-1/2", 250, 4800}, {"BPSK-1/2", 250, 4800},
+		{"QPSK-1/2", 0, 256},
+	}
+	for _, c := range cases[:sweep(len(cases))] {
+		full, want, rx := fullSizeBatchOn(t, DataPortWide, dataPortPath(), c.mode, c.gapMs, int64(c.gapMs)+23)
+		got := feed(rx, full, c.chunk)
+		ok := inOrder(got, want)
+		t.Logf("%-9s x4 of %d B, gap=%3dms, chunk %4d  decoded %d/4 (in order: %d)",
+			c.mode, len(want[0]), c.gapMs, c.chunk, len(got), ok)
+		// The count as well as the order: a frame delivered twice, or one
+		// that was never sent, is worse than a frame lost.
+		if ok != len(want) || len(got) != len(want) {
+			t.Errorf("dataport-wide %s at a %d ms gap in %d-sample chunks: %d of %d full-size frames "+
+				"decoded in order, %d delivered. If the 250 ms batches fail too, look at the channel before the "+
+				"receiver: this profile needs an audio path past 5 kHz",
+				c.mode, c.gapMs, c.chunk, ok, len(want), len(got))
+		}
+	}
+}
+
+// What the wide table found on the way, and it is not the wide profile's.
+//
+// Through a flat path, four 5.9 s BPSK-1/2 frames 1 to 3 ms apart lose their
+// last frame or two in some batches. Measured over twenty payload seeds
+// (1001 to 1020) a cell at 100 ms chunks, batches short of four:
+//
+//	dataport-wide, 1 ms    2 of 20 (seeds 1009, 1014)
+//	anyradio,      2 ms    3 of 20 (1006, 1015, 1018)
+//	anyradio,      3 ms    1 of 20 (1017)
+//
+// and none of twenty at 0 or at 10 ms, for either; dataport-wide BPSK-1/2 at
+// 2 and 3 ms: none of twenty (both are run below, beside the three cells
+// that lose); none at dataport-wide QPSK-1/2 or at dataport BPSK-1/2 at any
+// of 0, 1, 2, 3 and 10 ms; and none for anyradio through NarrowFM, which is
+// why the tests above never saw it.
+// Five of the six short batches deliver all four frames from the same audio
+// in 1024- and in 256-sample chunks, so this is also a decode that depends
+// on how the audio was sliced, which SPEC §20.9.1 item 5 forbids; the sixth
+// (1017) is two of four however it is fed.
+//
+// Traced on seed 1009 (frames at -16.6 dBFS, floor learned at -40.3): at
+// 4800-sample chunks the floor stood at -40.1 dBFS when the first frame came
+// out, -39.0 at the second, -37.7 at the third, and then rose to -22.3 while
+// the fourth arrived, which puts the threshold over the frame; at 1024 it
+// stayed within 0.4 dB throughout. The all-loud count stayed at zero in both,
+// so this is not the deaf limit the hold after a decoded frame covers: the
+// floor is rising by the ordinary 2% a look, which learns from any block
+// under the threshold. Presumably the block that holds a gap this short is
+// such a block, far over the floor and just under the threshold, and it stays
+// at the head of the buffer for the whole of the next frame; that is a
+// reading of the trace and has not been shown.
+//
+// A sender leaves 50 ms, so no sterna station meets this; SPEC §20.8.8 has a
+// receiver take anything from 0 to 250 ms, so another implementation could.
+// Left failing on purpose rather than fixed here or fitted to: it runs only
+// when asked, and the receiver change that makes it pass can delete the
+// gate.
+func TestShortGapsOnAFlatPathLoseTheLastFrames(t *testing.T) {
+	if os.Getenv("STERNA_SHORTGAP") == "" {
+		t.Skip("known failure, measured 2026-12-27: 6 of 100 batches of four 5.9 s BPSK-1/2 frames " +
+			"1 to 3 ms apart through a flat path come out short at 100 ms chunks (the floor rises " +
+			"into the last frame); STERNA_SHORTGAP=1 runs the measurement")
+	}
+	cells := []struct {
+		prof  *Profile
+		gapMs int
+	}{{DataPortWide, 1}, {DataPortWide, 2}, {DataPortWide, 3}, {AnyRadio, 2}, {AnyRadio, 3}}
+	for _, c := range cells {
+		short := 0
+		var which []string
+		for seed := int64(1001); seed <= 1020; seed++ {
+			full, want, rx := fullSizeBatchOn(t, c.prof, dataPortPath(), "BPSK-1/2", c.gapMs, seed)
+			ok := inOrder(feed(rx, full, 4800), want)
+			if ok == len(want) {
+				continue
+			}
+			short++
+			_, _, rx = fullSizeBatchOn(t, c.prof, dataPortPath(), "BPSK-1/2", c.gapMs, seed)
+			at1024 := inOrder(feed(rx, full, 1024), want)
+			_, _, rx = fullSizeBatchOn(t, c.prof, dataPortPath(), "BPSK-1/2", c.gapMs, seed)
+			at256 := inOrder(feed(rx, full, 256), want)
+			which = append(which, fmt.Sprintf("seed %d: %d at 4800, %d at 1024, %d at 256", seed, ok, at1024, at256))
+		}
+		t.Logf("%s BPSK-1/2, %d ms: %d of 20 batches short %v", c.prof.Name(), c.gapMs, short, which)
+		if short != 0 {
+			t.Errorf("%s BPSK-1/2 at a %d ms gap through a flat path: %d of 20 batches delivered "+
+				"fewer than their four frames", c.prof.Name(), c.gapMs, short)
+		}
+	}
 }
 
 // A frame whose header is lost must cost that frame and no other.
