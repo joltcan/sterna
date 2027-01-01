@@ -189,7 +189,7 @@ func (p *plainEndpoint) Send(ctx context.Context, frame []byte) error {
 // one frame per keyup.
 type budgetKeyupEndpoint struct{ *keyupEndpoint }
 
-func (b *budgetKeyupEndpoint) MaxBatch(sizes []int) int { return 1 }
+func (b *budgetKeyupEndpoint) MaxBatch([]int) int { return 1 }
 
 // Where the ID and its frame cannot share a transmission they go as two, in
 // the order that keeps the carrier drop away from the frame the far station

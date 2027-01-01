@@ -459,7 +459,7 @@ func DecodePong(b []byte) (Measurement, error) {
 		}
 		m.MERdB[i] = merFloorDB + float64(code)*merStepDB
 	}
-	rest = rest[merLen:]
+	rest = rest[merLen:] //nolint:gosec // its length was checked above
 
 	if flags&flagLevels != 0 {
 		np := PilotCount(n)
@@ -471,7 +471,7 @@ func DecodePong(b []byte) (Measurement, error) {
 		for i := 0; i < np; i++ {
 			m.PilotLevelDB[i] = float64(int8(rest[i])) * lvlStepDB
 		}
-		rest = rest[np:]
+		rest = rest[np:] //nolint:gosec // its length was checked above
 	}
 
 	if flags&flagHeadroom != 0 {

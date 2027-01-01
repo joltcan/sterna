@@ -282,7 +282,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
+	return os.WriteFile(path, append(b, '\n'), 0o644) //nolint:gosec // a baseline is committed and read by everyone
 }
 
 // evalPayload and evalPad mirror what the offline waveform tests do: a

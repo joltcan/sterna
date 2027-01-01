@@ -157,8 +157,8 @@ func TestTheLaddersOtherReadersNeverSeeAFramesBorrowedRung(t *testing.T) {
 			return ix, ok && ix == wantIx
 		},
 		"PayloadHint": func() (any, bool) {
-			pref, max := r.PayloadHint()
-			return [2]int{pref, max}, pref == wantPref && max == wantMax
+			pref, most := r.PayloadHint()
+			return [2]int{pref, most}, pref == wantPref && most == wantMax
 		},
 		"MaxBatch": func() (any, bool) {
 			n := r.MaxBatch(full)

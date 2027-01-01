@@ -121,7 +121,7 @@ func TestSpecKnownAnswerVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("MLS generator", func(t *testing.T) {
+	t.Run("MLS generator", func(*testing.T) {
 		for _, c := range []struct {
 			seed uint32
 			want string
@@ -139,7 +139,7 @@ func TestSpecKnownAnswerVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("scrambler", func(t *testing.T) {
+	t.Run("scrambler", func(*testing.T) {
 		for _, c := range []struct {
 			seed uint16
 			want string
@@ -184,7 +184,7 @@ func TestSpecKnownAnswerVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("pilot values", func(t *testing.T) {
+	t.Run("pilot values", func(*testing.T) {
 		idx := []int{0, 7, 14, 21, 28, 35, 42, 49}
 		for s, want := range []string{
 			"-1 -1 -1 +1 +1 -1 -1 +1",

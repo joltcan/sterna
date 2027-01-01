@@ -993,7 +993,7 @@ func (s *Session) abandonment(ctx context.Context) (context.Context, func()) {
 // abandonedEarly is the outcome of a call or probe withdrawn before it
 // transmitted anything. It wraps the context's error, so a requester can
 // tell it from a failure with errors.Is(err, context.Canceled).
-func abandonedEarly(what string, stop context.Context) error {
+func abandonedEarly(what string, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	return fmt.Errorf("arq: %s abandoned before it started: %w", what, stop.Err())
 }
 
@@ -1205,7 +1205,7 @@ func (s *Session) handleRequest(ctx context.Context, req request) error {
 
 // connect makes a call. stop withdraws it: done before it starts, nothing is
 // transmitted; done during it, it ends before its next transmission.
-func (s *Session) connect(ctx context.Context, dst string, via []string, stop context.Context) error {
+func (s *Session) connect(ctx context.Context, dst string, via []string, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	// Withdrawn while it waited for its turn: a call queued behind a
 	// general call, an identification or a frame being answered, whose
 	// client has gone or sent ABORT.
@@ -4814,11 +4814,11 @@ func (s *Session) answerDue() time.Duration {
 	if at.IsZero() {
 		return 0
 	}
-	clear := s.cfg.AckTimeout / 4
+	clearBy := s.cfg.AckTimeout / 4
 	if ls, ok := s.tx.(LeadStretcher); ok {
-		clear += ls.LeadTime()
+		clearBy += ls.LeadTime()
 	}
-	return max(0, clear-time.Since(at))
+	return max(0, clearBy-time.Since(at))
 }
 
 // identify transmits the station's callsign in clear text.

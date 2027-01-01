@@ -17,7 +17,7 @@ func TestReadingTheRadioThroughRigctldNeverTouchesItsPTT(t *testing.T) {
 	for name, set := range map[string]func(*radioFlags){
 		"a monitor station": func(rf *radioFlags) { rf.monitor = true },
 		"rx":                func(rf *radioFlags) { rf.receiveOnly = true },
-		"a VOX station":     func(rf *radioFlags) {},
+		"a VOX station":     func(*radioFlags) {},
 	} {
 		rig := startFakeRigctld(t)
 		rf := defaultRadioFlags(t)

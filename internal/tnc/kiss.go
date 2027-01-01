@@ -189,7 +189,7 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 
 	dec := kiss.NewDecoder(kissFrameMax)
 	dec.Frame = func(f kiss.Frame) { s.kissFrame(c, f) }
-	dec.Dropped = func(why kiss.Drop, typ byte, n int) {
+	dec.Dropped = func(why kiss.Drop, typ byte, _ int) {
 		s.kiss.mu.Lock()
 		c.fromClient++
 		s.kiss.mu.Unlock()
@@ -244,7 +244,7 @@ func (s *Server) serveKISS(ctx context.Context, conn net.Conn) {
 				first, began = false, true
 				s.log.Info("client connected to KISS port", "peer", conn.RemoteAddr())
 			}
-			dec.Write(buf[:n])
+			_, _ = dec.Write(buf[:n]) // never fails
 		}
 		if err != nil {
 			return

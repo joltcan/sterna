@@ -233,7 +233,7 @@ type ReceiveFilter = highpass
 
 // NewReceiveFilter returns the conditioning for a profile, or one that passes
 // samples through unchanged where a filter would do more harm than good.
-func NewReceiveFilter(p *Profile) *ReceiveFilter { return newHighpass(HighpassCornerFor(p)) }
+func NewReceiveFilter(p *Profile) *ReceiveFilter { return newHighpass(HighpassCornerFor(p)) } //nolint:revive // ReceiveFilter is the exported name of this type
 
 // Step filters one sample.
 func (h *highpass) Step(x float64) float64 { return h.step(x) }

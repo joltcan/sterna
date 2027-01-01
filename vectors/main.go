@@ -153,7 +153,7 @@ func decompose(raw []byte, f *wire.Frame) []row {
 		die("decomposition disagrees with wire.Decode on the fixed header")
 	}
 
-	off := 9
+	var off int // where the fields every type may have begin
 	if t.CarriesCallsigns() {
 		srcLen, dstLen := int(raw[9]), int(raw[10])
 		add(9, 1, "Src length", fmt.Sprintf("%d", srcLen))

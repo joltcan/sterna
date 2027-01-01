@@ -12,9 +12,9 @@ type got struct {
 	drops  []string // "why:n", and "why:n:type" for a frame that was too long
 }
 
-func run(max int, pieces ...[]byte) got {
+func run(limit int, pieces ...[]byte) got {
 	var g got
-	d := NewDecoder(max)
+	d := NewDecoder(limit)
 	d.Frame = func(f Frame) { g.frames = append(g.frames, fmt.Sprintf("%02x:%x", f.Type, f.Data)) }
 	d.Dropped = func(why Drop, typ byte, n int) {
 		if why == DropOversized {

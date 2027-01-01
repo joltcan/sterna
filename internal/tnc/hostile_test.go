@@ -218,17 +218,17 @@ func TestWhatIsNotAClientDoesNotTakeThePort(t *testing.T) {
 			}
 			_, _ = c.Write(hello)
 		}, true},
-		{"commands inside a TLS message", func(t *testing.T, c net.Conn) {
+		{"commands inside a TLS message", func(_ *testing.T, c net.Conn) {
 			_, _ = io.WriteString(c, "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03"+strings.Repeat("\xa7", 32)+
 				"\x00\x23\x00\x40"+ticket+"\x00\x17\x00\x00")
 		}, true},
-		{"commands behind a line that is not UTF-8", func(t *testing.T, c net.Conn) {
+		{"commands behind a line that is not UTF-8", func(_ *testing.T, c net.Conn) {
 			_, _ = io.WriteString(c, "\xa7\xa7\xa7"+ticket)
 		}, true},
-		{"commands behind an escape sequence", func(t *testing.T, c net.Conn) {
+		{"commands behind an escape sequence", func(_ *testing.T, c net.Conn) {
 			_, _ = io.WriteString(c, "VERSION\x1b[2J"+ticket)
 		}, true},
-		{"commands behind a delete", func(t *testing.T, c net.Conn) {
+		{"commands behind a delete", func(_ *testing.T, c net.Conn) {
 			_, _ = io.WriteString(c, "VERSION\x7f"+ticket)
 		}, true},
 		{"a request line of another protocol", func(t *testing.T, c net.Conn) {
@@ -243,7 +243,7 @@ func TestWhatIsNotAClientDoesNotTakeThePort(t *testing.T) {
 			send(t, c, "BW0")
 			expect(t, bufio.NewReader(c), "WRONG")
 		}, false},
-		{"line ends alone", func(t *testing.T, c net.Conn) { _, _ = io.WriteString(c, "\r\n\r\n") }, false},
+		{"line ends alone", func(_ *testing.T, c net.Conn) { _, _ = io.WriteString(c, "\r\n\r\n") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sess := newFakeSession()

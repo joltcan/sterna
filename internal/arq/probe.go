@@ -172,7 +172,7 @@ func (s *Session) SetProbeBudget(d time.Duration) error { return s.responder.Set
 
 // probe runs one operator request on the session goroutine. stop withdraws it,
 // as it withdraws a call (see connect).
-func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop context.Context) error {
+func (s *Session) probe(ctx context.Context, dst string, out *ProbeOutcome, stop context.Context) error { //nolint:revive // stop withdraws the request and is not the context the work runs under
 	if stop.Err() != nil {
 		return abandonedEarly("probe of "+dst, stop)
 	}

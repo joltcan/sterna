@@ -348,8 +348,10 @@ func TestARelayForwardsEveryRetransmit(t *testing.T) {
 		mk := func() *wire.Frame {
 			return routed(&wire.Frame{Type: wire.TypeConnect, Src: "SM0ABC", Dst: "SM1XYZ", Session: 7}, 0)
 		}
-		if !s.relay(context.Background(), mk()) || !s.relay(context.Background(), mk()) {
-			t.Fatal("the relay declined a CONNECT it should carry")
+		for range 2 {
+			if !s.relay(context.Background(), mk()) {
+				t.Fatal("the relay declined a CONNECT it should carry")
+			}
 		}
 		if tx.countType(wire.TypeConnect) != 2 {
 			t.Errorf("a retransmitted CONNECT was forwarded %d times, want 2: the relay "+

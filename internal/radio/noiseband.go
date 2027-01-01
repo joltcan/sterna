@@ -46,7 +46,7 @@ func noiseBandFor(rx phy.Receiver, sampleRate int) *noiseBand {
 // 375 Hz, and under that is where subaudible tones sit; above their top
 // carrier a band would depend on a radio's audio response there, and no
 // data-port radio has been measured. Those profiles have the level alone.
-func NoiseBandOf(p *ofdm.Profile, sampleRate int) *NoiseBand {
+func NoiseBandOf(p *ofdm.Profile, sampleRate int) *NoiseBand { //nolint:revive // NoiseBand is the exported name of this type
 	corner := ofdm.HighpassCornerFor(p)
 	if corner <= 0 {
 		return nil

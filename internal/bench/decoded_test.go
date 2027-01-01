@@ -26,13 +26,13 @@ type stubModem struct {
 	refuseAt, mods int
 }
 
-func (m *stubModem) Name() string                      { return "stub" }
-func (m *stubModem) SampleRate() int                   { return 8000 }
-func (m *stubModem) MaxPayload() int                   { return 256 }
-func (m *stubModem) FrameDuration(n int) time.Duration { return time.Second }
-func (m *stubModem) NewReceiver() phy.Receiver         { return m }
-func (m *stubModem) Level() float64                    { return 0 }
-func (m *stubModem) Reset()                            {}
+func (m *stubModem) Name() string                    { return "stub" }
+func (m *stubModem) SampleRate() int                 { return 8000 }
+func (m *stubModem) MaxPayload() int                 { return 256 }
+func (m *stubModem) FrameDuration(int) time.Duration { return time.Second }
+func (m *stubModem) NewReceiver() phy.Receiver       { return m }
+func (m *stubModem) Level() float64                  { return 0 }
+func (m *stubModem) Reset()                          {}
 
 // One second of audio whatever the payload, so a real-time factor is a
 // second over the time Process took.

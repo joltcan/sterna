@@ -17,4 +17,4 @@ package gatediag
 //
 // phy/ofdm sets it when it is linked in. Until then it reports false, so a
 // binary without that receiver needs no nil check.
-var QuietedBursts = func(rx any) (int, bool) { return 0, false }
+var QuietedBursts = func(any) (int, bool) { return 0, false }

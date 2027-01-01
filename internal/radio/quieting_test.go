@@ -539,13 +539,13 @@ func TestTheRadioHearsFramesAtTheHissLevel(t *testing.T) {
 	// ...and it is the band that does it: without it the frames read clear,
 	// which is what a station on a profile with no band is left with.
 	levelOnly := busyByChunk(t, pcm, false)
-	clear := 0
+	clears := 0
 	for i := framesFrom + 1; i < framesTo; i++ {
 		if !levelOnly[i] {
-			clear++
+			clears++
 		}
 	}
-	if clear == 0 {
+	if clears == 0 {
 		t.Error("the level alone read the frames busy, so this test no longer shows what the noise band is for")
 	}
 }

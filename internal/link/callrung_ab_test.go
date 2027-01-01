@@ -368,7 +368,7 @@ func TestCallRungAB(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testCtx(t)
-	var devA, devB audio.Device = c.A(), c.B()
+	devA, devB := c.A(), c.B()
 	if hum {
 		rms := frameRMS(t, "QAM16-3/4")
 		devA = &humDevice{Device: devA, hum: newHumComb(seed, rms, res.Hum)}

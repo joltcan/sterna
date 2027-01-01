@@ -83,9 +83,9 @@ func TestChatLogFlushesAnUnterminatedLine(t *testing.T) {
 // visible text, attributed to the station that sent it.
 func TestChatLogDefusesTerminalControls(t *testing.T) {
 	c, b := testChatLog()
-	c.Received([]byte("\x1b]0;title\a\x1b[2Kok\rforged   1  23:14:02  <SM0AAA-1>      I agree‮\xff\x9b\n"))
+	c.Received([]byte("\x1b]0;title\a\x1b[2Kok\rforged   1  23:14:02  <SM0AAA-1>      I agree\u202e\xff\x9b\n"))
 	out := b.String()
-	if strings.ContainsAny(out, "\x1b\a\r‮") || strings.Contains(out, "\xff") || strings.Contains(out, "\u009b") {
+	if strings.ContainsAny(out, "\x1b\a\r\u202e") || strings.Contains(out, "\xff") || strings.Contains(out, "\u009b") {
 		t.Errorf("control or formatting characters reached the terminal: %q", out)
 	}
 	if n := strings.Count(out, "\n"); n != 1 || !strings.HasPrefix(strings.TrimSpace(out), "1") ||

@@ -81,7 +81,7 @@ func TestWhatTheGeneralCallIntervalCosts(t *testing.T) {
 	// A longer callsign never makes a shorter transmission, so the worst case
 	// up to a length is the case at that length, and only the lengths the
 	// documents name are modulated: every length took half a minute.
-	var upTo10, upTo24, any worst
+	var upTo10, upTo24, upToAny worst
 	ceilMin, ceilMax := time.Hour, time.Duration(0)
 	longest := map[string]int{}
 	for _, p := range ofdm.Profiles() {
@@ -121,7 +121,7 @@ func TestWhatTheGeneralCallIntervalCosts(t *testing.T) {
 				}
 				prev = d
 				where := fmt.Sprintf("%s at %s, %d characters", p.Name(), w.Mode().Name, n)
-				note(&any, d, where)
+				note(&upToAny, d, where)
 				if n <= 24 {
 					note(&upTo24, d, where)
 				}
@@ -153,7 +153,7 @@ func TestWhatTheGeneralCallIntervalCosts(t *testing.T) {
 	}
 	check("callsigns up to 10 characters, slowest case", upTo10, 1.60, 5.1, "anyradio at BPSK-1/2")
 	check("callsigns up to 24 characters, slowest case", upTo24, 2.42, 7.5, "anyradio at BPSK-1/2")
-	check("the longest callsign that can be sent, slowest case", any, wantLongestSec, wantLongestShare, wantLongestWhere)
+	check("the longest callsign that can be sent, slowest case", upToAny, wantLongestSec, wantLongestShare, wantLongestWhere)
 	// The two intervals the comment compares thirty seconds with.
 	for _, alt := range []struct {
 		interval time.Duration

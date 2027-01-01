@@ -226,11 +226,11 @@ var shippedGolden = map[string]string{
 }
 
 func TestAtTheShippedCeilingNoFrameMoves(t *testing.T) {
-	print := os.Getenv("STERNA_GOLDEN_PRINT") == "1"
+	printGolden := os.Getenv("STERNA_GOLDEN_PRINT") == "1"
 	for _, c := range shippedCases() {
 		t.Run(c.name, func(t *testing.T) {
 			got := c.run(t)
-			if print {
+			if printGolden {
 				t.Logf("GOLDEN %q: %q,", c.name, got)
 				return
 			}

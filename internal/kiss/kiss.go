@@ -100,11 +100,11 @@ type Decoder struct {
 	noise  int
 }
 
-// NewDecoder returns a decoder that holds at most max octets of one frame,
+// NewDecoder returns a decoder that holds at most limit octets of one frame,
 // the type octet included. A longer frame is counted to its end and
 // dropped, so no stream makes it hold more.
-func NewDecoder(max int) *Decoder {
-	return &Decoder{max: max, buf: make([]byte, 0, max)}
+func NewDecoder(limit int) *Decoder {
+	return &Decoder{max: limit, buf: make([]byte, 0, limit)}
 }
 
 // Write takes the next piece of the stream. It never fails.

@@ -643,7 +643,7 @@ func abTransfer(t *testing.T, imp abImpairment, seed int64, size int, hide bool)
 		t.Fatal(err)
 	}
 	ctx := testCtx(t)
-	var devA audio.Device = c.A()
+	devA := c.A()
 	if imp.hum {
 		devA = &humDevice{Device: c.A(), hum: newHumComb(seed, frameRMS(t, "QAM16-3/4"), imp.humDB)}
 	}

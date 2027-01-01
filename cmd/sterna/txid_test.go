@@ -173,7 +173,7 @@ func TestTXIdentifiesOnTheWayOutWhenItOwesIt(t *testing.T) {
 		{
 			// Nothing went out, so nothing is owed.
 			name: "interrupted before anything keyed", count: 5, cancelAt: 1,
-			result: func(n int) (bool, error) { return false, context.Canceled },
+			result: func(int) (bool, error) { return false, context.Canceled },
 			want:   []string{"1 ID"},
 		},
 		{
