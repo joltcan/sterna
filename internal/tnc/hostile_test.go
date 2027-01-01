@@ -42,7 +42,7 @@ func TestABrowserRequestIsNotObeyed(t *testing.T) {
 	send(t, client, "VERSION")
 	readLine(t, cr)
 
-	page, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	page, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestASilentConnectionDisplacesNobody(t *testing.T) {
 	send(t, client, "LISTEN ON")
 	expect(t, cr, "OK")
 
-	probe, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	probe, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
 	}

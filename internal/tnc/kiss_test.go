@@ -60,7 +60,7 @@ func startKISSLogging(t *testing.T, sess Session, monitor bool, logs io.Writer, 
 
 func dialKISS(t *testing.T, addr string) net.Conn {
 	t.Helper()
-	c, err := net.Dial("tcp", addr)
+	c, err := dialLoopback(addr)
 	if err != nil {
 		t.Fatalf("the KISS port is not listening: %v", err)
 	}
@@ -805,7 +805,7 @@ func TestConnectionsThatAreNotKISSCannotFillTheLog(t *testing.T) {
 	before := strings.Count(logs.String(), "\n")
 	const n = 200
 	for i := 0; i < n; i++ {
-		c, err := net.Dial("tcp", addr)
+		c, err := dialLoopback(addr)
 		if err != nil {
 			t.Fatal(err)
 		}

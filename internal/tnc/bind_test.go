@@ -155,7 +155,7 @@ func TestListenThenServe(t *testing.T) {
 	if line := readLine(t, r); !strings.HasPrefix(line, "VERSION ") {
 		t.Fatalf("VERSION answered %q", line)
 	}
-	d, err := net.Dial("tcp", hostPort("127.0.0.1", port+1))
+	d, err := dialLoopback(hostPort("127.0.0.1", port+1))
 	if err != nil {
 		t.Fatalf("the data port Listen bound is not served: %v", err)
 	}

@@ -502,7 +502,7 @@ func TestATestServersPortsAreHeldWhenStartReturns(t *testing.T) {
 // a timeout that blamed a slow machine.
 func dialCmd(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	c, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("server is not listening: %v", err)
 	}
@@ -660,7 +660,7 @@ func TestDataPortForwardsToTheSession(t *testing.T) {
 	c, _ := dialCmd(t, port)
 	defer c.Close()
 
-	data, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
+	data, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port+1))
 	if err != nil {
 		t.Fatal(err)
 	}

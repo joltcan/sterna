@@ -10,7 +10,7 @@ import (
 
 func dialData(t *testing.T, port int) net.Conn {
 	t.Helper()
-	d, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port+1))
+	d, err := dialLoopback(fmt.Sprintf("127.0.0.1:%d", port+1))
 	if err != nil {
 		t.Fatalf("data port is not listening: %v", err)
 	}

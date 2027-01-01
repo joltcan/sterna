@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"io"
 	"log/slog"
-	"net"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +122,7 @@ func TestAStalledClientDoesNotDelayTheNext(t *testing.T) {
 		return time.Since(since) > 300*time.Millisecond
 	}, "the old client's command to block on its answer")
 
-	next, err := net.Dial("tcp", old.RemoteAddr().String())
+	next, err := dialLoopback(old.RemoteAddr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
