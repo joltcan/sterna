@@ -119,7 +119,12 @@ func TestADisconnectOfAStoppedLinkLayerIsAnsweredAtOnce(t *testing.T) {
 				stop()
 			}
 
-			waitFor(t, func() bool { return !h.disconnectQueued() },
+			// The OK is written before the disconnect is queued, so an empty
+			// slot alone can be one that has not been taken yet.
+			waitFor(t, func() bool {
+				out := h.logs.String()
+				return (strings.Contains(out, leftToShutdown) || strings.Contains(out, disconnectFailed)) && !h.disconnectQueued()
+			},
 				"the queued disconnect to return; the link layer has stopped and nothing is left to take it up")
 			out := h.logs.String()
 			if !strings.Contains(out, leftToShutdown) {

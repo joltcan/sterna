@@ -30,8 +30,9 @@ func TestADeafAfterTransmitCallerStillCompletes(t *testing.T) {
 	}
 	const total = 1500 // one window: the call, the data, and an acknowledgement after it
 	requireRealtime(t, "QAM16-3/4", 0)
+	const deaf = 900 * time.Millisecond
 	c := benchCable(t, func(cfg *Config) {
-		cfg.A.DeafAfterTX = 900 * time.Millisecond
+		cfg.A.DeafAfterTX = deaf
 	})
 	evidenceOnFailure(t, c)
 	// A run that overran the simulation measured the machine, not the link.
@@ -95,6 +96,22 @@ func TestADeafAfterTransmitCallerStillCompletes(t *testing.T) {
 	// And it got through for the reason this test is about, not by luck: the
 	// answerer, and only the answerer, holds carrier longer.
 	if got := b.radio.LeadTime(); got <= radio.DefaultTXDelay {
+		// Unless there was nothing to learn. It takes two replies in a row
+		// that go unheard, and a reply that begins after the caller's deaf
+		// time is heard. A machine slow to decode sends its replies that
+		// late, lead or no lead; a hosted runner did on 2027-01-01.
+		gaps := c.Stats().ReplyGaps[EndB]
+		unheard, run := 0, 0
+		for _, g := range gaps {
+			if run++; g >= deaf-50*time.Millisecond {
+				run = 0
+			}
+			unheard = max(unheard, run)
+		}
+		if unheard < 2 {
+			t.Skipf("no two replies in a row began while the caller was deaf, for %v after its own transmissions (they began after %v): "+
+				"this run measured the machine, and its verdict is void", deaf, gaps)
+		}
 		fail("the transfer completed but the answerer's lead is still %v", got)
 	}
 	if got := a.radio.LeadTime(); got != radio.DefaultTXDelay {

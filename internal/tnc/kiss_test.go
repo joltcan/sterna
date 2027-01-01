@@ -439,7 +439,11 @@ func stalledKISSClient(t *testing.T, wait time.Duration, done func(*Server, *kis
 	if wait > time.Second {
 		return
 	}
-	stalled.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// What the server had sent before it closed is still on its way, and
+	// through the small buffer that made this client stall it can take longer
+	// on Linux than any wait worth having. So the buffer is opened first.
+	_ = stalled.(*net.TCPConn).SetReadBuffer(1 << 20)
+	stalled.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if _, err := io.Copy(io.Discard, stalled); err != nil && !strings.Contains(err.Error(), "reset") {
 		t.Errorf("the stalled client's connection was not closed: %v", err)
 	}
