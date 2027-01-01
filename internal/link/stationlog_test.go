@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/joltcan/sterna/wire"
 )
 
 // stationLog keeps what both stations of one test said, at debug level, so a
@@ -92,6 +95,51 @@ func (l *stationLog) save(path string, c *Cable) error {
 		return err
 	}
 	return f.Close()
+}
+
+// receivedLine is a frame the link layer took, as it logs one.
+var receivedLine = regexp.MustCompile(`msg="frame received" station=(\S+) type=(\S+) .*\bseq=(\d+)`)
+
+// repeats reads from the log what a station was sent more than once: how
+// many times a call was repeated, the longest run of repeats of one data
+// frame, and every call and data frame it took, in order.
+func (l *stationLog) repeats(station string) (calls, data int, heard []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	run := 0
+	for _, m := range receivedLine.FindAllStringSubmatch(l.buf.String(), -1) {
+		if m[1] != station || m[2] != "CONNECT" && m[2] != "DATA" {
+			continue
+		}
+		frame := m[2] + " " + m[3]
+		switch again := len(heard) > 0 && heard[len(heard)-1] == frame; {
+		case !again:
+			run = 0
+		case m[2] == "CONNECT":
+			calls++
+		default:
+			run++
+			data = max(data, run)
+		}
+		heard = append(heard, frame)
+	}
+	return calls, data, heard
+}
+
+// That arq still writes the line this reads is held by the deaf caller's
+// test, which needs the repeats to be there when its answerer has learned.
+func TestRepeatsAreReadFromTheStationsLog(t *testing.T) {
+	log := stationLogFor(t).logger("TESTB")
+	for _, f := range []struct {
+		typ wire.Type
+		seq int
+	}{{wire.TypeID, 0}, {wire.TypeConnect, 0}, {wire.TypeConnect, 0}, {wire.TypeData, 1}, {wire.TypeData, 1}, {wire.TypeData, 1}, {wire.TypeData, 2}, {wire.TypeData, 2}} {
+		log.Debug("frame received", "type", f.typ, "src", "", "dst", "", "seq", f.seq, "bytes", 0)
+	}
+	calls, data, heard := stationLogFor(t).repeats("TESTB")
+	if calls != 1 || data != 2 || len(heard) != 7 {
+		t.Errorf("read %d repeated calls, %d repeats running and %v; want 1, 2 and seven frames", calls, data, heard)
+	}
 }
 
 var stationLogs sync.Map // *testing.T -> *stationLog

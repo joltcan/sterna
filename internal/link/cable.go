@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"slices"
 	"sync"
 	"time"
 
@@ -139,11 +138,6 @@ type Stats struct {
 	Plays [2]int
 	// TxSamples counts samples queued for playout per endpoint.
 	TxSamples [2]int64
-	// ReplyGaps is, for each transmission an endpoint began after one of the
-	// other end's had finished, how long after. It includes what this machine
-	// took to decode, which is what a test of a turnaround has to know before
-	// it believes its own outcome.
-	ReplyGaps [2][]time.Duration
 }
 
 // deliveryDepth is the ALSA ring analogue: a stalled consumer loses audio
@@ -332,11 +326,7 @@ func (c *Cable) SetInterference(e End, rms float64) {
 func (c *Cable) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := c.stats
-	for e, gaps := range st.ReplyGaps {
-		st.ReplyGaps[e] = slices.Clone(gaps)
-	}
-	return st
+	return c.stats
 }
 
 // Elapsed is the cable timeline: reference samples assembled over 48 kHz.
@@ -661,9 +651,6 @@ func (e *endpoint) Play(samples []int16) error {
 	start += int64(c.chunk)
 	if start < c.queueEnd[e.end] {
 		start = c.queueEnd[e.end]
-	}
-	if other := c.queueEnd[1-e.end]; other > 0 && start > other {
-		c.stats.ReplyGaps[e.end] = append(c.stats.ReplyGaps[e.end], sampleDuration(start-other))
 	}
 	cp := append([]int16(nil), samples...)
 	c.playQ[e.end] = append(c.playQ[e.end], play{start: start, samples: cp})
